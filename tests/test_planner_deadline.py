@@ -35,24 +35,32 @@ def test_deadline_includes_final_verification():
     assert result.turns == result.commands == 1
 
 
-def test_deadline_closes_a_stalled_stream_and_records_one_timeout():
+@pytest.mark.parametrize(("command", "kind"), [("hold mouse", "mouse"), ("hold shift", "key")])
+def test_deadline_releases_input_before_a_stalled_stream_finishes_closing(command, kind):
     async def run():
         brain, provider, backend, _ = make("", max_seconds=0.15)
-        closed = asyncio.Event()
+        closing, finish = asyncio.Event(), asyncio.Event()
         events = []
 
         async def stream(*args, **kwargs):
             try:
-                yield "hold mouse\n"
+                yield command + "\n"
                 await asyncio.Event().wait()
             finally:
-                closed.set()
+                closing.set()
+                await finish.wait()
 
         provider.stream = stream
         brain._log = lambda kind, **fields: events.append((kind, fields))
-        result = await asyncio.wait_for(brain.run("select"), 2)
-        assert result.status == "timeout" and closed.is_set()
-        assert [e.kind for e in backend.posted] == ["mouse_down", "mouse_up"]
+        job = asyncio.create_task(brain.run("select"))
+        try:
+            await asyncio.wait_for(closing.wait(), 2)
+            assert not job.done()
+            assert [e.kind for e in backend.posted] == [kind + "_down", kind + "_up"]
+        finally:
+            finish.set()
+            result = await asyncio.wait_for(job, 2)
+        assert result.status == "timeout" and len(backend.posted) == 2
         assert [data["status"] for kind, data in events if kind == "run_done"] == ["timeout"]
 
     asyncio.run(run())

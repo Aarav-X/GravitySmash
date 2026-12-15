@@ -799,7 +799,6 @@ class Brain:
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
-        line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
 
@@ -839,11 +838,13 @@ class Brain:
                 if p.verb == "done":
                     done_queued = True
 
-        try:
+        async def read_stream() -> None:
+            nonlocal stopped
+            line_start: float | None = None
             async for chunk in stream:
                 now = self.clock.now()
                 text_parts.append(chunk)
-                if self.killswitch.stopped or self.interrupted.is_set():
+                if stopped or self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
                     break
                 if line_start is None and chunk.strip():
@@ -855,18 +856,27 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
+                if stopped:
+                    return
                 handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
-            await disp_task
+
+        # Cancelling an async generator can wait for its network cleanup.
+        # Let this task cancel both workers and release input before draining.
+        reader = asyncio.create_task(read_stream())
+        try:
+            await asyncio.shield(reader)
+            await asyncio.shield(disp_task)
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 self.print(f"provider error: {type(exc).__name__}: {str(exc)[:300]}")
                 self._log("provider_error", error=str(exc)[:500])
-            children = [disp_task, *assessments, *watchers]
+            stopped = True
+            children = [reader, disp_task, *assessments, *watchers]
             for child in children:
                 child.cancel()
+            self.executor.release_all()
             await asyncio.gather(*children, return_exceptions=True)
-            stopped = True  # close the model stream below
             raise
         finally:
             if replan_task:
