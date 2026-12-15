@@ -464,7 +464,7 @@ def cmd_run(args) -> int:
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
-    from .telemetry import read_run
+    from .telemetry import RunRecordError, iter_run
 
     path = Path(args.run)
     if path.is_dir():
@@ -473,7 +473,23 @@ def cmd_replay(args) -> int:
             print(f"no runs in {path}")
             return 1
         path = files[-1]
-    events = read_run(path)
+    events = []
+    incomplete = False
+    try:
+        for event in iter_run(path):
+            events.append(event)
+    except RunRecordError as exc:
+        if not exc.unterminated or not events:
+            print(f"cannot replay {path}: {exc}", file=sys.stderr)
+            return 1
+        incomplete = True
+        print(
+            f"warning: {path}: {exc} at the end of the log; showing complete records only",
+            file=sys.stderr,
+        )
+    except OSError as exc:
+        print(f"cannot replay {path}: {exc.strerror}", file=sys.stderr)
+        return 1
     timings = []
     print(f"replay {path}")
     for ev in events:
@@ -494,7 +510,7 @@ def cmd_replay(args) -> int:
     if timings:
         print()
         print(timing_table(timings))
-    return 0
+    return 1 if incomplete else 0
 
 
 # ----------------------------------------------------------------------- bench
