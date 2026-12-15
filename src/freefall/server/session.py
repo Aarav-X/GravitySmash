@@ -66,6 +66,9 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        # A Live act line is in flight (safety gate, confirmation, app ack).
+        # It holds the same one-acting-turn slot as self.job.
+        self.live_acting = False
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -441,6 +444,8 @@ class Session:
     def idle(self):
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
+        if self.live_acting:
+            raise ValueError("busy, Live is running an action")
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None):
         self.idle()
@@ -645,13 +650,17 @@ class Session:
         """Live tool `act`: the same path as MCP act (safety gate, modes)."""
         if self.job and not self.job.done():
             return ["busy: a delegated task is running (task stop to cancel it)"]
+        if self.live_acting:
+            return ["busy: another Live action is still running"]
         self.validate_mode(self.mode)
         if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
             return ["denied: " + DryRunOnly.MESSAGE]
-        await self.fresh()
+        self.live_acting = True
         try:
+            await self.fresh()
             return await self.brain().raw(lines)
         finally:
+            self.live_acting = False
             await self.label("Listening")
 
     async def stop(self, notify=True):
