@@ -112,16 +112,34 @@ public enum MenuBar {
     /// deep (title, items, submenu items), at most `maxChars`.
     /// `File: Send…; Export > [As Text, As PDF…]; Print… (disabled) | Edit: …`
     /// The Apple menu is left out: it is the same in every app.
+    /// Submenus listed by name only: system-wide services, and recent file names the user did not ask to share.
+    static let unlisted: Set<String> = ["services", "open recent"]
+    /// A submenu shows its first few items; `menu_submenu` lists more when the model picks it.
+    static let maxSubmenuItems = 6
+
     public static func listing<Node: MenuNode>(_ bar: [Node], maxChars: Int = 2_000) -> String {
         func name(_ n: Node) -> String { short(n.menuTitle) + (n.menuEnabled ? "" : " (disabled)") }
         let menus = bar.filter { !$0.menuTitle.isEmpty && $0.menuTitle != "Apple" }.map { menu -> String in
             let items = menu.menuChildren.filter { !$0.menuTitle.isEmpty }.map { item -> String in
-                let sub = item.menuChildren.filter { !$0.menuTitle.isEmpty }.map(name)
-                return sub.isEmpty ? name(item) : "\(name(item)) > [\(sub.joined(separator: ", "))]"
+                let sub = item.menuChildren.filter { !$0.menuTitle.isEmpty }
+                if sub.isEmpty { return name(item) }
+                if unlisted.contains(normalize(item.menuTitle)) { return "\(name(item)) > […]" }
+                let shown = sub.prefix(maxSubmenuItems).map(name) + (sub.count > maxSubmenuItems ? ["…"] : [])
+                return "\(name(item)) > [\(shown.joined(separator: ", "))]"
             }
             return "\(name(menu)): \(items.joined(separator: "; "))"
         }
-        let all = menus.joined(separator: " | ")
+        // Every menu gets a fair share, so a long first menu cannot push the others out of the list.
+        // Room a short menu leaves goes to the longer ones (shortest first).
+        var room = maxChars - 3 * max(0, menus.count - 1), left = menus.count
+        var cap = [Int](repeating: 0, count: menus.count)
+        for i in menus.indices.sorted(by: { menus[$0].count < menus[$1].count }) {
+            cap[i] = max(40, min(menus[i].count, room / max(1, left)))
+            room -= cap[i]; left -= 1
+        }
+        let all = menus.indices.map { i in
+            menus[i].count > cap[i] ? String(menus[i].prefix(cap[i] - 1)) + "…" : menus[i]
+        }.joined(separator: " | ")
         return all.count > maxChars ? String(all.prefix(maxChars - 1)) + "…" : all
     }
 

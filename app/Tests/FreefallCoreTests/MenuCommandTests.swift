@@ -102,6 +102,30 @@ import Testing
         #expect(MenuBar.listing(bar, maxChars: 20).count == 20)  // capped
     }
 
+    /// TextEdit's app menu (Services) and File > Open Recent are long: every menu still makes the list,
+    /// and recent file names never do.
+    @Test func longMenusDoNotPushLaterMenusOutOfTheListing() {
+        let services = (1...80).map { Item(menuTitle: "Service number \($0)") }
+        let real: [Item] = [
+            Item(menuTitle: "TextEdit", menuChildren: [Item(menuTitle: "Services", menuChildren: services)]),
+            Item(menuTitle: "File", menuChildren: [
+                Item(menuTitle: "Open Recent", menuChildren: [Item(menuTitle: "secret-plan.txt")]),
+                Item(menuTitle: "Edit", menuChildren: (1...60).map { Item(menuTitle: "Long item \($0)") }),
+            ]),
+            Item(menuTitle: "Format", menuChildren: [
+                Item(menuTitle: "Font", menuChildren: (1...40).map { Item(menuTitle: "Font option \($0)") }),
+                Item(menuTitle: "Make Plain Text"),
+            ]),
+            Item(menuTitle: "Help", menuChildren: [Item(menuTitle: "TextEdit Help")]),
+        ]
+        let text = MenuBar.listing(real)
+        #expect(text.count <= 2_000)
+        #expect(text.contains("Font option 6, …]; Make Plain Text") && !text.contains("Font option 7"))
+        #expect(text.contains("Help: TextEdit Help"))
+        #expect(text.contains("Services > […]") && !text.contains("Service number"))
+        #expect(text.contains("Open Recent > […]") && !text.contains("secret-plan"))
+    }
+
     @Test func separatorsAndLongNamesStayOutOfErrors() {
         // The separator (no title) is never matched or suggested.
         guard case .notFound(_, _, let closest) = MenuBar.resolve(["File", ""], in: bar) else { Issue.record("expected notFound"); return }
