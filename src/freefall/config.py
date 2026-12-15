@@ -300,9 +300,16 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+        env = f"FREEFALL_{f.name.upper()}"
+        raw = os.environ.get(env)
+        current = getattr(cfg, f.name)
+        if raw is not None and not isinstance(current, dict):
+            try:
+                value = _coerce(current, raw)
+            except ValueError:
+                expected = "an integer" if isinstance(current, int) else "a number"
+                raise ConfigError(f"{env} must be {expected}") from None
+            setattr(cfg, f.name, value)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
