@@ -586,6 +586,36 @@ def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label)
     asyncio.run(run())
 
 
+def test_failed_transcription_is_logged_with_keys_scrubbed(monkeypatch, capsys):
+    """The user only sees "Cannot transcribe or start task"; the reason must
+    reach brain.log (the brain's stderr), without the key."""
+    from freefall.audio import stt as stt_mod
+
+    secret = "sk-test-" + "9" * 24
+
+    class Failing:
+        name = "openai:gpt-4o-mini-transcribe"
+
+        async def transcribe(self, pcm, rate):
+            raise RuntimeError(f"STT HTTP 500: upstream echoed {secret}")
+
+    monkeypatch.setattr(stt_mod, "make_stt", lambda *_a, **_k: Failing())
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *_a, **_k: Failing())
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+
+    async def run():
+        async with client() as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+            await send(ws, "input.audio.end")
+            message = (await until(ws, "error", code="audio"))["message"]
+            assert message == "Cannot transcribe or start task"
+
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert "voice failed: RuntimeError: STT HTTP 500" in err
+    assert secret not in err
+
+
 def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     """Past 120 s (DeepSeek's cap, and the most the brain keeps) push to talk
     used to answer every extra chunk with "Invalid event or busy session".

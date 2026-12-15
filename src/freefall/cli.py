@@ -1170,21 +1170,23 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+# Speech-to-text a planner's own key can pay for, used by an app-started
+# brain when the configured one (OpenAI by default) has no key.
+PLANNER_STT = {"deepseek": "deepseek:asr", "gemini": "gemini:gemini-3.5-flash-lite"}
+
+
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
-    if (
-        not _vendor_has_key(cfg, cfg.stt)
-        and _key_vendor(cfg.provider) == "deepseek"
-        and _vendor_has_key(cfg, cfg.provider)
-    ):
-        # Only when DeepSeek is the planner: it already gets the screen, so
+    own_stt = PLANNER_STT.get(_key_vendor(cfg.provider) or "")
+    if own_stt and not _vendor_has_key(cfg, cfg.stt) and _vendor_has_key(cfg, cfg.provider):
+        # Only the planner's own company: it already gets the screen, so
         # voice never goes to a company the app did not name.
-        notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
-        cfg.stt = "deepseek:asr"
+        notes.append(f"speech-to-text {cfg.stt} has no key, using {own_stt}")
+        cfg.stt = own_stt
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):

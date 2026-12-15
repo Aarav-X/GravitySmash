@@ -97,6 +97,26 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
 
 
+def test_serve_dictates_with_gemini_when_it_is_the_only_key(monkeypatch):
+    """Onboarding with only a Gemini key used to leave push to talk on the
+    OpenAI default, so every press ended in "Voice needs an API key for OpenAI"."""
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    cfg = Config(provider="gemini:gemini-3.1-flash-lite", decider="local")
+    assert any("using gemini:gemini-3.5-flash-lite" in n for n in serve_notes(cfg))
+    assert cfg.stt == "gemini:gemini-3.5-flash-lite"
+    other = Config(provider="fake:demo", decider="local")  # a Gemini key alone never picks Google for voice
+    serve_notes(other)
+    assert other.stt == Config().stt
+    chosen = Config(provider="gemini:gemini-3.1-flash-lite", decider="local", stt="whisper-local")
+    serve_notes(chosen)  # a speech-to-text set on purpose is kept
+    assert chosen.stt == "whisper-local"
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    cfg = Config(provider="gemini:gemini-3.1-flash-lite", decider="local")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
+
+
 def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
