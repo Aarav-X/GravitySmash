@@ -17,7 +17,7 @@ LANGUAGES = ("en", "zh-Hans", "zh-Hant")
 ARGUMENT = re.compile(r"%(?:([1-9][0-9]*)\$)?(@|lld|\.[0-9]+f)")
 
 
-def arguments(text: str) -> tuple[int, list[tuple[int, str]]]:
+def arguments(text: str, *, where: str = "string") -> tuple[int, list[tuple[int, str]]]:
     """Compare by argument position, even if a translator reordered the words."""
     result = []
     numbered = None
@@ -28,9 +28,9 @@ def arguments(text: str) -> tuple[int, list[tuple[int, str]]]:
             continue
         arg = ARGUMENT.match(text, match.start())
         if not arg:
-            raise ValueError(f"unsupported format in {text!r}")
+            raise ValueError(f"{where}: unsupported format in {text!r}")
         if numbered is not None and numbered != bool(arg[1]):
-            raise ValueError(f"mixed positional and sequential formats in {text!r}")
+            raise ValueError(f"{where}: mixed positional and sequential formats in {text!r}")
         numbered = bool(arg[1])
         result.append((int(arg[1]) if arg[1] else len(result) + 1, arg[2]))
     return percents, sorted(result)
@@ -65,7 +65,9 @@ def compile_catalog(path: Path) -> dict[str, dict[str, str]]:
             where = f"{path.name} {language} {key!r}"
             if set(item) != {"stringUnit"} or unit.get("state") != "translated" or not value.strip():
                 raise ValueError(f"{where}: expected a translated string unit")
-            if language != "en" and arguments(value) != arguments(tables["en"][key]):
+            if language != "en" and arguments(value, where=where) != arguments(
+                tables["en"][key], where=f"{path.name} en {key!r}"
+            ):
                 raise ValueError(f"{where}: format arguments differ from English")
             table[key] = value
     return tables

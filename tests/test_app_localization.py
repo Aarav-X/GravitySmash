@@ -31,8 +31,23 @@ def test_reject_missing_or_unsafe_translation(tmp_path: Path, bad: str | None) -
     data = {"sourceLanguage": "en", "strings": {key: {"localizations": translations}}}
     path = tmp_path / "Localizable.xcstrings"
     path.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as error:
         localize.compile_catalog(path)
+    assert f"{path.name} zh-Hant {key!r}" in str(error.value)
+
+
+def test_invalid_source_format_identifies_english(tmp_path: Path) -> None:
+    path = tmp_path / "Localizable.xcstrings"
+    key = "Save %d files"
+    translations = {
+        "zh-Hans": {"stringUnit": {"state": "translated", "value": "保存 %lld 个文件"}},
+        "zh-Hant": {"stringUnit": {"state": "translated", "value": "儲存 %lld 個檔案"}},
+    }
+    data = {"sourceLanguage": "en", "strings": {key: {"localizations": translations}}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        localize.compile_catalog(path)
+    assert f"{path.name} en {key!r}" in str(error.value)
 
 
 def test_reject_duplicate_keys(tmp_path: Path) -> None:
