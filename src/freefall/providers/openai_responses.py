@@ -68,17 +68,32 @@ class OpenAIResponses:
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
+                    if not data:
+                        continue
                     if data == "[DONE]":
                         self.timing.mark_done()
                         return
-                    event = json.loads(data)
+                    try:
+                        event = json.loads(data)
+                    except ValueError:
+                        raise ProviderError("OpenAI Responses: malformed stream event") from None
+                    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                        raise ProviderError("OpenAI Responses: malformed stream event")
                     kind = event["type"]
                     if kind == "response.output_text.delta":
+                        delta = event.get("delta")
+                        if not isinstance(delta, str):
+                            raise ProviderError("OpenAI Responses: malformed stream event")
                         self.timing.mark_token()
-                        yield event["delta"]
+                        yield delta
                     elif kind == "response.completed":
+                        result = event.get("response")
+                        if not isinstance(result, dict):
+                            raise ProviderError("OpenAI Responses: malformed stream event")
+                        usage = result.get("usage") or {}
+                        if not isinstance(usage, dict):
+                            raise ProviderError("OpenAI Responses: malformed stream event")
                         self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
                         return
