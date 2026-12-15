@@ -13,6 +13,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..safety.gate import MODIFIER_KEYS, SafetyGate
+from ..tasks.routines import Recording
 
 
 def target(cmd, frame):
@@ -292,6 +293,7 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    recording: Recording | None = None
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
@@ -391,6 +393,9 @@ class SessionBrain(Brain):
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
+                hit = self._hit(cmd.args["x"], cmd.args["y"]) if cmd.verb == "click" else None
+                self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):
         c = timing.clocks()
