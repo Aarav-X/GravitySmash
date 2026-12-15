@@ -49,6 +49,9 @@ _REPEAT = re.compile(
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
     re.I,
 )
+# These characters also have meaning in the command grammar. Use their
+# named aliases so a planned press parses back to the same keys.
+_PRESS_NAMES = {",": "comma", "`": "backtick", "+": "plus"}
 
 
 class InstantError(ValueError):
@@ -71,6 +74,9 @@ def _clean(text: str) -> str:
     s = text.strip().replace("’", "'")
     s = _POLITE.sub("", s)
     s = re.sub(r"\s+please$", "", s, flags=re.I)
+    # In "press ctrl+." the period is a key. In "press ctrl+f." it is not.
+    if s.lower().startswith("press ") and re.search(r"[\s+]\.$", s):
+        return s
     return s.rstrip(" .!").strip()
 
 
@@ -154,11 +160,11 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s+(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("+", " ").split()
-        if not words or len(words) > 5:
-            return None
-        keys = parse_combo("+".join(words))
-        if keys is None:
+        # Accept spoken spaces between keys, keeping explicit separators
+        # so parse_combo can distinguish "ctrl++" from an incomplete "ctrl+".
+        parts = ("+".join(part.split()) for part in chord.split("+"))
+        keys = parse_combo("+".join(parts))
+        if keys is None or len(keys) > 5:
             return None
         return Intent("press", keys=tuple(keys))
 
@@ -205,7 +211,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(map(command_key, intent.keys))]
+        names = (_PRESS_NAMES.get(key, command_key(key)) for key in intent.keys)
+        return ["press " + "+".join(names)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":
