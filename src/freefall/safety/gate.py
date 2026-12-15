@@ -625,24 +625,29 @@ class SafetyGate:
             if score is None:
                 problem = "no risk answer" if a is None else f"unusable risk score {a.score!r}"
                 backend = f"{backend} (decider returned {problem})"
-            ms = (time.perf_counter() - t0) * 1000
-            return score, ms, backend
-        if answers is None:
-            # The keyword heuristic cannot see the screen. With an element it
-            # knows what is pressed or typed into (button "Send"), so the
-            # action alone decides and "send Bob the report" does not make
-            # every element step ask. A pixel click, `press return` or plain
-            # typing says nothing about its target: then the task decides,
-            # so a click that may hit Send or Pay in a send/pay task asks.
-            # Space and Return keep the task too even with a known focus:
-            # Return in a compose box sends ("send Bob the report").
-            answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
-            backend = backend or "local"
+            if score is None or not getattr(self.decider, "text_only", False):
+                ms = (time.perf_counter() - t0) * 1000
+                return score, ms, backend
+        # The keyword heuristic cannot see the screen. With an element it
+        # knows what is pressed or typed into (button "Send"), so the
+        # action alone decides and "send Bob the report" does not make
+        # every element step ask. A pixel click, `press return` or plain
+        # typing says nothing about its target: then the task decides,
+        # so a click that may hit Send or Pay in a send/pay task asks.
+        # Space and Return keep the task too even with a known focus:
+        # Return in a compose box sends ("send Bob the report").
+        # A text-only decider cannot see a pixel target either (it scored
+        # `click 812 640` in "reply to Bob" 0.03), so it never scores below this.
+        decided = score if answers is not None else None
+        answers = await self.fallback.decide([question], text=text if not what or is_focus_key(cmd) else action)
+        backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         a = risk_answer(answers, question.name)
         score = normalized_score(a, self.levels) if a is not None else None
         if score is None:
             backend = f"{backend} (offline check returned no usable risk score)"
+        elif decided is not None:
+            score = max(score, decided)
         return score, ms, backend
 
     async def assess(

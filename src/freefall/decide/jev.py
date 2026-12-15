@@ -17,7 +17,6 @@ from .structured import answers, levels, validate
 
 
 def systemone_questions(questions):
-    """Questions in the System One shape (Jev and Nemotron Decision)."""
     items = {}
     for q in questions:
         item = {"instructions": q.instructions, "type": q.kind}
