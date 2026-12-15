@@ -2,12 +2,12 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from freefall import audio, cli
-from freefall.audio import session
+from freefall.audio import local_speech, session
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety import KillSwitch
@@ -220,6 +220,22 @@ def test_unsupported_sources_stop_before_confirmation_capture_or_audio(monkeypat
     run.assert_not_awaited()
 
 
+def test_continuous_source_checked_before_local_model_and_capture(monkeypatch, capsys):
+    monkeypatch.setattr(session, "platform", "darwin")
+    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started capture"))
+    problem = Mock(return_value="speech model is missing")
+    monkeypatch.setattr(local_speech, "problem", problem)
+    command = ["run", "--continuous", "--stt", "parakeet:v3"]
+
+    assert cli.main([*command, "--voice-file", "test.wav", "--live"]) == 2
+    assert "dry-run only" in capsys.readouterr().err
+    problem.assert_not_called()
+
+    assert cli.main([*command, "--voice"]) == 2
+    assert "speech model is missing" in capsys.readouterr().err
+    problem.assert_called_once_with("parakeet:v3")
+
+
 @pytest.mark.parametrize(
     "spec,endpoint,cloud",
     [
@@ -231,6 +247,10 @@ def test_unsupported_sources_stop_before_confirmation_capture_or_audio(monkeypat
         ("openai-compatible:asr", "http://localhost:8000/v1", False),
         ("openai:whisper-1", "http://[::1]:8000/v1", False),
         ("whisper-local", "http://127.0.0.1:8178/v1", False),
+        ("parakeet:v3", "", False),
+        ("canary:180m-flash", "", False),
+        ("whisper:small", "", False),
+        ("whisper:turbo", "", False),
         ("fake:test", "", False),
     ],
 )

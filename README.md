@@ -160,7 +160,8 @@ The terminal shows when listening starts and ends. If you use cloud
 speech-to-text, **every utterance is sent to the speech provider** before
 Freefall checks whether you were addressing it. This includes background
 speech, even in dry-run. The listening message warns you before the microphone
-opens. See the local Whisper option below to keep audio on this computer.
+opens. To keep audio on this computer, choose an installed on-device speech
+model or the local Whisper server described below.
 
 Say **“stop”** on its own, press **Esc twice** with the monitor on, or use
 **Ctrl+C** to stop and discard waiting requests. Listening also stops after

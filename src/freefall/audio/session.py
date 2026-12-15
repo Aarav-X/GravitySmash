@@ -14,6 +14,7 @@ from ..config import Config, _is_loopback
 from ..decide import Decider
 from ..safety import KillSwitch
 from .desktop import desktop_unlocked
+from .local_speech import LocalTranscription
 from .stt import STT, FakeSTT
 from .utterance import is_stop
 from .voice import stt_failure_reason
@@ -37,7 +38,7 @@ def continuous_source_error(args) -> str | None:
 
 def _cloud_notice(stt: STT) -> str:
     # Vendors can be pointed at a local server, or a compatible server elsewhere.
-    if isinstance(stt, FakeSTT):
+    if isinstance(stt, (FakeSTT, LocalTranscription)):
         return ""
     try:
         if _is_loopback(httpx.URL(getattr(stt, "base_url", None) or "").host):
