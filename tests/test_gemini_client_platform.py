@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from freefall import platforms
+from brain_host import SYS_PLATFORM, as_brain_host
 from freefall.config import Config
 from freefall.providers import Message, gemini_computer_use
 from freefall.server.session import Session
@@ -14,11 +14,11 @@ from freefall.server.session import Session
 @pytest.mark.parametrize(
     ("host", "platform", "shortcut"),
     [
-        ("darwin", "windows", "ctrl+a"),
-        ("darwin", "linux", "ctrl+a"),
-        ("win32", "macos", "cmd+a"),
-        ("win32", None, "ctrl+a"),
-        ("darwin", None, "cmd+a"),
+        ("windows", "windows", "ctrl+a"),
+        ("linux", "linux", "ctrl+a"),
+        ("macos", "macos", "cmd+a"),
+        ("windows", None, "ctrl+a"),
+        ("macos", None, "cmd+a"),
     ],
 )
 def test_clear_before_typing_uses_the_session_keyboard(monkeypatch, host, platform, shortcut):
@@ -26,9 +26,9 @@ def test_clear_before_typing_uses_the_session_keyboard(monkeypatch, host, platfo
         call = {"name": "type_text_at", "args": {"text": "new", "clear_before_typing": True}}
         yield {"candidates": [{"content": {"parts": [{"functionCall": call}]}}]}
 
-    brain_os = SimpleNamespace(platform=host)
-    monkeypatch.setattr(platforms, "sys", brain_os)
-    monkeypatch.setattr(gemini_computer_use, "sys", brain_os, raising=False)
+    as_brain_host(monkeypatch, host)
+    # The adapter used to read sys.platform directly, treating Linux as macOS.
+    monkeypatch.setattr(gemini_computer_use, "sys", SimpleNamespace(platform=SYS_PLATFORM[host]), raising=False)
     monkeypatch.setattr(gemini_computer_use, "sse_json", events)
     monkeypatch.setattr(Config, "api_key", lambda *_: "offline")
 

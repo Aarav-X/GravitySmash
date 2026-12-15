@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from brain_host import as_brain_host
 from freefall import bench_live
 from freefall.commands import Command, parse_all
 from freefall.config import Config
@@ -215,6 +216,7 @@ def test_overlay_client_runs_the_same_client_with_the_companion():
 def test_fixture_planner_accepts_the_session_platform(monkeypatch, tmp_path):
     from freefall.server.session import Session
 
+    as_brain_host(monkeypatch, "windows")
     bench = make_bench(tmp_path)
     bench.cfg.decider = "fake"
     bench.planner_scripts = ['done "fixture result"\n']
