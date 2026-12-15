@@ -163,6 +163,7 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+        decided = s.clock.now()
         await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
@@ -170,10 +171,24 @@ class WireSink(Executor):
                 cmd, error=(reply or {}).get("error") or "no acknowledgement"
             )
         if cmd.verb in MUTATING:
-            s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+            acked = s.clock.now()
+            s.acted.append((acked, cmd.verb, cmd.raw))
+            s.action_times.append(dict(line=cmd.raw, frame_t=frame.t, decided_t=decided,
+                                       posted_t=client_to_session(reply.get("at"), s.ring.newest()),
+                                       acked_t=acked))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         return ExecResult(cmd, posted_t=s.clock.now())
+
+
+def client_to_session(at, frame):
+    """A client-clock time on the session clock, offset by the newest frame
+    (its client timestamp vs when it reached the brain; on loopback the
+    upload time, a few ms, is the error). None without both."""
+    client_ts = frame.meta.get("client_ts") if frame is not None else None
+    if not isinstance(at, (int, float)) or not isinstance(client_ts, (int, float)):
+        return None
+    return at + (frame.t - client_ts)
 
 
 class SessionBrain(Brain):
