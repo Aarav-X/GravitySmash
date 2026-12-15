@@ -24,6 +24,9 @@ class QuartzBackend:
         Q.CGEventSourceSetLocalEventsSuppressionInterval(self.source, 0.0)
         self.buttons_down: set[str] = set()
         self.down_codes: dict[str, int] = {}
+        self._down_flags: dict[str, int] = {}
+        self._layout_fp: tuple[str, ...] | None = None
+        self._char_table: dict[str, tuple[int, int]] = {}
 
     def _tag(self, ev) -> None:
         self.Q.CGEventSetIntegerValueField(ev, self.Q.kCGEventSourceUserData, OUR_TAG)
@@ -46,21 +49,51 @@ class QuartzBackend:
             "middle": (Q.kCGEventOtherMouseDown, Q.kCGEventOtherMouseUp, Q.kCGEventOtherMouseDragged, Q.kCGMouseButtonCenter),
         }[button]
 
-    def character_code(self, key: str) -> int:
+    def _probe_char(self, code: int, flags: int) -> str:
+        from AppKit import NSEvent, NSEventTypeKeyDown
+
+        probe = self.Q.CGEventCreateKeyboardEvent(self.source, code, True)
+        self.Q.CGEventSetFlags(probe, flags)
+        event = NSEvent.eventWithCGEvent_(probe)
+        if not event or event.type() != NSEventTypeKeyDown:
+            return ""
+        return (event.characters() or "").lower()
+
+    def _layout_table(self) -> dict[str, tuple[int, int]]:
+        Q = self.Q
+        layers = (
+            0,
+            Q.kCGEventFlagMaskShift,
+            Q.kCGEventFlagMaskAlternate,
+            Q.kCGEventFlagMaskShift | Q.kCGEventFlagMaskAlternate,
+        )
+        # Scan main keyboard keys across unshifted/Shift/Option layers so ISO
+        # and non-US punctuation (which often need Shift or Option) resolve
+        # without hitting numeric keypad codes.
+        main_codes = (*range(51), 93, 94)
+        table: dict[str, tuple[int, int]] = {}
+        for flags in layers:
+            for code in main_codes:
+                ch = self._probe_char(code, flags)
+                if len(ch) == 1 and ord(ch) >= 0x20 and ch not in table:
+                    table[ch] = (code, flags)
+        return table
+
+    def character_stroke(self, key: str) -> tuple[int, int]:
         # Resolve the active layout without posting a probe. Never substitute
         # ANSI positions when a layout cannot produce the requested character.
-        from AppKit import NSEvent
-        from .keys import KEY_CODES
+        fp_codes = (0, 6, 10, 12, 24, 29, 30, 33, 43, 50)
+        fp = tuple(self._probe_char(code, 0) for code in fp_codes)
+        if fp != getattr(self, "_layout_fp", None) or not getattr(self, "_char_table", None):
+            self._char_table = self._layout_table()
+            self._layout_fp = fp
+        stroke = self._char_table.get(key)
+        if stroke is None:
+            raise ValueError("unavailable key in active layout")
+        return stroke
 
-        for name, code in KEY_CODES.items():
-            if len(name) != 1:
-                continue
-            probe = self.Q.CGEventCreateKeyboardEvent(self.source, code, True)
-            self.Q.CGEventSetFlags(probe, 0)
-            event = NSEvent.eventWithCGEvent_(probe)
-            if event and (event.charactersIgnoringModifiers() or "").lower() == key:
-                return code
-        raise ValueError("unavailable key in active layout")
+    def character_code(self, key: str) -> int:
+        return self.character_stroke(key)[0]
 
     def post(self, e: OSEvent) -> None:
         Q = self.Q
@@ -87,15 +120,28 @@ class QuartzBackend:
             return
         if e.kind in {"key_down", "key_up"}:
             down = e.kind == "key_down"
+            down_flags = getattr(self, "_down_flags", None)
+            if down_flags is None:
+                down_flags = {}
+                self._down_flags = down_flags
             code = self.down_codes.get(e.key)
+            extra_flags = down_flags.get(e.key, 0) if code is not None else 0
             if code is None:
-                code = self.character_code(e.key) if len(e.key) == 1 else e.keycode
+                if len(e.key) == 1:
+                    if "character_code" in self.__dict__:
+                        code = self.character_code(e.key)
+                    else:
+                        code, extra_flags = self.character_stroke(e.key)
+                else:
+                    code = e.keycode
             ev = Q.CGEventCreateKeyboardEvent(self.source, code, down)
-            self._post(ev, e.flags)
+            self._post(ev, e.flags | extra_flags)
             if down:
                 self.down_codes[e.key] = code
+                down_flags[e.key] = extra_flags
             else:
                 self.down_codes.pop(e.key, None)
+                down_flags.pop(e.key, None)
             return
         if e.kind == "unicode":
             for down in (True, False):
