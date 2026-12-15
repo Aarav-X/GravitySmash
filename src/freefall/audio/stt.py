@@ -1,6 +1,7 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
+  openrouter:<model>      OpenRouter /audio/transcriptions (e.g. openai/gpt-4o-mini-transcribe)
   groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
@@ -76,7 +77,7 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {"openai": "OpenAI", "openrouter": "OpenRouter", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
 
 
 class MissingSTTKey(RuntimeError):
@@ -355,14 +356,23 @@ def voice_stays_local(config: Config) -> bool:
     return split_spec(config.stt)[0] == LOCAL_VENDOR
 
 
+def effective_stt_spec(spec: str, config: Config) -> str:
+    """Route the default OpenAI model through OpenRouter when only its key is available."""
+    if (spec == "openai:gpt-4o-mini-transcribe" and not config.api_key("openai")
+            and config.api_key("openrouter")):
+        return "openrouter:openai/gpt-4o-mini-transcribe"
+    return spec
+
+
 def make_stt(spec: str, config: Config) -> STT:
+    spec = effective_stt_spec(spec, config)
     vendor, model = split_spec(spec)
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
         return FakeSTT(model)
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
-    if vendor in {"openai", "groq", "openai-compatible"}:
+    if vendor in {"openai", "openrouter", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
