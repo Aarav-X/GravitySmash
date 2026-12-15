@@ -165,9 +165,25 @@ def cache_path(cfg: Config, vendor: str) -> Path:
     return Path(cfg.data_dir).expanduser() / "catalog" / f"{vendor}.json"
 
 
+def _valid_cached_model(row: Any) -> bool:
+    # A string such as "false" would pass the capability filters by truthiness.
+    return (
+        isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and bool(row["id"].strip())
+        and isinstance(row.get("name"), str)
+        and isinstance(row.get("vision"), bool)
+        and isinstance(row.get("tools"), bool)
+        and type(row.get("context")) is int
+        and row["context"] >= 0
+    )
+
+
 def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
     try:
         data = json.loads(path.read_text())
+        if not isinstance(data["models"], list) or not all(_valid_cached_model(row) for row in data["models"]):
+            return None
         models = [Model(**{k: m[k] for k in ("id", "name", "vision", "tools", "context")}) for m in data["models"]]
         return float(data["fetched_at"]), models
     except (OSError, ValueError, KeyError, TypeError):
