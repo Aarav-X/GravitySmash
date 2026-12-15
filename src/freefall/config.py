@@ -346,11 +346,14 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
     names = {f.name for f in fields(cfg)}
     for key, value in data.items():
         key = key.replace("-", "_")
-        if key == "keys" and isinstance(value, dict):
-            for vendor, env_name in value.items():
-                cfg.set_key_env(vendor, str(env_name))
-        elif key == "base_urls" and isinstance(value, dict):
-            cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        if key in ("keys", "base_urls"):
+            if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+                raise ValueError(f"config {key!r} must be a table of strings")
+            if key == "keys":
+                for vendor, env_name in value.items():
+                    cfg.set_key_env(vendor, env_name)
+            else:
+                cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
