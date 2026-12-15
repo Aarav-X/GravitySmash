@@ -1,0 +1,115 @@
+{
+  "workload": {
+    "description": "One active hour of desktop assistance: 30 planner requests, 2 changed 1280x720 frames attached per request (~1,000 image tokens each), 1,200 text input tokens and 350 output tokens per request, plus 120 lightweight decider checks (2 per minute, 400 input and 40 output tokens each) and 0 speech minutes (text/hotkey input).",
+    "requests_per_hour": 30,
+    "frames_per_request": 2,
+    "tokens_per_frame": 1000,
+    "text_input_tokens_per_request": 1200,
+    "output_tokens_per_request": 350,
+    "decider_checks_per_hour": 120,
+    "decider_input_tokens": 400,
+    "decider_output_tokens": 40,
+    "speech_minutes_per_hour": 0
+  },
+  "models": [
+    {
+      "provider": "OpenAI",
+      "model": "openai:gpt-4o-mini",
+      "input_per_1m_usd": 0.15,
+      "output_per_1m_usd": 0.60,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://openai.com/api/pricing/",
+      "price_date": "2026-12-15",
+      "notes": "Fast budget cloud option via Responses API"
+    },
+    {
+      "provider": "OpenAI",
+      "model": "openai:gpt-4o",
+      "input_per_1m_usd": 2.50,
+      "output_per_1m_usd": 10.00,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://openai.com/api/pricing/",
+      "price_date": "2026-12-15",
+      "notes": "Higher-accuracy multimodal Responses API"
+    },
+    {
+      "provider": "Anthropic",
+      "model": "anthropic:claude-haiku-4-5",
+      "input_per_1m_usd": 1.00,
+      "output_per_1m_usd": 5.00,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://www.anthropic.com/pricing",
+      "price_date": "2026-12-15",
+      "notes": "Low-latency Messages API option"
+    },
+    {
+      "provider": "Anthropic",
+      "model": "anthropic:claude-sonnet-4-5",
+      "input_per_1m_usd": 3.00,
+      "output_per_1m_usd": 15.00,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://www.anthropic.com/pricing",
+      "price_date": "2026-12-15",
+      "notes": "Strong UI reasoning via Messages API"
+    },
+    {
+      "provider": "Google Gemini",
+      "model": "gemini:gemini-2.5-flash",
+      "input_per_1m_usd": 0.30,
+      "output_per_1m_usd": 2.50,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "price_date": "2026-12-15",
+      "notes": "Low-cost multimodal streaming option"
+    },
+    {
+      "provider": "Google Gemini",
+      "model": "gemini:gemini-2.5-pro",
+      "input_per_1m_usd": 1.25,
+      "output_per_1m_usd": 10.00,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "price_date": "2026-12-15",
+      "notes": "Complex multi-step desktop tasks (<=200k context tier)"
+    },
+    {
+      "provider": "OpenRouter",
+      "model": "openrouter:anthropic/claude-haiku-4-5",
+      "input_per_1m_usd": 1.00,
+      "output_per_1m_usd": 5.00,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://openrouter.ai/pricing",
+      "price_date": "2026-12-15",
+      "notes": "Pass-through model rate (credit purchase fee not included)"
+    },
+    {
+      "provider": "ChatGPT Plan",
+      "model": "chatgpt:",
+      "input_per_1m_usd": 0.0,
+      "output_per_1m_usd": 0.0,
+      "speech_per_min_usd": 0.0,
+      "local": false,
+      "source_url": "https://openai.com/chatgpt/pricing/",
+      "price_date": "2026-12-15",
+      "notes": "$0 marginal API cost; included in ChatGPT plan (subject to plan rate limits)"
+    },
+    {
+      "provider": "Local (Ollama / LM Studio / vLLM)",
+      "model": "ollama:<vision-model>",
+      "input_per_1m_usd": 0.0,
+      "output_per_1m_usd": 0.0,
+      "speech_per_min_usd": 0.0,
+      "local": true,
+      "source_url": "https://ollama.com/",
+      "price_date": "2026-12-15",
+      "notes": "$0 API cost; runs locally (recommended: Apple Silicon 16 GB+ unified memory or 12 GB+ VRAM GPU)"
+    }
+  ]
+}
