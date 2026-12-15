@@ -32,6 +32,16 @@ MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Sa
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 
 
+@pytest.fixture(autouse=True)
+def _ignore_real_codex_install(monkeypatch):
+    """Tests pass a fake home. Keep the real system install folders (such as
+    /opt/homebrew/bin) out of the search, or a machine that has Codex
+    installed finds it and tests that expect "not found" fail."""
+    real = chatgpt._candidate_dirs
+    monkeypatch.setattr(chatgpt, "_candidate_dirs",
+                        lambda home: [d for d in real(home) if d.startswith(str(home))])
+
+
 @pytest.fixture
 def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
