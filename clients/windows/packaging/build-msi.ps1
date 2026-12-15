@@ -39,10 +39,18 @@ Write-Host "1/4 client (release)"
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+# Cargo may put the release in a short CARGO_TARGET_DIR or a target-specific
+# subfolder. Only stage the executable this build reported.
+$Client = @(
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --message-format=json-render-diagnostics |
+    ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.reason -eq "compiler-artifact" -and $_.target.name -eq "freefall-windows" -and $_.executable } |
+    Select-Object -ExpandProperty executable
+)
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 Remove-Item Env:RUSTFLAGS
-Copy-Item (Join-Path $Root "clients\target\release\freefall-windows.exe") (Join-Path $Stage "bin")
+if ($Client.Count -ne 1) { throw "cargo did not report exactly one freefall-windows executable" }
+Copy-Item -LiteralPath $Client[0] -Destination (Join-Path $Stage "bin")
 
 Write-Host "2/4 standalone Python, checked"
 $Archive = Join-Path $Out "python.tar.gz"
