@@ -75,5 +75,8 @@ def test_local_observe_refuses_unavailable_display(monitors):
 
 def test_no_active_display(monkeypatch):
     monkeypatch.setattr(displays, "list_displays", lambda: [])
+    monkeypatch.setattr(displays, "cursor_position", lambda: pytest.fail("no display to query"))
     with pytest.raises(RuntimeError, match="no active display"):
         displays.pick_display()
+    with pytest.raises(RuntimeError, match="no active display"):
+        cli._print_displays(0)
