@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -58,7 +59,7 @@ class Catalog:
     vendor: str
     models: list[Model]
     fetched_at: float  # epoch seconds
-    source: str  # "network" | "cache" | "stale cache (network failed: ...)"
+    source: str  # network, cache or stale cache, plus any fetch or write failure
 
     @property
     def date(self) -> str:
@@ -175,10 +176,16 @@ def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
 
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
     rows = [{k: v for k, v in asdict(m).items() if k != "tested"} for m in models]
-    tmp.write_text(json.dumps({"fetched_at": fetched_at, "models": rows}))
-    os.replace(tmp, path)
+    # Concurrent refreshes need separate files. Close before replacing on Windows.
+    tmp = tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False)
+    try:
+        with tmp:
+            json.dump({"fetched_at": fetched_at, "models": rows}, tmp)
+        os.replace(tmp.name, path)
+    except OSError:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
 
 
 def load(
@@ -209,8 +216,11 @@ def load(
                 ) from None
             cat = Catalog(vendor, cached[1], cached[0], f"stale cache (network failed: {reason})")
         else:
-            _write_cache(path, t, models)
             cat = Catalog(vendor, models, t, "network")
+            try:
+                _write_cache(path, t, models)
+            except OSError:
+                cat.source = "network (cache write failed)"
     tested = tested_ids(vendor, tested_path)
     for m in cat.models:
         m.tested = m.id in tested
