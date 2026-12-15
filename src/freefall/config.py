@@ -234,6 +234,9 @@ class Config:
     # answer with command lines fast. [ollama] think = true keeps it on for
     # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
     ollama: dict[str, Any] = field(default_factory=dict)
+    # Optional reasoning_effort sent to OpenAI-compatible servers (TensorFold,
+    # oMLX, vLLM, LM Studio), e.g. "none" to disable thinking tokens.
+    reasoning_effort: str = ""
 
     # storage
     runs_dir: str = "runs"

@@ -696,4 +696,11 @@ def coordinate_space(provider, override: str | None = None) -> str:
 
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
-    return NORM1000 if "gemini" in model.lower() else PIXELS
+    m = model.lower()
+    if "gemini" in m:
+        return NORM1000
+    # Qwen3-VL, Qwen3.5/3.8/4 and Flash-Next vision models ground on 0-1000
+    # (Qwen2.5-VL uses absolute pixels, so match 3+ families specifically).
+    if any(k in m for k in ("qwen3-vl", "qwen3_vl", "qwen3.5", "qwen3.8", "qwen4", "flash-next", "cyber-frost")):
+        return NORM1000
+    return PIXELS
