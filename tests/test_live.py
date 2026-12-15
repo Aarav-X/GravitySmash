@@ -11,7 +11,7 @@ from PIL import Image
 
 from freefall.config import Config
 from freefall.live import make_backend, match_ax
-from freefall.live.agent import voiced
+from freefall.live.agent import act_failed, voiced
 from freefall.live.base import Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
@@ -253,6 +253,37 @@ def test_act_rejects_raw_coordinates_and_unknown_refs():
     assert found["found"] and found["via"] == "ax"
     assert by_ref["ok"] and near["ok"]
 
+
+
+@pytest.mark.parametrize("status, failed", [
+    ('type "busy" (ok)', False),
+    ('type "error: skipped, denied" (ok, simulated)', False),
+    ('type "a (b) c)" (ok, simulated, would ask user)', False),
+    ("click 952 640 (ok)", False),
+    ("no result", False),
+    ("click 952 640 (error: not acknowledged)", True),
+    ('type "busy" (denied: risky action)', True),
+    ("press enter (skipped: interrupted)", True),
+    ("click 952 640 (refused: guide mode never acts)", True),
+    ("point the Send button (pointer error (no frame), setup 3 ms)", True),
+    ("busy: a delegated task is running (task stop to cancel it)", True),
+    ("denied: The Demo model is scripted and runs in dry-run only.", True),
+])
+def test_act_failed_reads_the_outcome_not_the_typed_text(status, failed):
+    assert act_failed(status) is failed
+
+
+def test_act_keeps_going_after_typing_a_status_word():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        out = await s.live.tool_act(['type "busy error skipped denied"', "press enter"])
+        await s.live_stop()
+        return out
+
+    out = asyncio.run(run())
+    assert out["ok"], out
+    assert len(out["done"]) == 2 and out["done"][1].startswith("press enter")
 
 def test_frame_pacing_fast_when_speaking_slow_when_idle():
     async def run():
