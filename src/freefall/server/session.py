@@ -58,6 +58,7 @@ class Session:
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
+        self._frame_meta_changed = asyncio.Event()
         self.tasks = TaskStore()
         self.mode = "dry-run"
         self.modes = {"dry-run"}
@@ -257,6 +258,17 @@ class Session:
             seq=seq,
         )
 
+    async def wait_for_frame_meta(self, *frames):
+        """Native clients send the JPEG first, then its mapping in a separate message."""
+        try:
+            async with asyncio.timeout(0.05):
+                while not all(f.meta.get("meta_received") for f in frames):
+                    self._frame_meta_changed.clear()
+                    await self._frame_meta_changed.wait()
+        except TimeoutError:
+            return False
+        return True
+
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
@@ -294,6 +306,8 @@ class Session:
                                 if k in d
                             }
                         )
+                        f.meta["meta_received"] = True
+                        self._frame_meta_changed.set()
             case "input.audio.end":
                 if (
                     not self.audio
@@ -535,12 +549,18 @@ class Session:
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)
 
-    def pointer_px(self, frame):
+    async def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`
         pixels, or None: typed text carries none, so its scrolls land at the
         frame centre and a typed "click" asks the user to point and say it."""
         p = self.request_pointer
-        return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
+        if not p:
+            return None
+        # Keep this request's point across the wait. The full display gives
+        # the wrong pixel while the app window's crop is still in flight.
+        if self.private_capture and not await self.wait_for_frame_meta(frame):
+            raise instant.InstantError("No window position yet. Please try again.")
+        return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays)
 
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
@@ -551,7 +571,8 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                point = await self.pointer_px(frame) if intent.kind in ("click", "scroll", "repeat") else None
+                lines = instant.plan(intent, frame.width, frame.height, point)
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
                 # A newer frame can arrive during the update. Keep the frame

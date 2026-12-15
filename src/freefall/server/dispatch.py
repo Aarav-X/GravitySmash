@@ -142,8 +142,15 @@ class WireSink(Executor):
             if cmd.verb == "scroll" and res.error is None:
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
+        latest = s.ring.newest()
+        if cmd.verb in COORD_VERBS and latest is not frame:
+            # Do not compare a partial mapping with a complete one. Older
+            # clients may send only JPEGs, with no metadata for either frame.
+            if frame.meta.get("meta_received") != latest.meta.get("meta_received"):
+                if not await s.wait_for_frame_meta(frame, latest) or s.ring.newest() is not latest:
+                    return ExecResult(cmd, error="stale_target")
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit(
