@@ -122,6 +122,9 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    var extraCapturers: [ScreenCapturer] = []
+    var multiDisplayCapture = false
+    var multiSeq: UInt32 = 0
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
@@ -287,7 +290,7 @@ public final class ClientSession {
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
-        capturer?.stop()
+        stopCapture()
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
@@ -313,7 +316,52 @@ public final class ClientSession {
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
     }
 
+    /// Screen mode with `displays = all`: capture every active display.
+    var allDisplaysMode: Bool { config.capture.allDisplays && config.captureMode == .screen && !config.isPrivate }
+
+    func stopCapture() {
+        capturer?.stop()
+        extraCapturers.forEach { $0.stop() }
+        extraCapturers.removeAll()
+        multiDisplayCapture = false
+    }
+
     func startCapture() {
+        stopCapture()
+        let displays = allDisplaysMode ? Displays.all() : []
+        if !displays.isEmpty {
+            multiDisplayCapture = true
+            multiSeq = 0
+            let count = displays.count
+            var made: [ScreenCapturer] = []
+            for (i, d) in displays.enumerated() {
+                var o = configCapture()
+                o.displayID = d.id
+                let c = ScreenCapturer(options: o, clock: clock) { [weak self] f in
+                    DispatchQueue.main.async { self?.sendFrame(f, displayIndex: i + 1, displayCount: count) }
+                }
+                c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+                c.onError = { [weak self] e in DispatchQueue.main.async { self?.events.log(e) } }
+                made.append(c)
+            }
+            capturer = made.first
+            extraCapturers = Array(made.dropFirst())
+            capturing = true
+            for c in made {
+                Task {
+                    do { try await c.start() } catch {
+                        await MainActor.run {
+                            if c === self.capturer {
+                                self.captureStartFailed(c, error: error, permitted: ScreenCapturer.hasPermission)
+                            } else {
+                                self.events.log("capture failed on a secondary display")
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async { self?.sendFrame(f) }
         }
@@ -374,7 +422,7 @@ public final class ClientSession {
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let self, self.connection.isOpen, !self.capturing else { return }
-                self.capturer?.stop()
+                self.stopCapture()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
             }
@@ -531,12 +579,35 @@ public final class ClientSession {
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 
+    /// Multi-display frame metadata: a global sequence and current pointer display.
+    static func multiDisplayFrame(_ f: CapturedFrame, seq: UInt32, index: Int, count: Int,
+                                  pointerDisplay: CGDirectDisplayID?) -> CapturedFrame
+    {
+        var f = f
+        f.seq = seq
+        f.displayIndex = index
+        f.displayCount = count
+        f.pointer = pointerDisplay == f.display.id
+        return f
+    }
+
     func sendFrame(_ f: CapturedFrame) {
+        sendFrame(f, displayIndex: nil, displayCount: nil)
+    }
+
+    func sendFrame(_ f: CapturedFrame, displayIndex: Int?, displayCount: Int?) {
         guard connection.isOpen else { return }
+        var f = f
+        if multiDisplayCapture, let displayIndex, let displayCount {
+            multiSeq &+= 1
+            f = Self.multiDisplayFrame(f, seq: multiSeq, index: displayIndex, count: displayCount,
+                                       pointerDisplay: Displays.containing(Displays.pointer)?.id)
+        }
         lastCaptureFailure = nil
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect,
+                       display: multiDisplayCapture ? f.display.id : nil)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
@@ -1045,7 +1116,7 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest
+        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
