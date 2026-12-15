@@ -158,6 +158,16 @@ def same_app(opened: str, front: str) -> bool:
     return bool(a and b) and (a in b or b in a or b == "finder")
 
 
+def _no_frames_error(platform: str | None) -> str:
+    client = resolve_platform(platform)
+    if client == "windows":
+        return "no frames captured (check that Windows is unlocked and the selected display is active, then retry)"
+    # The resolver can fall back to macOS even when the host isn't a Mac.
+    if client == "macos" and (platform is not None or sys.platform == "darwin"):
+        return "no frames captured (Screen Recording permission?)"
+    return "no frames captured (check that the selected display is active, then retry)"
+
+
 @dataclass
 class RunResult:
     status: str  # done | asked | unverified | max_turns | timeout | stopped | stuck | error
@@ -1291,7 +1301,7 @@ class Brain:
             self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            return RunResult("error", error=_no_frames_error(self.cfg.platform))
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
         else:
