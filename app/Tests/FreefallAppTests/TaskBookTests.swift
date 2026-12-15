@@ -55,3 +55,19 @@ private func step(_ id: String, _ line: String) -> Step {
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
 }
+
+@Test func loadingHistoryMarksUnfinishedPreviousRunsInterrupted() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let start = Date(timeIntervalSince1970: 1000)
+    let done = TaskRecord(id: "done", title: "Finished", state: "done", started: start, ended: start.addingTimeInterval(5), mode: "guide")
+    let old = TaskRecord(id: "active", title: "Interrupted", state: "active", started: start, mode: "guide",
+                         notes: ["Partial result"], steps: [step("1", "say Hello")])
+    let queued = TaskRecord(id: "queued", title: "Queued", state: "queued", started: start, mode: "guide")
+    try JSONEncoder().encode([old, queued, done]).write(to: url)
+
+    let tasks = HistoryStore.load(from: url)
+    #expect(tasks.map(\.state) == ["interrupted", "interrupted", "done"])
+    #expect(tasks[0].ended == nil && tasks[0].duration == nil && tasks[0].notes == old.notes && tasks[0].steps == old.steps)
+    #expect(tasks[1].ended == nil && tasks[2] == done && tasks[2].duration == 5)
+}
