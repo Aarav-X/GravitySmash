@@ -33,6 +33,44 @@ def test_vad_finds_one_utterance():
     assert 0.9 < len(end.pcm) / 2 / RATE < 2.0
 
 
+def test_vad_wav_hangover_uses_actual_samples(tmp_path):
+    rate = 22050
+    chunk = rate * 30 // 1000  # 661 samples, slightly less than 30 ms
+    path = tmp_path / "speech.wav"
+    write_wav(path, b"\x00\x20" * (4 * chunk) + bytes(2 * 17 * chunk), rate)
+    vad = EnergyVAD(rate=rate)
+
+    async def boundaries():
+        events = []
+        async for pcm, _ in wav_chunks(path, realtime=False):
+            events.extend((e.kind, e.t) for e in vad.feed(pcm) if e.kind != "speech")
+        return events
+
+    # Three chunks fall short of 90 ms, but 17 silent chunks exceed 500 ms.
+    assert asyncio.run(boundaries()) == [("start", 4 * chunk / rate), ("end", 21 * chunk / rate)]
+
+
+def test_vad_counts_partial_milliseconds_at_thresholds():
+    rate = 44100
+    vad = EnergyVAD(rate=rate)
+    voiced = b"\x00\x20"
+    assert not vad.feed(voiced * 3968)  # One sample short of 90 ms.
+    start, = vad.feed(voiced)
+    assert (start.kind, start.t) == ("start", 0.09)
+    speech, = vad.feed(bytes(2 * 22049))  # One sample short of 500 ms.
+    assert speech.kind == "speech"
+    assert [(e.kind, e.t) for e in vad.feed(bytes(2))] == [("speech", 0.59), ("end", 0.59)]
+
+
+def test_vad_flush_timestamp_includes_idle_samples():
+    vad = EnergyVAD(rate=RATE)
+    for _ in range(1000):
+        vad.feed(bytes(2 * 17))
+    vad.feed(tone(0.09))
+    end, = vad.flush()
+    assert end.t == (17000 + 1440) / RATE
+
+
 def test_wav_roundtrip_and_resample(tmp_path):
     path = tmp_path / "a.wav"
     write_wav(path, tone(0.2), RATE)
