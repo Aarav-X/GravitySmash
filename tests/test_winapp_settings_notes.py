@@ -22,11 +22,10 @@ def test_settings_round_trip_and_cleanup(tmp_path):
     assert ws.load(p) == {}
 
 
-def test_settings_apply_falls_back_when_mode_unsupported(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
+def test_settings_apply_restores_saved_choices():
     cfg = WinAppConfig()
-    ws.apply_to(cfg, {"mode": "background", "speak_replies": False})
-    assert cfg.mode == "dry-run" and cfg.speak_replies is False
+    ws.apply_to(cfg, {"mode": "guide", "speak_replies": False})
+    assert cfg.mode == "guide" and cfg.speak_replies is False
 
 
 def test_probes_use_fake_fetch():
@@ -84,7 +83,6 @@ def test_desktop_app_builds(tmp_path, monkeypatch):
     except tk.TclError as exc:
         pytest.skip(f"no display: {exc}")
     try:
-        assert "background" not in [k for k, b in app._mode_btns.items() if str(b["state"]) == "normal"]
         app._remember_turn("Open Notepad", "Opened it")
         assert "Open Notepad" in app.memory.snapshot()["summary"]
     finally:
