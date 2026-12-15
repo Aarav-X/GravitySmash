@@ -12,13 +12,13 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import MissingSTTKey, make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
-from ..providers import get_provider
+from ..providers import ProviderError, get_provider
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -265,6 +265,12 @@ class Session:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
             if text.strip() and not self.guard_tripped():
                 await self.start(text)
+        except MissingSTTKey as exc:
+            self.last_error = str(exc)
+            await self.emit(
+                "error", code="audio",
+                message="Voice needs an OpenAI key, or DeepSeek as your model. You can still type.",
+            )
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
@@ -583,7 +589,13 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        spec = provider or cfg.live_provider
+        try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+        except ProviderError as exc:
+            # No key for the Live model. Say so and keep the session open.
+            await self.emit("live.state", on=False, provider=spec, error=f"Live cannot start: {exc}")
+            return
         grounder = None
         if cfg.grounder:
             try:

@@ -349,3 +349,28 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_missing_voice_keys_are_reported_and_keep_the_session(monkeypatch):
+    for name in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, m):
+            self.sent.append(json.loads(m))
+
+    async def run():
+        s, _ = local_session()
+        s.ws, s.local = WS(), False
+        s.cfg.live_provider, s.cfg.stt = "gemini-live:gemini-4-live", "openai:gpt-4o-mini-transcribe"
+        await s.receive(json.dumps({"type": "live.start", "data": {}}))  # must not raise
+        await s.listen(tone(0.1))
+        return s.live, {m["type"]: m["data"] for m in s.ws.sent}
+
+    live, sent = asyncio.run(run())
+    assert live is None
+    assert sent["live.state"]["on"] is False and "GEMINI_API_KEY" in sent["live.state"]["error"]
+    assert "OpenAI key" in sent["error"]["message"]

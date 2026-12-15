@@ -204,3 +204,36 @@ def test_gemini_stt_mocked(monkeypatch):
     assert seen["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
     assert seen["key"] == "test-key"
     assert seen["mime"] == "audio/wav"
+
+
+def test_deepseek_stt_mocked(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    import pytest
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if len(seen) > 1:
+            return httpx.Response(429, json={"error": {"message": "slow down"}})
+        return httpx.Response(200, json={"request_id": "r", "text": " ouvre les réglages ", "duration_ms": 100})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("deepseek:asr", Config())
+                text = await rec.transcribe(tone(0.1), RATE)
+                with pytest.raises(RuntimeError, match="429: slow down"):
+                    await rec.transcribe(tone(0.1), RATE)
+                return text
+
+    assert asyncio.run(run()) == "ouvre les réglages"
+    assert str(seen[0].url) == "https://api.deepseek.com/v1/tools/asr"
+    assert seen[0].headers["authorization"] == "Bearer test-key"
+    assert b'name="file"' in seen[0].content and b"RIFF" in seen[0].content
