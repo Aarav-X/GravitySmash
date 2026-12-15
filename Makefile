@@ -160,9 +160,10 @@ endif
 # Own temp folder: the shared system one is cleaned up by other pytest runs on
 # the same machine, which fails tests at setup.
 PYTEST_ARGS := -p no:cacheprovider --basetemp .scratch/pytest-tmp
-# This scan only uses the standard library. Prefer an existing project
+# These scans only use the standard library. Prefer an existing project
 # interpreter, or the Python 3.11+ selected by the standalone CI job.
-LEAK_SCAN = $(firstword $(wildcard $(PY)) $(wildcard $(TPY)/python) python3) scripts/ci/gate.py leaks
+GATE_PY = $(firstword $(wildcard $(PY)) $(wildcard $(TPY)/python) python3)
+LEAK_SCAN = $(GATE_PY) scripts/ci/gate.py leaks
 
 .PHONY: ci tools fmt ci-lint ci-style ci-types ci-schema ci-python ci-rust ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
 
@@ -247,6 +248,7 @@ ci-deps: tools-python tools-cargo-deny
 # actions pinned by commit, read-only token by default, a timeout on every
 # job, no continue-on-error).
 ci-workflows: tools-python tools-actionlint
+	@sh scripts/ci/test_tools.sh
 	$(TOOLS_BIN)/actionlint
 	$(TPY)/zizmor --no-progress --min-severity low .github
 	$(TPY)/python scripts/ci/gate.py workflows
@@ -255,6 +257,6 @@ ci-leaks:
 	$(LEAK_SCAN)
 
 # Merge conflict markers in any tracked text file, docs/ included (stdlib only).
-ci-conflicts: venv
-	$(PY) scripts/ci/gate.py conflicts
+ci-conflicts:
+	$(GATE_PY) scripts/ci/gate.py conflicts
 

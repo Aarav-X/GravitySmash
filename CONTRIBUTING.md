@@ -45,9 +45,10 @@ x86_64-pc-windows-msvc --toolchain 1.98.1`).
 
 Run `make tools` to install the full set. Individual CI targets install only
 their required binaries and share the same pinned Python tools environment
-when needed. The standalone `make ci-leaks` check uses an existing project
-interpreter or Python 3.11+ on the path.
-Check the tool selection offline with `sh scripts/ci/test_tools.sh`.
+when needed. The standalone `make ci-leaks` and `make ci-conflicts` scans
+use an existing project interpreter or Python 3.11+ on the path.
+`make ci-workflows` checks the tool selection. To run just that check
+offline, use `sh scripts/ci/test_tools.sh`.
 
 Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
 every action pinned by full commit SHA, a read-only token by default, a

@@ -22,12 +22,14 @@ check fmt python
 check ci-secrets gitleaks
 check ci-deps 'cargo-deny python'
 check ci-workflows 'actionlint python'
-check ci-leaks ''
-printf '%s\n' "$plan" | grep -q 'scripts/ci/gate.py leaks'
-if printf '%s\n' "$plan" | grep -q 'pip install'; then
-  echo "ci-leaks only needs the standard library" >&2
-  exit 1
-fi
+for scan in leaks conflicts; do
+  check "ci-$scan" ''
+  printf '%s\n' "$plan" | grep -q "scripts/ci/gate.py $scan"
+  if printf '%s\n' "$plan" | grep -q 'pip install'; then
+    echo "ci-$scan only needs the standard library" >&2
+    exit 1
+  fi
+done
 check tools 'actionlint cargo-deny gitleaks python'
 check ci 'actionlint cargo-deny gitleaks python'
 echo "CI tool selection passed"
