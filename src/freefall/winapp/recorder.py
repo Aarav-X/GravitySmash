@@ -110,7 +110,8 @@ def make_transcriber(cfg_stt: str, stt_language: str = "") -> Callable[[bytes], 
     """A blocking `pcm -> text` using the same STT backends as push to talk.
 
     Keys come from the environment (the app exports its stored keys)."""
-    from ..audio.stt import auto_stt, make_stt
+    from ..audio.stt import make_stt
+    from .settings import auto_stt
     from ..config import Config
 
     config = Config()

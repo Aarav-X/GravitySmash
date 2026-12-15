@@ -156,12 +156,24 @@ def probe_local(fetch=_get_json) -> list[Probe]:
 _PLANNER_ORDER = ("openrouter", "gemini", "groq", "anthropic", "openai", "deepseek")
 
 
+def auto_stt(config, env=None) -> str | None:
+    """Spec for the first vendor with a key (openai, groq, gemini, gnani), else None.
+
+    Only for filling a blank choice in this app: callers never use it when the user chose one."""
+    from ..audio.stt import DEFAULT_STT_MODELS
+
+    env = os.environ if env is None else env
+    for vendor in ("openai", "groq", "gemini", "gnani"):
+        if any(env.get(n) for n in config.key_envs.get(vendor, [])):
+            return f"{vendor}:{DEFAULT_STT_MODELS.get(vendor, '')}".rstrip(":")
+    return None
+
+
 def auto_setup(provider: str, stt: str, env: dict[str, str]) -> tuple[str, str]:
     """Pick a working planner and speech backend from the keys we hold.
 
     Only fills what the user left empty; an explicit choice is never changed.
     `env` is the process environment plus the app's stored keys."""
-    from ..audio.stt import auto_stt
     from ..cli import DEFAULT_PING_MODELS
     from ..config import Config
 
