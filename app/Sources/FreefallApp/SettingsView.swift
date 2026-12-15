@@ -277,7 +277,7 @@ struct SettingsView: View {
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Turn speech into text on this Mac", isOn: $state.hearOnMac)
                 Text(state.hearOnMac
-                     ? "Your recording stays on this Mac; only the words go to the brain. Works with any model, no key needed."
+                     ? "On-device recognition only: your recording stays on this Mac and only the words go to the brain. Works with any model, no key needed. Needs Dictation on, with your language added (System Settings > Keyboard > Dictation)."
                      : "The brain sends your recording to its speech-to-text service (OpenAI by default, which needs an OpenAI key).")
                     .font(T.callout).foregroundStyle(P.ink2)
             }

@@ -205,6 +205,11 @@ final class AppState: ObservableObject {
     let transcriber = LocalTranscriber()
     var recordingOnMac = false
     var closingMic = false  // the short tail after the talk keys come up
+    /// Bumped by Stop: a transcription started before it is dropped.
+    var hearGeneration = 0
+    /// Spoken requests heard before the brain connected, with the pointer at
+    /// release so a spoken "click" keeps its target.
+    var pendingSpoken: [(text: String, pointer: CGPoint)] = []
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -233,7 +238,9 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
-        hearOnMac = d.object(forKey: "hearOnMac") as? Bool ?? true
+        // People who saved an OpenAI key keep cloud transcription until they
+        // switch; everyone else hears on this Mac.
+        hearOnMac = d.object(forKey: "hearOnMac") as? Bool ?? !KeychainStore.has(account: "OPENAI_API_KEY")
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -305,7 +312,7 @@ final class AppState: ObservableObject {
         wantsLive = false
         if liveWanted {
             setLive(true)  // connects too when needed
-        } else if wanted || !pendingText.isEmpty || demo == .running {
+        } else if wanted || !pendingText.isEmpty || !pendingSpoken.isEmpty || demo == .running {
             connect()
         }
     }
@@ -414,6 +421,7 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        pendingSpoken.removeAll()
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -445,6 +453,9 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
+            let spoken = self.pendingSpoken
+            self.pendingSpoken.removeAll()
+            spoken.forEach { self.session?.sendSpoken($0.text, pointer: $0.pointer) }
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -463,6 +474,7 @@ final class AppState: ObservableObject {
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
+        s.events.userStopped = { [weak self] in self?.stopHearing() }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
         status = .connecting
@@ -535,6 +547,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        stopHearing()
         session?.userStop()
     }
 
@@ -595,7 +608,8 @@ final class AppState: ObservableObject {
                 return
             }
             do { try transcriber.start() } catch {
-                overlay.model.showError(LocalTranscriber.allowed ? "Speech recognition unavailable" : "Allow Speech Recognition")
+                let problem = error as? LocalTranscriber.Problem ?? .unavailable
+                overlay.model.showError(problem.message ?? "Speech recognition unavailable")
                 return
             }
         }
@@ -628,6 +642,7 @@ final class AppState: ObservableObject {
         }
         recordingOnMac = false
         let pointer = Displays.pointer
+        let generation = hearGeneration
         // Keys often come up while the last word is still being said: keep
         // the mic open a moment longer so it is not cut off.
         closingMic = true
@@ -635,20 +650,45 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.mic.stop()
             self.closingMic = false
-            self.finishHeard(pointer: pointer)
+            guard generation == self.hearGeneration else { return }  // stopped meanwhile
+            self.finishHeard(pointer: pointer, generation: generation)
         }
     }
 
-    private func finishHeard(pointer: CGPoint) {
-        transcriber.finish { [weak self] text in
-            guard let self else { return }
-            guard !text.isEmpty else { self.overlay.model.showError("Didn't catch that"); return }
-            if let session = self.session, self.status == .connected, self.disclosureAccepted {
-                session.sendSpoken(text, pointer: pointer)
-            } else {
-                self.ask(text)  // sent once the brain is up
+    private func finishHeard(pointer: CGPoint, generation: Int) {
+        transcriber.finish { [weak self] heard in
+            guard let self, generation == self.hearGeneration else { return }
+            switch heard {
+            case .nothing(let problem):
+                if let message = problem.message { self.overlay.model.showError(message) } else { self.overlay.model.set(state: .idle) }
+            case .words(let text):
+                if let session = self.session, self.status == .connected, self.disclosureAccepted {
+                    session.sendSpoken(text, pointer: pointer)
+                } else {
+                    // Sent once the brain is up; the typed draft is left alone.
+                    self.pendingSpoken.append((text, pointer))
+                    if self.status != .connecting { self.connect() }
+                }
             }
         }
+    }
+
+    /// Stop (Esc twice, the Stop button) also drops a spoken request that is
+    /// still being recorded or transcribed.
+    func stopHearing() {
+        hearGeneration &+= 1
+        pendingSpoken.removeAll()
+        guard recordingOnMac || closingMic else {
+            transcriber.cancel()  // a transcription still finishing after release
+            return
+        }
+        if listening && !live {
+            mic.stop()
+            listening = false
+        }
+        recordingOnMac = false
+        transcriber.cancel()
+        overlay.model.set(state: .idle)
     }
 
     // MARK: - Task bookkeeping

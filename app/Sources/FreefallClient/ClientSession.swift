@@ -72,6 +72,8 @@ public struct SessionEvents {
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
+    /// The user stopped everything (Esc twice, the overlay's Stop).
+    public var userStopped: () -> Void = {}
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
@@ -751,12 +753,14 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.userStopped()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        events.userStopped()
     }
 
     /// Cancel pending work, release held input, tell the brain.
