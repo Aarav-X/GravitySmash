@@ -92,7 +92,7 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | error
+    status: str  # done | asked | unverified | max_turns | timeout | stopped | stuck | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -197,6 +197,12 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        # Repeated-step guard: the action lines of this turn and of the last
+        # turn that acted, and how many turns in a row repeated them.
+        self._turn_actions: list[str] = []
+        self._prev_actions: list[str] = []
+        self._repeat_streak = 0
+        self._repeat_blocked = 0
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -342,6 +348,17 @@ class Brain:
         self._turn_verbs.add(cmd.verb)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
+            return
+        if cmd.verb in MUTATING and self._repeats(cmd):
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            self._repeat_blocked += 1
+            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            self.print(f"  SKIPPED {cmd.raw}: repeated")
+            self._log("repeat_skipped", line=cmd.raw)
+            self._finish_timing(timing)
             return
         self._showed = True
         if cmd.verb == "inspect":
@@ -701,6 +718,42 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    def _repeats(self, cmd: Command) -> bool:
+        """Record an action line; True when it should not run: the last two
+        turns ran these same actions and this turn is starting a third copy."""
+        i = len(self._turn_actions)
+        self._turn_actions.append(cmd.as_written)
+        return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+
+    def _after_repeat(self, changes0: int | None) -> bool:
+        """After a turn: update the repeat streak, warn on the first repeat.
+        True when the turn only tried to repeat itself again (every action
+        was skipped): the run is stuck. Identical scrolls or key presses that
+        keep changing the screen are moving through something, not stuck;
+        clicks, typing and opens are judged by the lines alone, since a
+        playing video or a blinking caret changes the screen too."""
+        acts = self._turn_actions
+        if not acts:
+            return False  # a turn without actions (say, wait) neither repeats nor resets
+        # Counted, not timed: a changed frame pushed during the turn can carry
+        # the same clock reading as the turn's start where the clock is coarse.
+        moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        browsing = all(a.split(maxsplit=1)[0] in ("scroll", "press") for a in acts)
+        if acts == self._prev_actions and not (browsing and moved):
+            self._repeat_streak += 1
+        else:
+            self._repeat_streak = 0
+        self._prev_actions = list(acts)
+        if self._repeat_blocked and self._repeat_blocked == len(acts):
+            self._repeat_streak += 1  # the skipped copy counts as the third run
+            return True
+        if self._repeat_streak == 1:
+            self.feedback.append(
+                "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
+                "the task. Do something different, or say what is blocking you. The same actions again will be "
+                "skipped.")
+        return False
+
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
         right after our own action) triggers a `needs_replan` question."""
@@ -872,6 +925,8 @@ class Brain:
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_verbs = set()
+            self._turn_actions, self._repeat_blocked = [], 0
+            changes0 = getattr(self.ring, "changes", None)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -944,6 +999,11 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
+            if self._after_repeat(changes0):
+                result.status = "stuck"
+                result.error = (f"the same actions ran {self._repeat_streak} turns in a row without finishing: "
+                                + "; ".join(self._prev_actions))[:300]
+                break
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:

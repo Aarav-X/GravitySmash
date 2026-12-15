@@ -296,3 +296,64 @@ def test_a_question_after_some_work_still_hands_over():
                                  dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+def _live(script, decider=None, **cfg):
+    return make(script, decider=decider or FakeDecider({"risk": 0, "step_done": 0.1}), dry_run=False,
+                app_response_timeout_s=0.01, **{"max_turns": 6, **cfg})
+
+
+def _clicks(backend):
+    return sum(e.kind == "mouse_down" for e in backend.posted)
+
+
+def test_the_same_actions_three_turns_running_stop_the_run():
+    """#95: a click that does nothing used to be posted every turn until max_turns."""
+    brain, provider, backend, _ = _live("click 746 519\n")
+    result = asyncio.run(brain.run("open the video"))
+    assert result.status == "stuck" and result.turns == 3
+    assert len(provider.calls) == 3 and _clicks(backend) == 2  # the third copy never ran
+    assert "click 746 519" in result.error
+    # The model was told before its third turn.
+    assert "exactly the same actions as last turn: click 746 519" in provider.calls[2]["messages"][1].content
+
+
+def test_doing_something_different_after_the_warning_continues():
+    scripts = ["click 746 519\n", "click 746 519\n", "click 100 200\n", 'done "opened"\n']
+    brain, provider, backend, _ = _live(scripts, decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+                                        early_done_threshold=None)
+    result = asyncio.run(brain.run("open the video"))
+    assert result.status == "done" and result.turns == 4 and _clicks(backend) == 3
+
+
+def test_a_repeated_line_is_skipped_but_the_rest_of_the_turn_runs():
+    scripts = ["click 746 519\n", "click 746 519\n", 'click 746 519\ntype "cats"\n', 'done "searched"\n']
+    brain, provider, backend, _ = _live(scripts, decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+                                        early_done_threshold=None)
+    result = asyncio.run(brain.run("search cats"))
+    assert result.status == "done" and _clicks(backend) == 2
+    assert any(e.kind == "unicode" for e in backend.posted)
+    assert "click 746 519 (skipped: the same action already ran" in provider.calls[3]["messages"][1].content
+
+
+def test_scrolling_that_moves_the_screen_is_not_stuck():
+    brain, provider, backend, _ = _live("scroll 640 400 0 500\n", max_turns=5)
+    run = brain.executor.execute
+
+    async def execute(cmd, frame):
+        res = await run(cmd, frame)
+        # The page moved: a new, changed frame arrives after each scroll. It
+        # reuses the last frame's time, as a coarse clock (Windows) can: the
+        # guard must not depend on timestamps to see the change.
+        brain.ring.push(Frame(b"\xff\xd8moved" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t,
+                              display=DISPLAY))
+        return res
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("find the pricing table"))
+    assert result.status == "max_turns" and result.turns == 5
+
+
+def test_scrolling_that_changes_nothing_is_stuck():
+    brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
+    result = asyncio.run(brain.run("find the pricing table"))
+    assert result.status == "stuck" and result.turns == 3
