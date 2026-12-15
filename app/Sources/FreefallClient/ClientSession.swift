@@ -909,6 +909,14 @@ public final class ClientSession {
 
     // MARK: - Commands
 
+    /// Snapshot the same process instance used to mask Private frames before
+    /// leaving the main queue. A name lookup might find a relaunched copy.
+    var driveKeyboardTarget: Executor.DriveKeyboardTarget {
+        guard config.captureMode == .app else { return .unrestricted }
+        guard config.isPrivate, capturing, let capturer, !capturer.stopped else { return .captured(nil) }
+        return .captured(capturer.bound)
+    }
+
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
@@ -976,9 +984,10 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
-        work.async { [weak self] in
+        work.async { [weak self, driveKeyboardTarget] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.driveKeyboardTarget = driveKeyboardTarget
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
@@ -1001,9 +1010,10 @@ public final class ClientSession {
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
-        work.async { [weak self] in
+        work.async { [weak self, driveKeyboardTarget] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.driveKeyboardTarget = driveKeyboardTarget
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {

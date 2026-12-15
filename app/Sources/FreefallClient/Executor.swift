@@ -138,6 +138,14 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// A missing Private capture is different from sharing the whole screen.
+    enum DriveKeyboardTarget: Equatable {
+        case unrestricted
+        case captured(ProcessIdentity?)
+    }
+    var driveKeyboardTarget: DriveKeyboardTarget = .unrestricted
+    var processIdentity: (pid_t) -> ProcessIdentity? = ProcessIdentity.of
+
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -245,6 +253,15 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget) throws {
         do {
             for e in evs {
+                // A HID shortcut can lose focus between its modifier and key,
+                // and long text is several events. Never block releases: the
+                // catch below must also be able to unwind a partial chord.
+                if target == .system, mode == .drive, e.kind == .keyDown || e.kind == .unicode,
+                   case .captured(let bound) = driveKeyboardTarget {
+                    guard let bound, bound.pid != ownPID, frontmostPID() == bound.pid,
+                          ProcessIdentity.stillBound(bound, current: processIdentity(bound.pid))
+                    else { throw PostError.offTargetApp }
+                }
                 try poster.post(e, to: target)
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
