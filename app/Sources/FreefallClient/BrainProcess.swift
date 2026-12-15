@@ -91,6 +91,7 @@ public final class BrainProcess {
             cmd = try BrainLaunch.command(
                 install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
                 host: host, port: port, providerSpec: providerSpec,
+                parentPID: ProcessInfo.processInfo.processIdentifier,  // a crash must not leave the brain running
                 exists: { FileManager.default.fileExists(atPath: $0) })
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)

@@ -92,8 +92,30 @@ class Hub:
             writer.close()
 
 
-async def serve(host, port, cfg):
+def process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # exists, owned by someone else
+        return True
+    return True
+
+
+async def wait_for_exit(pid, interval=1.0):
+    """Return once process `pid` is gone."""
+    while process_alive(pid):
+        await asyncio.sleep(interval)
+
+
+async def serve(host, port, cfg, parent_pid=None):
+    """Serve until cancelled or, with `parent_pid`, until that process exits:
+    a brain started by Freefall.app then stops with the app, even after a crash,
+    instead of holding the port with stale settings."""
     hub = Hub(cfg)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
         async with await asyncio.start_unix_server(hub.control, socket_path(port)):
-            await asyncio.Future()
+            if parent_pid:
+                await wait_for_exit(parent_pid)
+            else:
+                await asyncio.Future()

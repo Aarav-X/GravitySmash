@@ -236,6 +236,34 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
         asyncio.run(run())
 
 
+def test_brain_stops_when_the_app_that_started_it_exits(monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from freefall import server
+
+    app = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    async def run():
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), parent_pid=app.pid))
+        try:
+            await asyncio.sleep(0.3)
+            assert not task.done()  # the app is alive: keep serving
+            app.kill()
+            app.wait()
+            await asyncio.wait_for(task, 5)  # the app is gone: stop
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        with TemporaryDirectory(dir="/tmp") as directory:
+            asyncio.run(run())
+    finally:
+        app.kill()
+
+
 def test_http_auth(monkeypatch):
     import httpx
     import secrets

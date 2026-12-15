@@ -85,11 +85,13 @@ public enum BrainLaunch {
     }
 
     /// Pick the command: recorded venv Python, then the venv next to the app,
-    /// then `uv run` in the repo. `exists` is injected for tests.
+    /// then `uv run` in the repo. `exists` is injected for tests. With
+    /// `parentPID` the brain stops when that process exits.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
-                               host: String, port: Int, providerSpec: String,
+                               host: String, port: Int, providerSpec: String, parentPID: Int32? = nil,
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        var serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        if let parentPID { serve += ["--parent-pid", String(parentPID)] }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }

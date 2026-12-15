@@ -54,6 +54,13 @@ import Testing
         #expect(near.executable == "/src/freefall/.venv/bin/python")
     }
 
+    @Test func passesTheAppPidSoTheBrainStopsWithTheApp() throws {
+        let cmd = try BrainLaunch.command(install: nil, bundlePath: app, uvCandidates: [], host: "127.0.0.1", port: 8765,
+                                          providerSpec: "fake:demo", parentPID: 4242,
+                                          exists: { ["/src/freefall/pyproject.toml", "/src/freefall/.venv/bin/python"].contains($0) })
+        #expect(Array(cmd.arguments.suffix(2)) == ["--parent-pid", "4242"])
+    }
+
     @Test func fallsBackToUvThenExplains() throws {
         let uv = try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
         #expect(uv.executable == "/opt/homebrew/bin/uv")
