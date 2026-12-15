@@ -37,6 +37,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..open_links import SCHEME
 from ..providers.base import Message, Provider
 from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
@@ -802,7 +803,8 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
-            self._opened = cmd.args["text"]
+            # A URL names a resource, not the browser or mail app that handles it.
+            self._opened = None if SCHEME.match(cmd.args["text"].strip()) else cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
