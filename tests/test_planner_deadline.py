@@ -135,6 +135,72 @@ def test_deadline_still_applies_when_a_field_needs_a_second_check(monkeypatch, e
     assert attempts == expected
 
 
+@pytest.mark.parametrize(("error", "status"), [("open_not_found", "done"), ("refused", "stopped")])
+def test_refused_command_does_not_wait_for_another_token(monkeypatch, error, status):
+    from freefall.decide.fake import FakeDecider
+    from freefall.providers.fake import FakeProvider
+
+    from test_server import client
+
+    async def run():
+        lines, turns = [], []
+        closed = asyncio.Event()
+
+        class Planner(FakeProvider):
+            async def stream(self, messages, *args, **kwargs):
+                turns.append(messages[-1].content)
+                if len(turns) == 1:
+                    try:
+                        yield 'open "Missing"\n'
+                        await asyncio.Event().wait()
+                    finally:
+                        closed.set()
+                else:
+                    assert closed.is_set()
+                    yield 'open "Calendar"\ndone "opened"\n'
+
+        async def request(key, kind, timeout, *, cmds):
+            lines.append(cmds[0]["line"])
+            return {"ok": False, "error": error} if len(lines) == 1 else {"ok": True}
+
+        monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"step_done": 0.95}))
+        async with client("background", platform="macos") as (_, session):
+            session.request = request
+            brain = session.brain(model=Planner())
+            brain.cfg.max_seconds = 2
+            brain.cfg.app_response_timeout_s = 0.01
+            result = await asyncio.wait_for(brain.run("find the meeting"), 3)
+            assert result.status == status and closed.is_set()
+            if status == "done":
+                assert lines == ['open "Missing"', 'open "Calendar"', 'done "opened"']
+                assert len(turns) == 2 and "open_not_found" in turns[1]
+            else:
+                assert lines == ['open "Missing"'] and len(turns) == 1
+
+    asyncio.run(run())
+
+
+def test_dispatch_error_reaches_the_caller_even_if_the_stream_stalls():
+    brain, provider, _, _ = make("", max_seconds=1)
+    closed = asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        try:
+            yield "click 10 10\n"
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    async def fail(cmd, frame):
+        raise RuntimeError("client disconnected")
+
+    provider.stream = stream
+    brain.executor.execute = fail
+    result = asyncio.run(asyncio.wait_for(brain.run("select the field"), 3))
+    assert result.status == "error" and "client disconnected" in result.error
+    assert closed.is_set()
+
+
 def test_provider_timeout_is_still_a_provider_error():
     async def stream(*args, **kwargs):
         yield "wait 0\n"

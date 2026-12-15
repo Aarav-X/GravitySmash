@@ -1085,8 +1085,11 @@ class Brain:
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
+        reader: asyncio.Task[None]
+        stopped = False
 
         async def dispatcher() -> None:
+            nonlocal stopped
             while True:
                 item = await queue.get()
                 if item is None:
@@ -1095,6 +1098,12 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
+                if (self._refused_turn or self.killswitch.stopped) and not stopped and not reader.done():
+                    # The rest of this turn cannot run. A silent provider must
+                    # not spend the remaining budget on an abandoned plan.
+                    stopped = True
+                    reader.cancel()
+                    await self._release_input("command refused")
                 if self.killswitch.stopped:
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
@@ -1105,13 +1114,11 @@ class Brain:
                     self._watchers.append(w)
 
         assessments = []
-        disp_task = asyncio.create_task(dispatcher())
+        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
-        stopped = False
         text_parts: list[str] = []
 
         done_queued = False
@@ -1171,13 +1178,18 @@ class Brain:
                 if stopped:
                     return
                 handle(parser.flush(), self.clock.now(), line_start)
-            queue.put_nowait(None)
 
         # Cancelling an async generator can wait for its network cleanup.
         # Let this task cancel both workers and release input before draining.
         reader = asyncio.create_task(read_stream())
+        disp_task = asyncio.create_task(dispatcher())
         try:
-            await asyncio.shield(reader)
+            await asyncio.wait((reader, disp_task), return_when=asyncio.FIRST_COMPLETED)
+            if disp_task.done():
+                disp_task.result()  # dispatch failed before the end marker
+            if not (stopped and reader.cancelled()):
+                reader.result()
+            queue.put_nowait(None)
             await asyncio.shield(disp_task)
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
