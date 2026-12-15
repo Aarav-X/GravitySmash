@@ -64,14 +64,29 @@ WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 # Linux: DENY_TEXT above already covers sudo, rm -rf, mkfs, dd and pipe-to-sh.
 # This adds commands that gain root, power off, or wipe disks, matched only in
 # command position (start of text or after a shell separator), like Windows.
+# Wrapper words that run the next word as a command (env, nohup, exec, time,
+# command, nice, setsid) and shell variable assignments (LANG=C) may come
+# first, chained and with their own options.
 LINUX_DENY_TEXT = re.compile(
     r"""(?:^|[;&|(`\r\n]|\$\()\s*
+        (?:[a-z_]\w*=\S*\s+)*
+        (?:(?:(?:/usr)?/s?bin/)?
+           (?:env(?:\s+(?:-u\s*\S+|-\S*|[a-z_]\w*=\S*))*
+            | nohup
+            | exec(?:\s+(?:-a\s+\S+|-[cl]+))*
+            | time(?:\s+(?:-[a-z]+|--\S+))*
+            | command(?:\s+-[pv]+)*
+            | nice(?:\s+(?:-n\s*-?\d+|-\d+|--adjustment=-?\d+))*
+            | setsid(?:\s+-[a-z]+)*
+           )\s+(?:[a-z_]\w*=\S*\s+)*)*
         (?:(?:/usr)?/s?bin/)?
         (?:
-            (?:pkexec|doas|shutdown|reboot|poweroff|halt|wipefs|shred|fdisk|sfdisk|parted|
+            (?:pkexec|doas|run0|shutdown|reboot|poweroff|halt|wipefs|shred|fdisk|sfdisk|parted|
                mkswap|blkdiscard)(?=[\s;&|)]|$)
           | su(?:\s+-[a-z]*|\s+root\b)?(?=\s*(?:[;&|)]|$))
           | systemctl\s+(?:poweroff|reboot|halt|kexec|isolate)\b
+          | loginctl\s+(?:poweroff|reboot|halt|kexec|suspend|hibernate)\b
+          | busybox\s+(?:reboot|poweroff|halt)\b
           | init\s+[06]\b
           | kill(?:all)?\s+-(?:9|kill)\s+-1\b
           | chmod\s+-[a-z]*r[a-z]*\s+\S+\s+/(?:\s|$)

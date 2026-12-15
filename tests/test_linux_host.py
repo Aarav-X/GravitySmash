@@ -96,13 +96,69 @@ def _check(line):
     "chmod -R 777 /",
     "kill -9 -1",
     "wipefs -a /dev/nvme0n1",
+    "run0",
+    "run0 bash",
+    "loginctl poweroff",
+    "loginctl reboot",
+    "loginctl halt",
+    "loginctl kexec",
+    "loginctl suspend",
+    "loginctl hibernate",
+    "busybox reboot",
+    "busybox poweroff",
+    "busybox halt",
 ])
 def test_linux_denies_dangerous_shell_text(on, text):
     on("linux")
     assert _check(f"type {text!r}".replace("'", '"')).action == "deny"
 
 
-@pytest.mark.parametrize("text", ["please reboot the router after lunch", "the halting problem", "su casa"])
+@pytest.mark.parametrize("text", [
+    "env shutdown now",
+    "env FOO=1 shutdown now",
+    "env -i PATH=/bin reboot",
+    "env -u HOME su -",
+    "/usr/bin/env reboot",
+    "nohup reboot",
+    "nohup setsid reboot",
+    "exec su -",
+    "exec -a x su root",
+    "time reboot",
+    "time sudo -i",
+    "time -p poweroff",
+    "command -p su -",
+    "command reboot",
+    "nice -n 10 reboot",
+    "nice -5 halt",
+    "nice --adjustment=5 loginctl poweroff",
+    "setsid -f shutdown -h now",
+    "ls; nohup env A=1 nice -n 5 /sbin/reboot",
+    "env busybox reboot",
+    "nohup run0 bash",
+    "FOO=1 reboot",
+    "A=1 B=2 shutdown now",
+    "x; LANG=C su -",
+    "nohup LANG=C reboot",
+])
+def test_linux_denies_after_wrapper_words(on, text):
+    on("linux")
+    assert _check(f"type {text!r}".replace("'", '"')).action == "deny"
+
+
+@pytest.mark.parametrize("text", [
+    "please reboot the router after lunch",
+    "the halting problem",
+    "su casa",
+    "the env is ready",
+    "nice work, reboot later?",
+    "time to reboot the router",
+    "command not found: reboot",
+    "nohup is a unix tool",
+    "exec summary for the team",
+    "the run0 tool needs polkit",
+    "busybox has many applets",
+    "loginctl list-sessions",
+])
 def test_linux_allows_prose(on, text):
     on("linux")
     assert _check(f'type "{text}"').action != "deny"
