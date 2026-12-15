@@ -9,6 +9,7 @@ memory and nothing is written outside --data-dir.
 
 import argparse
 import asyncio
+import os
 import sys
 
 from websockets.asyncio.server import serve
@@ -18,6 +19,9 @@ from freefall.server import Hub
 
 
 async def main(args) -> None:
+    # The client demos expect verified completion. The fake decider's default
+    # 0.5 is inconclusive. Keep any explicit answers supplied by a test.
+    os.environ.setdefault("FREEFALL_FAKE_ANSWERS", '{"step_done": 1.0}')
     cfg = Config(provider=args.provider, decider="fake", stt="fake:search", data_dir=args.data_dir)
     hub = Hub(cfg)
     async with serve(hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None]) as server:
