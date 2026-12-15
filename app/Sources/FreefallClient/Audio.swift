@@ -130,7 +130,7 @@ public final class MicrophonePermission: ObservableObject {
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer {
-    let engine = AVAudioEngine()
+    var engine: AVAudioEngine?
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -145,7 +145,8 @@ public final class MicStreamer {
 
     public func start() throws {
         guard !running else { return }
-        let input = engine.inputNode
+        let eng = AVAudioEngine()
+        let input = eng.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
             _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
@@ -154,14 +155,20 @@ public final class MicStreamer {
         let fmt = input.outputFormat(forBus: 0)
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
+        try eng.start()
+        engine = eng
         running = true
     }
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if let eng = engine {
+            eng.inputNode.removeTap(onBus: 0)
+            eng.stop()
+            eng.reset()
+        }
+        engine = nil
+        converter = nil
         running = false
         if let tail = chunker.flush() { onChunk?(tail) }
     }
