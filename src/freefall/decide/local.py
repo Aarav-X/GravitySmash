@@ -13,10 +13,26 @@ from ..types import Frame
 from .base import Answer, Question
 
 # Irreversible, high-risk actions only: sending, deleting, paying, credentials.
+# Each word is listed with its forms (sends, sending, sent) rather than matched
+# with a `\w*` suffix, so the fallback still asks about "deleting the file" but
+# not about everyday words that merely start the same way: "sender",
+# "postcard", "payload", "formatting", "ordering".
 RISKY = re.compile(
-    r"\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|"
-    r"permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|"
-    r"place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b",
+    r"\b("
+    # sending a message or a post
+    r"(re)?send(s|ing)?|(re)?sent|repl(y|ies|ying|ied)|forward(s|ing|ed)?|"
+    r"publish(es|ing|ed)?|post(ing|ed)?|tweet(s|ing|ed)?|"
+    # deleting
+    r"delet(e|es|ing|ed)|remov(e|es|ing|ed)|eras(e|es|ing|ed)|trash(ing|ed)?|"
+    r"empt(y|ies|ying|ied)\s+(the\s+)?trash|permanently|uninstall(s|ing|ed)?|format|"
+    r"rm\s+-rf|drop\s+table|"
+    # purchases and payments
+    r"buy(s|ing)?|bought|purchas(e|es|ing|ed)|pa(y|ys|ying|id)|payments?|checkout|"
+    r"(place|places|placing|placed)\s+(an?\s+|the\s+|your\s+|my\s+)?orders?|order\s+now|"
+    r"transfer(s|ring|red)?|wire|"
+    # passwords and other credentials
+    r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private)\s+keys?"
+    r")\b",
     re.I,
 )
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
