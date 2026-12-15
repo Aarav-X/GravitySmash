@@ -269,6 +269,7 @@ struct SettingsView: View {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
+            pairingSection
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
@@ -286,6 +287,47 @@ struct SettingsView: View {
                 .onAppear { mic.refresh() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     mic.refresh()
+                }
+            }
+        }
+    }
+
+    var pairingSection: some View {
+        Section(header: FormHeader("Phone access")) {
+            Toggle(isOn: Binding(get: { state.pairingOn || state.wantsPairing }, set: { state.setPairing($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Let my phone send requests and answer confirmations")
+                    Text("Off by default. Loopback only: reach this Mac's port from the phone through an SSH tunnel (ssh -L PORT:127.0.0.1:PORT mac). Status text only; no screen images; modes cannot be changed from the phone.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
+            .accessibilityHint("Shows a QR code and address for pairing a phone with this Mac")
+            if state.pairingOn, let url = state.pairingURL {
+                HStack(alignment: .top, spacing: 16) {
+                    if let image = PairingQR.image(url) {
+                        Image(nsImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 132, height: 132)
+                            .accessibilityLabel("Pairing QR code")
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Scan to pair").font(T.callout)
+                        Text(url).font(T.mono).textSelection(.enabled).lineLimit(3)
+                        if let expires = state.pairingExpiresIn {
+                            Text("One-time code, expires in \(expires / 60) min. Turn phone access off and on for a new code.").font(T.callout).foregroundStyle(P.ink2)
+                        }
+                    }
+                }
+                if state.pairingDevices.isEmpty {
+                    Text("No paired devices yet.").font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    ForEach(state.pairingDevices, id: \.id) { device in
+                        LabeledContent(device.name) {
+                            Button("Revoke") { state.revokePairingDevice(device.id) }
+                                .accessibilityLabel("Revoke \(device.name)")
+                        }
+                    }
                 }
             }
         }

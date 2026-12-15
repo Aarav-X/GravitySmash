@@ -311,6 +311,13 @@ final class AppState: ObservableObject {
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
     @Published var status: ConnectionStatus = .off
+    /// Loopback phone pairing state from the brain (off by default; not persisted).
+    @Published var pairingOn = false
+    @Published var pairingAddress: String?
+    @Published var pairingURL: String?
+    @Published var pairingExpiresIn: Int?
+    @Published var pairingDevices: [PairingDevice] = []
+    var wantsPairing = false
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
@@ -541,6 +548,36 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Apply a pairing.updated event from the brain.
+    func applyPairing(_ updated: PairingUpdated) {
+        pairingOn = updated.on
+        pairingAddress = updated.address
+        pairingURL = updated.pair_url
+        pairingExpiresIn = updated.expires_in
+        pairingDevices = updated.devices
+    }
+
+    /// Turn loopback phone pairing on or off; turning it on connects the brain first.
+    func setPairing(_ on: Bool) {
+        wantsPairing = on
+        if on {
+            if let session, status == .connected {
+                session.startPairing()
+            } else if status != .connecting {
+                connect()
+            }
+        } else if let session, status == .connected {
+            session.stopPairing()
+        } else {
+            // No live session to ask: the brain stops pairing when the Mac disconnects.
+            applyPairing(PairingUpdated(on: false))
+        }
+    }
+
+    func revokePairingDevice(_ id: String) {
+        session?.revokePairing(deviceID: id)
+    }
+
     /// Shown under the disclosure when it comes back: the companies added
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
@@ -757,6 +794,11 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
             }
+            if self.wantsPairing { s.startPairing() }
+        }
+        s.events.pairing = { [weak self, weak s] updated in
+            guard let self, let s, self.session === s else { return }
+            self.applyPairing(updated)
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -767,6 +809,7 @@ final class AppState: ObservableObject {
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
             self.failPending(why)
+            self.applyPairing(PairingUpdated(on: false))  // the brain stops pairing on disconnect
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
         }
