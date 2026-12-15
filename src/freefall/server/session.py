@@ -395,6 +395,11 @@ class Session:
                     code=result.status,
                     message="Task ended without verification",
                 )
+        except TimeoutError:
+            message = "Task exceeded its time limit"
+            self.stopped.add(t.id)
+            self.tasks.note(message, t.id)
+            await self.emit("error", code="timeout", message=message)
         except Exception:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
