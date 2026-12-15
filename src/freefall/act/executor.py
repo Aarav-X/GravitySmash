@@ -23,6 +23,7 @@ class ExecResult:
     posted_t: float | None = None  # session time the last OS event was posted
     injected: bool = False
     error: str | None = None
+    opened_app: str | None = None
 
 
 class Executor:
