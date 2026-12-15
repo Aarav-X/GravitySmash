@@ -67,7 +67,33 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 
 # ---------------------------------------------------------------------- doctor
-def _perm_checks() -> list[tuple[str, str, str]]:
+def _perm_checks_windows() -> list[tuple[str, str, str]]:
+    """Windows has no TCC-style permission prompts; report what applies."""
+    rows = []
+    try:
+        import ctypes
+
+        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        elevated = False
+    rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
+    rows.append(
+        (
+            "Input injection",
+            "ok" if elevated else "limited",
+            "--live" + ("" if elevated else " (elevated targets need running as administrator)"),
+        )
+    )
+    try:
+        import sounddevice  # noqa: F401
+
+        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
+    except Exception:
+        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    return rows
+
+
+def _perm_checks_macos() -> list[tuple[str, str, str]]:
     rows = []
     try:
         import Quartz as Q
@@ -89,6 +115,12 @@ def _perm_checks() -> list[tuple[str, str, str]]:
     except Exception as exc:
         rows.append(("Microphone", f"unknown ({type(exc).__name__})", "--voice"))
     return rows
+
+
+def _perm_checks() -> list[tuple[str, str, str]]:
+    if sys.platform == "win32":
+        return _perm_checks_windows()
+    return _perm_checks_macos()
 
 
 async def _ping(spec: str, cfg: Config) -> str:
@@ -299,9 +331,10 @@ def cmd_doctor(args) -> int:
         from .capture.displays import cursor_position, list_displays
 
         print("\nDisplays:")
+        unit = "px" if sys.platform == "win32" else "pt"
         for d in list_displays():
             main = " main" if d.is_main else ""
-            print(f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} pt @{d.scale:g}x")
+            print(f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x")
         cx, cy = cursor_position()
         print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
@@ -390,7 +423,8 @@ async def _run_async(args, cfg: Config) -> int:
         backend, display, clock, ring, fps=cfg.fps, max_edge=cfg.max_edge, jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
     )
-    out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
+    unit = "px" if sys.platform == "win32" else "pt"
+    out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
     capturer.start()
 
