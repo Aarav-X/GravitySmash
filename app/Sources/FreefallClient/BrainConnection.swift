@@ -10,43 +10,76 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public var onOpen: (() -> Void)?
     public var onClose: ((String) -> Void)?
     var task: URLSessionWebSocketTask?
-    lazy var session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-    public private(set) var isOpen = false
+    private var session: URLSession?
+    private var pingTimer: Timer?
+    private let lock = NSLock()
+    private var _isOpen = false
+    private var _closed = false
+    public var isOpen: Bool { lock.withLock { _isOpen } }
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
 
     public init(url: URL) { self.url = url }
 
+    deinit {
+        session?.invalidateAndCancel()
+    }
+
     public func connect() {
-        let t = session.webSocketTask(with: url)
-        t.maximumMessageSize = 16 << 20
-        task = t
+        let t: URLSessionWebSocketTask? = lock.withLock {
+            guard !_closed, task == nil else { return nil }
+            let s = session ?? URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+            session = s
+            let created = s.webSocketTask(with: url)
+            created.maximumMessageSize = 16 << 20
+            task = created
+            return created
+        }
+        guard let t else { return }
         t.resume()
         receive()
     }
 
     public func close() {
-        task?.cancel(with: .normalClosure, reason: nil)
-        isOpen = false
+        let (t, s): (URLSessionWebSocketTask?, URLSession?) = lock.withLock {
+            _closed = true
+            _isOpen = false
+            let oldTask = task
+            let oldSession = session
+            task = nil
+            session = nil
+            return (oldTask, oldSession)
+        }
+        onEvent = nil
+        onMedia = nil
+        onOpen = nil
+        onClose = nil
+        stopPingTimer()
+        t?.cancel(with: .normalClosure, reason: nil)
+        s?.invalidateAndCancel()
     }
 
     public func send(_ env: Envelope) {
-        guard let text = try? env.encoded() else { return }
+        let t = lock.withLock { _closed ? nil : task }
+        guard let t, let text = try? env.encoded() else { return }
         sentEvents += 1
-        task?.send(.string(text)) { [weak self] err in
+        t.send(.string(text)) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
         }
     }
 
     public func send(media: MediaFrame) {
+        let t = lock.withLock { _closed ? nil : task }
+        guard let t else { return }
         sentFrames += 1
-        task?.send(.data(media.encoded())) { [weak self] err in
+        t.send(.data(media.encoded())) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
         }
     }
 
     func receive() {
-        task?.receive { [weak self] result in
+        let t = lock.withLock { _closed ? nil : task }
+        t?.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let e):
@@ -62,16 +95,56 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    private func sendPing() {
+        let t = lock.withLock { (_closed || !_isOpen) ? nil : task }
+        t?.sendPing { [weak self] err in
+            if let err { self?.closed("ping failed: \(err.localizedDescription)") }
+        }
+    }
+
+    private func stopPingTimer() {
+        if Thread.isMainThread {
+            pingTimer?.invalidate()
+            pingTimer = nil
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.pingTimer?.invalidate()
+                self?.pingTimer = nil
+            }
+        }
+    }
+
     func closed(_ why: String) {
-        guard isOpen || task != nil else { return }
-        isOpen = false
-        task = nil
+        let s: URLSession? = lock.withLock {
+            guard !_closed, (_isOpen || task != nil) else { return nil }
+            _closed = true
+            _isOpen = false
+            task = nil
+            let oldSession = session
+            session = nil
+            return oldSession
+        }
+        guard let s else { return }
+        stopPingTimer()
+        s.invalidateAndCancel()
         DispatchQueue.main.async { self.onClose?(why) }
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        isOpen = true
-        DispatchQueue.main.async { self.onOpen?() }
+        let shouldNotify = lock.withLock { () -> Bool in
+            guard !_closed else { return false }
+            _isOpen = true
+            return true
+        }
+        guard shouldNotify else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isOpen else { return }
+            self.pingTimer?.invalidate()
+            self.pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+                self?.sendPing()
+            }
+            self.onOpen?()
+        }
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,

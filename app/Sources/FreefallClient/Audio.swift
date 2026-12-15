@@ -130,13 +130,19 @@ public final class MicrophonePermission: ObservableObject {
 /// prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer {
     let engine = AVAudioEngine()
+    let lock = NSLock()
     var converter: PCMConverter?
     var chunker = PCMChunker()
+    var tapInstalled = false
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public private(set) var running = false
 
     public init() {}
+
+    deinit {
+        stopEngine(flush: false)
+    }
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
@@ -144,25 +150,54 @@ public final class MicStreamer {
         guard !running else { return }
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
-        converter = PCMConverter(from: fmt)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+            throw NSError(domain: "Freefall.Mic", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active audio input device"])
+        }
+        lock.withLock {
+            converter = PCMConverter(from: fmt)
+        }
+        if tapInstalled {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
+        tapInstalled = true
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+            throw error
+        }
         running = true
     }
 
     public func stop() {
-        guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
+        stopEngine(flush: true)
+    }
+
+    private func stopEngine(flush: Bool) {
+        guard running || tapInstalled else { return }
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         engine.stop()
         running = false
-        if let tail = chunker.flush() { onChunk?(tail) }
+        let tail: Data? = lock.withLock {
+            flush ? chunker.flush() : nil
+        }
+        if let tail { onChunk?(tail) }
     }
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
-        if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
-        onLevel?(AudioLevel.level(samples))
-        for c in chunker.push(samples) { onChunk?(c) }
+        let (lv, chunks): (Double?, [Data]) = lock.withLock {
+            if converter == nil { converter = PCMConverter(from: buf.format) }
+            guard let samples = converter?.convert(buf), !samples.isEmpty else { return (nil, []) }
+            return (AudioLevel.level(samples), chunker.push(samples))
+        }
+        if let lv { onLevel?(lv) }
+        for c in chunks { onChunk?(c) }
     }
 }

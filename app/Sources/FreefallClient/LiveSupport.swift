@@ -90,9 +90,14 @@ public final class VoicePlayer {
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
+    private var attached = false
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
+
+    deinit {
+        stop()
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -103,12 +108,20 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
-        if !started {
+        if !attached {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
-            started = true
+            attached = true
+        }
+        if !started || !engine.isRunning {
+            do {
+                try engine.start()
+                node.play()
+                started = true
+            } catch {
+                started = false
+                return
+            }
         }
         node.scheduleBuffer(buf)
     }
@@ -121,7 +134,7 @@ public final class VoicePlayer {
     }
 
     public func stop() {
-        guard started else { return }
+        guard started || engine.isRunning else { return }
         node.stop()
         engine.stop()
         started = false

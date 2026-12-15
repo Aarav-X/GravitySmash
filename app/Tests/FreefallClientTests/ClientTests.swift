@@ -804,4 +804,32 @@ import Testing
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
     }
+
+    // MARK: Connection and CoreAudio stability
+
+    @Test func brainConnectionCloseIsIdempotentAndDropsPostCloseSends() {
+        let conn = BrainConnection(url: URL(string: "ws://127.0.0.1:1/v1/session")!)
+        var closedCount = 0
+        conn.onClose = { _ in closedCount += 1 }
+        conn.close()
+        conn.close()
+        conn.send(Envelope(type: "ping", ts: 0, data: [:]))
+        conn.send(media: MediaFrame(kind: .jpeg, ts: 0, seq: 1, payload: Data([1, 2, 3])))
+        #expect(!conn.isOpen)
+        #expect(conn.sentEvents == 0)
+        #expect(conn.sentFrames == 0)
+        #expect(closedCount == 0)
+    }
+
+    @Test func voicePlayerAndMicStreamerHandleIdleStopSafely() {
+        let vp = VoicePlayer()
+        vp.flush()
+        vp.stop()
+        vp.stop()
+
+        let mic = MicStreamer()
+        mic.stop()
+        mic.stop()
+        #expect(!mic.running)
+    }
 }
