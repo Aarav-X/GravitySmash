@@ -91,6 +91,50 @@ def test_confirmation_returning_after_deadline_cannot_start_input(monkeypatch):
     assert result.status == "timeout" and backend.posted == []
 
 
+@pytest.mark.parametrize(
+    ("expiry", "expected"),
+    [
+        ("focus", ["focus"]),
+        ("confirmation", ["focus", "confirmation"]),
+        (None, ["focus", "confirmation", "type"]),
+    ],
+)
+def test_deadline_still_applies_when_a_field_needs_a_second_check(monkeypatch, expiry, expected):
+    from freefall.act.executor import ExecResult
+    from freefall.elements import ElementStore
+
+    from test_elements import FIELD, table
+
+    brain, _, _, decider = make('type #1 "sample"\ndone "ok"\n', platform="macos", max_seconds=5)
+    brain.elements = ElementStore()
+    brain.elements.put(table(FIELD, size=(1280, 831)))
+    decider.answers["risk"] = 4
+    attempts = []
+
+    async def execute(cmd, frame):
+        if cmd.args.get("ax_only"):
+            attempts.append("focus")
+            if expiry == "focus":
+                monkeypatch.setattr(brain.clock, "now", lambda: 10.0)
+            return ExecResult(cmd, error="ax_focus_failed")
+        if cmd.verb == "el_type":
+            attempts.append("type")
+        return ExecResult(cmd)
+
+    async def confirm(cmd, verdict):
+        attempts.append("confirmation")
+        if expiry == "confirmation":
+            monkeypatch.setattr(brain.clock, "now", lambda: 10.0)
+        return True
+
+    brain.executor.execute = execute
+    brain.gate.live = True
+    brain.gate.confirm = confirm
+    result = asyncio.run(brain.run("fill the search field"))
+    assert result.status == ("timeout" if expiry else "done")
+    assert attempts == expected
+
+
 def test_provider_timeout_is_still_a_provider_error():
     async def stream(*args, **kwargs):
         yield "wait 0\n"
