@@ -64,7 +64,7 @@ CONFIG_PATHS = [
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "whisper_model",
 })
 
 
@@ -153,6 +153,7 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"
+    whisper_model: str = ""
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)

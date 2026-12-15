@@ -122,6 +122,21 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Local push-to-talk with whisper.cpp
+
+The default speech recognizer needs an OpenAI API key even when the planner uses a ChatGPT plan.
+For local transcription, install [whisper-cli](https://github.com/ggml-org/whisper.cpp) beside
+Freefall's Python executable or on the brain's PATH. Add these settings to
+`~/.config/freefall/config.toml` and restart the brain:
+
+```toml
+stt = "whisper.cpp:auto"  # or a language code such as whisper.cpp:ru
+whisper_model = "/absolute/path/to/ggml-small.bin"
+```
+
+Use a multilingual model for language detection. The brain pipes each recording to
+whisper-cli on release. The selected planner still receives the resulting text.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

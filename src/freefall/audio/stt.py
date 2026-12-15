@@ -3,15 +3,22 @@
   openai:<model>      OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>      Google Gemini generateContent with inline WAV audio
+  whisper.cpp:<language>  local whisper-cli with a user-configured model
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import shutil
+import sys
 import time
 import wave
+from pathlib import Path
 from typing import Protocol
+
+from .sources import resample
 
 import httpx
 
@@ -35,8 +42,44 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
     return buf.getvalue()
 
 
+class TranscriptionSetupError(RuntimeError):
+    """Actionable setup messages safe to display in the app."""
+
+
+class WhisperCppTranscription:
+    def __init__(self, language: str, model: str):
+        self.language = language or "auto"
+        self.name = f"whisper.cpp:{self.language}"
+        self.model = Path(model).expanduser()
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if not self.model.is_absolute() or not self.model.is_file():
+            raise TranscriptionSetupError("Set whisper_model to an existing absolute model path.")
+        local = Path(sys.executable).with_name("whisper-cli")
+        executable = str(local) if local.is_file() else shutil.which("whisper-cli")
+        if not executable:
+            raise TranscriptionSetupError("Install whisper-cli in the Freefall environment or on PATH.")
+        samples = await asyncio.to_thread(resample, pcm, rate, 16000)
+        process = await asyncio.create_subprocess_exec(
+            executable, "-m", str(self.model), "-l", self.language, "-nt", "-np", "-otxt", "-of", "-", "-f", "-",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            async with asyncio.timeout(90):
+                output, _ = await process.communicate(pcm_to_wav(samples, 16000))
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if process.returncode:
+            raise RuntimeError(f"whisper-cli exited with status {process.returncode}")
+        return output.decode().strip()
+
+
 class OpenAITranscription:
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai"):
+        self.vendor = vendor
         self.model = model
         self.name = f"{vendor}:{model}"
         self._key = api_key
@@ -45,7 +88,9 @@ class OpenAITranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key:
-            raise RuntimeError(f"no API key for STT {self.name}")
+            if self.vendor == "openai":
+                raise TranscriptionSetupError("Voice needs an OpenAI API key or local STT. A ChatGPT plan alone cannot transcribe here.")
+            raise TranscriptionSetupError("Missing API key for speech recognition.")
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
@@ -75,7 +120,7 @@ class GeminiTranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key:
-            raise RuntimeError(f"no API key for STT {self.name}")
+            raise TranscriptionSetupError("Missing Gemini API key for speech recognition.")
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
         payload = {
             "contents": [
@@ -125,6 +170,8 @@ class FakeSTT:
 
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
+    if vendor == "whisper.cpp":
+        return WhisperCppTranscription(model, config.whisper_model)
     if vendor == "fake":
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:

@@ -12,7 +12,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import TranscriptionSetupError, make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -263,8 +263,13 @@ class Session:
     async def listen(self, pcm):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            if text.strip() and not self.guard_tripped():
+            if not text.strip():
+                await self.emit("error", code="no_speech", message="No speech detected. Hold Control-Space while speaking.")
+                return
+            if not self.guard_tripped():
                 await self.start(text)
+        except TranscriptionSetupError as exc:
+            await self.emit("error", code="audio_setup", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
@@ -295,12 +300,19 @@ class Session:
                             }
                         )
             case "input.audio.end":
-                if (
-                    not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
-                ):
-                    raise ValueError("missing audio or busy")
+                if self.transcription and not self.transcription.done():
+                    self.audio.clear()
+                    await self.emit(
+                        "error", code="audio_busy",
+                        message="Still transcribing. Wait, then hold Control-Space to speak.",
+                    )
+                    return
+                if not self.audio:
+                    await self.emit(
+                        "error", code="audio_empty",
+                        message="Hold Control-Space while speaking, then release.",
+                    )
+                    return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))

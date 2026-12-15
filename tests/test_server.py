@@ -494,3 +494,50 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_push_to_talk_recovers_after_empty_audio_and_missing_key(monkeypatch):
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.audio.end")
+            await until(ws, "error", code="audio_empty")
+            s.cfg.stt = "openai:gpt-4o-mini-transcribe"
+            monkeypatch.setattr(Config, "api_key", lambda self, vendor: None)
+            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            await send(ws, "input.audio.end")
+            assert "OpenAI API key" in (await until(ws, "error", code="audio_setup"))["message"]
+            s.cfg.stt = "fake:search"
+            await ws.send(HEADER.pack(2, 0, 2) + bytes(160))
+            await send(ws, "input.audio.end")
+            await until(ws, "task.updated", title="search")
+
+    asyncio.run(run())
+
+
+def test_whisper_cpp_receives_mono_wav(monkeypatch, tmp_path):
+    import wave
+    from freefall.audio.stt import make_stt
+
+    model = tmp_path / "model with spaces.bin"
+    model.touch()
+
+    class Process:
+        returncode = 0
+
+        async def communicate(self, data):
+            with wave.open(BytesIO(data)) as wav:
+                assert wav.getframerate() == 16000
+                assert wav.getnframes() == 1600
+                assert wav.getnchannels() == 1
+            return " Привет!\n".encode(), None
+
+    async def spawn(*args, **kwargs):
+        assert args[args.index("-m") + 1] == str(model)
+        assert args[args.index("-l") + 1] == "ru"
+        assert "-otxt" in args and args[args.index("-of") + 1] == "-"
+        return Process()
+
+    monkeypatch.setattr("shutil.which", lambda name: "/bin/whisper-cli")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    stt = make_stt("whisper.cpp:ru", Config(whisper_model=str(model)))
+    assert asyncio.run(stt.transcribe(bytes(4800), 24000)) == "Привет!"
