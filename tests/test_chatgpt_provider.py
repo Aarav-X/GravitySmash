@@ -485,6 +485,65 @@ def note(method, **params):
     return {"method": method, "params": {"threadId": "T", "turnId": "U", **params}}
 
 
+@pytest.mark.parametrize("block_write", [True, False])
+def test_codex_rpc_deadline_covers_write_and_reply(block_write):
+    class SlowTransport(MemoryTransport):
+        async def send(self, msg):
+            await super().send(msg)
+            if block_write and msg["method"] == "first":
+                await asyncio.Event().wait()  # stdin.drain() never becomes writable
+
+    async def run():
+        t = SlowTransport()
+        client = chatgpt.CodexClient(t)
+        reader = asyncio.create_task(client._read_loop())
+        try:
+            with pytest.raises(ProviderError, match="did not answer first"):
+                await client.request("first", {}, timeout=0.01)
+            first = await t.to_codex.get()
+            assert not client._pending
+            # The first write may have reached the peer before drain() stalled.
+            # Its late reply cannot resolve the next request or trigger a retry.
+            second = asyncio.create_task(client.request("second", {}))
+            request = await t.to_codex.get()
+            assert request["method"] == "second"
+            await t.from_codex.put({"id": first["id"], "result": "late"})
+            await t.from_codex.put({"id": request["id"], "result": "ok"})
+            assert await second == "ok"
+        finally:
+            await t.close()
+            await reader
+
+    asyncio.run(asyncio.wait_for(run(), timeout=2))
+
+
+@pytest.mark.parametrize("stage", ["write", "reply", "send_error"])
+def test_codex_rpc_releases_pending_entry_on_cancel_or_send_failure(stage):
+    class Transport(MemoryTransport):
+        async def send(self, msg):
+            await super().send(msg)
+            if stage == "write":
+                await asyncio.Event().wait()
+            if stage == "send_error":
+                raise ProviderError("write failed")
+
+    async def run():
+        t = Transport()
+        client = chatgpt.CodexClient(t)
+        request = asyncio.create_task(client.request("first", {}))
+        await t.to_codex.get()
+        if stage == "send_error":
+            with pytest.raises(ProviderError, match="write failed"):
+                await request
+        else:
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        assert not client._pending
+
+    asyncio.run(asyncio.wait_for(run(), timeout=2))
+
+
 def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     async def turn(t):
         await t.from_codex.put(note("item/started", item={"type": "reasoning", "id": "r"}))
