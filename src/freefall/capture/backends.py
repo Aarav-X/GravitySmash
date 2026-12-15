@@ -132,6 +132,10 @@ class MSSBackend:
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
+    if sys.platform.startswith("linux"):
+        from .. import host
+
+        raise CaptureError("local capture is not built into the brain. " + host.LINUX_CLIENT_HINT)
     if sys.platform == "win32":
         if exclude_bundle_ids:
             raise CaptureError("--exclude-app requires macOS. Windows captures the entire selected display.")

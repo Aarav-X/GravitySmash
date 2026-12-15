@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -12,6 +11,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from ws_test_server import socket_dir, ws_connection
 
+from freefall import host
 from freefall.config import Config
 from freefall.mcp import build
 from freefall.decide.fake import FakeDecider
@@ -22,7 +22,7 @@ from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
-DELETE = "press shift+delete" if sys.platform == "win32" else "press cmd+delete"
+DELETE = "press shift+delete" if not host.is_mac() else "press cmd+delete"
 
 
 def frame(seq=17, color="white"):

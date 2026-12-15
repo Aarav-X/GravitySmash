@@ -1,12 +1,15 @@
 import asyncio
-import sys
+from types import SimpleNamespace
 
 from PIL import Image
 
+from freefall import host
+from freefall.act import keys
 from freefall.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
 from freefall.capture.ring import FrameRing
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
+from freefall.safety import gate as gate_module
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.tasks import TaskStore
@@ -15,6 +18,12 @@ from freefall.types import Frame
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def _on_mac(monkeypatch):
+    """Check the macOS delete combos on any host: key names and gate rules."""
+    for module in (keys, gate_module):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="darwin"))
 
 
 def test_deny_dangerous_text_without_asking_decider():
@@ -33,7 +42,8 @@ def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
     assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line('type "hello"'))).action == "allow"
 
 
-def test_rule_confirm_beats_low_risk():
+def test_rule_confirm_beats_low_risk(monkeypatch):
+    _on_mac(monkeypatch)
     # Deleting files by shortcut asks even when the decider says low risk.
     for line in ("press cmd+delete", "press cmd+shift+delete"):
         assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(line))).action == "confirm", line
@@ -47,7 +57,8 @@ def test_decider_risk_threshold_and_normalization():
     assert v.action == "allow" and v.risk == 0.25
 
 
-def test_confirmation_cannot_be_split_or_padded():
+def test_confirmation_cannot_be_split_or_padded(monkeypatch):
+    _on_mac(monkeypatch)
     gate = SafetyGate(FakeDecider({"risk": 0}))
     for line in ("press rightcmd+delete", "press cmd+a+delete", "press cmd+option+delete"):
         assert run(gate.check(parse_line(line))).action == "confirm", line
@@ -81,7 +92,7 @@ def test_confirmations_off_never_asks_but_deny_rules_hold():
 def test_safe_commands_skip_decider():
     d = FakeDecider()
     gate = SafetyGate(d)
-    address = "press ctrl+l" if sys.platform == "win32" else "press cmd+l"
+    address = "press ctrl+l" if not host.is_mac() else "press cmd+l"
     for line in ("move 1 1", "scroll 1 1 0 10", "wait 10", "press down", 'say "x"', address):
         assert run(gate.check(parse_line(line))).action == "allow"
     assert d.calls == []

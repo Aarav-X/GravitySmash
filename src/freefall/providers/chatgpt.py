@@ -40,12 +40,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
-from .. import __version__
+from .. import __version__, host
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
@@ -57,6 +58,8 @@ TOOL_DESCRIPTION = (
     "Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type \"hello\", "
     "done \"summary\"). Freefall checks every line with its safety gate before anything happens."
 )
+if host.is_linux(sys.platform):
+    TOOL_DESCRIPTION = TOOL_DESCRIPTION.replace("user's Mac", "user's Linux desktop").replace("cmd+t", "ctrl+t")
 TOOL_SPEC: dict[str, Any] = {
     "type": "function",
     "name": TOOL_NAME,

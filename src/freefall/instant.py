@@ -3,7 +3,7 @@
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
-    zoom in | zoom out         -> press cmd+= | press cmd+-
+    zoom in | zoom out         -> press cmd+= | press cmd+-  (control on Linux)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from dataclasses import dataclass
 
+from . import host
 from .act.keys import parse_combo
 from .commands import MAX_TYPE_CHARS, quote
 
@@ -149,7 +151,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
 
     m = _ZOOM.match(low)
     if m:
-        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"))
+        mod = "control" if host.is_linux(sys.platform) else "cmd"
+        return Intent("press", keys=(mod, "=") if m.group(1) == "in" else (mod, "-"))
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)

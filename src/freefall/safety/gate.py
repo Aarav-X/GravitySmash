@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
+from .. import host
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
@@ -60,6 +61,33 @@ WINDOWS_DENY_TEXT = re.compile(
 # Windows: Shift+Delete deletes files without the Recycle Bin. Like the macOS
 # list below, only deleting asks; locking, Run and closing an app do not.
 WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
+# Linux: DENY_TEXT above already covers sudo, rm -rf, mkfs, dd and pipe-to-sh.
+# This adds commands that gain root, power off, or wipe disks, matched only in
+# command position (start of text or after a shell separator), like Windows.
+LINUX_DENY_TEXT = re.compile(
+    r"""(?:^|[;&|(`\r\n]|\$\()\s*
+        (?:(?:/usr)?/s?bin/)?
+        (?:
+            (?:pkexec|doas|shutdown|reboot|poweroff|halt|wipefs|shred|fdisk|sfdisk|parted|
+               mkswap|blkdiscard)(?=[\s;&|)]|$)
+          | su(?:\s+-[a-z]*|\s+root\b)?(?=\s*(?:[;&|)]|$))
+          | systemctl\s+(?:poweroff|reboot|halt|kexec|isolate)\b
+          | init\s+[06]\b
+          | kill(?:all)?\s+-(?:9|kill)\s+-1\b
+          | chmod\s+-[a-z]*r[a-z]*\s+\S+\s+/(?:\s|$)
+          | chown\s+-[a-z]*r[a-z]*\s+\S+\s+/(?:\s|$)
+        )
+      | >\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk)""",
+    re.I | re.X,
+)
+# Linux: Shift+Delete deletes files without the Trash in file managers, and
+# Ctrl+Alt+Backspace / Ctrl+Alt+Delete can end the session or reboot. Locking
+# the screen (super+l) does not ask, like Windows.
+LINUX_CONFIRM_COMBOS = [
+    {"shift", "forwarddelete"},
+    {"control", "option", "delete"},
+    {"control", "option", "forwarddelete"},
+]
 
 
 def normalize_for_deny(text: str) -> str:
@@ -86,6 +114,8 @@ SAFE_COMBOS = [
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")
 ] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
+# Linux desktops use the same ctrl-based navigation and clipboard keys.
+LINUX_SAFE_COMBOS = WINDOWS_SAFE_COMBOS
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -141,8 +171,10 @@ class SafetyGate:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
             # backslashes, which are path separators on Windows.
+            os_name = host.os_name(sys.platform)
             if DENY_TEXT.search(normalize_for_deny(text)) or (
-                    sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
+                    os_name == "windows" and WINDOWS_DENY_TEXT.search(text)) or (
+                    os_name == "linux" and LINUX_DENY_TEXT.search(normalize_for_deny(text))):
                 return Verdict("deny", "dangerous shell text")
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.
@@ -150,8 +182,11 @@ class SafetyGate:
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
                     for k in cmd.args["keys"]}
-            if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
+            if host.is_windows(sys.platform) and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
+            if host.is_linux(sys.platform) and any(c <= keys for c in LINUX_CONFIRM_COMBOS):
+                what = "deletes" if "shift" in keys else "ends the session"
+                return Verdict("confirm", f"{what}: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
         return None
@@ -163,8 +198,10 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
-            if sys.platform == "win32":
+            if host.is_windows(sys.platform):
                 return not (keys <= SAFE_KEYS or keys in WINDOWS_SAFE_COMBOS)
+            if host.is_linux(sys.platform):
+                return not (keys <= SAFE_KEYS or keys in LINUX_SAFE_COMBOS)
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
 

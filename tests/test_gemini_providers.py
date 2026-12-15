@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import sys
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +15,7 @@ import pytest
 from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
+from freefall import host
 from freefall.commands import Command, parse_line
 from freefall.config import Config
 from freefall.providers import _http
@@ -204,10 +204,10 @@ def test_grid_denormalize_points_and_bounds():
         (
             "type",
             {"x": 500, "y": 100, "text": "Freefall", "clear_before_typing": True},
-            ["click 640 80", "press ctrl+a" if sys.platform == "win32" else "press cmd+a", "press delete", 'type "Freefall"'],
+            ["click 640 80", "press ctrl+a" if not host.is_mac() else "press cmd+a", "press delete", 'type "Freefall"'],
         ),
         ("press_key", {"key": "Enter"}, ["press return"]),
-        ("press_key", {"key": "BackSpace"}, ["press backspace" if sys.platform == "win32" else "press delete"]),
+        ("press_key", {"key": "BackSpace"}, ["press backspace" if not host.is_mac() else "press delete"]),
         ("press_key", {"key": "Delete"}, ["press forwarddelete"]),
         ("press_key", {"key": "ArrowUp"}, ["press up"]),
         ("press_key", {"key": " "}, ["press space"]),
@@ -302,7 +302,7 @@ def test_normalize_gemini_key_aliases():
     assert normalize_gemini_key("Control_L") == "control"
     assert normalize_gemini_key("Super_L") == "cmd"
     assert normalize_gemini_key("Alt_R") == "rightoption"
-    assert normalize_gemini_key("BackSpace") == ("backspace" if sys.platform == "win32" else "delete")
+    assert normalize_gemini_key("BackSpace") == ("backspace" if not host.is_mac() else "delete")
     assert normalize_gemini_key("Delete") == "forwarddelete"
     assert normalize_gemini_key("UnknownKeyXYZ") is None
 

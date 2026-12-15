@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from io import BytesIO
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -51,7 +52,8 @@ from freefall.server.session import HEADER
         ("open ~/Projects", "open", dict(text="~/Projects")),
     ],
 )
-def test_grammar_matches(text, kind, extra):
+def test_grammar_matches(text, kind, extra, monkeypatch):
+    monkeypatch.setattr(instant, "sys", SimpleNamespace(platform="darwin"))  # zoom uses cmd on macOS
     m = instant.match(text)
     assert m is not None and m.kind == kind
     for k, v in extra.items():
@@ -97,7 +99,8 @@ def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     assert instant.plan(instant.match("a bit more", last_scroll=(0, 0, -40), now=1), 10, 10) == ["scroll 5 5 0 -40"]
 
 
-def test_plan_lines_parse_and_pass_through_the_gate():
+def test_plan_lines_parse_and_pass_through_the_gate(monkeypatch):
+    monkeypatch.setattr(instant, "sys", SimpleNamespace(platform="darwin"))  # zoom uses cmd on macOS
     lines = []
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
         lines += instant.plan(instant.match(text), 640, 400)
@@ -373,3 +376,9 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_zoom_uses_control_on_linux(monkeypatch):
+    monkeypatch.setattr(instant, "sys", SimpleNamespace(platform="linux"))
+    assert instant.match("zoom in").keys == ("control", "=")
+    assert instant.match("zoom out").keys == ("control", "-")

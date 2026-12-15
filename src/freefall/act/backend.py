@@ -7,6 +7,10 @@ from .quartz import DryRunBackend
 
 
 def live_backend():
+    if sys.platform.startswith("linux"):
+        from .. import host
+
+        raise RuntimeError("local input is not built into the brain. " + host.LINUX_CLIENT_HINT)
     if sys.platform == "win32":
         from .windows import WindowsBackend
 

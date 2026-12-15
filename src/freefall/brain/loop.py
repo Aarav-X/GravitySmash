@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, TextIO, Protocol
 
+from .. import host
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.mapping import Mapping
@@ -301,7 +302,7 @@ class Brain:
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
                 self.feedback.append(
                     f"{cmd.as_written} refused: in Background mode keys reach only the app in front, so system "
-                    "shortcuts like Spotlight (cmd+space) and the app switcher (cmd+tab) do nothing. "
+                    f"shortcuts like {host.launcher_hint()} do nothing. "
                     'To launch or switch to an app write open "App Name". The rest of that turn was skipped.')
                 self.print(f"  REFUSED {cmd.raw}: background mode")
                 self._log("background_refused", line=cmd.raw)

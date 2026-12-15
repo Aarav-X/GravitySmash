@@ -66,6 +66,10 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Microphone audio sent since the last `end_audio` (bytes), and the
+    /// `audio_in` media sequence.
+    audio_bytes: usize,
+    audio_seq: u32,
 }
 
 impl<T: Transport> Client<T> {
@@ -91,6 +95,8 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            audio_bytes: 0,
+            audio_seq: 0,
         }
     }
 
@@ -150,6 +156,34 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// Send one chunk of push-to-talk audio as an `audio_in` media frame:
+    /// PCM16 little endian, 24 kHz mono. Nothing is sent after Esc twice.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped || pcm.is_empty() {
+            return Ok(());
+        }
+        if pcm.len() % 2 != 0 {
+            return Err("PCM16 audio needs an even number of bytes".into());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t.send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm))?;
+        self.audio_bytes += pcm.len();
+        Ok(())
+    }
+
+    /// The talk key was released: send `input.audio.end` so the brain
+    /// transcribes what `send_audio` sent. Returns false (and sends nothing)
+    /// when no audio was sent, since the brain refuses an empty request.
+    pub fn end_audio(&mut self) -> Result<bool, String> {
+        if self.stopped || self.audio_bytes == 0 {
+            self.audio_bytes = 0;
+            return Ok(false);
+        }
+        self.audio_bytes = 0;
+        self.send(ev::INPUT_AUDIO_END, &json!({}))?;
+        Ok(true)
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -166,7 +200,15 @@ impl<T: Transport> Client<T> {
                 return Ok(false);
             }
         };
-        let frame = self.b.capture.grab(display, &plan)?;
+        // A grab can fail for a moment (a window moved or closed between the
+        // window list and the read). No frame this tick; the next one retries.
+        let frame = match self.b.capture.grab(display, &plan) {
+            Ok(f) => f,
+            Err(e) => {
+                self.log.push(format!("no frame: grab failed: {e}"));
+                return Ok(false);
+            }
+        };
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log.push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
@@ -388,5 +430,38 @@ impl<T: Transport> Client<T> {
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
         };
         self.send(ev::CLIENT_STATE, &state)
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+    use crate::fakes;
+    use crate::transport::{Incoming, Transport, mem_pair};
+
+    #[test]
+    fn push_to_talk_audio_is_media_frames_then_audio_end() {
+        let (client_end, mut brain) = mem_pair();
+        let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, fakes::backends(None).0);
+        let t = Duration::from_millis(100);
+        // Nothing sent yet: no audio.end (the brain refuses an empty request).
+        assert_eq!(c.end_audio(), Ok(false));
+        assert!(brain.recv(Duration::from_millis(10)).unwrap().is_none());
+        assert!(c.send_audio(&[1, 2, 3]).is_err());
+        c.send_audio(&[]).unwrap();
+        c.send_audio(&[1, 0, 2, 0]).unwrap();
+        c.send_audio(&[3, 0]).unwrap();
+        for (want_seq, want) in [(1u32, vec![1u8, 0, 2, 0]), (2, vec![3, 0])] {
+            let Some(Incoming::Binary(b)) = brain.recv(t).unwrap() else { panic!("no audio frame") };
+            let (kind, _, seq, payload) = media::decode(&b).unwrap();
+            assert_eq!((kind, seq, payload), (MediaKind::AudioIn, want_seq, &want[..]));
+        }
+        assert_eq!(c.end_audio(), Ok(true));
+        let Some(Incoming::Text(text)) = brain.recv(t).unwrap() else { panic!("no audio end") };
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((v["type"].as_str(), &v["data"]), (Some(ev::INPUT_AUDIO_END), &json!({})));
+        // A second release without new audio sends nothing.
+        assert_eq!(c.end_audio(), Ok(false));
+        assert!(brain.recv(Duration::from_millis(10)).unwrap().is_none());
     }
 }

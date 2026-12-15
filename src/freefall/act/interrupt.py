@@ -15,7 +15,8 @@ from typing import Callable
 from ..safety.killswitch import KillSwitch
 from .quartz import OUR_TAG
 
-ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
+# Esc: Windows VK_ESCAPE, Linux evdev KEY_ESC (the client watches input there), macOS kVK_Escape.
+ESC_KEYCODE = 0x1B if sys.platform == "win32" else 1 if sys.platform.startswith("linux") else 53
 
 
 class UserInputMonitor:
@@ -65,6 +66,12 @@ class UserInputMonitor:
                 if self._ready.is_set():
                     self.killswitch.trigger(self.error)
                 self._ready.set()
+            return
+        if sys.platform.startswith("linux"):
+            from .. import host
+
+            self.error = "no local input monitor in the brain. " + host.LINUX_CLIENT_HINT
+            self._ready.set()
             return
         self._run_quartz()
 

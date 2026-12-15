@@ -17,6 +17,7 @@
 //! [`real_backends`] picks the backends for the running session.
 
 pub mod atspi;
+pub mod cli;
 pub mod display;
 pub mod frame;
 pub mod proc;
@@ -73,7 +74,7 @@ pub trait Watch {
 /// The Linux backends for the running session.
 #[cfg(target_os = "linux")]
 pub fn real_backends() -> Result<Backends, String> {
-    wiring::backends()
+    wiring::backends(freefall_client_core::protocol::Mode::DryRun, None).map(|(b, _)| b)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -82,4 +83,4 @@ pub fn real_backends() -> Result<Backends, String> {
 }
 
 #[cfg(target_os = "linux")]
-mod wiring;
+pub mod wiring;

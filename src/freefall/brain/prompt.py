@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 
+from .. import host
 from ..types import Frame
 
 _MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that.
@@ -12,6 +13,10 @@ _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
 - Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - Use ctrl+c and ctrl+v for the clipboard. Delete removes the next character, backspace the previous one.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
+_LINUX_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
+- Press super to open the app launcher or activities overview, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
+- Use ctrl+c and ctrl+v for the clipboard; in a terminal use ctrl+shift+c and ctrl+shift+v. Delete removes the next character, backspace the previous one.
+- Shift+Delete in a file manager deletes files permanently and asks for confirmation. Never run sudo, rm -rf or other destructive shell commands."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -49,10 +54,11 @@ How to work:
 
 _MAC_PROMPT = _TEMPLATE.format(os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS)
 _WINDOWS_PROMPT = _TEMPLATE.format(os_name="Windows", modifier="ctrl", shortcuts=_WINDOWS_SHORTCUTS)
+_LINUX_PROMPT = _TEMPLATE.format(os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS)
 
 
 def _platform_prompt() -> str:
-    return _WINDOWS_PROMPT if sys.platform == "win32" else _MAC_PROMPT
+    return {"windows": _WINDOWS_PROMPT, "linux": _LINUX_PROMPT}.get(host.os_name(sys.platform), _MAC_PROMPT)
 
 
 SYSTEM_PROMPT = _platform_prompt()
@@ -113,6 +119,8 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: boo
     guide: the teaching prompt (Guide mode): say, point and ink only.
     """
     prompt = GUIDE_PROMPT if guide else _platform_prompt()
+    if guide and host.is_linux(sys.platform):
+        prompt = prompt.replace("things on their Mac.", "things on their Linux desktop.")
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:
@@ -154,7 +162,7 @@ def build_context(
         lines.append("Notes: " + " | ".join(notes[-5:]))
     screen = f"Screenshot: {frame.width}x{frame.height} px"
     if d is not None:
-        unit = "px" if sys.platform == "win32" else "pt"
+        unit = "pt" if host.is_mac(sys.platform) else "px"
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
@@ -184,7 +192,9 @@ def build_context(
     elif background:
         lines.append(
             "Mode: background. Your keys and clicks reach only the app in front, never the system: "
-            'Spotlight, cmd+tab and other system shortcuts are refused. Use open "App Name" to launch or switch apps.'
+            + ("the launcher, alt+tab and other system shortcuts are refused. " if host.is_linux(sys.platform)
+               else "Spotlight, cmd+tab and other system shortcuts are refused. ")
+            + 'Use open "App Name" to launch or switch apps.'
         )
     elif dry_run:
         lines.append(

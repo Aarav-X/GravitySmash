@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import sys
 
+from .. import host
+
 KEY_CODES: dict[str, int] = {
     # letters
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
@@ -66,9 +68,9 @@ def normalize_key(name: str) -> str | None:
         return None
     if len(k) == 1 and k in KEY_CODES:
         return k
-    # Keep the internal Quartz names stable across platforms. On Windows
-    # the literal Delete key is forward delete, while Backspace remains 0x08.
-    if sys.platform == "win32" and k == "delete":
+    # Keep the internal Quartz names stable across platforms. On Windows and
+    # Linux the literal Delete key is forward delete; Backspace stays backspace.
+    if not host.is_mac(sys.platform) and k == "delete":
         return "forwarddelete"
     k = ALIASES.get(k, k)
     return k if k in KEY_CODES else None

@@ -46,7 +46,15 @@ def _cursor_position_quartz() -> tuple[float, float]:
     return float(p.x), float(p.y)
 
 
+def _linux_unsupported():
+    from .. import host
+
+    return RuntimeError("no local display access in the brain. " + host.LINUX_CLIENT_HINT)
+
+
 def list_displays() -> list[DisplayGeometry]:
+    if sys.platform.startswith("linux"):
+        raise _linux_unsupported()
     if sys.platform == "win32":
         from .displays_win import list_displays as _win_list
 
@@ -55,6 +63,8 @@ def list_displays() -> list[DisplayGeometry]:
 
 
 def cursor_position() -> tuple[float, float]:
+    if sys.platform.startswith("linux"):
+        raise _linux_unsupported()
     if sys.platform == "win32":
         from .displays_win import cursor_position as _win_cursor
 
