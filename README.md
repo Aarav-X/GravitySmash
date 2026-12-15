@@ -122,6 +122,10 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+With `run --voice` or `run --voice-file`, add `--require-wake-word` and say the name and request together, as in “Freefall, scroll down”. The transcript can start with “Freefall”, “Free fall” or “Free-fall”. Freefall waits for the full utterance, removes the name and checks whether the rest is a request addressed to it. Rejected speech stays out of the voice event history.
+
+The check happens **after transcription**. The configured speech provider still receives each utterance, including background speech. The option is off by default and applies only to the CLI voice inputs above.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

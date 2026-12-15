@@ -10,6 +10,7 @@ and the brain can start. The final transcript is delivered later through
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Awaitable, Callable
@@ -18,6 +19,9 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .stt import STT
 from .vad import EnergyVAD
+
+# Recognizers can split or hyphenate the name. Strip repeated calls together.
+_WAKE_PREFIX = re.compile(r"^(?:free[ -]?fall(?:[\s,.:;!?–—]+|$))+", re.IGNORECASE)
 
 INTENT_COMPLETE = dq.Question(
     name="intent_complete",
@@ -50,6 +54,7 @@ class VoicePipeline:
     events: list[VoiceEvent] = field(default_factory=list)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    require_wake_word: bool = False
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -124,7 +129,8 @@ class VoicePipeline:
                     if ev.kind == "start":
                         last_partial = time.monotonic()
                         self._fired = False
-                    elif ev.kind == "speech":
+                    elif ev.kind == "speech" and not self.require_wake_word:
+                        # A partial transcript can still gain or lose the wake word.
                         if time.monotonic() - last_partial >= self.partial_every_s and (pending is None or pending.done()):
                             last_partial = time.monotonic()
                             pending_fired = False
@@ -147,17 +153,26 @@ class VoicePipeline:
         try:
             text = await self.stt.transcribe(pcm, rate)
         except Exception as exc:
-            self.events.append(VoiceEvent("ignored", f"stt failed: {exc}", time.monotonic() - start))
+            detail = "stt failed" if self.require_wake_word else f"stt failed: {exc}"
+            self.events.append(VoiceEvent("ignored", detail, time.monotonic() - start))
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
             return
+        if self.require_wake_word:
+            # The local decider treats "Freefall" itself as an imperative.
+            # Ask about the request without the name, and never log side talk.
+            text, matched = _WAKE_PREFIX.subn("", text.strip(), count=1)
+            if not matched or not text or self.decider is None:
+                self.events.append(VoiceEvent("ignored", "", time.monotonic() - start, stt_ms=stt_ms))
+                return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
         # p is None only when a configured decider failed or gave no answer:
         # fail closed, so speech nobody judged as addressed never starts a task.
         kind = "final" if (p is not None and p >= 0.5) else "ignored"
-        self.events.append(VoiceEvent(kind, text, time.monotonic() - start, p, stt_ms, dms))
+        logged = "" if self.require_wake_word and kind == "ignored" else text
+        self.events.append(VoiceEvent(kind, logged, time.monotonic() - start, p, stt_ms, dms))
         if kind == "final":
             if not self._fired:
                 self._fired = True
