@@ -198,7 +198,8 @@ def test_overlay_client_runs_the_same_client_with_the_companion():
     bench = bench_live.Bench(Config(), freefall=Path("/x/freefall-client"), fixture=Path("/x/F.app"), out_dir=Path("/x"))
     bench.port = 9
     headless = bench.client_args()
-    assert "--overlay" not in headless and headless[:4] == ["/x/freefall-client", "connect", "--brain", "ws://127.0.0.1:9"]
+    assert "--overlay" not in headless
+    assert headless[:4] == [str(Path("/x/freefall-client")), "connect", "--brain", "ws://127.0.0.1:9"]
     assert bench.client_args("overlay") == headless + ["--overlay"]
     with pytest.raises(ValueError, match="unknown client"):
         bench.client_args("app")
