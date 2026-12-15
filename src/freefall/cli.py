@@ -455,7 +455,7 @@ def cmd_doctor(args) -> int:
 
 # ------------------------------------------------------------------------- run
 async def _run_planner(brain, task_text: str, stop: asyncio.Event):
-    """Wake a stalled CLI run on double Esc, even if no more tokens arrive."""
+    """Wake a stopped CLI run even if no more tokens arrive."""
     from .brain import RunResult
 
     if not stop.is_set() and not brain.killswitch.stopped:
@@ -556,20 +556,17 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     monitor = None
+    # Esc, a failed monitor and the planner itself can all trip the switch.
+    loop = asyncio.get_running_loop()
     stop = asyncio.Event()
+    killswitch.on_stop = lambda: loop.call_soon_threadsafe(stop.set)
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
-
-        loop = asyncio.get_running_loop()
-
-        def on_kill():
-            stop.set()
-            out("KILL SWITCH: Esc x2, stopping")
 
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=(lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")) if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(on_kill),
+            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:

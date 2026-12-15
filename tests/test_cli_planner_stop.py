@@ -16,7 +16,7 @@ from freefall.telemetry import read_run
 from freefall.types import DisplayGeometry, Frame
 
 
-@pytest.mark.parametrize("stage", ["first token", "holding shift", "single Esc"])
+@pytest.mark.parametrize("stage", ["first token", "holding shift", "monitor lost", "single Esc"])
 def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
     async def run():
         stalled = asyncio.Event()
@@ -34,7 +34,7 @@ def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
 
         async def stream(*args, **kwargs):
             try:
-                if stage == "holding shift":
+                if stage in {"holding shift", "monitor lost"}:
                     yield "hold shift\n"
                     while not recorder.posted:
                         await asyncio.sleep(0)
@@ -68,13 +68,18 @@ def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
                 assert await asyncio.wait_for(job, 1) == 0
                 assert "result: asked" in capsys.readouterr().out
             else:
-                monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=1.2)
+                if stage == "monitor lost":
+                    # The monitor thread can stop the run without an Esc callback.
+                    await asyncio.to_thread(monitor.killswitch.trigger, "input monitor stopped")
+                else:
+                    monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=1.2)
                 assert await asyncio.wait_for(job, 1) == 1
-                assert "result: stopped" in capsys.readouterr().out
+                output = capsys.readouterr().out
+                assert "result: stopped" in output and monitor.killswitch.reason in output
                 events = read_run(next(tmp_path.glob("*.jsonl")))
                 assert [e["status"] for e in events if e["type"] == "run_done"] == ["stopped"]
             assert closed.is_set() and not monitors
-            expected = [("key_down", "shift"), ("key_up", "shift")] if stage == "holding shift" else []
+            expected = [("key_down", "shift"), ("key_up", "shift")] if stage in {"holding shift", "monitor lost"} else []
             assert [(e.kind, e.key) for e in recorder.posted] == expected
             assert at_close == [kind for kind, key in expected]
         finally:
