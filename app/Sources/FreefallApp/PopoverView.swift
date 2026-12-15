@@ -310,10 +310,20 @@ struct PopoverView: View {
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
-                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
+                    Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 30, alignment: .trailing)
+                    Button {
+                        state.ask(t.title)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(P.ink2)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Replay prompt")
+                    .accessibilityLabel("Replay \(t.title)")
                 }
                 .frame(height: 26)
-                .accessibilityElement(children: .combine)
             }
         }
     }

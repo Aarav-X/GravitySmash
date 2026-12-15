@@ -64,9 +64,19 @@ struct HistoryView: View {
             }
             Spacer()
             Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+            Button {
+                state.ask(t.title)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(P.ink2)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .help("Replay prompt")
+            .accessibilityLabel("Replay \(t.title)")
         }
         .frame(height: 34)
-        .accessibilityElement(children: .combine)
     }
 
     func detail(_ t: TaskRecord) -> some View {
