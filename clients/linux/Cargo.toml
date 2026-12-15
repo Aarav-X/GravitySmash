@@ -13,9 +13,14 @@ path = "src/main.rs"
 
 [dependencies]
 freefall-client-core.workspace = true
+# Frames to JPEG, pure Rust, so frame.rs is tested on any OS.
+jpeg-encoder = "=0.7.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Read X11 client windows and check their reported pid against the X server (XRes).
-x11rb = { version = "=0.14.0", features = ["res"] }
-# Later: zbus (AT-SPI and the xdg-desktop-portal over D-Bus) and a PipeWire
-# binding for the ScreenCast stream.
+# X11: client windows with XRes pid checks, root/per-window capture (Composite),
+# displays (RandR), drive-mode input (XTest), Esc twice and user takeover (XInput2).
+x11rb = { version = "=0.14.0", features = ["res", "composite", "randr", "xtest", "xinput", "shape"] }
+# AT-SPI and the xdg-desktop-portal (ScreenCast, RemoteDesktop, GlobalShortcuts) over D-Bus.
+zbus = { version = "=6.6.0", default-features = false, features = ["blocking-api", "async-io"] }
+# The ScreenCast stream on Wayland.
+pipewire = "=0.10.1"
