@@ -209,6 +209,11 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif error == "no_target_app" and s.mode == "background":
+                self.feedback.append(
+                    'Last command failed (no_target_app in background mode): use open "App Name" '
+                    "or click a visible app window first instead of sending keyboard-only input."
+                )
             else:
                 self.killswitch.trigger("command failed or denied")
 
