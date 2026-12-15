@@ -169,6 +169,9 @@ class Session:
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
+        self._publish_lock = asyncio.Lock()
+        self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
+        self._last_note_id = 0
         self.serial = 0
         self.pending = {}
         self.audio = bytearray()
@@ -613,8 +616,21 @@ class Session:
         )
 
     async def publish_tasks(self):
-        for t in self.tasks.list():
-            await self.emit("task.updated", **self.describe(t))
+        if self.ws is None:
+            return
+        # One connection per session. Titles are immutable, and a new note
+        # invalidates its task even when the state and origin haven't changed.
+        async with self._publish_lock:
+            for note_id, key in self.tasks.note_targets_since(self._last_note_id):
+                if key is not None:
+                    self._published_tasks.pop(key, None)
+                self._last_note_id = note_id
+            for t in self.tasks.list():
+                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
+                if self._published_tasks.get(t.id) == version:
+                    continue
+                await self.emit("task.updated", **self.describe(t))
+                self._published_tasks[t.id] = version
 
     @property
     def private_capture(self):
