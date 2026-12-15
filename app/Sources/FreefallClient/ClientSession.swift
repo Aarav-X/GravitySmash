@@ -1019,6 +1019,20 @@ public final class ClientSession {
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        // NSRunningApplication updates on the main run loop. Leave both
+        // queues free for stop and cancel while a save sheet may be open.
+        if let exited = out.quitCheck, !exited() {
+            guard let t = out.postedAt, clock.now() - t < 3 else {
+                finish(cmd, ExecOutcome(ok: false, error: "quit_pending", via: out.via))
+                return
+            }
+            let ticket = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.generation == ticket else { return }
+                self.finish(cmd, out)
+            }
+            return
+        }
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id

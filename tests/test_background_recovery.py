@@ -323,3 +323,27 @@ def test_copy_grammar():
     assert g.args == dict(x=640, y=400, w=320, h=200) and g.raw == "copy 640 400 320 200"
     # Only the app client lists it; the terminal runner cannot copy.
     assert "copy X Y W H" not in system_prompt(platform="macos")
+
+
+def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
+    seen = []
+    planner(monkeypatch, [['open "Δ42"', 'done "OK"']], seen)
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="Δ42")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == 'open "Δ42"'
+            await send(ws, "client.state", frontmost_app="XYZ")
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"opened_app": "XYZ"})],
+            )
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "OK"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())

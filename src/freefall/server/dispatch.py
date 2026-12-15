@@ -250,7 +250,13 @@ class WireSink(Executor):
             await s.emit("say", text=CLIPBOARD_NOTICE)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        result = ExecResult(cmd, posted_t=s.clock.now())
+        observed = reply.get("observed")
+        if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+            display = observed.get("opened_app")
+            if isinstance(display, str) and display.isprintable() and len(display) <= 256:
+                result.opened_app = display
+        return result
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
@@ -262,7 +268,7 @@ RECOVERY_HINTS = {
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open.",
-    "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
+    "off_target_app": "this session is limited to one app, so actions on other apps or folders are blocked. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",

@@ -61,7 +61,7 @@ def moves_focus(cmd: Command) -> bool:
     """A line after which keyboard focus may be somewhere else: the client's
     last focus report no longer counts until a newer one arrives."""
     v, a = cmd.verb, cmd.args
-    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type"):
+    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "quit", "type"):
         return True
     if v in ("hold", "release"):
         # Any key but a lone modifier: arrows, Escape, letters with a held
@@ -118,12 +118,12 @@ class BrainConfig:
     background: bool = False
 
 
-# Shortcuts the system handles, not the app in front, per platform. Key names
+# Shortcuts that cannot be safely directed in background mode. Key names
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
 # app's own completion shortcut.
 GLOBAL_COMBOS = {
-    "macos": [{"cmd", "space"}, {"cmd", "option", "space"}, {"cmd", "tab"}, {"cmd", "shift", "tab"}],
+    "macos": [{"cmd", "q"}, {"cmd", "space"}, {"cmd", "option", "space"}, {"cmd", "tab"}, {"cmd", "shift", "tab"}],
     "windows": [
         {"cmd"},
         {"cmd", "s"},
@@ -145,8 +145,8 @@ GLOBAL_COMBOS = {
 
 
 def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` of a system-wide shortcut on this platform, such as
-    cmd+space on macOS or win or alt+tab on Windows."""
+    """True for a shortcut unsuitable for background input, such as
+    cmd+space or unfocused cmd+q on macOS, or alt+tab on Windows."""
     if cmd.verb != "press":
         return False
     keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in cmd.args["keys"]}
@@ -416,7 +416,7 @@ class Brain:
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
-                    'To launch or switch to an app write open "App Name".'
+                    'To launch or switch to an app write open "App Name". To quit it write quit "App Name".'
                     if can_open
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
@@ -824,7 +824,11 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
-            self._opened = cmd.args["text"]
+            self._opened = res.opened_app or cmd.args["text"]
+        if cmd.verb == "quit" and res.error is None and self._opened:
+            # A verified exit can change the frontmost app, including when
+            # open and quit used different localizations of its name.
+            self._opened = None
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
