@@ -159,6 +159,9 @@ def _is_loopback(url: str) -> bool:
         return False
 
 
+LOCAL_PROVIDERS = ("ollama", "lmstudio", "vllm")
+
+
 def _local_server_status(r, url: str) -> str:
     if r.status_code != 200:
         return f"HTTP {r.status_code} ({url})"
@@ -169,8 +172,8 @@ def _local_server_status(r, url: str) -> str:
     if not isinstance(payload, dict) or "data" not in payload:
         return f"unexpected response ({url})"
     data = payload["data"]
-    if data is None:
-        return f"reachable at {url} (0 models)"
+    if data is None or data == []:
+        return f"no models available ({url})"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
     return f"reachable at {url} ({len(data)} models)"
@@ -185,7 +188,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        for vendor in LOCAL_PROVIDERS:
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -305,7 +308,10 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
                      f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'")
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if vendor in LOCAL_PROVIDERS and vendor not in local_up:
+        fixes.append(f"The configured provider {cfg.provider} is unavailable. Check the server status above, "
+                     "start the server and load a model, or select another provider.")
+    elif not usable and sys.platform == "win32":
         fixes.append("No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
                      "For an offline demo run freefall run --provider fake:demo --text hi")
     elif not usable:
