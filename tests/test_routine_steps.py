@@ -123,3 +123,20 @@ def test_a_modified_file_cannot_supply_arbitrary_commands_or_typed_values(change
     doc["steps"][0].update(change)
     with pytest.raises(ValueError):
         Routine.read(doc)
+
+
+@pytest.mark.parametrize("line", ["rightclick 94 14", "double 94 14", "scroll 94 14 0 -1", "drag 94 14 110 90"])
+def test_complex_gestures_keep_the_target_only_as_a_hint(line):
+    rec = Recording("weekly report", "FixtureApp")
+    rec.acknowledge(command(line), hit=BUTTON)
+    plan = Routine.read(rec.candidate("done").payload())
+    assert plan.steps[0].payload() == dict(action="plan", role="AXButton", label="Search")
+    assert plan.steps[0].resolve(table(BUTTON), plan.request) is None
+
+
+def test_even_an_element_type_tagged_as_dictation_cannot_enter_history():
+    rec = search()
+    cmd = command('type #1 "Jev"', FIELD)
+    cmd.args["dictation_id"] = "fixture"
+    rec.acknowledge(cmd)
+    assert rec.candidate("done") is None

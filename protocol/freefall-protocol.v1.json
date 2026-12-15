@@ -171,9 +171,10 @@
       "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
+        "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}]
+      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
     },
     "RoutineStep": {
       "description": "Resolve a role and label in the live table. A type step uses a one-based word in the original request, never an arbitrary command or a field value. A plan step hands off to the normal planner.",
@@ -186,7 +187,7 @@
       },
       "oneOf": [
         {"properties": {"action": {"const": "plan"}}, "maxProperties": 1},
-        {"properties": {"action": {"enum": ["press", "focus"]}}, "required": ["role", "label"], "maxProperties": 3},
+        {"properties": {"action": {"enum": ["press", "focus", "plan"]}}, "required": ["role", "label"], "maxProperties": 3},
         {"properties": {"action": {"const": "type"}}, "required": ["role", "label", "word"]}
       ]
     },

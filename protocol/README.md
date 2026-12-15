@@ -71,9 +71,13 @@ planner task can include a `routine` candidate. Offer it for review before
 saving. A done status alone is insufficient. Each step names a role and
 label, or explicitly returns control to the planner. A search step references
 a one-based word in the original request. No element numbers, coordinates,
-field values or raw typing commands belong in a routine.
+field values or raw typing commands belong in a routine. A single left click
+can become a press on the named element under it. For other gestures the
+element, when known, is only a hint for the planner.
 
-The user can type or say `run <name>` in the same target app. A unique,
+The user can type or say `run <name>` in the same target app. An explicit Run
+button sets `input.text.append.routine_only` to reject a missing routine
+instead of treating the stale name as a new request. A unique,
 enabled target in the current table goes through normal safety checks,
 confirmation and client acknowledgment. An unresolved step passes the
 original request and progress to the configured planner. A denial, a stop

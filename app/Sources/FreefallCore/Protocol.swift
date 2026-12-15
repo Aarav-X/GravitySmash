@@ -359,6 +359,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
+    public var routine_only: Bool? = nil
     public init(text: String, replay: Bool? = nil) {
         self.text = text
         self.replay = replay

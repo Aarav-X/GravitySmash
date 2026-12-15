@@ -512,6 +512,11 @@ class Session:
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
+                required = d.get("routine_only", False)
+                if not isinstance(required, bool) or (
+                    required and (replay or not routines.match(self.routines, d["text"], exact=True))
+                ):
+                    raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
                 await self.start(d["text"], user=not replay)

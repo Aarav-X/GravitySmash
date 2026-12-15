@@ -30,12 +30,14 @@ def catalog(data: dict) -> dict[str, Routine]:
     return result
 
 
-def match(routines: dict[str, Routine], text: str) -> Routine | None:
+def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Routine | None:
     verb, _, name = _key(text).partition(" ")
     if verb != "run":
         return None
     # Speech transcription often adds a final period. Prefer the exact name.
-    return routines.get(name) or routines.get(name.removesuffix("."))
+    if exact or name in routines:
+        return routines.get(name)
+    return routines.get(name.removesuffix("."))
 
 
 async def replay(brain, routine: Routine) -> RunResult | None:

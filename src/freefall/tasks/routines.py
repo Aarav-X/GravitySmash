@@ -56,7 +56,7 @@ class Step:
     word: int | None = None
 
     def payload(self) -> dict:
-        if self.action == "plan":
+        if self.action == "plan" and not self.role:
             return {"action": "plan"}
         result: dict[str, Any] = dict(action=self.action, role=self.role, label=self.label)
         if self.word is not None:
@@ -70,7 +70,7 @@ class Step:
         if not isinstance(data, dict):
             raise ValueError("invalid routine step")
         action, role, label = data.get("action"), data.get("role"), data.get("label")
-        if action not in ("press", "focus", "type") or not isinstance(role, str) or role not in ACTIONABLE:
+        if action not in ("press", "focus", "type", "plan") or not isinstance(role, str) or role not in ACTIONABLE:
             raise ValueError("invalid routine action or role")
         if not _public_line(label, 200):
             raise ValueError("invalid routine label")
@@ -135,11 +135,13 @@ class Recording:
     def acknowledge(self, cmd: Command, hit: dict | None = None) -> None:
         if not self.eligible or cmd.verb not in MUTATING:
             return
-        if len(self.steps) >= MAX_STEPS or cmd.verb == "type":
+        if len(self.steps) >= MAX_STEPS or cmd.verb == "type" or "dictation_id" in cmd.args:
             self.eligible = False  # do not save a partial task or typing into unknown focus
             return
         el = command_element(cmd)
-        action = cmd.verb.removeprefix("el_")
+        action = cmd.verb.removeprefix("el_") if el else "plan"
+        if hit is not None:
+            el = hit
         if cmd.verb == "click" and cmd.args["button"] == "left" and cmd.args["count"] == 1:
             el, action = hit, "press"
         word = None
@@ -162,6 +164,6 @@ class Recording:
     def candidate(self, status: str) -> Routine | None:
         if status != "done" or not self.eligible or not self.steps or not _valid_goal(self.request, self.target):
             return None
-        if not all(_public_line(s.label, 200) for s in self.steps if s.action != "plan"):
+        if not all(_public_line(s.label, 200) for s in self.steps if s.role):
             return None
         return Routine(self.request, self.target, tuple(self.steps))

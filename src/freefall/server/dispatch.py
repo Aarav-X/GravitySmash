@@ -394,7 +394,10 @@ class SessionBrain(Brain):
         elif cmd.verb in MUTATING:
             self._recoveries = 0
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
-                hit = self._hit(cmd.args["x"], cmd.args["y"]) if cmd.verb == "click" else None
+                hit = None
+                if cmd.verb in COORD_VERBS:
+                    x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
+                    hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):

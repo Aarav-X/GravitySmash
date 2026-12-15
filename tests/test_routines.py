@@ -48,8 +48,7 @@ class App:
             cmd = data["cmds"][0]
             self.commands.append(cmd)
             if self.after:
-                self.after(self)
-                self.after = None
+                self.after = self.after(self)
             if self.reply is None:
                 self.blocked.set()
                 return
@@ -328,5 +327,61 @@ def test_blocked_or_sensitive_tasks_do_not_offer_save(tmp_path, monkeypatch):
             client.frame(dict(FIELD, placeholder="Password"))
             done = await client.ask("search for Jev")
             assert done["state"] == "done" and "routine" not in done
+
+    asyncio.run(run())
+
+
+def test_explicit_run_never_plans_a_deleted_name_or_a_history_title(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            with pytest.raises(ValueError, match="unknown routine"):
+                await client.ask(routine_only=True)
+            await client.register()
+            with pytest.raises(ValueError, match="unknown routine"):
+                await client.ask("run weekly report.", routine_only=True)
+            with pytest.raises(ValueError, match="unknown routine"):
+                await client.ask(routine_only=True, replay=True)
+            assert (await client.ask(routine_only=True))["state"] == "done"
+            assert client.lines == ['type #1 "Jev"', "press #2"]
+
+    asyncio.run(run())
+
+
+def test_private_app_fixture_search_and_result_after_a_clean_approved_run(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register()
+            result = []
+
+            def fixture(app):
+                # An in-memory stand-in for FixtureApp's search field and button.
+                query = json.loads(app.lines[0].split(" ", 2)[2])
+                app.frame(dict(BUTTON, n=7, x=30), dict(FIELD, value=query))
+
+                def submit(app):
+                    assert app.lines[-1] == "press #7"
+                    result.append(f"Results for {query}")
+
+                return submit
+
+            client.after = fixture
+            done = await client.ask()
+            assert done["state"] == "done" and result == ["Results for Jev"]
+            assert len(client.data("computer.safety.finished")) == 2
+            assert not any(e["type"] == "turn" for e in read_run(client.session.telemetry.path))
+
+    asyncio.run(run())
+
+
+def test_coordinate_gestures_record_the_element_without_repeating_pixels(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            planner = FakeProvider(script=['click 95 13\nrightclick 95 14\ndone "finished"'])
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            done = await client.ask("Inspect the search menu")
+            assert done["routine"]["steps"] == [
+                dict(action="press", role="AXButton", label="Search"),
+                dict(action="plan", role="AXButton", label="Search"),
+            ]
 
     asyncio.run(run())
