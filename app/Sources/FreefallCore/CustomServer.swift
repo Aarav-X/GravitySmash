@@ -3,6 +3,8 @@ import Foundation
 /// One OpenAI-compatible service. Only the URL and model go in preferences.
 public struct CustomServer: Sendable, Equatable {
     public static let name = "Custom"
+    public static let live = "speech-planner"
+    public static let wakeKey = "liveWakeWord"
     public static let modelKey = "OPENAI_COMPATIBLE_API_KEY"
     public static let speechKey = "REMOTE_STT_API_KEY"
 

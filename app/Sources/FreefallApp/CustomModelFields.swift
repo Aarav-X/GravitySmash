@@ -103,3 +103,27 @@ struct CustomModelFields: View {
         failed = false
     }
 }
+
+struct CustomLiveSettings: View {
+    @ObservedObject var state: AppState
+    @ViewState private var phrase = ""
+
+    var body: some View {
+        Section {
+            LabeledContent("Live wake phrase") {
+                TextField("", text: $phrase).textFieldStyle(.roundedBorder).frame(width: 165)
+                Button("Apply") {
+                    state.wakeWord = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+                    phrase = state.wakeWord
+                    state.brainSettingsChanged()
+                }
+                .disabled(phrase == state.wakeWord || !phrase.contains(where: { $0.isLetter || $0.isNumber }))
+            }
+            .onAppear { phrase = state.wakeWord }
+            Text(state.voiceKeptLocal
+                 ? "Local speech is enabled in Voice. Custom STT and Live are inactive."
+                 : "Live sends all speech segments to STT, including background speech. Only addressed requests go to the LLM.")
+                .font(T.callout).foregroundStyle(P.ink2)
+        }
+    }
+}

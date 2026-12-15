@@ -10,7 +10,7 @@ extension AppState {
 
     var customEnvironment: [String: String] {
         guard isCustom else { return [:] }
-        var env: [String: String] = [:]
+        var env = ["FREEFALL_LIVE_WAKE_WORD": wakeWord]
         for service in activeServers { env.merge(service.environment) { _, value in value } }
         return env
     }

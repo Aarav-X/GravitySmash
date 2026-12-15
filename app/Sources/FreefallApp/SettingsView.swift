@@ -172,6 +172,7 @@ struct SettingsView: View {
         if state.isCustom {
             CustomModelFields(state: state, service: .llm)
             CustomModelFields(state: state, service: .stt)
+            CustomLiveSettings(state: state)
         }
         Section(header: FormHeader("Brain")) {
             LabeledContent("Brain") {

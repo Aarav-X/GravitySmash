@@ -144,6 +144,7 @@ final class AppState: ObservableObject {
     }
     @Published var customLLM: CustomServer?
     @Published var customSTT: CustomServer?
+    @Published var wakeWord: String { didSet { defaults.set(wakeWord, forKey: CustomServer.wakeKey) } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
@@ -301,6 +302,10 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var liveProblem: String?
+    private var liveReady = false
+    private var liveTimeout: DispatchWorkItem?
+    private var gotLiveAudio = false
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -366,6 +371,7 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         customLLM = CustomServer.load(.llm, from: d)
         customSTT = CustomServer.load(.stt, from: d)
+        wakeWord = d.string(forKey: CustomServer.wakeKey) ?? "Freefall"
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
@@ -428,6 +434,7 @@ final class AppState: ObservableObject {
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
     var isCustom: Bool { provider == CustomServer.name }
+    var sessionLiveProvider: String { isCustom ? CustomServer.live : LiveProviders.forApp(liveProvider) }
     var brainArguments: [String] {
         var args = BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
         if isCustom {
@@ -586,6 +593,10 @@ final class AppState: ObservableObject {
     func connect() {
         let attempt = UUID()
         connectionAttempt = attempt
+        if live {
+            liveReady = false
+            watchLiveStartup()
+        }
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
@@ -744,7 +755,7 @@ final class AppState: ObservableObject {
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+                s.startLive(provider: self.sessionLiveProvider)
             } else if self.live {
                 self.endLive(notify: false)
             }
@@ -758,8 +769,28 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
+            self.liveTimeout?.cancel()
+            self.liveReady = l.on && self.live
+            self.liveProblem = l.error
+            if self.liveReady && l.provider == CustomServer.live {
+                self.liveDetail = "Say “\(self.wakeWord)” and your request"
+                self.gotLiveAudio = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak s] in
+                    guard let self, self.session === s, self.liveReady, !self.gotLiveAudio else { return }
+                    self.liveDetail = "No audio. Check your microphone in Settings > Voice."
+                }
+                return
+            }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
+        }
+        s.events.liveActivity = { [weak self, weak s] event in
+            guard let self, self.session === s, self.live, self.isCustom, event.who == "user" else { return }
+            self.liveDetail = event.detail ?? (event.active ? "Hearing speech…" : "Transcribing…")
+        }
+        s.events.liveTranscript = { [weak self, weak s] event in
+            guard let self, self.session === s, self.live, self.isCustom, event.role == "user" else { return }
+            self.liveDetail = "Heard “\(event.text.prefix(75))”"
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -771,8 +802,10 @@ final class AppState: ObservableObject {
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
-        s.events.error = { [weak self] e in
-            if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
+        s.events.error = { [weak self, weak s] e in
+            guard let self, self.session === s else { return }
+            if self.live { self.liveDetail = e.message }
+            if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
@@ -860,21 +893,41 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
-    /// Live on: the mic streams continuously to the live model, which watches
-    /// the screen and acts through the same safety gate and modes.
+    private func watchLiveStartup() {
+        liveTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.live, !self.liveReady else { return }
+            self.endLive(notify: true)
+            self.liveProblem = "Live did not connect. Check the brain and try again."
+        }
+        liveTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
+    }
+
+    func sendLiveAudio(_ data: Data) {
+        guard live, liveReady, status == .connected, let session else { return }
+        gotLiveAudio = true
+        audioSeq &+= 1
+        session.sendAudio(data, seq: audioSeq)
+    }
+
+    /// The local brain segments speech for Custom. Native Live models receive a stream.
     func setLive(_ on: Bool) {
+        liveProblem = nil
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
-        if isCustom {
-            wantsLive = false
-            overlay.model.showError("Custom supports typed requests and push to talk.")
-            return
-        }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
             wantsLive = false
+            liveProblem = "Select remote speech in Settings > Voice to use Live."
             overlay.model.showError("Voice stays on this Mac: Live is off")
+            return
+        }
+        if isCustom && (customLLM == nil || customSTT == nil) {
+            wantsLive = false
+            liveProblem = "Set both LLM and STT in Settings > Models."
+            overlay.model.showError("Set both LLM and STT in Settings > Models")
             return
         }
         // The Live model's company must be in what the user accepted; if it
@@ -886,25 +939,40 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        if MicStreamer.permission == .denied || MicStreamer.permission == .restricted {
+            liveProblem = "Allow Freefall in System Settings > Privacy & Security > Microphone."
+            return
+        }
+        mic.onLevel = { [weak self] lv in
+            DispatchQueue.main.async {
+                guard let self, self.live else { return }
+                self.overlay.model.setMicLevel(lv)
+                if self.liveReady && self.isCustom && lv > 0.12 && self.liveDetail != "Hearing speech…" {
+                    self.liveDetail = "Hearing speech…"
+                }
+            }
+        }
         mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            DispatchQueue.main.async { self?.sendLiveAudio(c) }
         }
         mic.deviceID = chosenMicrophone
         do { try mic.start() } catch {
+            liveProblem = "Microphone unavailable. Check Settings > Voice."
             overlay.model.showError("Microphone unavailable")
             return
         }
         live = true
+        liveReady = false
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        watchLiveStartup()
+        if let session, status == .connected { session.startLive(provider: sessionLiveProvider) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 
     func endLive(notify: Bool) {
         guard live else { return }
+        liveTimeout?.cancel()
+        liveReady = false
         live = false
         liveDetail = nil
         mic.stop()

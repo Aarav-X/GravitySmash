@@ -62,7 +62,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.mainMenu = main
     }
 
+    @objc private func screenLocked(_ notification: Notification) {
+        state.wantsLive = false
+        if state.live { state.setLive(false) }
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenLocked(_:)),
+            name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screenLocked(_:)), name: name, object: nil)
+        }
         let u = UpdateController(state: state)
         u.changed = { [weak self] in self?.refreshUpdateItem() }
         state.openUpdate = { [weak self, weak u] in
@@ -218,6 +228,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
     }

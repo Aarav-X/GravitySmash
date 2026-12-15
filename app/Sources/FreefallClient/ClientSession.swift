@@ -739,7 +739,8 @@ public final class ClientSession {
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        // Only the speech planner needs local speech synthesis in Live.
+        if !stopped, live == nil || (live?.provider == CustomServer.live && speakLive) { speaker?.speak(text) }
         events.say(text)
     }
 
