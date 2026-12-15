@@ -88,6 +88,11 @@ class Session:
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
+        # Per acknowledged mutating command, session-clock marks for benches:
+        # frame_t (the frame it was planned on reached the brain), decided_t
+        # (the brain had the command), posted_t (the client posted the input,
+        # mapped from the client clock), acked_t (the result came back).
+        self.action_times = []
         self.media_seq = 0
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px

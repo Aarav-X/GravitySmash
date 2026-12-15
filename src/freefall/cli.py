@@ -827,6 +827,8 @@ def build_parser() -> argparse.ArgumentParser:
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
     lb.add_argument("--runs", type=int, default=10)
     lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
+    lb.add_argument("--clients", default="headless",
+                    help="comma list: headless, overlay (the client with the companion overlay the app shows)")
     lb.add_argument("--live-provider", default="gemini-live:gemini-4-live")
     lb.add_argument("--planner", default="gemini-computer-use:gemini-3.5-flash-lite", help="provider for the planner loop")
     lb.add_argument("--decider", help="decider for the safety gate and check (default from config)")

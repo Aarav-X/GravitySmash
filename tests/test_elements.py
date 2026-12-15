@@ -6,6 +6,7 @@ test plays the client.
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from tempfile import TemporaryDirectory
 
@@ -350,3 +351,34 @@ def test_session_table_json_roundtrip():
     raw = json.loads(json.dumps(payload(dict(FIELD, enabled=True, value="Je"), SEARCH)))
     t = parse_table(raw)
     assert isinstance(t, ElementTable) and t.get(1)["value"] == "Je" and "enabled" not in t.get(1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the test server listens on a unix socket")
+def test_acknowledged_actions_keep_frame_decision_post_and_ack_marks():
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH))
+            await asyncio.sleep(0.05)
+            newest = s.ring.newest()
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            # test_server.frame() is stamped 0.5 on the client clock; the client posts 0.25 s later.
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=0.75, ok=True)])
+            await work
+            (a,) = s.action_times
+            assert a["line"] == "press #2" and a["frame_t"] == newest.t
+            assert a["frame_t"] <= a["decided_t"] <= a["acked_t"]
+            assert a["posted_t"] == pytest.approx(newest.t + 0.25)
+            assert s.acted[0][0] == a["acked_t"]
+
+    asyncio.run(run())
+
+
+def test_client_clock_mapping_needs_both_clocks():
+    from freefall.server.dispatch import client_to_session
+
+    f = Frame(b"", 1, 1, 10.0, meta={"client_ts": 4.0})
+    assert client_to_session(4.5, f) == 10.5
+    assert client_to_session(None, f) is None
+    assert client_to_session(4.5, None) is None
+    assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
