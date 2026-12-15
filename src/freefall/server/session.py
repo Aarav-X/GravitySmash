@@ -455,6 +455,9 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
+                if self.watch:
+                    await self.emit("error", code="audio_busy", message="Cancel the watch to start another task.")
+                    return
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
