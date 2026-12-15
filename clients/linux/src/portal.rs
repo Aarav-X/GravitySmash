@@ -910,10 +910,20 @@ impl PortalCapture {
             if !private && let Some(t) = restore_token_of(&results) {
                 save_token(CAPTURE_TOKEN, &t);
             }
-            let streams = streams_of(&results)?;
+            let mut streams = streams_of(&results)?;
             let fd = portal.open_pipewire_remote(&session)?;
             let slots: Vec<Slot> = streams.iter().map(|_| Arc::new(Mutex::new(None))).collect();
             let pw = spawn_pipewire(fd, streams.iter().cloned().zip(slots.iter().cloned()).collect())?;
+            // KDE gives a window stream no size: without one the display is
+            // 0 x 0 and every capture region is empty. Use the first frame's
+            // size, 1 point per pixel (as `grab` assumes for such a stream).
+            for (s, slot) in streams.iter_mut().zip(&slots) {
+                if s.size.is_none_or(|(w, h)| w <= 0 || h <= 0)
+                    && let Ok(f) = first_frame(slot)
+                {
+                    s.size = Some((f.width as i32, f.height as i32));
+                }
+            }
             Ok::<_, String>((streams, slots, pw))
         })();
         match started {
@@ -939,17 +949,21 @@ impl PortalCapture {
     }
 
     fn latest(&self, display: usize) -> Result<RawFrame, String> {
-        let slot = self.slots.get(display).ok_or_else(|| format!("no display {display}"))?;
-        let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
-        loop {
-            if let Some(f) = slot.lock().map_err(|_| "frame lock poisoned")?.clone() {
-                return Ok(f);
-            }
-            if Instant::now() >= deadline {
-                return Err("no frame from the screen cast stream yet".into());
-            }
-            thread::sleep(Duration::from_millis(20));
+        first_frame(self.slots.get(display).ok_or_else(|| format!("no display {display}"))?)
+    }
+}
+
+/// The latest frame of a slot, waiting up to [`FIRST_FRAME_TIMEOUT`] for the first.
+fn first_frame(slot: &Slot) -> Result<RawFrame, String> {
+    let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+    loop {
+        if let Some(f) = slot.lock().map_err(|_| "frame lock poisoned")?.clone() {
+            return Ok(f);
         }
+        if Instant::now() >= deadline {
+            return Err("no frame from the screen cast stream yet".into());
+        }
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
