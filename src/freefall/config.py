@@ -424,6 +424,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # Path("") is the current directory. Only store notes, tasks or logs
+    # there if the user chose it explicitly (e.g. ".").
+    if not cfg.data_dir.strip():
+        raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
+    if not cfg.runs_dir.strip():
+        raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
     return cfg
 
 
