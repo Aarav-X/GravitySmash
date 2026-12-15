@@ -12,24 +12,46 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
-
-try:
-    import fcntl
-except ImportError:  # Windows: no flock; the atomic replace still keeps the file whole
-    fcntl = None
 
 FILE_NAME = "app-notes.json"
 MAX_APPS = 10
 MAX_LINES = 5  # per app
 MAX_CHARS = 200  # per line
 MAX_APP_NAME = 256
+_LOCK_TIMEOUT = 10.0
 
 
 class AppNotesError(ValueError):
     """A note or app name the store refuses, or a file it will not overwrite."""
+
+
+def _lock_writer(fd: int) -> None:
+    if sys.platform != "win32":
+        try:
+            import fcntl
+        except ImportError:  # Other platforms without flock still use atomic replace.
+            return
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+
+    import msvcrt
+
+    # LK_LOCK waits a full second between attempts. Most saves take milliseconds.
+    # Each writer opens the same lock file at offset zero, even when it is empty.
+    deadline = time.monotonic() + _LOCK_TIMEOUT
+    while True:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return
+        except PermissionError as exc:
+            if time.monotonic() >= deadline:
+                raise AppNotesError("app notes are busy, try again") from exc
+            time.sleep(0.01)
 
 
 def app_key(name: str) -> str:
@@ -135,19 +157,14 @@ class AppNotes:
     # ----------------------------------------------------------------- write
     @contextmanager
     def _locked(self):
-        """One writer at a time (the app and a terminal can both change notes):
-        an exclusive flock on a lock file next to the notes for the whole
-        read-modify-write. Where flock is missing (Windows) writes still go
-        through a unique temp file and an atomic replace, so the file stays
-        whole; only a simultaneous change could be lost there."""
+        """Keep the app and terminal from overwriting each other's changes.
+        Lock a separate file for the whole read-modify-write because each
+        save replaces the notes file itself."""
         # Private like the rest of the data folder (tasks, control endpoint).
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if fcntl is None:
-            yield
-            return
         fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            _lock_writer(fd)
             yield
         finally:
             os.close(fd)  # closing releases the lock

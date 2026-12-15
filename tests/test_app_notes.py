@@ -367,6 +367,21 @@ def test_cli_json_is_ascii_and_works_under_a_latin1_locale(tmp_path):
     assert json.loads(line)["apps"] == {"Courrier": [note]}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows byte-range locks")
+def test_busy_windows_notes_survive_a_second_writer_and_can_be_retried(store, monkeypatch):
+    from freefall import app_notes
+
+    store.add("Mail", MAIL_NOTE)
+    other = AppNotes(store.path)
+    # Use two real file handles, but do not spend ten seconds on the timeout.
+    monkeypatch.setattr(app_notes, "_LOCK_TIMEOUT", 0, raising=False)
+    with store._locked(), pytest.raises(AppNotesError, match="busy"):
+        other.clear()
+    assert other.all() == {"Mail": [MAIL_NOTE]}
+    other.clear()
+    assert store.all() == {}
+
+
 def test_parallel_writers_keep_every_note_and_a_whole_file(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
