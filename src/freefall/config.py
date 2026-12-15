@@ -145,13 +145,22 @@ def _coerce(current: Any, raw: str) -> Any:
     return raw
 
 
+class ConfigError(ValueError):
+    """A config file could not be opened or parsed."""
+
+
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
-    paths = [Path(path)] if path else CONFIG_PATHS
+    paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
-        if p.is_file():
+        if path is None and not p.is_file():
+            continue
+        try:
             with p.open("rb") as fh:
                 _apply(cfg, tomllib.load(fh))
+        except (OSError, ValueError) as exc:
+            detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+            raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
