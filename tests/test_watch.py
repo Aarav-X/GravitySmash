@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from freefall.config import Config
+from freefall.decide import Answer
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import session, watch
@@ -266,12 +267,13 @@ def test_expiry_during_decision_does_not_need_a_new_frame(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("bad", [float("nan"), 1.1, -0.1, "broken"])
+@pytest.mark.parametrize("bad", [None, True, float("nan"), 1.1, -0.1, "broken"])
 def test_bad_answer_stops_without_a_match_or_leaking_the_question(monkeypatch, bad):
     async def run():
         s, fake = await setup(monkeypatch)
         try:
-            fake.answers["watch"] = bad
+            # Pass the raw result through without FakeDecider's float conversion.
+            fake.decide = AsyncMock(return_value=[Answer("watch", "predicate", probability=bad)])
             s.start = AsyncMock()
             await start(s, follow_up="Open the export")
             await event(s, "active")
@@ -311,6 +313,8 @@ def test_mutual_exclusion_and_explicit_controls(monkeypatch):
                 dict(ttl_s=0),
                 dict(ttl_s=3601),
                 dict(follow_up=" "),
+                dict(id=None),
+                dict(question=None),
                 dict(question=""),
                 dict(action="cancel"),
                 dict(task="wrong field"),

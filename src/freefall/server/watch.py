@@ -1,7 +1,7 @@
 """One visible, explicitly requested screen watch on an app session's existing frame stream."""
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 from ..config import split_spec
 from ..decide import DECIDERS, Question, get_decider
@@ -35,7 +35,7 @@ def options(s: "Session") -> dict:
     return info
 
 
-def _valid(value: object, limit: int) -> bool:
+def _valid(value: object, limit: int) -> TypeGuard[str]:
     return isinstance(value, str) and 0 < len(value) <= limit and bool(value.strip())
 
 
@@ -127,6 +127,7 @@ class ScreenWatch:
             if (
                 answer.name != VISIBLE.name
                 or answer.kind != "predicate"
+                or p is None
                 or type(p) not in (float, int)
                 or not 0 <= p <= 1
             ):
