@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from brain_host import as_brain_host
 from test_brain import make
 
 
@@ -105,6 +106,7 @@ def test_deadline_still_applies_when_a_field_needs_a_second_check(monkeypatch, e
 
     from test_elements import FIELD, table
 
+    as_brain_host(monkeypatch, "macos")
     brain, _, _, decider = make('type #1 "sample"\ndone "ok"\n', platform="macos", max_seconds=5)
     brain.elements = ElementStore()
     brain.elements.put(table(FIELD, size=(1280, 831)))
@@ -141,6 +143,8 @@ def test_refused_command_does_not_wait_for_another_token(monkeypatch, error, sta
     from freefall.providers.fake import FakeProvider
 
     from test_server import client
+
+    as_brain_host(monkeypatch, "macos")
 
     async def run():
         lines, turns = [], []
