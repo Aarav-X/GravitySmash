@@ -1,8 +1,9 @@
 """Drawing on screen: the draw grammar, its limits, the capability gate, soft
 failures, draw.event feedback and the answer card (docs/draw.md).
 
-The server uses a Unix socket or Windows loopback. The test plays the client
-with a scripted fake planner, no model calls and no OS input.
+No model calls, no OS input: the server runs on a unix socket (loopback TCP on
+Windows, ws_test_server.py), the planner is the scripted fake provider and the
+test plays a Mac client: only the Mac client draws so far.
 """
 
 import asyncio
@@ -278,6 +279,7 @@ def test_repeated_draw_feedback_is_dropped():
 # ----------------------------------------------------------------- prompts
 def test_prompts_offer_drawing_only_to_clients_that_draw():
     assert DRAW_SECTION in system_prompt() and DRAW_SECTION not in system_prompt(draw=False)
+    # The Mac wording: the guide prompts name the client's OS (None: the brain's own).
     guide = system_prompt(guide=True, platform="macos")
     assert guide == GUIDE_PROMPT and 'answer "text"' in guide and "Start with answer" in guide
     assert system_prompt(guide=True, draw=False, platform="macos") == GUIDE_PROMPT_V1
@@ -288,23 +290,24 @@ def test_prompts_offer_drawing_only_to_clients_that_draw():
     )
 
 
-@pytest.mark.parametrize("platform", ["windows", "linux"])
-def test_pc_guide_prompts_follow_draw_capability(platform):
-    guide = system_prompt(guide=True, platform=platform)
-    legacy = system_prompt(guide=True, platform=platform, draw=False)
-    for prompt in (guide, legacy):
-        assert f"their {platform.capitalize()} computer" in prompt
-    assert "Start with answer" in guide and 'answer "text"' in guide
-    assert "Start with answer" not in legacy and 'answer "text"' not in legacy
-
-
 # ----------------------------------------------------------------- server
 @asynccontextmanager
-async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):
+async def client(
+    mode="guide",
+    capabilities=("ax.query", "ax.elements", "draw", "draw.visible"),
+    target="FixtureApp",
+    platform="macos",
+):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            create = dict(mode=mode, modes=["dry-run", "background", mode], capabilities=list(capabilities))
+            # Only the Mac client advertises drawing. The other clients use the v1 prompt.
+            create = dict(
+                mode=mode,
+                modes=["dry-run", "background", mode],
+                capabilities=list(capabilities),
+                platform=platform,
+            )
             if target:
                 create["target_app"] = target
             await send(ws, "session.create", **create)
@@ -350,7 +353,7 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
                 'box #2 "Then this" @go',
                 "pen 10 40 30 0 speed=1600",
             ]
-            assert s.acted == []  # the click was refused in Guide, nothing acted
+            assert not s.acted  # the click was refused in Guide, nothing acted
             prompt = planner.calls[0]["messages"][0].content
             assert "Start with answer" in prompt and DRAW_VISIBLE_NOTE in prompt
             # The written answer is the guide history's answer.
@@ -359,18 +362,22 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     asyncio.run(run())
 
 
-def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+def test_a_client_without_draw_gets_only_v1_lines(monkeypatch, platform):
     planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
-        async with client(capabilities=("ax.query",), target=None) as (ws, s):
+        async with client(capabilities=("ax.query",), target=None, platform=platform) as (ws, s):
             await send(ws, "input.text.append", text="where is it")
             lines = await answer_all(ws, 2)
             await until(ws, "task.updated", state="done")
             assert lines == ["circle 40 18 12", 'say "done"']
             prompt = planner.calls[0]["messages"][0].content
-            assert prompt.startswith(system_prompt(guide=True, draw=False))
+            assert prompt.startswith(system_prompt(guide=True, platform=platform, draw=False))
+            if platform != "macos":
+                assert f"their {platform.capitalize()} computer" in prompt
+            assert 'answer "text"' not in prompt and DRAW_VISIBLE_NOTE not in prompt
 
     asyncio.run(run())
 
