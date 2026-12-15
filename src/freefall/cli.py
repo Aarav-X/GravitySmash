@@ -608,6 +608,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     stt = make_stt(cfg.stt, cfg)
     first: asyncio.Future = asyncio.get_running_loop().create_future()
     switch = getattr(brain, "killswitch", None)
+    first_final: str | None = None
 
     def on_intent(text: str) -> None:
         if switch is not None and switch.stopped:
@@ -616,12 +617,20 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         brain.task_from_partial = True
         if not first.done():
             first.set_result(text)
+        else:
+            # A new utterance cannot correct the first, even when the
+            # recognizer never delivered a final for that first request.
+            brain.task_from_partial = False
 
     def on_final(text: str) -> None:
+        nonlocal first_final
         if switch is not None and switch.stopped:
             return
         out(f"voice final: {text!r}")
+        if brain.task_from_partial:
+            first_final = text
         brain.add_utterance(text)
+        brain.task_from_partial = False
 
     pipe = VoicePipeline(stt, decider, partial_every_s=cfg.partial_every_s, on_intent=on_intent, on_final=on_final)
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
@@ -655,7 +664,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                 return None
             await asyncio.wait({first}, timeout=0.05)
         request = await first
-        return request
+        # A fast final can arrive before Brain.run has assigned the task.
+        return first_final or request
     finally:
         # The caller owns a running source only after receiving a request.
         if request is None:
