@@ -41,9 +41,12 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
     var replay = false
-    init(text: String, replay: Bool = false) {
+    /// Selected text captured with this request, sent only with it.
+    var selection: Selection?
+    init(text: String, replay: Bool = false, selection: Selection? = nil) {
         self.text = text
         self.replay = replay
+        self.selection = selection
     }
     init(stringLiteral value: String) { self.init(text: value) }
 }
@@ -288,6 +291,8 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    /// Selected text from the relevant app, shown as a chip before sending.
+    @Published var selection: Selection?
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -327,6 +332,9 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
+    let selectionSources = SelectionSourceTracker()
+    var talkSelection: Selection?
+    var selectionDropped = false
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -678,7 +686,7 @@ final class AppState: ObservableObject {
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            queued.forEach { self.session?.sendText($0.text, replay: $0.replay, selection: $0.selection) }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
@@ -718,17 +726,46 @@ final class AppState: ObservableObject {
         s.start()
     }
 
+    /// Reads the selected text of the relevant app for one request. Private
+    /// mode only reads its target app when focused; otherwise the frontmost
+    /// external app (or the last one before Freefall took focus) is used.
+    func captureSelection() -> Selection? {
+        let target = captureMode == .app ? sharedApp : nil
+        let targetPID = target == nil ? nil : session?.targetPID
+        let front = selectionSources.frontmost()
+        let last = selectionSources.refresh()
+        return SelectionReader.capture(targetApp: target, targetPID: targetPID,
+                                       frontmost: front, lastExternal: last, focused: nil)
+    }
+
+    /// Refresh the chip when the popover opens.
+    func popoverOpened() {
+        selectionDropped = false
+        selection = captureSelection()
+    }
+
+    /// The chip's x button: this request goes without selected text.
+    func dropSelection() {
+        selection = nil
+        talkSelection = nil
+        selectionDropped = true
+    }
+
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if selection == nil && !selectionDropped { selection = captureSelection() }
+        let attached = selectionDropped ? nil : selection
+        selection = nil
+        selectionDropped = false
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t, replay: replay)  // also resumes input after a stop
+            session.sendText(t, replay: replay, selection: attached)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
-            pendingText.append(PendingText(text: t, replay: replay))
+            pendingText.append(PendingText(text: t, replay: replay, selection: attached))
             if status != .connecting { connect() }
         }
         draft = ""
@@ -757,7 +794,7 @@ final class AppState: ObservableObject {
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
-        pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
+        pendingText = [PendingText(text: "Find the most obvious button on screen and say what it does. Dry run: do not change anything.")]
         connect()
     }
 
@@ -792,6 +829,9 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        talkSelection = nil
+        selection = nil
+        selectionDropped = false
         session?.userStop()
     }
 
@@ -852,6 +892,11 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
+        // Capture before this utterance can change focus; it belongs only to
+        // the request that endAudio starts.
+        selectionDropped = false
+        talkSelection = captureSelection()
+        selection = talkSelection
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
@@ -864,6 +909,8 @@ final class AppState: ObservableObject {
             listening = true
             overlay.model.set(state: .listening)
         } catch {
+            talkSelection = nil
+            selection = nil
             overlay.model.showError("Microphone unavailable")
         }
     }
@@ -872,7 +919,11 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
-        session?.endAudio()
+        let attached = talkSelection
+        talkSelection = nil
+        selection = nil
+        selectionDropped = false
+        session?.endAudio(selection: attached)
         overlay.model.set(state: .thinking)
     }
 

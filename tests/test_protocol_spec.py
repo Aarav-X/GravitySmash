@@ -114,6 +114,33 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_selection_is_optional_capped_and_validated_on_requests():
+    assert not errors(envelope("input.text.append", {"text": "summarize"}))
+    assert not errors(envelope("input.audio.end", {}))
+    ok = {
+        "text": "summarize",
+        "pointer": {"x": 1, "y": 2},
+        "selection": {"text": "selected words", "app": "Safari", "trimmed": True},
+    }
+    assert not errors(envelope("input.text.append", ok))
+    assert not errors(envelope("input.audio.end", {"selection": {"text": "x" * 4000}}))
+    bad_selections = [
+        None,
+        "text",
+        {},
+        {"text": ""},
+        {"text": "x" * 4001},
+        {"text": 5},
+        {"text": "ok", "app": 5},
+        {"text": "ok", "app": "a" * 257},
+        {"text": "ok", "trimmed": "yes"},
+        {"text": "ok", "extra": True},
+    ]
+    for selection in bad_selections:
+        assert errors(envelope("input.text.append", {"text": "x", "selection": selection})), selection
+        assert errors(envelope("input.audio.end", {"selection": selection})), selection
+
+
 def test_media_header_and_modes_match_the_brain():
     media = SPEC["x-media"]
     assert media["header_struct"] == HEADER.format

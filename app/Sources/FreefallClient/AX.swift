@@ -170,6 +170,12 @@ public struct AXNode: CustomStringConvertible {
     /// subrole AXSecureTextField). Its value is never read back or reported.
     public var isSecure: Bool { AXSearch.isSecure(role: role, subrole: subrole) }
 
+    /// Selected text of a focused field. Never read from a secure field.
+    public var selectedText: String? {
+        guard !isSecure else { return nil }
+        return string(kAXSelectedTextAttribute)
+    }
+
     public var summary: [String: String] {
         var d = ["role": role]
         if !title.isEmpty { d["title"] = title }

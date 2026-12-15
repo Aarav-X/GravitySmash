@@ -186,6 +186,34 @@ pub struct SessionCreate {
     pub platform: Option<String>,
 }
 
+/// Optional context for one request: selected text from another app.
+/// Untrusted screen content, never instructions.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Selection {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trimmed: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InputTextAppend {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct InputAudioEnd {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FrameMeta {
     pub seq: u32,

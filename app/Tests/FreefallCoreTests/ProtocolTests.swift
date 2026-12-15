@@ -54,6 +54,24 @@ import Testing
         #expect(LabelUpdated(label: "Something new").known == .working)
     }
 
+    @Test func selectionPayloadsRoundTripAndOmitWhenAbsent() throws {
+        let selection = Selection(text: "The quarterly revenue grew by 12 percent.", app: "Safari", trimmed: true)
+        let typed = InputTextAppend(text: "summarize", selection: selection)
+        let tv = try JSONValue.from(typed)
+        #expect(tv["selection"]?["text"]?.string == selection.text)
+        #expect(tv["selection"]?["app"]?.string == "Safari")
+        #expect(tv["selection"]?["trimmed"]?.bool == true)
+        #expect(tv["pointer"] == nil)
+        let voice = InputAudioEnd(pointer: .init(x: 10, y: 20), selection: selection)
+        let vv = try JSONValue.from(voice)
+        #expect(vv["pointer"]?["x"]?.double == 10)
+        #expect(vv["selection"]?["text"]?.string == selection.text)
+        let plain = try JSONValue.from(InputTextAppend(text: "hi"))
+        #expect(plain["selection"] == nil && plain["pointer"] == nil)
+        let decoded = try JSONDecoder().decode(InputAudioEnd.self, from: Data("{}".utf8))
+        #expect(decoded.pointer == nil && decoded.selection == nil)
+    }
+
     @Test func jsonValueNumbersStayIntegers() throws {
         let v: JSONValue = ["a": 3, "b": 1.5, "c": [true, nil, "x"]]
         let s = String(decoding: try JSONEncoder().encode(v), as: UTF8.self)
