@@ -29,6 +29,7 @@ def session_info(target: Target | None) -> dict:
         modes=["dry-run"],
         mode="dry-run",
         input_backend="none",
+        capture="app",
         capabilities=[],
         target_app=f"pid:{target.pid}" if target else "synthetic",
     )

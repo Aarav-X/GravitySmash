@@ -169,5 +169,6 @@ def test_refuses_live_commands_and_confirmation():
         await client.receive(event("confirm.request", confirm_id="c"))
         assert sent[1]["data"] == {"confirm_id": "c", "approved": False}
         assert session_info(Target(123, 1))["modes"] == ["dry-run"]
+    assert session_info(Target(123, 1))["capture"] == "app"
 
     asyncio.run(run())

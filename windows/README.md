@@ -27,7 +27,7 @@ $target = Read-Host "Paste HWND:PID"
 
 Windows Graphics Capture is bound to that HWND. It may show a recording border. The client samples new frames at up to four per second, keeps only the latest and stops on target loss or a five-second frame timeout. Move something inside a static test window to produce updates. Ctrl+C ends capture. There is no monitor capture fallback.
 
-By default, frames go only to the in-process fake brain. To send them over protocol v1, explicitly pass `--port` with the port of a trusted Freefall brain on loopback. That brain may forward images, text and controls to its configured providers. **Dry run prevents input, not disclosure.** The existing Unix control socket in `freefall serve` is a separate portability issue. Neither the demo nor the default window preview needs it.
+By default, frames go only to the in-process fake brain. To send them over protocol v1, explicitly pass `--port` with the port of a trusted Freefall brain on loopback. That brain may forward images, text and controls to its configured providers. **Dry run prevents input, not disclosure.** Neither the demo nor the default window preview requires a standalone server. The [Rust client](../clients/MONOREPO.md) is the focus of native Windows development.
 
 ## Include UI Automation elements
 
