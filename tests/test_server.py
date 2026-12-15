@@ -4,13 +4,14 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 from PIL import Image
-from websockets.asyncio.server import unix_serve
-from websockets.asyncio.client import unix_connect
 from mcp.shared.memory import create_connected_server_and_client_session
+
+from ws_test_server import ws_connection
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -45,12 +46,8 @@ async def until(ws, kind, **fields):
 @asynccontextmanager
 async def client(mode="dry-run"):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with (
-            unix_serve(hub.websocket, path),
-            unix_connect(path, uri="ws://localhost/v1/session") as ws,
-        ):
+    with TemporaryDirectory() as tmp:
+        async with ws_connection(hub.websocket, Path(tmp) / "ws") as ws:
             await send(
                 ws,
                 "session.create",
@@ -119,6 +116,9 @@ def test_nack_stops_pending_and_requires_fresh_frame():
             assert not s.pending and s.job.done()
             await send(ws, "input.text.append", text="retry")
             await until(ws, "computer.label.updated", label="Thinking")
+            # The ring stamps frames with SessionClock.now(), which on Windows
+            # only ticks every ~15.6 ms; sleep one tick so the frame is newer.
+            await asyncio.sleep(0.02)
             await ws.send(frame(18))
             assert (await until(ws, "computer.commands"))["cmds"][0]["seq"] == 18
 
@@ -199,7 +199,6 @@ def test_region_freshness():
 
 
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
-    from pathlib import Path
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve as listen
     from websockets.exceptions import InvalidStatus, ConnectionClosedError
@@ -216,6 +215,21 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
 
         monkeypatch.setattr(server, "listen", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        if not hasattr(asyncio, "start_unix_server"):
+            class IdleControl:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    return False
+
+                async def wait_closed(self):
+                    pass
+
+            async def fake_control_server(*args, **kwargs):
+                return IdleControl()
+
+            monkeypatch.setattr(asyncio, "start_unix_server", fake_control_server, raising=False)
         task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
         try:
             uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
@@ -232,7 +246,7 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    with TemporaryDirectory(dir="/tmp") as directory:
+    with TemporaryDirectory() as directory:
         asyncio.run(run())
 
 
@@ -307,6 +321,11 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
+    if not hasattr(asyncio, "open_unix_connection"):
+        async def no_control_socket(*args, **kwargs):
+            raise FileNotFoundError("no control socket")
+
+        monkeypatch.setattr(asyncio, "open_unix_connection", no_control_socket, raising=False)
     monkeypatch.setattr(
         "freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake")
     )
