@@ -4,13 +4,12 @@ import asyncio
 import base64
 import json
 import os
-import ssl
 from dataclasses import asdict
 from urllib.parse import urlencode
 
-import certifi
 from websockets.asyncio.client import connect
 
+from ._ws import websocket_options
 from .base import ProviderError, StreamTiming
 from .openai_responses import image_part
 
@@ -36,9 +35,11 @@ class OpenAIRealtime:
         self.timing = StreamTiming()
         key = self.api_key or os.environ["OPENAI_API_KEY"]
         url = self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        url, proxy, ssl_ctx = websocket_options(url)
         async with connect(
             url,
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            proxy=proxy,
+            ssl=ssl_ctx,
             additional_headers={"Authorization": f"Bearer {key}"},
         ) as ws:
             self.timing.mark_headers()

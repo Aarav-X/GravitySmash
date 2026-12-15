@@ -167,6 +167,7 @@ def _perm_checks() -> list[tuple[str, str, str]]:
 async def _ping(spec: str, cfg: Config) -> str:
     from .providers import get_provider
     from .providers.base import Message
+    from .redact import redact
 
     try:
         p = get_provider(spec, cfg)
@@ -180,7 +181,7 @@ async def _ping(spec: str, cfg: Config) -> str:
         total = (time.perf_counter() - t0) * 1000
         return f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        return f"FAIL {type(exc).__name__}: {redact(str(exc))[:160]}"
 
 
 def _is_loopback(url: str) -> bool:

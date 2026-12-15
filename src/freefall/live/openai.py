@@ -12,14 +12,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import ssl
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
-import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from ..providers._ws import websocket_options
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
@@ -107,9 +106,11 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        url, proxy, ssl_ctx = websocket_options(self.url())
         self._cm = connect(
-            self.url(),
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            url,
+            proxy=proxy,
+            ssl=ssl_ctx,
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
         )

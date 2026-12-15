@@ -9,7 +9,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict
 from io import BytesIO
 
@@ -127,6 +127,10 @@ def _point(value):
 def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log."""
     print(line, file=sys.stderr, flush=True)
+
+
+class LiveStartError(ValueError):
+    """Startup failed and the client has already received a live.state event."""
 
 
 def failure_message(result) -> str:
@@ -540,7 +544,10 @@ class Session:
             case "draw.event":
                 self.draw_event(d)
             case "live.start":
-                await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                # Direct callers still need the exception. The wire client
+                # has already received a live.state error.
+                with suppress(LiveStartError):
+                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -898,6 +905,8 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
+        if provider is not None and not isinstance(provider, str):
+            raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
@@ -909,24 +918,30 @@ class Session:
                 error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
             )
             raise ValueError("live mode is off while voice stays on this Mac")
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        elements = self.elements if self.target_app and not self.local else None
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-        agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+        backend = None
         try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            grounder = None
+            if cfg.grounder:
+                try:
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+                except Exception:
+                    grounder = None
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            decider = get_decider(cfg.decider, cfg)
+            elements = self.elements if self.target_app and not self.local else None
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
-        except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start") from None
+        except Exception as exc:
+            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            log(f"Live startup failed: {reason}")
+            if backend is not None:
+                with suppress(Exception):  # keep the original startup error
+                    await backend.close()
+            name = backend.name if backend is not None else spec
+            await self.emit("live.state", on=False, provider=redact(name), error=reason)
+            raise LiveStartError(reason) from None
         self.live = agent
         self.audio.clear()
         self.audio_overflow = False

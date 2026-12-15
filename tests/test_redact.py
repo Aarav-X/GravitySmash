@@ -157,3 +157,19 @@ def test_unknown_authorization_scheme_never_leaves_its_token(scheme):
     out = redact(f"upstream said Authorization: {scheme} {token} (401)")
     assert token not in out
     assert MARK in out
+
+
+def test_proxy_userinfo_is_scrubbed_through_the_last_at_sign():
+    assert redact("failed socks5://user:abc/def@ghi@host:9") == f"failed socks5://{MARK}@host:9"
+    assert redact("https://example.org/path") == "https://example.org/path"
+
+
+def test_doctor_scrubs_proxy_before_shortening_error(monkeypatch):
+    from freefall.cli import _ping
+
+    def fail(*args):
+        raise RuntimeError("x" * 130 + " socks5://user:private/long-password@host:9")
+
+    monkeypatch.setattr("freefall.providers.get_provider", fail)
+    message = asyncio.run(_ping("fake:demo", Config()))
+    assert MARK in message and "private" not in message

@@ -38,6 +38,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
+from ..redact import redact
 from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -322,8 +323,9 @@ class Brain:
         try:
             answers = await asyncio.wait_for(self.decider.decide(questions, text=text, images=list(images)), 8.0)
         except Exception as exc:
-            self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
-            self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
+            detail = redact(str(exc))
+            self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {detail[:120]}")
+            self._log("decision_error", questions=[q.name for q in questions], error=detail[:300])
             return None
         ms = (time.perf_counter() - t0) * 1000
         self._log(
@@ -1070,8 +1072,9 @@ class Brain:
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
-                self.print(f"provider error: {type(exc).__name__}: {str(exc)[:300]}")
-                self._log("provider_error", error=str(exc)[:500])
+                detail = redact(str(exc))
+                self.print(f"provider error: {type(exc).__name__}: {detail[:300]}")
+                self._log("provider_error", error=detail[:500])
             children = [disp_task, *assessments, *watchers]
             for child in children:
                 child.cancel()
@@ -1355,7 +1358,7 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
-                result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
+                result.status, result.error = "error", f"{type(exc).__name__}: {redact(str(exc))[:300]}"
                 break
             result.commands += n
             if stopped and self.killswitch.stopped:

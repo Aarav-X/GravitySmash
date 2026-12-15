@@ -27,6 +27,8 @@ _AUTH_SCHEMES = (
     r"|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)"
 )
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # Proxy errors may echo unescaped slashes and @ signs in a password.
+    (re.compile(r"://\S+@"), "://" + MARK + "@"),
     # Authorization: Bearer <token>, Basic <token>
     (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
     # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so

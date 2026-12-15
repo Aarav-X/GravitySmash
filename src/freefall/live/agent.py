@@ -28,6 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -371,7 +372,7 @@ class LiveAgent:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                self.metrics.errors.append(redact(f"{type(exc).__name__}: {exc}")[:200])
             if ev.kind == "closed":
                 if self.s.live is self:
                     await self.s.live_stop(disconnected=True)
@@ -427,7 +428,7 @@ class LiveAgent:
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
-            self.metrics.errors.append(ev.text[:200])
+            self.metrics.errors.append(redact(ev.text)[:200])
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -451,9 +452,9 @@ class LiveAgent:
             await self._reply(ev, result)
             raise
         except TypeError as exc:
-            result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
+            result = {"ok": False, "error": redact(f"bad arguments: {exc}")[:200]}
         except Exception as exc:
-            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append(
@@ -468,7 +469,7 @@ class LiveAgent:
         try:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
-            self.metrics.errors.append(f"tool reply: {exc}"[:200])
+            self.metrics.errors.append(redact(f"tool reply: {exc}")[:200])
 
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"

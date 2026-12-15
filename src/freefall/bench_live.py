@@ -39,6 +39,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .config import Config
+from .redact import redact
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
 REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
@@ -659,7 +660,7 @@ async def bench_live(args, cfg: Config) -> int:
                         client=client,
                     )
                 except Exception as exc:
-                    r = RunResult(mode, i, client, notes=[f"{type(exc).__name__}: {exc}"[:300]])
+                    r = RunResult(mode, i, client, notes=[redact(f"{type(exc).__name__}: {exc}")[:300]])
                 results.append(r)
                 print(
                     f"{_col(r):<18} run {i:>2}: {'OK ' if r.ok else 'FAIL'} end->act {_fmt(r.end_to_first_ms)} ms, "

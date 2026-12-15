@@ -765,3 +765,100 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
         await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        try:
+            spec = "gemini-live:gemini-4-live"
+            await s.receive(json.dumps({"type": "live.start", "data": {"provider": spec}}))
+            assert s.live is None
+            event = s.emit.await_args
+            assert event.args == ("live.state",) and event.kwargs["on"] is False
+            assert event.kwargs["provider"] == spec
+            assert "GEMINI_API_KEY" in event.kwargs["error"]
+            await s.receive(json.dumps({"type": "live.start", "data": {}}))
+            assert s.live is not None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+    assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_live_connection_failure_closes_backend_and_redacts_error(monkeypatch, capsys):
+    secret = "synthetic-proxy-token"
+    monkeypatch.setenv("TEST_PROXY_TOKEN", secret)
+    failure = ImportError(f"python-socks required for socks5://user:proxy-pass/suffix@localhost\n{secret}")
+    connect = AsyncMock(side_effect=failure)
+    close = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+    monkeypatch.setattr(FakeLiveBackend, "connect", connect)
+    monkeypatch.setattr(FakeLiveBackend, "close", close)
+
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        try:
+            await s.receive(json.dumps({"type": "live.start", "data": {}}))
+            close.assert_awaited_once()
+            assert s.live is None
+            error = s.emit.await_args.kwargs["error"]
+            assert "python-socks" in error and secret not in error
+            assert "proxy-pass" not in error and "suffix" not in error
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+    log = capsys.readouterr().err
+    assert "python-socks" in log and secret not in log and "proxy-pass" not in log and "suffix" not in log
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]", "localhost.example.org"])
+@pytest.mark.parametrize("provider", ["gemini", "openai", "qwen", "realtime"])
+def test_live_proxy_selection(monkeypatch, host, provider):
+    from freefall.live.qwen import QwenOmniBackend
+    from freefall.providers.gemini_live import GeminiLiveSession
+    from freefall.providers.openai_realtime import OpenAIRealtime
+
+    local = host != "localhost.example.org"
+    url = f"{'http' if local else 'https'}://{host}:8000/v1"
+    monkeypatch.setenv("ALL_PROXY", "socks5://localhost:9999")
+    connect = Mock(side_effect=ConnectionRefusedError("offline"))
+    for module in ("providers.gemini_live", "providers.openai_realtime", "live.openai"):
+        monkeypatch.setattr(f"freefall.{module}.connect", connect)
+
+    async def run():
+        opts = dict(model="fixture", api_key="dummy", base_url=url)
+        if provider == "gemini":
+            await GeminiLiveSession(**opts).connect()
+        elif provider == "realtime":
+            await anext(OpenAIRealtime(**opts).stream([]))
+        else:
+            backend = QwenOmniBackend if provider == "qwen" else OpenAIRealtimeBackend
+            await backend(**opts).connect("sys", [])
+
+    with pytest.raises(ConnectionRefusedError):
+        asyncio.run(run())
+    args, kwargs = connect.call_args
+    assert kwargs.get("proxy", True) is (None if local else True)
+    assert args[0].startswith("ws://" if local else "wss://")
+    assert (kwargs["ssl"] is None) == local
+
+
+def test_live_metrics_scrub_proxy_before_truncation():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            detail = "x" * 170 + " socks5://user:part/remaining-password@host:9"
+            await s.live._on_event(LiveEvent("error", text=detail))
+            assert "part/" not in s.live.metrics.errors[-1]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
