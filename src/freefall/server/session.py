@@ -758,8 +758,6 @@ class Session:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
@@ -773,8 +771,19 @@ class Session:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
+    def _log_task_start(self, task_id: int, **fields: str) -> None:
+        # Write inside the job so a full disk stops the task through its
+        # usual failure path instead of leaving it active without a job.
+        if self.telemetry:
+            try:
+                self.telemetry.event("task_start", task_id=task_id, mode=self.mode, **fields)
+            except OSError as exc:
+                # The error reaches the client and its history. Omit the server path.
+                raise OSError("Cannot write log. Check disk space and permissions.") from exc
+
     async def plan(self, b, t):
         try:
+            self._log_task_start(t.id)
             await self.publish_tasks()
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
@@ -843,8 +852,6 @@ class Session:
         t = self.tasks.add(text, activate=True)
         if user:
             self.user_tasks.add(t.id)
-        if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
@@ -861,6 +868,7 @@ class Session:
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         try:
+            self._log_task_start(t.id, instant=intent.kind)
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 frame = self.ring.newest() or await self.ring.wait_first()
