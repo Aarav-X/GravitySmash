@@ -270,6 +270,8 @@ class SessionBrain(Brain):
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
+            # A previous click may have succeeded. Its screen cannot verify the refused step.
+            self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):

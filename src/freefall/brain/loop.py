@@ -1097,6 +1097,7 @@ class Brain:
             early = None
             if (
                 self._turn_mutated
+                and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
