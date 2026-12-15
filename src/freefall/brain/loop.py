@@ -281,6 +281,7 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
+        self._last_mutating_cmd: Command | None = None
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -817,6 +818,8 @@ class Brain:
             self._held_at = None
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
+            if res.error is None:
+                self._last_mutating_cmd = cmd
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -1289,7 +1292,21 @@ class Brain:
     async def _settle(self) -> None:
         """Wait (bounded) until the screen shows a reaction to our last action."""
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
-            await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
+            changed = await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
+            if changed is None and self._last_mutating_cmd is not None:
+                cmd = self._last_mutating_cmd
+                if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "In web browsers or background mode, Return may not submit the form: "
+                        "try clicking the Search or Submit button or focusing the field first."
+                    )
+                elif cmd.verb in ("click", "double", "el_press"):
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "Verify the target position or try a different control."
+                    )
+            self._last_mutating_cmd = None
 
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
