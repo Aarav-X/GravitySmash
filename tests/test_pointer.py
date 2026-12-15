@@ -140,6 +140,8 @@ def test_decode_rejects_malformed_server_messages():
         {**good, "rows": [[float("nan"), 0.5, 0, 0, 0]]},
         {**good, "first_frame_id": 1},
         {**good, "step_status": "maybe"},
+        {**good, "step_status": ["complete"]},
+        {**good, "step_status": {"complete": True}},
         {**good, "session_id": "../x"},
         {**good, "rows": [[True, 0.5, 0, 0, 0]]},
     ):

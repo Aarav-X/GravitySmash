@@ -188,7 +188,9 @@ def decode(data: Any) -> tuple[str, Any]:
                 raise WireError("an action row needs 5 values")
             parsed.append(tuple(_num({"v": v}, "v") for v in row))
         status = raw.get("step_status")
-        if status is not None and status not in STEP_STATUSES:
+        # A non-string status (list, map, ...) is unhashable and would raise
+        # TypeError; check the type so every malformed message stays a WireError.
+        if status is not None and (not isinstance(status, str) or status not in STEP_STATUSES):
             raise WireError(f"unknown step_status {status!r}")
         out = Actions(
             session_id=_session_id(raw),
