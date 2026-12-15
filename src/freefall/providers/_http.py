@@ -52,7 +52,12 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL so TLS sessions are reused across turns."""
     c = _clients.get(base_url)
     if c is None or c.is_closed:
-        c = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, headers={"user-agent": USER_AGENT})
+        c = httpx.AsyncClient(
+            timeout=DEFAULT_TIMEOUT,
+            headers={"user-agent": USER_AGENT},
+            http2=True,
+            limits=httpx.Limits(max_keepalive_connections=10, keepalive_expiry=60.0),
+        )
         _clients[base_url] = c
     return c
 

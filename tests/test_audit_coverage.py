@@ -433,9 +433,9 @@ def test_lmstudio_and_vllm_aliases_map_to_compatible_provider(monkeypatch):
 
 def test_alias_registry_and_base_url_env_override(monkeypatch):
     assert VENDORS["lmstudio"] == VENDORS["vllm"] == VENDORS["ollama"] == "openai_compatible"
-    monkeypatch.setenv("FREEFALL_LMSTUDIO_BASE_URL", "http://example.test:9999/v1/")
+    monkeypatch.setenv("FREEFALL_LMSTUDIO_BASE_URL", "https://example.test:9999/v1/")
     p = get_provider("lmstudio:some-model", Config())
-    assert p.base_url == "http://example.test:9999/v1"  # env override, trailing slash stripped
+    assert p.base_url == "https://example.test:9999/v1"  # env override, trailing slash stripped
 
 
 # --------------------------------------------------------------------- audio VAD

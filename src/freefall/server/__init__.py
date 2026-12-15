@@ -215,9 +215,14 @@ async def serve(host, port, cfg):
         )
         logger.warning(msg)
         print(msg, file=sys.stderr, flush=True)
-    async with listen(
-        hub.websocket, host, port, max_size=8 << 20, origins=[None],
-        process_request=hub.process_request,
-    ):
-        async with await asyncio.start_unix_server(hub.control, socket_path(port)):
-            await asyncio.Future()
+    from ..providers._http import aclose_all
+
+    try:
+        async with listen(
+            hub.websocket, host, port, max_size=8 << 20, origins=[None],
+            process_request=hub.process_request,
+        ):
+            async with await asyncio.start_unix_server(hub.control, socket_path(port)):
+                await asyncio.Future()
+    finally:
+        await aclose_all()

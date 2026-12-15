@@ -101,6 +101,21 @@ def _jpeg_dimensions(payload):
     return None
 
 
+ACTED_MAX = 500  # acknowledged mutating commands remembered per session
+
+
+class _ActedList(list):
+    """(t, verb, line) history that trims itself to the newest ACTED_MAX.
+
+    The append site is in dispatch.py; keeping the cap in the list itself
+    bounds growth however entries arrive.
+    """
+
+    def append(self, item):
+        super().append(item)
+        del self[:-ACTED_MAX]
+
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -134,7 +149,7 @@ class Session:
         self.target_app = None
         self.last_error = None
         self.capabilities = set()
-        self.acted = []  # (t, verb, line) for every acknowledged mutating command
+        self.acted = _ActedList()  # (t, verb, line), capped at ACTED_MAX
         self.media_seq = 0
         # Client-supplied frame dims by seq, from media.frame.meta (which the
         # Swift client sends right after the binary frame; kept so a meta-first

@@ -9,11 +9,14 @@ works without the key touching disk.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -51,6 +54,26 @@ CONFIG_PATHS = [
     Path.home() / ".config" / "freefall" / "config.toml",
     Path("freefall.toml"),
 ]
+
+# Keys never trusted from a working-directory ./freefall.toml: a checked-out
+# repo must not be able to reroute API traffic, swap key env vars, weaken the
+# safety check, or plant a brain token just by being run from. The user
+# config (~/.config/freefall/config.toml) and an explicit --config path keep
+# full trust; environment overrides still apply after the file is stripped.
+_CWD_CONFIG_SENSITIVE_KEYS = frozenset(
+    {"base_urls", "keys", "risk_check", "dexter_allow_cleartext", "brain_token"}
+)
+
+
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False  # any other name may resolve off this machine
 
 
 @dataclass
@@ -140,7 +163,33 @@ class Config:
 
     def base_url(self, vendor: str) -> str:
         env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
-        return (env or self.base_urls.get(vendor) or "").rstrip("/")
+        url = (env or self.base_urls.get(vendor) or "").rstrip("/")
+        if not url:
+            return ""
+        try:
+            parts = urlsplit(url)
+            # .port/.hostname can raise ValueError on a malformed netloc.
+            host = parts.hostname
+            _ = parts.port
+            has_userinfo = parts.username is not None or parts.password is not None or "@" in parts.netloc
+        except ValueError:
+            raise ValueError(f"base URL for {vendor!r} is not a valid URL") from None
+        if has_userinfo:
+            # Never echo the URL: it carries the credential.
+            raise ValueError(f"base URL for {vendor!r} must not contain credentials")
+        if parts.scheme not in ("http", "https") or not host:
+            raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
+        if (
+            parts.scheme == "http"
+            and not _is_loopback_host(host)
+            and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1"
+        ):
+            raise ValueError(
+                f"base URL for {vendor!r} uses cleartext http:// to non-loopback host {host!r}; "
+                "use https:// (or a loopback tunnel, e.g. ssh -L, to a local port), or set "
+                "FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1 to allow cleartext to this host"
+            )
+        return url
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
         envs = self.key_envs.setdefault(vendor, [])
@@ -187,7 +236,28 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     for p in paths:
         if p.is_file():
             with p.open("rb") as fh:
-                _apply(cfg, tomllib.load(fh))
+                data = tomllib.load(fh)
+            # A default ./freefall.toml in the working directory is untrusted
+            # (it may ride along with a cloned repo): strip sensitive keys
+            # before applying. An explicit --config path and the user config
+            # are trusted and keep them.
+            if path is None and p == Path("freefall.toml"):
+                stripped = [
+                    str(k) for k in data if str(k).replace("-", "_") in _CWD_CONFIG_SENSITIVE_KEYS
+                ]
+                if stripped:
+                    print(
+                        "warning: ignoring sensitive keys from ./freefall.toml "
+                        f"(working-directory config is untrusted): {', '.join(stripped)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    data = {
+                        k: v
+                        for k, v in data.items()
+                        if str(k).replace("-", "_") not in _CWD_CONFIG_SENSITIVE_KEYS
+                    }
+            _apply(cfg, data)
     for f in fields(cfg):
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):

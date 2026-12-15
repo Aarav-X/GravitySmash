@@ -2,7 +2,8 @@
 `addressed_to_agent` decision -> utterance callbacks.
 
 Acting before the utterance ends: while speech is ongoing we transcribe the
-audio so far every `partial_every_s`. As soon as a partial is judged
+audio so far, but throttled (see `_PARTIAL_*` below) so the growing utterance
+buffer is not re-uploaded every `partial_every_s`. As soon as a partial is judged
 addressed to the agent with p >= `act_threshold`, `on_intent(partial)` fires
 and the brain can start. The final transcript is delivered later through
 `on_final` so the brain can correct course.
@@ -18,6 +19,15 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .stt import STT
 from .vad import EnergyVAD
+
+# Partial-transcription throttle: no partial before this much of the utterance
+# has elapsed, and never re-transcribe until this much NEW audio (by buffer
+# growth) has arrived since the previous partial launched. In live realtime
+# delivery both track wall time; measuring buffer growth also throttles
+# bursts of chunks delivered faster than realtime.
+_PARTIAL_FIRST_AFTER_S = 2.0
+_PARTIAL_MIN_NEW_AUDIO_S = 1.0
+
 
 INTENT_COMPLETE = dq.Question(
     name="intent_complete",
@@ -88,6 +98,8 @@ class VoicePipeline:
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
+        utterance_start = 0.0  # monotonic() when the current utterance opened
+        last_partial_bytes = 0  # utterance buffer length at the last partial launch
         self._fired = False
         pending: asyncio.Task | None = None
 
@@ -114,11 +126,22 @@ class VoicePipeline:
                 vad = EnergyVAD(rate=rate)
             for ev in vad.feed(pcm):
                 if ev.kind == "start":
-                    last_partial = time.monotonic()
+                    now = time.monotonic()
+                    last_partial = now
+                    utterance_start = now
+                    last_partial_bytes = 0
                     self._fired = False
                 elif ev.kind == "speech":
-                    if time.monotonic() - last_partial >= self.partial_every_s and (pending is None or pending.done()):
-                        last_partial = time.monotonic()
+                    now = time.monotonic()
+                    new_audio_s = (len(ev.pcm) - last_partial_bytes) / 2 / rate
+                    if (
+                        now - utterance_start >= _PARTIAL_FIRST_AFTER_S
+                        and new_audio_s >= max(self.partial_every_s, _PARTIAL_MIN_NEW_AUDIO_S)
+                        and now - last_partial >= self.partial_every_s
+                        and (pending is None or pending.done())
+                    ):
+                        last_partial = now
+                        last_partial_bytes = len(ev.pcm)
                         pending = asyncio.create_task(partial(ev.pcm, rate))
                 elif ev.kind == "end":
                     await self._final(ev.pcm, rate, start)

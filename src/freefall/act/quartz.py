@@ -87,21 +87,29 @@ class QuartzBackend:
             self._post(ev, e.flags)
             return
         if e.kind in {"key_down", "key_up"}:
+            if e.key is None:
+                raise ValueError("key event without a key")
+            key = e.key
             down = e.kind == "key_down"
-            code = self.down_codes.get(e.key)
+            code = self.down_codes.get(key)
             if code is None:
-                code = self.character_code(e.key) if len(e.key) == 1 else e.keycode
+                code = self.character_code(key) if len(key) == 1 else e.keycode
+            if code is None:
+                raise ValueError("key event without a keycode")
             ev = Q.CGEventCreateKeyboardEvent(self.source, code, down)
             self._post(ev, e.flags)
             if down:
-                self.down_codes[e.key] = code
+                self.down_codes[key] = code
             else:
-                self.down_codes.pop(e.key, None)
+                self.down_codes.pop(key, None)
             return
         if e.kind == "unicode":
+            if e.text is None:
+                raise ValueError("unicode event without text")
+            text = e.text
             for down in (True, False):
                 ev = Q.CGEventCreateKeyboardEvent(self.source, 0, down)
-                Q.CGEventKeyboardSetUnicodeString(ev, len(e.text.encode("utf-16-le")) // 2, e.text)
+                Q.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
                 self._post(ev, e.flags)
             time.sleep(0.004)
             return

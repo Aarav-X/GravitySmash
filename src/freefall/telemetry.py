@@ -18,6 +18,7 @@ from .clock import SessionClock
 
 
 FLUSH_EVERY = 32  # events between flushes; close() always flushes the rest
+MAX_RUN_FILES = 50  # retention: total *.jsonl session logs kept per runs_dir
 
 
 class Telemetry:
@@ -42,6 +43,30 @@ class Telemetry:
                 self._fh = os.fdopen(fd, "a", encoding="utf-8")
             except OSError:
                 self._fh = self.path.open("a", encoding="utf-8")
+            self._prune_runs(d)
+
+    def _prune_runs(self, d: Path) -> None:
+        # Best-effort retention: keep the newest MAX_RUN_FILES session logs
+        # (including the just-created one, which is never a deletion
+        # candidate) by mtime, delete the rest. Failures are per-file.
+        keep_old = max(MAX_RUN_FILES - 1, 0)
+        try:
+            candidates = []
+            for f in d.glob("*.jsonl"):
+                if f == self.path:
+                    continue
+                try:
+                    candidates.append((f.stat().st_mtime, f.name, f))
+                except OSError:
+                    continue
+        except OSError:
+            return
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _mtime, _name, f in candidates[keep_old:]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
     def event(self, type_: str, **fields: Any) -> None:
         # Batched: write without flushing, flush every FLUSH_EVERY events

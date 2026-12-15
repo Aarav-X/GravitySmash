@@ -488,14 +488,18 @@ class LiveAgent:
             return None, f"not a command: {line!r}"
         if p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
-            near = any(not self._ref_stale(f) and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
+            near = x is not None and y is not None and any(
+                not self._ref_stale(f) and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX
+                for f in self.refs.values())
             if not near:
                 return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
         return line, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def tool_act(self, lines: list[str] | str | tuple[str, ...] = ()) -> dict:
         if isinstance(lines, str):
             lines = [ln for ln in lines.splitlines() if ln.strip()]
+        elif isinstance(lines, tuple):
+            lines = list(lines)
         if not lines:
             return {"ok": False, "error": "no lines"}
         if len(lines) > 12:

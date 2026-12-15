@@ -394,6 +394,7 @@ class LineParser:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count)
             if isinstance(p, Command):
+                assert self.width is not None and self.height is not None  # __post_init__ for NORM1000
                 p = grid_to_frame(p, self.width, self.height)
         else:
             p = parse_line(line, width=self.width, height=self.height, index=self.count)

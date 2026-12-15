@@ -67,8 +67,8 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
-        self._ws = None
-        self._cm = None
+        self._ws: Any = None
+        self._cm: Any = None
         self._lock = asyncio.Lock()
         self._images: list[str] = []
         self._seq = 0

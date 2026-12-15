@@ -2,6 +2,7 @@
 
 import json
 import os
+import uuid
 from dataclasses import asdict
 
 import base64
@@ -54,17 +55,23 @@ class OpenAIResponses:
         self.name = f"openai:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        # Stable per-instance prompt-cache routing key (Responses API).
+        self._prompt_cache_key = uuid.uuid4().hex
 
     async def stream(
         self, messages: list[Message], *, images=(), tools=(), max_tokens=800
     ):
         self.timing = StreamTiming()
+        cache_key = getattr(self, "_prompt_cache_key", None)
+        if not cache_key:
+            cache_key = self._prompt_cache_key = uuid.uuid4().hex
         body = {
             "model": self.model,
             "input": inputs(messages, images),
             "stream": True,
             "store": False,
             "max_output_tokens": max_tokens,
+            "prompt_cache_key": cache_key,
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]

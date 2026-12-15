@@ -146,6 +146,7 @@ class Brain:
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
         self.task_from_partial = False
+        self.task: str = ""  # set for real by _run_inner; add_utterance upgrades it from a partial
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -805,7 +806,8 @@ class Brain:
                             turn_task.cancel()
                             await asyncio.gather(turn_task, return_exceptions=True)
                             raise
-                        if p is not None and p >= self.cfg.early_done_threshold:
+                        threshold = self.cfg.early_done_threshold
+                        if p is not None and threshold is not None and p >= threshold:
                             turn_task.cancel()
                             await asyncio.gather(turn_task, return_exceptions=True)
                             self._hold = None
@@ -814,7 +816,9 @@ class Brain:
                             result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                             turn -= 1  # that planner turn was abandoned before it acted
                             break
-                        self._hold.set()
+                        hold = self._hold
+                        if hold is not None:
+                            hold.set()
                         self._hold = None
                     n, stopped = await turn_task
             except TimeoutError:

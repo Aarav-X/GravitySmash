@@ -1,6 +1,7 @@
 """Task store (SQLite): active / queued / done tasks, notes and history."""
 from __future__ import annotations
 
+import builtins
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -62,8 +63,10 @@ class TaskStore:
             "INSERT INTO tasks (title, status, created, updated) VALUES (?,?,?,?)", (title, status, now, now)
         )
         self.db.commit()
-        self.log("task_add", title, cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+        row_id = cur.lastrowid
+        assert row_id is not None  # a successful INSERT always sets lastrowid
+        self.log("task_add", title, row_id)
+        return Task(row_id, title, status)
 
     def _deactivate(self) -> None:
         self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
@@ -93,7 +96,7 @@ class TaskStore:
         r = self.db.execute("SELECT id, title, status FROM tasks WHERE status='active' ORDER BY updated DESC").fetchone()
         return self._row(r) if r else None
 
-    def list(self, status: str | None = None) -> list[Task]:
+    def list(self, status: str | None = None) -> builtins.list[Task]:
         if status:
             rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
         else:
@@ -107,7 +110,7 @@ class TaskStore:
         self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
         self.db.commit()
 
-    def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
+    def notes(self, task_id: int | None = None, limit: int = 10) -> builtins.list[str]:
         if task_id is None:
             rows = self.db.execute("SELECT text FROM notes ORDER BY id DESC LIMIT ?", (limit,))
         else:

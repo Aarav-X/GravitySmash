@@ -239,6 +239,13 @@ class DexterPointer:
         self.draw_cursor = draw_cursor
         self.package_version = package_version
         self._connect = connect
+        # Pooled socket state: the ws (and its config/view) is reused between
+        # point() calls instead of reconnecting every time. See _acquire_ws.
+        self._ws = None
+        self._cfg = None
+        self._view_size: tuple[int, int] | None = None
+        self._capture: Rect | None = None
+        self._pool_lock: asyncio.Lock | None = None
 
     # ------------------------------------------------------------ frames
     def _source(self, frame) -> Image.Image:
@@ -292,6 +299,44 @@ class DexterPointer:
                 raise PointerError(f"unexpected {kind} from dexter-server")
 
     # ------------------------------------------------------------ run
+    # ------------------------------------------------------------ pooled socket
+    @staticmethod
+    def _ws_is_open(ws) -> bool:
+        if ws is None:
+            return False
+        if getattr(ws, "closed", False):
+            return False
+        # websockets' ClientConnection: close_code stays None while open.
+        return getattr(ws, "close_code", None) is None
+
+    async def _discard_pooled(self) -> None:
+        ws, self._ws = self._ws, None
+        self._cfg = None
+        self._view_size = None
+        self._capture = None
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    async def aclose(self) -> None:
+        """Close the pooled dexter-server socket, if any. Safe to call repeatedly."""
+        if self._pool_lock is None:
+            await self._discard_pooled()
+            return
+        async with self._pool_lock:
+            await self._discard_pooled()
+
+    async def _acquire_ws(self, deadline: float):
+        """Return (ws, fresh): the pooled socket when still open, else a new one."""
+        if self._ws_is_open(self._ws) and self._cfg is not None:
+            return self._ws, False
+        await self._discard_pooled()
+        ws = await asyncio.wait_for(self._open(), timeout=max(0.01, deadline - time.monotonic()))
+        self._ws = ws
+        return ws, True
+
     async def point(self, instruction: str, *, frames, dispatch: Callable[[str], Awaitable[bool]],
                     should_stop: Callable[[], bool] = lambda: False, stop_after_press: bool = False) -> PointResult:
         """Run one instruction to done, impossible, timeout or a stop.
@@ -299,8 +344,12 @@ class DexterPointer:
         stop_after_press: end with status "pressed" once the first click,
         double click, right click, drag or scroll line ran. Dry-run uses it:
         nothing changes on screen there, so Dexter would never see "done".
+
+        The dexter-server socket is pooled on this instance and reused
+        between calls (serialized by a lock); a fresh session_begin is still
+        sent per call, and config/view/warmup only on (re)connect or when
+        the frame size changed.
         """
-        self._stop_after_press = stop_after_press
         if not instruction.strip():
             return PointResult("error", "empty instruction")
         t_start = time.perf_counter()
@@ -315,58 +364,132 @@ class DexterPointer:
             img = self._source(frame)
         except Exception as exc:
             return PointResult("error", f"frame guard: {exc}")
+        if self._pool_lock is None:
+            self._pool_lock = asyncio.Lock()
+        async with self._pool_lock:
+            return await self._point_locked(instruction, frames, dispatch, should_stop,
+                                            stop_after_press, frame, img, t_start, deadline)
+
+    async def _point_locked(self, instruction, frames, dispatch, should_stop, stop_after_press,
+                            frame, img, t_start, deadline) -> PointResult:
+        self._stop_after_press = stop_after_press
         try:
-            ws = await asyncio.wait_for(self._open(), timeout=max(0.01, deadline - time.monotonic()))
+            ws, fresh = await self._acquire_ws(deadline)
         except (TimeoutError, asyncio.TimeoutError):
             return PointResult("timeout", f"no done after {self.max_seconds:.0f} s")
         except Exception as exc:
             return PointResult("error", f"cannot reach dexter-server at {self.url}: {type(exc).__name__}")
+        played = [False]
+
+        async def retry() -> PointResult | None:
+            """One retry on a fresh connection, only when clean (pooled socket,
+            nothing played yet, time left in the entry deadline)."""
+            if fresh or played[0] or deadline - time.monotonic() <= 0.05:
+                return None
+            await self._discard_pooled()
+            try:
+                ws2, _ = await self._acquire_ws(deadline)
+            except (TimeoutError, asyncio.TimeoutError):
+                return PointResult("timeout", f"no done after {self.max_seconds:.0f} s")
+            except Exception as exc:
+                return PointResult("error", f"cannot reach dexter-server at {self.url}: {type(exc).__name__}")
+            try:
+                return await self._session(ws2, instruction, frames, frame, img, dispatch,
+                                           should_stop, t_start, deadline, True, [False])
+            except _DeadlineExceeded:
+                await self._discard_pooled()
+                return PointResult("timeout", f"no done after {self.max_seconds:.0f} s")
+            except (PointerError, wire.WireError) as exc:
+                await self._discard_pooled()
+                return PointResult("error", str(exc)[:300])
+            except (OSError, TimeoutError) as exc:
+                await self._discard_pooled()
+                return PointResult("error", f"dexter-server connection: {type(exc).__name__}")
+            except Exception as exc:  # websockets.ConnectionClosed and friends
+                await self._discard_pooled()
+                return PointResult("error", f"dexter-server: {type(exc).__name__}: {str(exc)[:200]}")
+            except BaseException:
+                await self._discard_pooled()
+                raise
+
         try:
-            return await self._session(ws, instruction, frames, frame, img, dispatch, should_stop, t_start, deadline)
+            return await self._session(ws, instruction, frames, frame, img, dispatch, should_stop,
+                                       t_start, deadline, fresh, played)
         except _DeadlineExceeded:
+            await self._discard_pooled()
             return PointResult("timeout", f"no done after {self.max_seconds:.0f} s")
         except (PointerError, wire.WireError) as exc:
+            retried = await retry()
+            if retried is not None:
+                return retried
+            await self._discard_pooled()
             return PointResult("error", str(exc)[:300])
         except (OSError, TimeoutError) as exc:
+            retried = await retry()
+            if retried is not None:
+                return retried
+            await self._discard_pooled()
             return PointResult("error", f"dexter-server connection: {type(exc).__name__}")
         except Exception as exc:  # websockets.ConnectionClosed and friends
+            retried = await retry()
+            if retried is not None:
+                return retried
+            await self._discard_pooled()
             return PointResult("error", f"dexter-server: {type(exc).__name__}: {str(exc)[:200]}")
-        finally:
-            try:
-                await ws.close()
-            except Exception:
-                pass
+        except BaseException:
+            await self._discard_pooled()
+            raise
 
-    async def _session(self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start, deadline=None) -> PointResult:
+    async def _session(self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start, deadline=None, fresh=True, played=None) -> PointResult:
         if deadline is None:
             deadline = time.monotonic() + self.max_seconds
-        await ws.send(wire.config(self.package_version))
-        _, cfg = await self._expect(ws, {"server_config"}, OPEN_TIMEOUT_S, deadline)
-        if not cfg.image_on_every_capture or cfg.combine != "play_steps":
-            raise PointerError("this dexter-server does not serve a step model")
         size = (frame.width, frame.height)
-        display = Rect(0, 0, *size)
-        box = lit_bbox(img)
-        wanted = Rect(box[0], box[1], box[2] - box[0], box[3] - box[1]) if box else display
-        await ws.send(wire.view(display, wanted))
-        kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S, deadline)
-        if kind == "view_refused" and wanted != display:
-            await ws.send(wire.view(display, display))
+        if fresh or self._cfg is None:
+            # Full setup only on (re)connect: config + view + warmup.
+            await ws.send(wire.config(self.package_version))
+            _, cfg = await self._expect(ws, {"server_config"}, OPEN_TIMEOUT_S, deadline)
+            if not cfg.image_on_every_capture or cfg.combine != "play_steps":
+                raise PointerError("this dexter-server does not serve a step model")
+            self._cfg = cfg
+            need_view = True
+            need_warmup = True
+        else:
+            # Pooled socket: the server kept our config; only a frame-size
+            # change needs a fresh view (no config, no warmup).
+            cfg = self._cfg
+            need_view = self._view_size != size or self._capture is None
+            need_warmup = False
+        if need_view:
+            display = Rect(0, 0, *size)
+            box = lit_bbox(img)
+            wanted = Rect(box[0], box[1], box[2] - box[0], box[3] - box[1]) if box else display
+            await ws.send(wire.view(display, wanted))
             kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S, deadline)
-        if kind == "view_refused":
-            raise PointerError(f"dexter-server refused the {size[0]}x{size[1]} frame: {value}")
-        capture: Rect = value
-        if capture.x < 0 or capture.y < 0 or capture.x + capture.w > size[0] or capture.y + capture.h > size[1]:
-            raise PointerError(f"dexter-server set a view {capture} outside the {size[0]}x{size[1]} frame")
+            if kind == "view_refused" and wanted != display:
+                await ws.send(wire.view(display, display))
+                kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S, deadline)
+            if kind == "view_refused":
+                raise PointerError(f"dexter-server refused the {size[0]}x{size[1]} frame: {value}")
+            capture: Rect = value
+            if capture.x < 0 or capture.y < 0 or capture.x + capture.w > size[0] or capture.y + capture.h > size[1]:
+                raise PointerError(f"dexter-server set a view {capture} outside the {size[0]}x{size[1]} frame")
+            self._capture = capture
+            self._view_size = size
+        else:
+            assert self._capture is not None  # need_view covered the None case above
+            capture = self._capture
         lane = Lane(capture, cursor=(capture.x + capture.w // 2, capture.y + capture.h // 2))
-        await ws.send(wire.warmup(self._encode(img, capture, lane.cursor)))
-        await self._expect(ws, {"warmup_done"}, WARMUP_TIMEOUT_S, deadline)
+        if need_warmup:
+            await ws.send(wire.warmup(self._encode(img, capture, lane.cursor)))
+            await self._expect(ws, {"warmup_done"}, WARMUP_TIMEOUT_S, deadline)
         sid = "ff_" + uuid.uuid4().hex[:20]
         await ws.send(wire.session("session_begin", sid))
         await self._expect(ws, {"session_ready"}, OPEN_TIMEOUT_S, deadline)
         result = PointResult("timeout", capture=capture)
         result.setup_ms = (time.perf_counter() - t_start) * 1000
         try:
+            if played is not None:
+                played[0] = True
             await self._play(ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result, deadline)
         finally:
             result.lines = list(lane.sent)

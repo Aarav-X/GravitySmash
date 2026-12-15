@@ -9,6 +9,8 @@ import sys
 import time
 from pathlib import Path
 
+from typing import cast
+
 from . import __version__
 from .config import Config, load_config, split_spec
 
@@ -118,11 +120,16 @@ async def _local_servers(cfg: Config) -> list[tuple[str, str]]:
     out = []
     async with httpx.AsyncClient(timeout=0.5) as c:
         for vendor in ("ollama", "lmstudio", "vllm"):
-            url = cfg.base_url(vendor)
+            url = ""
             try:
+                url = cfg.base_url(vendor)
                 r = await c.get(f"{url}/models")
                 n = len(r.json().get("data", [])) if r.status_code == 200 else 0
                 out.append((vendor, f"reachable at {url} ({n} models)"))
+            except ValueError as exc:
+                # e.g. a cleartext/non-loopback base_url: doctor reports the
+                # misconfiguration instead of crashing before the summary.
+                out.append((vendor, f"misconfigured: {exc}"))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
     return out
@@ -490,8 +497,20 @@ def cmd_replay(args) -> int:
                 if line.strip():
                     print(f"           | {line}")
         elif kind == "timing":
-            fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
-            timings.append(ActionTiming(**fields))
+            timings.append(ActionTiming(
+                turn=cast(int, ev.get("turn")),
+                index=cast(int, ev.get("index")),
+                command=cast(str, ev.get("command")),
+                frame_t=ev.get("frame_t"),
+                request_t=ev.get("request_t"),
+                headers_t=ev.get("headers_t"),
+                line_start_t=ev.get("line_start_t"),
+                line_done_t=ev.get("line_done_t"),
+                dispatched_t=ev.get("dispatched_t"),
+                app_response_t=ev.get("app_response_t"),
+                feedback_t=ev.get("feedback_t"),
+                extra=ev.get("extra") or {},
+            ))
         elif kind == "run_done":
             print(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
     if timings:

@@ -27,6 +27,7 @@ import time
 import wave
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .config import Config
 
@@ -136,9 +137,10 @@ class Bench:
         self.fixture = fixture
         self.out_dir = out_dir
         self.log = log
-        self.hub = None
+        self.hub: Any = None
         self.port = 0
-        self.server = None
+        self.server: Any = None
+        self.planner_scripts: list[str] = []  # set by bench_live() from calibrate()
 
     async def read_label(self, ident: str) -> str:
         p = await asyncio.create_subprocess_exec(
@@ -307,7 +309,9 @@ class Bench:
             else:
                 if s.job:
                     await asyncio.wait({s.job}, timeout=1)
+                assert tele is not None  # set above when mode == "planner"
                 tele.close()
+                assert tele.path is not None
                 from .live.base import PRICES, STT_PER_MIN
 
                 pm = PRICES.get(planner.split(":", 1)[-1], PRICES["gemini-3.5-flash-lite"])
