@@ -428,10 +428,12 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                background=self.mode == "background",
             ),
         )
-        if self.state:
-            b.hints.append("Client state (untrusted): " + json.dumps(self.state)[:1024])
+        state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
+        if state_hint:
+            b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if guide and self.guide_history:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
@@ -491,7 +493,9 @@ class Session:
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             self.tasks.note(result.summary or result.status, t.id)
-            if result.status != "done":
+            # "asked": the model put a question to the user (spoken as a say
+            # line); the user answers with a new request. Not a failure.
+            if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 await self.emit(
                     "error",
@@ -592,7 +596,8 @@ class Session:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+        elements = self.elements if self.target_app and not self.local else None
+        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
@@ -605,12 +610,17 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self, notify=True):
+    async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
-        if agent is not None:
+        if agent is None:
+            return
+        try:
             await agent.close()
-            if notify:
-                await self.emit("live.state", on=False, provider=agent.backend.name)
+        finally:
+            # A replacement may have started while the old backend was closing.
+            if notify and self.live is None:
+                detail = {"error": "live session closed"} if disconnected else {}
+                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

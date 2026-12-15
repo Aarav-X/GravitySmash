@@ -24,6 +24,14 @@ Try a client against a local brain, with the fakes:
 cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text "show me a dry run"
 ```
 
+On Windows, see what the built backends (process identity, window list, UI
+Automation) read on your machine. They print here only and act on nothing:
+
+```
+cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- windows
+cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- elements notepad   # add --raw for the unfiltered tree
+```
+
 Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.
 
@@ -38,10 +46,12 @@ For manual testing, open `.scratch/windows-fixture/FreefallFixture.exe`,
 enter `hello` in Message and press Apply. Expect `Applied 1: hello`.
 Leave Password empty.
 
-If your Windows build includes the `elements` diagnostic (see
-[#75](https://github.com/walidboulanouar/freefall/pull/75)), also try:
+To check the Windows client's `elements` output, build the client and pass
+its path to the test. If you set `CARGO_TARGET_DIR`, use the executable in
+that directory's `debug` folder.
 
 ```powershell
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows
 py -3.12 clients/windows/fixture/smoke.py --client clients/target/debug/freefall-windows.exe
 ```
 

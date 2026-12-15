@@ -10,9 +10,10 @@ import pytest
 from PIL import Image
 
 from freefall.config import Config
-from freefall.live import make_backend, match_ax
+from freefall.elements import ElementStore
+from freefall.live import Resolver, make_backend, match_ax
 from freefall.live.agent import voiced
-from freefall.live.base import Usage, resample_pcm16
+from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
@@ -205,6 +206,133 @@ def local_session():
 
     s.ax_query = ax_query
     return s, seen
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_live_wakes_on_a_matching_table_but_uses_fresh_coordinates(monkeypatch, in_flight):
+    # Make polling too late to pass, without relying on sub-250 ms scheduling.
+    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+
+    async def run():
+        s, _ = local_session()
+        s.local, s.target_app = False, "FixtureApp"
+        asked, release = asyncio.Event(), asyncio.Event()
+        results = [dict(e, n=i) for i, e in enumerate(FIXTURE[4:], 1)]
+
+        async def query():
+            if not asked.is_set():
+                asked.set()
+                await release.wait()
+                return []
+            # The button moved between the push and the next AX read.
+            return [results[0], dict(results[1], x=400)]
+
+        s.ax_query = AsyncMock(side_effect=query)
+        await s.live_start()
+        try:
+            if not in_flight:
+                release.set()
+            lookup = asyncio.create_task(s.live.resolver.find("second result", wait_s=30))
+            await asyncio.wait_for(asked.wait(), 2)
+            data = dict(table="t1", frame_seq=1, frame=[1280, 831], elements=results)
+            await s.receive(json.dumps(dict(type="ax.elements", data=data)))
+            release.set()
+            found = await asyncio.wait_for(lookup, 2)
+            assert (found.x, found.y) == (445, 640)
+            assert s.ax_query.await_count == 2
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_provider_disconnect_releases_live_session_for_restart():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        await s.live_start()
+        old = s.live
+        old.backend.close = AsyncMock(wraps=old.backend.close)
+        try:
+            await old.backend.q.put(LiveEvent("closed"))
+            await asyncio.wait_for(old.loops[0], 2)
+            assert s.live is None
+            assert all(task.done() for task in old.loops)
+            old.backend.close.assert_awaited_once()
+            await s.live_stop()  # A late client stop must not notify twice.
+            await s.live_start()
+            assert s.live is not None and s.live is not old
+            states = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+            assert [state["on"] for state in states] == [True, False, True]
+            assert states[1]["error"] == "live session closed"
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
+    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
+
+    async def run():
+        store = ElementStore()
+        store.receive(dict(table="a", frame_seq=1, frame=[1280, 831], elements=[dict(FIXTURE[2], n=1)]))
+        query = AsyncMock(return_value=[])
+        resolver = Resolver(query, None, lambda: None, elements=store)
+        lookup = asyncio.create_task(resolver.find("Search button", wait_s=30))
+        await asyncio.sleep(0)
+        store.receive(dict(table="a", frame_seq=2, frame=[1280, 831], unchanged=True))
+        await asyncio.sleep(0)
+        store.receive(dict(table="b", frame_seq=3, frame=[1280, 831], elements=[dict(FIXTURE[4], n=1)]))
+        await asyncio.sleep(0)
+        lookup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await lookup
+        assert query.await_count == 1
+
+    asyncio.run(run())
+
+
+def test_live_ax_poll_still_finds_a_target_missing_from_the_table():
+    async def run():
+        store = ElementStore()
+        query = AsyncMock(side_effect=[[], FIXTURE])
+        resolver = Resolver(query, None, lambda: None, elements=store)
+        found = await resolver.find("second result", wait_s=0.05)
+        assert found.via == "ax" and query.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_late_disconnect_cleanup_does_not_turn_off_replacement():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        await s.live_start()
+        old = s.live
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_close():
+            closing.set()
+            await release.wait()
+
+        old.backend.close = slow_close
+        await old.backend.q.put(LiveEvent("closed"))
+        try:
+            await asyncio.wait_for(closing.wait(), 2)
+            await s.live_stop()
+            await s.live_start()
+            replacement = s.live
+            release.set()
+            await asyncio.wait_for(old.loops[0], 2)
+            assert replacement is not None and s.live is replacement and replacement is not old
+            states = [c.kwargs["on"] for c in s.emit.await_args_list if c.args[0] == "live.state"]
+            assert states[-1] is True and states.count(False) <= 1
+        finally:
+            release.set()
+            await s.live_stop()
+
+    asyncio.run(run())
 
 
 def test_live_agent_end_to_end_with_fake_backend():
