@@ -2,10 +2,12 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 
 from freefall.config import Config
+from freefall.decide import Answer
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import session, tutorial
@@ -79,6 +81,55 @@ def test_changed_frames_verify_one_step_and_hint_without_commands(monkeypatch):
             await s.job
             frame(s, "yellow")
             assert not s.turn_busy() and s.tutorial is None and len(decision.calls) == 3
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("closable,oversized", [(False, False), (True, False), (True, True)])
+def test_plan_accepts_an_async_iterator_and_closes_it_when_supported(monkeypatch, closable, oversized):
+    class Stream:
+        def __aiter__(self):
+            raw = "x" * 16385 if oversized else json.dumps(STEPS)
+            self.parts = iter([raw[:10], raw[10:]])
+            return self
+
+        async def __anext__(self):
+            part = next(self.parts, None)
+            if part is None:
+                raise StopAsyncIteration
+            return part
+
+    async def run():
+        s, model, _ = await setup(monkeypatch)
+        stream = Stream()
+        if closable:
+            stream.aclose = AsyncMock()
+        monkeypatch.setattr(model, "stream", lambda *a, **kw: stream)
+        try:
+            await control(s, "start")
+            await state(s, "planning")
+            if oversized:
+                await state(s, "error")
+            else:
+                assert (await state(s, "step"))["text"] == STEPS[0]["say"]
+            if closable:
+                stream.aclose.assert_awaited_once()
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad", [None, True, float("nan")])
+def test_invalid_verdict_is_neither_progress_nor_a_miss(monkeypatch, bad):
+    async def run():
+        s, _, decision = await setup(monkeypatch)
+        decision.decide = AsyncMock(return_value=[Answer("step_done", "predicate", probability=bad)])
+        try:
+            step = tutorial.Step(**STEPS[0])
+            assert await tutorial.Tutorial.check(decision, step, s.ring.newest()) is None
         finally:
             await s.close()
 

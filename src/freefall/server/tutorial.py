@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import aclosing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -100,13 +99,16 @@ class Tutorial:
         model = get_provider(s.cfg.provider, s.cfg)
         messages = [Message("system", _PROMPT), Message("user", request)]
         raw = ""
-        async with aclosing(
-            model.stream(messages, images=s.ring.latest(), max_tokens=min(s.cfg.max_tokens, 2400))
-        ) as stream:
+        stream = model.stream(messages, images=s.ring.latest(), max_tokens=min(s.cfg.max_tokens, 2400))
+        try:
             async for part in stream:
                 raw += part
                 if len(raw) > 16384:
                     raise ValueError("walkthrough too long")
+        finally:
+            # The provider contract allows any async iterator. Generators also support aclose.
+            if hasattr(stream, "aclose"):
+                await stream.aclose()
         return parse_steps(raw)
 
     @staticmethod
@@ -115,7 +117,7 @@ class Tutorial:
             answers = await decider.decide([step_done()], text=step.effect, images=[frame])
         if len(answers) == 1 and answers[0].name == "step_done" and answers[0].kind == "predicate":
             p = answers[0].probability
-            if type(p) in (int, float) and 0 <= p <= 1:
+            if p is not None and type(p) in (int, float) and 0 <= p <= 1:
                 return p
         return None
 
