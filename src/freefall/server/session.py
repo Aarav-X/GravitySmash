@@ -427,6 +427,7 @@ class Session:
             )
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
+            log(f"voice failed: {redact(self.last_error)}")  # the reason, in brain.log; never the audio or the words
             await self.emit("error", code="audio", message="Cannot transcribe or start task")
 
     async def receive(self, msg):
