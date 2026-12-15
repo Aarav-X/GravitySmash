@@ -8,7 +8,7 @@
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
@@ -76,6 +76,54 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
         }
     }
     Ok(out)
+}
+
+/// Post events one at a time through `post`, tracking what the agent holds.
+/// On failure, release everything held before returning the error.
+pub fn post_tracked(
+    held: &mut Held,
+    events: &[PlannedEvent],
+    mut post: impl FnMut(&[Op]) -> Result<(), String>,
+) -> Result<(), String> {
+    let per_event: Vec<(&PlannedEvent, Vec<Op>)> = events
+        .iter()
+        .map(|event| ops(std::slice::from_ref(event)).map(|ops| (event, ops)))
+        .collect::<Result<_, _>>()?;
+    for (event, ops) in per_event {
+        if let Err(err) = post(&ops) {
+            let _ = release_held(held, false, &mut post);
+            return Err(err);
+        }
+        held.apply(event);
+    }
+    Ok(())
+}
+
+/// Let go of everything in `held` through `post`, returning its names. A stop
+/// (`let_go`) moves a held button back before releasing it.
+pub fn release_held(
+    held: &mut Held,
+    let_go: bool,
+    mut post: impl FnMut(&[Op]) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = held.names();
+    let events = if let_go {
+        held.let_go_events()
+    } else {
+        held.release_events()
+    };
+    let ops = ops(&events)?;
+    if let Err(err) = post(&ops) {
+        held.clear();
+        return Err(err);
+    }
+    for event in &events {
+        held.apply(event);
+    }
+    Ok(names)
 }
 
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
@@ -158,5 +206,112 @@ mod tests {
         let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None);
         assert_eq!(r, Err(BACKGROUND_REFUSAL.into()));
         assert!(i.post(&[], Mode::Guide, None).is_err());
+    }
+
+    #[test]
+    fn post_tracked_tracks_holds_and_releases_on_failure() {
+        let mut held = Held::default();
+        let events = [
+            PlannedEvent::KeyDown { key: "ctrl".into() },
+            PlannedEvent::KeyDown { key: "a".into() },
+            PlannedEvent::KeyUp { key: "a".into() },
+        ];
+        let mut seen = Vec::new();
+        post_tracked(&mut held, &events, |ops| {
+            seen.extend_from_slice(ops);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(held.names(), ["ctrl"]);
+        assert_eq!(seen.len(), 3);
+
+        let mut held = Held::default();
+        let mut seen = Vec::new();
+        let mut calls = 0;
+        let err = post_tracked(
+            &mut held,
+            &[
+                PlannedEvent::KeyDown { key: "ctrl".into() },
+                PlannedEvent::KeyDown { key: "a".into() },
+            ],
+            |ops| {
+                calls += 1;
+                seen.extend_from_slice(ops);
+                if calls == 2 { Err("blocked".into()) } else { Ok(()) }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "blocked");
+        assert!(held.is_empty());
+        assert_eq!(
+            seen,
+            [
+                Op::Key {
+                    keysym: 0xffe3,
+                    press: true
+                },
+                Op::Key {
+                    keysym: 0x61,
+                    press: true
+                },
+                Op::Key {
+                    keysym: 0xffe3,
+                    press: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn release_held_lets_go_keys_and_mouse_and_keeps_pointer() {
+        let mut held = Held::default();
+        for event in [
+            PlannedEvent::MouseMove { x: 200.0, y: 150.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 600.0, y: 400.0 },
+            PlannedEvent::KeyDown { key: "ctrl".into() },
+        ] {
+            held.apply(&event);
+        }
+        let mut seen = Vec::new();
+        let names = release_held(&mut held, true, |ops| {
+            seen.extend_from_slice(ops);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(names, ["ctrl", "mouse_left"]);
+        assert!(held.is_empty());
+        assert_eq!(
+            seen,
+            [
+                Op::Motion { x: 200.0, y: 150.0 },
+                Op::Button {
+                    button: Button::Left,
+                    press: false
+                },
+                Op::Key {
+                    keysym: 0xffe3,
+                    press: false
+                },
+            ]
+        );
+
+        // A later hold with no move uses the real pointer position.
+        held.apply(&PlannedEvent::MouseDown { button: Button::Left });
+        let mut seen = Vec::new();
+        release_held(&mut held, true, |ops| {
+            seen.extend_from_slice(ops);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen[0], Op::Motion { x: 200.0, y: 150.0 });
+
+        // A failed release still forgets what was held.
+        held.apply(&PlannedEvent::KeyDown { key: "ctrl".into() });
+        assert_eq!(
+            release_held(&mut held, false, |_| Err("blocked".into())),
+            Err("blocked".into())
+        );
+        assert!(held.is_empty());
     }
 }
