@@ -184,6 +184,48 @@ def test_refused_command_does_not_wait_for_another_token(monkeypatch, error, sta
     asyncio.run(run())
 
 
+def test_user_takeover_releases_shift_while_a_silent_turn_is_closing():
+    async def run():
+        brain, provider, backend, _ = make("", max_seconds=5)
+        closing, finish, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        post = backend.post
+
+        def record(event):
+            post(event)
+            if event.kind == "key_down":
+                asyncio.get_running_loop().call_soon(brain.interrupt, "user mouse_down")
+            elif event.kind == "key_up":
+                released.set()
+
+        async def stream(*args, **kwargs):
+            if closing.is_set():
+                yield 'done "fresh"\n'
+                return
+            yield "hold shift\n"
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                closing.set()
+                await finish.wait()
+                yield 'type "late"\ndone "old"\n'
+
+        backend.post = record
+        provider.stream = stream
+        job = asyncio.create_task(brain.run("select text"))
+        try:
+            await asyncio.wait_for(asyncio.gather(closing.wait(), released.wait()), 2)
+            assert not job.done() and not brain.executor.held.keys
+        finally:
+            finish.set()
+            if not closing.is_set():
+                job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+        assert job.result().summary == "fresh"
+        assert [(e.kind, e.key) for e in backend.posted] == [("key_down", "shift"), ("key_up", "shift")]
+
+    asyncio.run(run())
+
+
 def test_dispatch_error_reaches_the_caller_even_if_the_stream_stalls():
     brain, provider, _, _ = make("", max_seconds=1)
     closed = asyncio.Event()

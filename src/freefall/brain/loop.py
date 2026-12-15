@@ -1183,14 +1183,25 @@ class Brain:
         # Let this task cancel both workers and release input before draining.
         reader = asyncio.create_task(read_stream())
         disp_task = asyncio.create_task(dispatcher())
+        takeover = asyncio.create_task(self.interrupted.wait())
         try:
-            await asyncio.wait((reader, disp_task), return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait((reader, disp_task, takeover), return_when=asyncio.FIRST_COMPLETED)
             if disp_task.done():
                 disp_task.result()  # dispatch failed before the end marker
-            if not (stopped and reader.cancelled()):
+            # A user can take over between tokens, including while Shift is
+            # held. Let the dispatcher finish any open confirmation first.
+            interrupted = not reader.done()
+            if interrupted:
+                if not stopped:
+                    stopped = True
+                    reader.cancel()
+            elif not (stopped and reader.cancelled()):
                 reader.result()
             queue.put_nowait(None)
             await asyncio.shield(disp_task)
+            if interrupted:
+                await self._release_input("interrupted")
+                await asyncio.gather(reader, return_exceptions=True)
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
                 self.print(f"provider error: {type(exc).__name__}: {str(exc)[:300]}")
@@ -1203,6 +1214,7 @@ class Brain:
             await asyncio.gather(*children, return_exceptions=True)
             raise
         finally:
+            takeover.cancel()
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
