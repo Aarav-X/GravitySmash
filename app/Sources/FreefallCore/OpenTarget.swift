@@ -47,6 +47,18 @@ public enum OpenTarget: Equatable, Sendable {
         for dir in appDirectories(home: home) {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
         }
-        return nil
+        // People say "Chrome" for "Google Chrome": accept the spoken words as
+        // whole words of exactly one app's name, never a guess between two.
+        let words = low.hasSuffix(".app") ? String(low.dropLast(4)) : low
+        var found: [String] = []
+        for dir in appDirectories(home: home) {
+            for entry in list(dir) where entry.lowercased().hasSuffix(".app") {
+                let appName = " " + entry.lowercased().dropLast(4) + " "
+                if appName.contains(" " + words + " "), !found.contains(where: { $0.hasSuffix("/" + entry) }) {
+                    found.append(dir + "/" + entry)
+                }
+            }
+        }
+        return found.count == 1 ? .app(path: found[0]) : nil
     }
 }

@@ -51,4 +51,21 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    @Test func resolvesASpokenWordOfOneAppName() {
+        let apps: [String: [String]] = [
+            "/Applications": ["Google Chrome.app", "Visual Studio Code.app", "Microsoft Word.app", "Microsoft Excel.app"],
+            "/Homes/me/Applications": ["Chrome Remote Desktop.app"],
+        ]
+        func resolve(_ name: String) -> OpenTarget? {
+            OpenTarget.resolve(name, home: home, isFolder: { _ in false }, list: { apps[$0] ?? [] })
+        }
+        #expect(resolve("word") == .app(path: "/Applications/Microsoft Word.app"))
+        #expect(resolve("Excel") == .app(path: "/Applications/Microsoft Excel.app"))
+        #expect(resolve("studio code") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(resolve("chrome") == nil)  // two apps say Chrome: never guess
+        #expect(resolve("microsoft") == nil)
+        #expect(resolve("wor") == nil)  // whole words only
+        #expect(resolve("google chrome") == .app(path: "/Applications/Google Chrome.app"))
+    }
 }
