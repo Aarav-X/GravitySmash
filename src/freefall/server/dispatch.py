@@ -173,7 +173,8 @@ class WireSink(Executor):
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        observed = reply.get("observed")
+        return ExecResult(cmd, posted_t=s.clock.now(), observed=observed if isinstance(observed, dict) else {})
 
 
 class SessionBrain(Brain):

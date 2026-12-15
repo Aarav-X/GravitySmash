@@ -6,6 +6,7 @@ import sys
 from ..types import Frame
 
 _MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that.
+- To show a web page, write open "gmail.com" or open "https://example.org/path": it opens in the browser you opened last (open "Google Chrome" first to pick Chrome), else the default browser, in every mode and without typing into the address bar.
 - Prefer keyboard shortcuts: cmd+l focuses a browser address bar, cmd+t opens a new tab.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
