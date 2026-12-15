@@ -97,8 +97,17 @@ public final class ClientSession {
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
-    private let simulation = Executor(mode: .dryRun)
-    private var generation = UUID()
+    /// Runs dry-run commands. Internal so tests can read what it recorded.
+    let simulation = Executor(mode: .dryRun)
+    /// Changes on every stop. A command checks it on the executor queue right
+    /// before it runs, and `halt` changes it before it waits on that queue,
+    /// so a command still queued when the user stops never posts input.
+    private var generation: UUID {
+        get { generationLock.withLock { _generation } }
+        set { generationLock.withLock { _generation = newValue } }
+    }
+    private var _generation = UUID()
+    private let generationLock = NSLock()
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
@@ -662,9 +671,11 @@ public final class ClientSession {
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
         work.async { [weak self] in
+            // Stopped while this waited on the queue: post nothing.
+            guard let self, self.generation == ticket else { return }
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
-                guard let self, self.generation == ticket else { return }
+                guard self.generation == ticket else { return }
                 self.finish(cmd, out)
             }
         }
@@ -685,9 +696,10 @@ public final class ClientSession {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
         work.async { [weak self] in
+            guard let self, self.generation == ticket else { return }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
             DispatchQueue.main.async {
-                guard let self, self.generation == ticket else { return }
+                guard self.generation == ticket else { return }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
                 self.finish(cmd, out)
             }

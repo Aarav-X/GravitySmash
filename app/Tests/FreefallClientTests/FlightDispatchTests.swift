@@ -86,4 +86,30 @@ import Testing
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(done == 0 && s.inFlight == nil && s.queue.isEmpty)
     }
+
+    /// Events the dry-run executor recorded: what a real run would have posted.
+    func recorded(_ s: ClientSession) -> [OSEvent] {
+        (s.simulation.poster as? RecordingPoster)?.log.map(\.0) ?? []
+    }
+
+    /// The user stops while the approved click still waits on the executor
+    /// queue: the click itself never runs, not just its result.
+    @MainActor @Test func stopWhileTheActionIsQueuedPostsNothing() async throws {
+        let (s, overlay) = session()
+        overlay.model.advance(pointer: .zero)
+        var done = 0
+        s.events.commandDone = { _, _ in done += 1 }
+        // Hold the executor queue so the stop arrives before the click runs.
+        let gate = DispatchSemaphore(value: 0)
+        s.work.async { gate.wait() }
+        s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
+        s.pump()
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { gate.signal() }
+        s.userStop()  // waits on the executor queue, so the queued click runs after the stop
+        overlay.model.advance(pointer: .zero, now: BuddyModel.now + 2)  // the flight lands
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(done == 0 && s.inFlight == nil && s.queue.isEmpty)
+        #expect(recorded(s).isEmpty)
+        #expect(s.executor.postedCount == 0)
+    }
 }
