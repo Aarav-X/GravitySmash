@@ -877,10 +877,28 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
+    async def mic_with_feedback():
+        # A microphone has no end of file. Report each kind of final failure
+        # once while waiting for the first request, then let the user retry.
+        warned_stt = warned_decision = False
+        async for chunk in source:
+            yield chunk
+            if first.done():
+                continue
+            if not warned_stt and pipe.stt_failures:
+                out(f"speech-to-text failed ({pipe.stt_failures[-1]}). Check --stt. Still listening.")
+                warned_stt = True
+            if not warned_decision and pipe.had_final_decision_failure:
+                out(
+                    "voice decision failed. Freefall could not tell if you were addressing it. "
+                    "Check --decider. Still listening."
+                )
+                warned_decision = True
+
     async def run_pipe() -> None:
         try:
             async with aclosing(source):
-                await pipe.run(source)
+                await pipe.run(source if args.voice_file else mic_with_feedback())
         except asyncio.CancelledError:
             first.cancel()
             raise
@@ -1489,7 +1507,11 @@ def cmd_speech_model(args):
     from .audio import local_speech
 
     if args.action == "remove":
-        local_speech.remove(args.model)
+        try:
+            local_speech.remove(args.model)
+        except local_speech.LocalSpeechError as exc:
+            print(f"error {exc}", flush=True)
+            return 1
         print("missing", flush=True)
         return 0
     runtime = local_speech.runtime_available()
