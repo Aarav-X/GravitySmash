@@ -13,9 +13,12 @@ import json
 
 import pytest
 
+from brain_host import as_brain_host
 from freefall.decide.fake import FakeDecider
 from test_background_recovery import planner, refuse
-from test_server import DELETE, ack, client, send, until
+from test_server import ack, client, send, until
+
+DELETE = "press cmd+delete"
 
 
 async def answer(ws, approved):
@@ -41,6 +44,7 @@ async def to_the_end(ws, timeout=20):
 
 
 def run_task(monkeypatch, turns, step_done, script):
+    as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, turns, seen)
     monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"step_done": step_done}))
