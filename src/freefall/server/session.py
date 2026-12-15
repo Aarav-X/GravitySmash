@@ -596,7 +596,8 @@ class Session:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+        elements = self.elements if self.target_app and not self.local else None
+        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
@@ -609,12 +610,17 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self, notify=True):
+    async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
-        if agent is not None:
+        if agent is None:
+            return
+        try:
             await agent.close()
-            if notify:
-                await self.emit("live.state", on=False, provider=agent.backend.name)
+        finally:
+            # A replacement may have started while the old backend was closing.
+            if notify and self.live is None:
+                detail = {"error": "live session closed"} if disconnected else {}
+                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
