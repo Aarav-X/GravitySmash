@@ -88,3 +88,32 @@ def test_windows_bridge_sends_control_token(monkeypatch, tmp_path):
             await listener.wait_closed()
 
     asyncio.run(run())
+
+
+def test_windows_bridge_ignores_malformed_endpoint(monkeypatch, tmp_path):
+    import freefall.mcp as mcp
+
+    class FakeSession:
+        def __init__(self, cfg):
+            pass
+
+        async def call(self, op, **args):
+            return {"local": op}
+
+        async def close(self):
+            pass
+
+    control = tmp_path / "control.json"
+    control.write_text(json.dumps({"port": 1}))  # missing token
+    monkeypatch.setattr(mcp, "socket_path", lambda _port: control)
+    monkeypatch.setattr(mcp, "load_config", lambda: object())
+    monkeypatch.setattr(mcp, "Session", FakeSession)
+
+    async def run():
+        bridge = mcp.Bridge()
+        try:
+            assert await bridge.call("tasks") == {"local": "tasks"}
+        finally:
+            await bridge.close()
+
+    asyncio.run(run())

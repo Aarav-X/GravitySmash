@@ -61,16 +61,21 @@ class Bridge:
 
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
+        writer = None
         try:
             if sys.platform == "win32":
                 endpoint = json.loads(Path(path).read_text())
-                reader, writer = await asyncio.open_connection("127.0.0.1", int(endpoint["port"]), limit=16 << 20)
-                token = str(endpoint["token"])
+                if not isinstance(endpoint, dict) or not isinstance(endpoint.get("token"), str):
+                    raise ValueError("invalid control endpoint")
+                port, token = int(endpoint["port"]), endpoint["token"]
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5
+                )
             else:
-                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
                 token = None
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+            writer = None
         else:
             response = None
             try:
@@ -84,6 +89,10 @@ class Bridge:
                 response = None
             finally:
                 writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
             if isinstance(response, dict):
                 if response.get("error") == "unauthorized":
                     response = None  # stale endpoint file; fall back to local

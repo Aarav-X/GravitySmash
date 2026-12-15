@@ -13,6 +13,7 @@ import os
 import secrets
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -111,6 +112,8 @@ class Hub:
         try:
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
+        except (OSError, ConnectionError):
+            pass
         finally:
             writer.close()
 
@@ -124,9 +127,9 @@ class _WindowsControl:
         return self
 
     async def __aexit__(self, *exc):
+        self.path.unlink(missing_ok=True)
         self.server.close()
         await self.server.wait_closed()
-        self.path.unlink(missing_ok=True)
         return False
 
 
@@ -134,17 +137,21 @@ async def _start_windows_control(hub, path):
     """Loopback TCP control server authenticated by a random per-run token."""
     token = secrets.token_hex(32)
     server = await asyncio.start_server(
-        lambda reader, writer: hub.control(reader, writer, token=token), "127.0.0.1", 0, limit=16 << 20
+        lambda reader, writer: hub.control(reader, writer, token=token), "127.0.0.1", 0, limit=256 << 10
     )
     path = Path(path)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = None
     try:
         endpoint_port = server.sockets[0].getsockname()[1]
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"port": endpoint_port, "token": token}))
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        tmp = Path(tmp_name)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps({"port": endpoint_port, "token": token}))
         os.replace(tmp, path)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
         server.close()
         await server.wait_closed()
         raise
