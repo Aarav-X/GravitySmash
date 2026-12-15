@@ -28,6 +28,7 @@ public final class BrainProcess {
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
     public var bundlePath = Bundle.main.bundlePath
     public var logURL = BrainProcess.defaultLogURL
+    public var workingDirectory = BrainProcess.defaultWorkingDirectory
     public var baseEnvironment = ProcessInfo.processInfo.environment
     let queue = DispatchQueue(label: "ai.freefall.brain")
 
@@ -36,6 +37,17 @@ public final class BrainProcess {
             .appendingPathComponent("Logs/Freefall")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("brain.log")
+    }
+
+    /// ~/.freefall, the brain's working directory. Opened from Finder the app
+    /// runs in "/", so without this a relative path in the brain's config
+    /// (`runs_dir = "runs"` with `log_sessions`) points at the read-only
+    /// system volume and every app session fails.
+    public static var defaultWorkingDirectory: URL {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".freefall")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return dir
     }
 
     /// ~/Library/Application Support/Freefall/brain.json, written by `make app`.
@@ -117,6 +129,7 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
+        p.currentDirectoryURL = workingDirectory
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
