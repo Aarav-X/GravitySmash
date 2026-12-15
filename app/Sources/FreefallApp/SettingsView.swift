@@ -503,7 +503,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            Picker("App", selection: $noteApp) {
+            Picker(String(localized: "notes.app", defaultValue: "App"), selection: $noteApp) {
                 Text("Choose a running app").tag("")
                 ForEach(appNotes.choices, id: \.self) { Text($0).tag($0) }
             }
@@ -515,7 +515,7 @@ struct SettingsView: View {
             if let why = appNotes.error { Text(why).font(T.callout).foregroundStyle(.red) }
         }
         .confirmationDialog(
-            "Remove all notes for \(removeNotesApp ?? "this app")?",
+            "Remove all notes for \(removeNotesApp ?? String(localized: "this app"))?",
             isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
             titleVisibility: .visible
         ) {

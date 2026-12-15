@@ -164,9 +164,9 @@ public enum Disclosure {
     /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
     public static func appNotesLine(recipient: String?) -> String {
         guard let recipient else {
-            return "Notes for one app stay on this Mac: the model you picked runs here."
+            return String(localized: "Notes for one app stay on this Mac: the model you picked runs here.")
         }
-        return "Notes for one app go to \(recipient) with requests while that app is the one Freefall works in or the one in front."
+        return String(localized: "Notes for one app go to \(displayName(recipient)) with requests while that app is the one Freefall works in or the one in front.")
     }
 
     /// Memory (Settings > Privacy), when the model is remote.

@@ -15,8 +15,8 @@ from app.scripts import localize
 LOOKUP = re.compile(
     r"\b(?:(?:String\s*\(\s*localized:|accessibilityAction\s*\(\s*named:|prompt:)"
     r"|(?:NSLocalizedString|LocalizedStringKey|Text|Button|Label|TextField|SecureField|Toggle|Picker|"
-    r"FormHeader|LabeledContent|GroupBox|Menu|Section|Link|help|accessibilityLabel|accessibilityHint|"
-    r'accessibilityValue)\s*\()\s*"'
+    r"FormHeader|LabeledContent|GroupBox|Menu|Section|Link|confirmationDialog|help|"
+    r'accessibilityLabel|accessibilityHint|accessibilityValue)\s*\()\s*"'
 )
 
 
@@ -164,9 +164,11 @@ def test_contextual_keys_keep_their_english_defaults() -> None:
     tables = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")
     assert tables["en"]["confirmation.now"] == "Now"
     assert tables["en"]["voice.selection"] == "Voice"
+    assert tables["en"]["notes.app"] == "App"
     for language in ("zh-Hans", "zh-Hant"):
         assert tables[language]["confirmation.now"] != tables[language]["Now"]
         assert tables[language]["voice.selection"] != tables[language]["Voice"]
+        assert tables[language]["notes.app"] != tables[language]["App"]
 
 
 def test_countdown_is_a_confirmation_deadline() -> None:

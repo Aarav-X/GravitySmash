@@ -1010,6 +1010,23 @@
         }
       }
     },
+    "Add note" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添加备注"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加入備註"
+          }
+        }
+      }
+    },
     "Add ⌃, ⌥ or ⌘ so normal typing never triggers it." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1894,6 +1911,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "為%2$@選擇%1$@"
+          }
+        }
+      }
+    },
+    "Choose a running app" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择正在运行的 App"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇執行中的 App"
           }
         }
       }
@@ -3154,6 +3188,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "連按兩次 Esc，隨時有效"
+          }
+        }
+      }
+    },
+    "Every note for this app is deleted. This cannot be undone." : {
+      "comment" : "Safety review: permanent deletion of all notes for just this app.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 App 的所有备注都将被删除。此操作无法撤销。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 App 的所有備註都將被刪除。此操作無法復原。"
           }
         }
       }
@@ -4573,6 +4625,24 @@
         }
       }
     },
+    "Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off." : {
+      "comment" : "Safety review: notes apply only to the active or targeted app and never disable confirmations.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以设置只在某个 App 中生效的指令，例如让模型在邮件 App 中按指定方式署名。仅当 Freefall 正在该 App 中工作，或该 App 位于前台时，它的备注才会随请求发送。处理其他 App 的请求时不会发送这些备注。备注不会关闭操作确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以設定只在某個 App 中生效的指示，例如讓模型在郵件 App 中依照指定的方式署名。只有當 Freefall 正在該 App 中工作，或該 App 位於最前方時，才會隨要求傳送該 App 的備註。處理其他 App 的要求時不會傳送這些備註。備註不會關閉操作確認。"
+          }
+        }
+      }
+    },
     "It asks first only before sends, deletes, purchases, payments and passwords." : {
       "comment" : "Safety review: keep permissions, settings, data destinations and conditions explicit.",
       "extractionState" : "manual",
@@ -5716,6 +5786,94 @@
         }
       }
     },
+    "Note" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "备注"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "備註"
+          }
+        }
+      }
+    },
+    "Notes are off in the brain's config (app_notes = false), so none are sent." : {
+      "comment" : "Safety review: no notes are sent. Keep app_notes = false verbatim.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后端服务的配置已关闭 App 备注（app_notes = false），不会发送任何备注。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "後端服務的設定已關閉 App 備註（app_notes = false），不會傳送任何備註。"
+          }
+        }
+      }
+    },
+    "Notes for one app" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 专用备注"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 專屬備註"
+          }
+        }
+      }
+    },
+    "Notes for one app go to %@ with requests while that app is the one Freefall works in or the one in front." : {
+      "comment" : "Safety review: keep the recipient and both conditions for sending this app’s notes with a request.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅当 Freefall 正在某个 App 中工作，或该 App 位于前台时，才会将该 App 的备注随请求发送给 %@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有當 Freefall 正在某個 App 中工作，或該 App 位於最前方時，才會將該 App 的備註隨要求傳送給 %@。"
+          }
+        }
+      }
+    },
+    "Notes for one app stay on this Mac: the model you picked runs here." : {
+      "comment" : "Safety review: the selected model runs on this Mac.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你选择的模型在这台 Mac 上运行，因此 App 专用备注会留在本机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你選擇的模型在這部 Mac 上執行，因此 App 專屬備註會留在本機。"
+          }
+        }
+      }
+    },
     "Nothing leaves your Mac until you agree." : {
       "comment" : "Safety review: keep permissions, settings, data destinations and conditions explicit.",
       "extractionState" : "manual",
@@ -6042,6 +6200,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一組密鑰即可使用多個模型：openrouter.ai/keys"
+          }
+        }
+      }
+    },
+    "One line, up to 200 characters" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "限一行，最多 200 个字符"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "限一行，最多 200 個字元"
           }
         }
       }
@@ -7428,6 +7603,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除"
+          }
+        }
+      }
+    },
+    "Remove all notes" : {
+      "comment" : "Safety review: destructive action for one app.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除所有备注"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除所有備註"
+          }
+        }
+      }
+    },
+    "Remove all notes for %@?" : {
+      "comment" : "Safety review: the argument names the app whose notes will be deleted.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要移除 %@ 的所有备注吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要移除 %@ 的所有備註嗎？"
           }
         }
       }
@@ -9148,6 +9359,23 @@
         }
       }
     },
+    "The brain did not answer. Try again in a moment." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后端服务未响应。请稍后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "後端服務沒有回應。請稍後再試。"
+          }
+        }
+      }
+    },
     "The brain did not start. See ~/Library/Logs/Freefall/brain.log" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10826,6 +11054,30 @@
         }
       }
     },
+    "notes.app" : {
+      "comment" : "App picker for per-app notes, distinct from the response time in task history.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App"
+          }
+        }
+      }
+    },
     "off" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11012,6 +11264,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下一步"
+          }
+        }
+      }
+    },
+    "this app" : {
+      "comment" : "Fallback app name in the remove-notes confirmation.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个 App"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這個 App"
           }
         }
       }
