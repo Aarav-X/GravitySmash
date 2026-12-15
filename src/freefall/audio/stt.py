@@ -64,7 +64,14 @@ class OpenAITranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {resp.text[:200]}")
-        return (resp.json().get("text") or "").strip()
+        try:
+            result = resp.json()
+        except ValueError:
+            raise RuntimeError("STT returned an invalid transcription response") from None
+        text = result.get("text") if isinstance(result, dict) else None
+        if not isinstance(text, str):
+            raise RuntimeError("STT returned an invalid transcription response")
+        return text.strip()
 
 
 class GeminiTranscription:
