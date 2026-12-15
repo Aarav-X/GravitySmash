@@ -22,13 +22,13 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+Freefall requires macOS 14 or later. Windows and Linux are in preview. Look for the macOS DMG, Windows MSI (unsigned), and Linux AppImage on the [releases page](https://github.com/walidboulanouar/freefall/releases). If the installer for your platform is missing, use the source build instructions below for macOS or the [client build instructions](clients/README.md) for Windows and Linux.
 
 <p>
-  <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
+  <a href="https://github.com/walidboulanouar/freefall/releases"><img src="https://img.shields.io/badge/View-Freefall%20releases-black?style=for-the-badge&logo=github" alt="View Freefall releases"></a>
 </p>
 
-One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
+Once your platform's installer is published, this command verifies its SHA-256 before installing on macOS or Linux. It prints the MSI link on Windows.
 
 ```bash
 curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
@@ -461,7 +461,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland). Check the [releases page](https://github.com/walidboulanouar/freefall/releases) for available installers, or see the [client build instructions](clients/README.md). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
 ## Roadmap
 
