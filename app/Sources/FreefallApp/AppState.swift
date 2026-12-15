@@ -161,6 +161,10 @@ final class AppState: ObservableObject {
 
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
+    /// Where push-to-talk audio is turned into text. Auto: the cloud when an OpenAI key is saved, else this Mac.
+    @Published var speechInput: SpeechInput { didSet { defaults.set(speechInput.rawValue, forKey: "speechInput") } }
+    var usesAppleSpeech: Bool { speechInput.usesAppleSpeech(hasOpenAIKey: KeychainStore.has(account: "OPENAI_API_KEY")) }
+    let spoken = PCMCollector()
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
@@ -179,6 +183,7 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    var listeningOnThisMac = false
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
@@ -194,7 +199,11 @@ final class AppState: ObservableObject {
     let defaults = UserDefaults.standard
     let overlay = OverlayController()
     let brain = BrainProcess()
-    var pendingText: [String] = []
+    /// Requests waiting for the brain; a spoken one keeps the pointer from when its talk keys were released.
+    var pendingText = RequestQueue()
+    /// The on-device transcription of the last push to talk, so Stop or a new press can cancel it.
+    var transcription: Task<Void, Never>?
+    var transcriptionSeq = 0
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
@@ -224,6 +233,7 @@ final class AppState: ObservableObject {
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
+        speechInput = SpeechInput(rawValue: d.string(forKey: "speechInput") ?? "") ?? .auto
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
@@ -434,9 +444,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = c.session
-            let queued = self.pendingText
-            self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0) }
+            self.pendingText.drain().forEach { self.session?.sendText($0.text, pointer: $0.pointer) }
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
@@ -462,17 +470,18 @@ final class AppState: ObservableObject {
         s.start()
     }
 
-    func ask(_ text: String) {
+    /// `clearsDraft` is false for spoken requests, which must not wipe what the user is typing.
+    func ask(_ text: String, pointer: CGPoint? = nil, clearsDraft: Bool = true) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t)  // also resumes input after a stop
+            session.sendText(t, pointer: pointer)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
-            pendingText.append(t)
+            pendingText.add(t, pointer: pointer)
             if status != .connecting { connect() }
         }
-        draft = ""
+        if clearsDraft { draft = "" }
     }
 
     // MARK: - First-run dry run
@@ -492,7 +501,7 @@ final class AppState: ObservableObject {
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
-        pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
+        pendingText = RequestQueue(texts: ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."])
         connect()
     }
 
@@ -508,7 +517,7 @@ final class AppState: ObservableObject {
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
-        pendingText = [Self.instantDemoText]
+        pendingText = RequestQueue(texts: [Self.instantDemoText])
         connect()
     }
 
@@ -527,6 +536,13 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        if transcription != nil {
+            // Stop while the Mac is still turning speech into text: drop the transcript, and the
+            // overlay must not stay on "thinking" for a request that will never start.
+            transcription?.cancel()
+            transcription = nil
+            overlay.model.set(state: .idle)
+        }
         session?.userStop()
     }
 
@@ -577,14 +593,20 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        transcription?.cancel()  // a new press replaces a transcription still running
+        transcription = nil
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        let onThisMac = usesAppleSpeech
+        _ = spoken.take()
         mic.onChunk = { [weak self] c in
             guard let self else { return }
+            if onThisMac { self.spoken.append(c); return }  // transcribed here on release, never sent
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
+        listeningOnThisMac = onThisMac
         do {
             try mic.start()
             listening = true
@@ -598,8 +620,27 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
-        session?.endAudio()
         overlay.model.set(state: .thinking)
+        guard listeningOnThisMac else { session?.endAudio(); return }
+        let pcm = spoken.take()
+        let pointer = Displays.pointer  // where it is as the keys are released, like endAudio
+        transcriptionSeq += 1
+        let id = transcriptionSeq
+        transcription = Task { @MainActor in
+            defer { if self.transcriptionSeq == id { self.transcription = nil } }
+            do {
+                let text = try await AppleSpeech.transcribe(pcm: pcm)
+                guard !Task.isCancelled else { return }
+                // Same path as typed text: waits for the brain if it is still starting.
+                self.ask(text, pointer: pointer, clearsDraft: false)
+            } catch let failure as AppleSpeech.Failure {
+                guard !Task.isCancelled else { return }
+                if failure == .noSpeech { self.overlay.model.set(state: .idle) } else { self.overlay.model.showError(failure.short) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.overlay.model.showError("Could not transcribe")
+            }
+        }
     }
 
     // MARK: - Task bookkeeping

@@ -575,3 +575,15 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+
+
+def test_spoken_text_keeps_the_pointer_from_when_the_talk_keys_were_released():
+    # The Mac app transcribes on device and sends text; the pointer travels with it so an
+    # instant "click" still lands where the user pointed, as it does with audio.
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="open notes", pointer=dict(x=640.5, y=415))
+            await until(ws, "task.updated")
+            assert s.request_pointer == dict(x=640.5, y=415.0)
+
+    asyncio.run(run())

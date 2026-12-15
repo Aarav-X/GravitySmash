@@ -291,9 +291,21 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
-    public func sendText(_ text: String) {
+    /// `input.text.append`. `pointer` is where the pointer was when a spoken request ended, so an
+    /// instant command such as "click" lands there (as `endAudio` does for cloud voice). Typed text
+    /// has none: the pointer is then on the popover, not on the app.
+    public func sendText(_ text: String, pointer: CGPoint? = nil) {
         resumeInput()
-        send(EventType.inputTextAppend, ["text": text])
+        send(EventType.inputTextAppend, Self.textInput(text, pointer: pointer))
+    }
+
+    struct TextInput: Codable, Equatable {
+        var text: String
+        var pointer: ClientState.Point?
+    }
+
+    static func textInput(_ text: String, pointer: CGPoint?) -> TextInput {
+        TextInput(text: text, pointer: pointer.map { ClientState.Point(x: Double($0.x).rounded(), y: Double($0.y).rounded()) })
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {

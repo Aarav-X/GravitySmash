@@ -192,7 +192,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for cloud voice and the safety check) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -275,6 +275,17 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Speech input")) {
+                Picker("Turn my voice into text", selection: $state.speechInput) {
+                    Text("Automatic").tag(SpeechInput.auto)
+                    Text("On this Mac (Apple)").tag(SpeechInput.apple)
+                    Text("Cloud (needs an OpenAI key)").tag(SpeechInput.cloud)
+                }
+                Text(state.usesAppleSpeech
+                     ? "Your voice is turned into text on this Mac with Apple's recognizer: no key, and the audio never leaves your computer. Only the text goes to your model."
+                     : "Your voice clip goes to OpenAI to be turned into text. Automatic uses this once an OpenAI key is saved.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)
