@@ -92,7 +92,8 @@ public final class Executor {
         }
         let own = OwnWindows.snapshot()
         return clickStack(info, target: pid, own: ProcessInfo.processInfo.processIdentifier,
-                          ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+                          ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks,
+                          dock: DockBar.pid.map { ($0, DockBar.frame(pid: $0)) })
     }
 
     /// The windows a HID click can land on, front to back, from
@@ -102,18 +103,28 @@ public final class Executor {
     /// with alpha 0 are dropped. Freefall's own windows are dropped only when
     /// they ignore mouse events (`ownClickThrough`, by window number), and
     /// the parts of those that still take clicks (`ownTakingClicks`, Quartz
-    /// global points) go on top as blocking.
+    /// global points) go on top as blocking. The Dock's display-sized window
+    /// counts only where its bar is (`dock`; no bar: it is hidden); another
+    /// one over the same area (Mission Control) blocks as usual.
     static func clickStack(_ info: [[String: Any]], target pid: pid_t, own: pid_t,
-                           ownClickThrough: Set<Int>, ownTakingClicks: [CGRect]) -> [StackedWindow] {
+                           ownClickThrough: Set<Int>, ownTakingClicks: [CGRect],
+                           dock: (pid: pid_t, bar: CGRect?)? = nil) -> [StackedWindow] {
         var out = ownTakingClicks.map {
             StackedWindow(x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height), isTarget: false, owner: "Freefall")
         }
+        var dockWindows: [CGRect] = []
         for w in info {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
             let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
             if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
-            out.append(StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0),
+            var r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            if let dock, owner == dock.pid, (w[kCGWindowLayer as String] as? NSNumber)?.intValue == DockBar.layer, !dockWindows.contains(r) {
+                dockWindows.append(r)
+                guard let bar = dock.bar, r.intersects(bar) else { continue }
+                r = r.intersection(bar)
+            }
+            out.append(StackedWindow(x: Double(r.minX), y: Double(r.minY), w: Double(r.width), h: Double(r.height),
                                      isTarget: owner == pid && owner != own, owner: w[kCGWindowOwnerName as String] as? String))
         }
         return out
@@ -140,6 +151,8 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// The Dock's process. Replaceable in tests.
+    var dockPID: () -> pid_t? = { DockBar.pid }
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -546,13 +559,15 @@ public final class Executor {
     /// The process element commands may act in, or why not. With a target app,
     /// that app only. Without one (the whole screen), the app the element was
     /// listed from; in drive mode it must still be in front, otherwise the
-    /// table is of an earlier app and the brain replans.
+    /// table is of an earlier app and the brain replans. The Dock's icons are
+    /// listed with every app and the Dock is never in front, so they always may.
     func elementPID(listed pid: pid_t) -> (pid: pid_t?, error: String?) {
         if let name = targetApp {
             guard let target = Apps.find(name)?.processIdentifier else { return (nil, "no_target_app") }
             return pid == target ? (target, nil) : (nil, "off_target_element")
         }
         if pid == ownPID { return (nil, "off_target_element") }
+        if pid == dockPID() { return (pid, nil) }
         if mode == .drive && frontmostPID() != pid { return (nil, "stale_target") }
         return (pid, nil)
     }

@@ -43,8 +43,8 @@ on one side and not here fails the tests.
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
 - Accessibility reads only the bound target; on the whole screen without a
-  target, only the app in front, and element tables list only what no other
-  window covers. Secure text fields and everything under them are never read or
+  target, only the app in front and the Dock's icons, and element tables list
+  only what no other window covers. Secure text fields and everything under them are never read or
   listed. In Private mode another app's name never goes to the brain
   (`client.state.frontmost_app` is the target's name or null).
 - Esc twice stops everything (`computer.input.nack` with scope `escape`).

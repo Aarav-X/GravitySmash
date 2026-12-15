@@ -393,8 +393,8 @@ public final class ClientSession {
     /// has still holds for this frame). With a target app the table holds that
     /// app's elements and nothing else (in Private mode, of the process
     /// instance the capture is bound to). On the whole screen without one, it
-    /// holds the visible elements of the app in front; none when that is
-    /// Freefall itself. One read at a time; the newest frame waiting goes next.
+    /// holds the visible elements of the app in front (none when that is
+    /// Freefall itself), then the Dock's icons. One read at a time; the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
         guard Self.listsElements(capture: config.captureMode, targetApp: config.targetApp), !stopped else { return }
         let bound = capturer?.bound
@@ -428,7 +428,7 @@ public final class ClientSession {
             let (entries, truncated) = target != nil
                 ? ElementReader.table(of: app, mapping: mapping)
                 : ElementReader.table(of: app, mapping: mapping, stack: app.map { Executor.liveStack(target: $0.processIdentifier) },
-                                      budget: Self.frontReadBudget)
+                                      budget: Self.frontReadBudget, dock: DockBar.entries(mapping: mapping))
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }

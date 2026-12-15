@@ -8,6 +8,7 @@ import FreefallCore
 /// start time) is read. On the whole screen without a target app it is the app
 /// in front, and only elements the user can see: one covered by another app's
 /// window is never listed, because the screenshot does not show it either.
+/// The Dock's icons come after them (`DockBar`).
 /// Password fields and what is under them are never listed; elements whose
 /// top-left is not on the frame are skipped.
 public enum ElementReader {
@@ -25,9 +26,11 @@ public enum ElementReader {
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
     /// `stack` (every on-screen window, front to back, the app's marked as
     /// target) drops what another window covers; `budget` caps the walk in
-    /// seconds and marks a table it cut short as truncated.
+    /// seconds and marks a table it cut short as truncated. `dock` goes last
+    /// and always fits: the app's elements get the rest of `limit`.
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit,
-                             stack: [StackedWindow]? = nil, budget: Double? = nil)
+                             stack: [StackedWindow]? = nil, budget: Double? = nil,
+                             dock: [ElementEntry<AXNode>] = [])
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
         let deadline = budget.map { Date().addingTimeInterval($0) }
@@ -38,7 +41,7 @@ public enum ElementReader {
             guard let snap = snapshot(node) else { return nil }
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
         }
-        let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
+        let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit, last: dock)
         return (numbered, cut || late || found.count >= limit * 3)
     }
 }
