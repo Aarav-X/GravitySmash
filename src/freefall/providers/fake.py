@@ -3,6 +3,8 @@ small chunks with optional delays, like a real model."""
 from __future__ import annotations
 
 import asyncio
+import math
+import os
 from typing import AsyncIterator, Sequence
 
 from .base import Frame, Message, StreamTiming, ToolSpec
@@ -64,6 +66,16 @@ class FakeProvider:
         self.timing.mark_done()
 
 
+def _delay_seconds(name: str) -> float:
+    try:
+        delay_ms = float(os.environ.get(name) or 0)
+    except ValueError:
+        raise ValueError(f"{name}: expected finite, non-negative milliseconds") from None
+    if not math.isfinite(delay_ms) or delay_ms < 0:
+        raise ValueError(f"{name}: expected finite, non-negative milliseconds")
+    return delay_ms / 1000
+
+
 def create(model: str, config) -> FakeProvider:
     """`fake:demo` plays the first-run dry run. Offline benchmarks can script replies without code:
     FREEFALL_FAKE_SCRIPT_FILE names a text file with one reply per turn,
@@ -71,7 +83,6 @@ def create(model: str, config) -> FakeProvider:
     is created, so once per task), FREEFALL_FAKE_TTFT_MS simulates the
     model's time to first token and FREEFALL_FAKE_CHUNK_MS the gap between
     streamed chunks."""
-    import os
     from pathlib import Path
 
     path = os.environ.get("FREEFALL_FAKE_SCRIPT_FILE")
@@ -87,6 +98,6 @@ def create(model: str, config) -> FakeProvider:
     return FakeProvider(
         model,
         SCRIPTS.get(model) or script,
-        delay_s=float(os.environ.get("FREEFALL_FAKE_CHUNK_MS") or 0) / 1000,
-        first_token_s=float(os.environ.get("FREEFALL_FAKE_TTFT_MS") or 0) / 1000,
+        delay_s=_delay_seconds("FREEFALL_FAKE_CHUNK_MS"),
+        first_token_s=_delay_seconds("FREEFALL_FAKE_TTFT_MS"),
     )
