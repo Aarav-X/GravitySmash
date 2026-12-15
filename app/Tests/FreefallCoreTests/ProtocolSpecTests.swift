@@ -31,6 +31,8 @@ import Testing
         "InputNack": { _ = try JSONDecoder().decode(InputNack.self, from: $0) },
         "ConfirmReply": { _ = try JSONDecoder().decode(ConfirmReply.self, from: $0) },
         "DrawEvent": { _ = try JSONDecoder().decode(DrawEvent.self, from: $0) },
+        "TutorialControl": { _ = try JSONDecoder().decode(TutorialControl.self, from: $0) },
+        "TutorialState": { _ = try JSONDecoder().decode(TutorialState.self, from: $0) },
         "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
         "ClientState": { _ = try JSONDecoder().decode(ClientState.self, from: $0) },
         "FrameMeta": { _ = try JSONDecoder().decode(FrameMeta.self, from: $0) },
@@ -82,6 +84,7 @@ import Testing
         let create = SessionCreate(displays: [DisplayInfo(id: 1, widthPt: 10, heightPt: 10, scale: 2, originX: 0, originY: 0)],
                                    mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp")
         #expect(try keys(create).isSubset(of: known("SessionCreate")))
+        #expect(try keys(TutorialControl(id: "a", action: "start", request: "Show me")).isSubset(of: known("TutorialControl")))
         let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"),
                                 focusContext: "Delete it?", focusAfterCmd: "c_000000000001")
         let stateProps = defs["ClientState"]?["properties"] as? [String: Any]

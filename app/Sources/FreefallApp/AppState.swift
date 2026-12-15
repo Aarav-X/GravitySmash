@@ -150,7 +150,13 @@ final class AppState: ObservableObject {
             session?.confirmCountdown = Double(countdown)
         }
     }
-    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
+    @Published var showBuddy: Bool {
+        didSet {
+            defaults.set(showBuddy, forKey: "showBuddy")
+            overlay.model.visible = showBuddy
+            if !showBuddy { session?.tutorialAction("stop") }
+        }
+    }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
@@ -158,7 +164,11 @@ final class AppState: ObservableObject {
     /// own drawings in the frames (on by default, so it can check them), and
     /// the companion glides at this speed.
     @Published var drawingOn: Bool {
-        didSet { defaults.set(drawingOn, forKey: "drawingOn"); overlay.drawing.store.setPaused(!drawingOn) }
+        didSet {
+            defaults.set(drawingOn, forKey: "drawingOn")
+            overlay.drawing.store.setPaused(!drawingOn)
+            if !drawingOn { session?.tutorialAction("stop") }
+        }
     }
     @Published var drawingsVisible: Bool {
         didSet {
@@ -288,6 +298,8 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    @Published var tutorial: TutorialState?
+    @Published var tutorialHint: String?
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -465,7 +477,9 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        let lessonLabel: BuddyState = tutorial?.state == "planning" ? .thinking : .waiting
+        let current = tutorial == nil ? label : lessonLabel
+        return MenuBarActivity(label: status == .connected ? current : .idle, microphoneOpen: listening || live)
     }
 
     /// The streaming indicator line, while connected.
@@ -702,6 +716,15 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
+        s.events.tutorial = { [weak self, weak s] update in
+            guard let self, let s, self.session === s else { return }
+            if update?.state == "hint" {
+                self.tutorialHint = update?.text
+            } else {
+                self.tutorialHint = nil
+                self.tutorial = update
+            }
+        }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
@@ -800,6 +823,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        if on && tutorial != nil { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on

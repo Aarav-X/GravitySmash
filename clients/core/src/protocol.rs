@@ -31,6 +31,7 @@ pub mod ev {
     /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
     /// the `draw` capability, which this client does not have yet.
     pub const DRAW_EVENT: &str = "draw.event";
+    pub const TUTORIAL_CONTROL: &str = "tutorial.control";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
@@ -39,6 +40,7 @@ pub mod ev {
     pub const SAFETY_FINISHED: &str = "computer.safety.finished";
     pub const CONFIRM_REQUEST: &str = "confirm.request";
     pub const INK_DRAW: &str = "ink.draw";
+    pub const TUTORIAL_STATE: &str = "tutorial.state";
     pub const SAY: &str = "say";
     pub const TASK_UPDATED: &str = "task.updated";
     pub const CLOCK_REPORT: &str = "clock.report";
@@ -68,6 +70,7 @@ pub const CLIENT_TO_BRAIN: &[&str] = &[
     ev::MEMORY_SET,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
+    ev::TUTORIAL_CONTROL,
 ];
 pub const BRAIN_TO_CLIENT: &[&str] = &[
     ev::SESSION_CREATED,
@@ -77,6 +80,7 @@ pub const BRAIN_TO_CLIENT: &[&str] = &[
     ev::SAFETY_FINISHED,
     ev::CONFIRM_REQUEST,
     ev::INK_DRAW,
+    ev::TUTORIAL_STATE,
     ev::SAY,
     ev::TASK_UPDATED,
     ev::CLOCK_REPORT,

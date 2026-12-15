@@ -22,6 +22,19 @@ validates against the schema; binary frames carry media with a 13-byte header
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
 
+## Guide walkthroughs
+
+An app with a visible step panel and local drawing support can advertise
+`tutorial` with `draw` in Guide mode. Wait for `session.created.tutorial`
+before offering the control. Send `tutorial.control` with a new id, action
+`start` and the user's request. Use the same id for `next`, `back` and
+`stop`. Ignore late updates for other ids.
+
+Show one `tutorial.state` step at a time. Its point is in the named frame's
+pixels. Check the mapping, shared window and secure-field bounds locally.
+Clear the mark on a new step or when the walkthrough ends. A hint belongs
+to the current step. No walkthrough event represents a computer command.
+
 ## Who checks it
 
 | Implementation | Test |

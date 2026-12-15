@@ -29,7 +29,8 @@
     "live",
     "voice.out",
     "draw",
-    "draw.visible"
+    "draw.visible",
+    "tutorial"
   ],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
@@ -80,6 +81,7 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
+          "tutorial.control", "tutorial.state",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
@@ -107,6 +109,8 @@
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
         {"if": {"properties": {"type": {"const": "draw.event"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DrawEvent"}}}},
+        {"if": {"properties": {"type": {"const": "tutorial.control"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TutorialControl"}}}},
+        {"if": {"properties": {"type": {"const": "tutorial.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TutorialState"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
         {"if": {"properties": {"type": {"const": "computer.label.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LabelUpdated"}}}},
         {"if": {"properties": {"type": {"const": "computer.commands"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Commands"}}}},
@@ -333,6 +337,34 @@
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
 
+    "TutorialControl": {
+      "x-events": ["tutorial.control"], "x-direction": "client-to-brain", "x-swift": "TutorialControl",
+      "description": "Guide only. The visible client chooses a new id for each walkthrough. Only start takes a request.",
+      "type": "object", "additionalProperties": false, "required": ["id", "action"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "action": {"enum": ["start", "next", "back", "stop"]},
+        "request": {"type": "string", "minLength": 1, "maxLength": 1024}
+      },
+      "if": {"properties": {"action": {"const": "start"}}}, "then": {"required": ["request"]}, "else": {"not": {"required": ["request"]}},
+      "examples": [{"id": "t1", "action": "start", "request": "How do I add a filter?"}, {"id": "t1", "action": "back"}]
+    },
+    "TutorialState": {
+      "x-events": ["tutorial.state"], "x-direction": "brain-to-client", "x-swift": "TutorialState",
+      "description": "Only for the visible walkthrough. A step replaces the previous point in screenshot pixels. A hint keeps that point. Terminal states clear it.",
+      "type": "object", "additionalProperties": false, "required": ["id", "state", "text"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "state": {"enum": ["planning", "step", "hint", "completed", "stopped", "error"]},
+        "text": {"type": "string", "minLength": 1, "maxLength": 240},
+        "number": {"type": "integer", "minimum": 1, "maximum": 12},
+        "total": {"type": "integer", "minimum": 1, "maximum": 12},
+        "frame_seq": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0}
+      },
+      "if": {"properties": {"state": {"const": "step"}}}, "then": {"required": ["number", "total", "frame_seq", "x", "y"]},
+      "examples": [{"id": "t1", "state": "step", "number": 1, "total": 3, "text": "Open Data", "frame_seq": 5, "x": 20, "y": 12}, {"id": "t1", "state": "completed", "text": "Walkthrough complete."}]
+    },
     "SessionCreated": {
       "x-events": ["session.created"], "x-direction": "brain-to-client", "x-swift": "SessionCreated",
       "type": "object", "required": ["session", "brain"], "additionalProperties": false,
@@ -341,6 +373,7 @@
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
+        "tutorial": {"type": "boolean", "description": "Guide walkthrough controls available in this session."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
       },
       "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}]

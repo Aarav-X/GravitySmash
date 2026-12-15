@@ -97,6 +97,7 @@ public final class BuddyModel: ObservableObject {
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
+    var tutorialInk: UUID?
     @Published public var visible = true
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {

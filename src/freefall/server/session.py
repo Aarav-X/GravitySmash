@@ -36,6 +36,7 @@ from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+from .tutorial import Tutorial
 
 HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
@@ -244,6 +245,7 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.tutorial_audio: tuple[Tutorial, int] | None = None
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -361,6 +363,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"tutorial": True} if self.tutorial_available() else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -387,6 +390,8 @@ class Session:
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
+            if self.tutorial and self.tutorial_audio is None:
+                self.tutorial_audio = (self.tutorial, self.tutorial.visit)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -436,13 +441,57 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    @property
+    def tutorial(self) -> Tutorial | None:
+        return self.frame_activity if isinstance(self.frame_activity, Tutorial) else None
+
+    def tutorial_available(self):
+        return not self.local and self.mode == "guide" and {"tutorial", "draw"} <= self.capabilities
+
+    async def tutorial_control(self, data):
+        key, action = data.get("id"), data.get("action")
+        if not self.tutorial_available() or not isinstance(key, str) or not 1 <= len(key) <= 64:
+            raise ValueError("invalid walkthrough")
+        if action == "start":
+            request = data.get("request")
+            if (
+                set(data) != {"id", "action", "request"}
+                or not isinstance(request, str)
+                or not 1 <= len(request) <= 1024
+                or not request.strip()
+            ):
+                raise ValueError("invalid walkthrough request")
+            if self.tutorial and self.tutorial.key == key:
+                return
+            if not self.can_start_frame_activity():
+                await self.emit(
+                    "tutorial.state",
+                    id=key,
+                    state="error",
+                    text="Finish the current activity and check screen sharing first.",
+                )
+                return
+            lesson = Tutorial(self, key)
+            self.frame_activity = lesson
+            self.job = asyncio.create_task(lesson.run(request))
+            return
+        if set(data) != {"id", "action"} or action not in ("next", "back", "stop"):
+            raise ValueError("invalid walkthrough control")
+        if self.tutorial and self.tutorial.key == key:
+            if action == "stop":
+                await self.stop()
+            else:
+                self.tutorial.navigate(action)
+
+    async def listen(self, pcm, *, tutorial=None):
         try:
             # Silence is never transcribed (nor sent to a cloud speech service).
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if tutorial is not None and self.tutorial is not tutorial[0]:
+                return  # a late walkthrough transcript must never become a task
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -450,6 +499,16 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 await self.stop()
+                return
+            if tutorial is not None:
+                owner, visit = tutorial
+                if owner.visit != visit:
+                    return  # already advanced while we were transcribing
+                action = text.casefold().strip(" .!?,")
+                if action in ("next", "back"):
+                    owner.navigate(action)
+                else:
+                    await owner.report("hint", "Say next, back or stop.")
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -485,6 +544,8 @@ class Session:
         if not isinstance(d, dict):
             raise ValueError("invalid event data")
         match event["type"]:
+            case "tutorial.control":
+                await self.tutorial_control(d)
             case "media.frame.meta":
                 if type(d["seq"]) is not int or (
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
@@ -496,6 +557,7 @@ class Session:
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
             case "input.audio.end":
+                tutorial, self.tutorial_audio = self.tutorial_audio, None
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.audio.clear()
@@ -519,7 +581,10 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                pcm = bytes(self.audio)
+                self.transcription = asyncio.create_task(
+                    self.listen(pcm, tutorial=tutorial) if tutorial else self.listen(pcm)
+                )
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -1096,6 +1161,7 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         activity, self.frame_activity = self.frame_activity, None
+        self.tutorial_audio = None
         self.audio.clear()
         self.audio_overflow = False
         if self.live is not None:

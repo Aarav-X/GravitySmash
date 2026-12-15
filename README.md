@@ -251,6 +251,10 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
 | Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
+In **Guide**, connect with the companion visible, type a question and choose **Walk me through it**. The model plans up to 12 steps. Freefall shows one instruction and one circle at a time, and speaks the instruction if spoken replies are on. While the menu bar shows Guide progress, the configured decider checks changed frames for the expected result. Each check can incur a model charge. A confident match advances one step. With the offline heuristic decider, advance manually.
+
+Hold the talk shortcut and say **next**, **back** or **stop**. With the popover open, use **⌘→**, **⌘←** or **⌘.** instead. The walkthrough sends no clicks or keystrokes. Stop ends the checks and clears the mark. Screen sharing still follows your session settings.
+
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
 <p align="center">
