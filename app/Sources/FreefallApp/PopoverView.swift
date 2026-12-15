@@ -8,6 +8,7 @@ struct PopoverView: View {
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
+    @State private var seenFocusTicket = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +21,12 @@ struct PopoverView: View {
             }
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+            }
+            if state.draftFromLink {
+                Text("From a link: check before sending")
+                    .font(T.caption).foregroundStyle(P.cutaway)
+                    .padding(.horizontal, 14).padding(.bottom, 6)
+                    .accessibilityLabel("From a link. Check before sending.")
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
@@ -45,6 +52,10 @@ struct PopoverView: View {
         }
         .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .onAppear {
+            if state.askFocusTicket != seenFocusTicket { askFocused = true; seenFocusTicket = state.askFocusTicket }
+        }
+        .onChange(of: state.askFocusTicket) { _, ticket in askFocused = true; seenFocusTicket = ticket }
     }
 
     var statusText: (String, Color) {

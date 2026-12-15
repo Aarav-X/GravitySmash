@@ -288,6 +288,13 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    /// Bumped after a `freefall://` link fills `draft` so the popover focuses the ask field.
+    @Published var askFocusTicket = 0
+    /// The draft came from a `freefall://` link: the popover labels it, and
+    /// Return is ignored for the first second (see ask) so a Return meant
+    /// for another app cannot submit text nobody has read yet.
+    @Published var draftFromLink = false
+    var linkFilledAt: Date?
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -716,9 +723,28 @@ final class AppState: ObservableObject {
     /// `replay`: History's "Replay in Dry-run". The title may have been written
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
+    /// Fill the ask field from a `freefall://` link. Returns false and
+    /// changes nothing when the user already typed a draft: their text is
+    /// never silently replaced by a link.
+    @discardableResult
+    func fillFromLink(_ text: String, now: Date = Date()) -> Bool {
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        draft = text
+        draftFromLink = true
+        linkFilledAt = now
+        askFocusTicket &+= 1
+        return true
+    }
+
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        if !replay, draftFromLink, let filled = linkFilledAt,
+           Date().timeIntervalSince(filled) < 1 {
+            return  // just filled from a link: give the person a moment to read it
+        }
+        draftFromLink = false
+        linkFilledAt = nil
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {

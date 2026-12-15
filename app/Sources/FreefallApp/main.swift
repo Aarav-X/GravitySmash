@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    private var pendingAsk: AppLink.Ask?
+    private var ready = false
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -106,6 +108,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         if state.modelOffer != nil { state.checkChatGPTPlan() }
         if !state.onboarded { show("onboarding") } else { state.connect() }
+        ready = true
+        flushPendingAsk()
+    }
+
+    /// `freefall://ask?text=...` only fills and focuses the ask field. It never
+    /// calls state.ask, so nothing runs until the user presses Return.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            switch AppLink.parse(url) {
+            case .ask(let request):
+                for note in request.notes { NSLog("Freefall: %@", note) }
+                if ready && state.onboarded {
+                    fillAsk(request)
+                } else {
+                    // Held until launch setup and onboarding are done: the
+                    // popover never opens with link text over onboarding.
+                    pendingAsk = request
+                }
+            case .ignored(let reason):
+                NSLog("Freefall: ignored link: %@", reason)
+            }
+        }
+    }
+
+    /// Apply a held link once the app is ready and onboarded.
+    private func flushPendingAsk() {
+        guard ready, state.onboarded, let request = pendingAsk else { return }
+        pendingAsk = nil
+        fillAsk(request)
+    }
+
+    private func fillAsk(_ request: AppLink.Ask) {
+        if !state.fillFromLink(request.text) {
+            NSLog("Freefall: ignored link, the ask field already has text")
+        }
+        guard let b = statusItem?.button else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if !popover.isShown {
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        }
     }
 
     /// Settings > General > Run onboarding again: a fresh flow from the welcome.
@@ -298,6 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
+            self?.flushPendingAsk()  // a link held for onboarding lands now
         }
         w.isReleasedWhenClosed = false
         w.center()
