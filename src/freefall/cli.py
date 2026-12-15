@@ -287,6 +287,17 @@ def _host_app() -> str:
             "WezTerm": "WezTerm", "ghostty": "Ghostty", "WarpTerminal": "Warp"}.get(term, term or "your terminal app")
 
 
+def permission_report(perms: list[tuple[str, str, str]], host_app: str) -> list[str]:
+    """The permission rows, labelled for the terminal. They say nothing about Freefall.app, which
+    macOS tracks separately (per app, by its signature), so the note says where to turn those on."""
+    lines = [f"Permissions for your terminal ({host_app}), not for Freefall.app:"]
+    lines += [f"  {name:<17} {status:<14} {why}" for name, status, why in perms]
+    lines.append("  These are what commands you run in this terminal (freefall run, --live, --voice) can do. "
+                 "Freefall.app has its own\n  entries: turn on Freefall in System Settings > Privacy & Security "
+                 "(Accessibility, Input Monitoring, Screen Recording,\n  Microphone). This check cannot read those.")
+    return lines
+
+
 def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local_up: set[str], cfg: Config,
                  host_app: str = "your terminal app") -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix."""
@@ -295,13 +306,14 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
         if name == "Microphone":
             if status == "DENIED":
                 fixes.append(f"Microphone is blocked for {host_app}. Only needed for --voice. Turn it on in "
-                             "System Settings > Privacy & Security > Microphone, then restart the app.")
+                             "System Settings > Privacy & Security > Microphone, then restart the app. "
+                             "This is for your terminal, not Freefall.app.")
             continue
         if status == "ok" or name not in PERM_PANES:
             continue
         pane, label, effect = PERM_PANES[name]
         fixes.append(f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}, turn on "
-                     f"{host_app}, then quit and reopen it. Shortcut: "
+                     f"{host_app} (your terminal, not Freefall.app), then quit and reopen it. Shortcut: "
                      f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'")
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
@@ -392,10 +404,8 @@ def _port_open(host: str, port: int) -> bool:
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
-    print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
-    for name, status, why in perms:
-        print(f"  {name:<17} {status:<14} {why}")
+    print("\n".join(permission_report(perms, _host_app())))
     try:
         from .capture.displays import cursor_position, list_displays
 
