@@ -247,6 +247,21 @@ class OverlayModel:
         return None
 
 
+def virtual_screen(root=None) -> tuple[int, int, int, int]:
+    """(left, top, width, height) of the whole desktop across all monitors."""
+    if sys.platform == "win32":
+        try:
+            gm = ctypes.windll.user32.GetSystemMetrics
+            w, h = gm(78), gm(79)  # SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN
+            if w > 0 and h > 0:
+                return gm(76), gm(77), w, h  # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+        except Exception:
+            pass
+    if root is not None:
+        return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+    return 0, 0, 1920, 1080
+
+
 class DrawOverlayWindow:
     """Click-through transparent topmost Tk overlay synchronized with OverlayModel."""
 
@@ -262,10 +277,16 @@ class DrawOverlayWindow:
         if sys.platform == "win32":
             self.win.attributes("-transparentcolor", TRANSPARENT_KEY)
 
-        sw = root.winfo_screenwidth()
-        sh = root.winfo_screenheight()
-        self.win.geometry(f"{sw}x{sh}+0+0")
-        self.canvas = tk.Canvas(self.win, width=sw, height=sh, bg=TRANSPARENT_KEY, highlightthickness=0, bd=0)
+        # Cover every monitor: items use screen coordinates, so the canvas
+        # origin is the virtual desktop's top-left (negative left of the main one).
+        vx, vy, sw, sh = virtual_screen(root)
+        self.win.geometry(f"{sw}x{sh}{vx:+d}{vy:+d}")
+        self.canvas = tk.Canvas(
+            self.win, width=sw, height=sh, bg=TRANSPARENT_KEY, highlightthickness=0, bd=0,
+            scrollregion=(vx, vy, vx + sw, vy + sh),
+        )
+        self.canvas.xview_moveto(0)
+        self.canvas.yview_moveto(0)
         self.canvas.pack(fill="both", expand=True)
         self.win.update_idletasks()
         self._apply_click_through()

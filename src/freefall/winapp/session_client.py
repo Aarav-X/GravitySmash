@@ -47,7 +47,10 @@ class WinAppConfig:
     fps: float = 2.0
     max_edge: int = 1280
     jpeg_quality: int = 80
-    hotkey: str = "ctrl+space"
+    hotkey: str = "ctrl+alt+space"  # push to talk (held)
+    open_box_hotkey: str = "ctrl+shift+space"  # show or hide the Freefall window
+    stt_base_url: str = ""  # custom OpenAI-compatible speech endpoint (stt = openai-compatible:<model>)
+    privacy_ack: bool = False  # the first-run privacy note was accepted
     speak_replies: bool = True
     confirmations: bool = True
     drive_consent: bool = False
@@ -116,14 +119,19 @@ class BrainProcessManager:
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         if self.cfg.live_provider:
             env["FREEFALL_LIVE_PROVIDER"] = self.cfg.live_provider
+        if self.cfg.stt_base_url:
+            env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] = self.cfg.stt_base_url
 
+        from .settings import auto_setup
+
+        provider, stt = auto_setup(self.cfg.provider, self.cfg.stt, env)
         cmd = [sys.executable, "-m", "freefall.cli", "serve", "--host", host, "--port", str(port)]
-        if self.cfg.provider:
-            cmd.extend(["--provider", self.cfg.provider])
+        if provider:
+            cmd.extend(["--provider", provider])
         if self.cfg.decider:
             cmd.extend(["--decider", self.cfg.decider])
-        if self.cfg.stt:
-            cmd.extend(["--stt", self.cfg.stt])
+        if stt:
+            cmd.extend(["--stt", stt])
         if self.cfg.stt_language:
             cmd.extend(["--stt-language", self.cfg.stt_language])
 
@@ -199,6 +207,7 @@ class BrainSessionClient:
         self._last_frame = None
         self._live_on = False
         self._send_lock: asyncio.Lock | None = None
+        self._memory = ""  # user memory text (memory.set), re-sent on every connect
 
     @property
     def connected(self) -> bool:
@@ -228,6 +237,17 @@ class BrainSessionClient:
 
     def send_text(self, text: str) -> None:
         self._post_coro(self._send_json("input.text.append", text=text))
+
+    def set_memory(self, text: str) -> None:
+        """Send the user's memory to the brain (empty clears it). Kept for reconnects."""
+        self._memory = (text or "")[:2000]
+        self._post_coro(self._send_json("memory.set", text=self._memory))
+
+    def insert_answer(self, text: str) -> None:
+        """Type an answer into the focused field, through the brain's safety gate."""
+        text = (text or "").strip()[:2000]
+        if text:
+            self._post_coro(self._send_json("answer.insert", text=text))
 
     def stop_task(self) -> None:
         self._post_coro(self._send_json("computer.input.nack", scope="escape", cmd_ids=[], released=[]))
@@ -282,6 +302,8 @@ class BrainSessionClient:
     def _post_coro(self, coro) -> None:
         if self._loop and self._loop.is_running() and self._connected.is_set():
             asyncio.run_coroutine_threadsafe(coro, self._loop)
+        else:
+            coro.close()  # not connected: drop it without a "never awaited" warning
 
     def _thread_main(self) -> None:
         loop = asyncio.new_event_loop()
@@ -447,6 +469,8 @@ class BrainSessionClient:
         d = ev.get("data") or {}
         if kind == "session.created":
             self.callbacks.on_log(f"Connected: provider={d.get('provider')} decider={d.get('decider')}")
+            if self._memory:
+                await self._send_json("memory.set", text=self._memory)
         elif kind == "computer.label.updated":
             self.callbacks.on_label(str(d.get("label", "")))
         elif kind == "say":
