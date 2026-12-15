@@ -72,6 +72,7 @@ class Hub:
                     TypeError,
                     KeyError,
                     AttributeError,
+                    RuntimeError,
                     RecursionError,
                     OverflowError,
                     SyntaxError,
@@ -175,6 +176,30 @@ def ws_logger() -> logging.Logger:
     return log
 
 
+class _UnixControl:
+    """POSIX unix control server that removes its socket file on exit."""
+
+    def __init__(self, server, path):
+        self.server = server
+        self.path = Path(path)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.server.close()
+        await self.server.wait_closed()
+        self.path.unlink(missing_ok=True)
+        return False
+
+
+async def _start_unix_control(hub, path):
+    path = Path(path)
+    path.unlink(missing_ok=True)
+    server = await asyncio.start_unix_server(hub.control, str(path))
+    return _UnixControl(server, path)
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
@@ -182,6 +207,6 @@ async def serve(host, port, cfg):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
-            control = await asyncio.start_unix_server(hub.control, path)
+            control = await _start_unix_control(hub, path)
         async with control:
             await asyncio.Future()

@@ -1459,6 +1459,13 @@ class Brain:
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
                         )
                         self._done_summary = None
+                        if self._after_repeat(changes0):
+                            result.status = "stuck"
+                            result.error = (
+                                f"the same actions ran {self._repeat_streak} turns in a row without finishing: "
+                                + "; ".join(self._prev_actions)
+                            )[:300]
+                            break
                         continue
                     why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
                     result.status = "unverified"

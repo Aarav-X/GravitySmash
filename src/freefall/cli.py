@@ -1220,6 +1220,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
+    app_p = sub.add_parser("app", help="launch the Windows Desktop GUI, tray, overlay, voice and Live app")
+    app_p.add_argument("--brain", help="WebSocket URL (default ws://127.0.0.1:8765/v1/session)")
+    app_p.add_argument("--no-serve", action="store_true", help="do not auto-start local `freefall serve`")
+    app_p.add_argument("--minimized", action="store_true", help="start minimized to the Windows system tray")
+    app_p.set_defaults(func=cmd_app)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
@@ -1532,6 +1537,12 @@ def cmd_mcp(args):
     from .mcp import run
 
     run(args.http)
+
+
+def cmd_app(args):
+    from .winapp.ui import main as winapp_main
+
+    return winapp_main(brain_url=args.brain, auto_serve=not args.no_serve, minimized=args.minimized)
 
 
 def main(argv: list[str] | None = None) -> int:
