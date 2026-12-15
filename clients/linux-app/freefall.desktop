@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Freefall
+GenericName=Voice and screen agent
+Comment=Ask in words or by voice and Freefall works in your apps. Hold Ctrl+Space to talk.
+Exec=freefall-tray
+Icon=freefall
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=voice;agent;assistant;automation;accessibility;
+StartupNotify=false
+X-GNOME-UsesNotifications=true
+Actions=Talk;Quit;
+
+[Desktop Action Talk]
+Name=Open Freefall
+Exec=freefall-tray --show
+
+[Desktop Action Quit]
+Name=Quit Freefall
+Exec=freefall-tray --quit

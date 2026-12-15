@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Freefall</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8b5cf6"/>
+      <stop offset="1" stop-color="#5b34c7"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#g)"/>
+  <!-- A falling drop over a landing ring: the companion. -->
+  <ellipse cx="64" cy="98" rx="30" ry="8" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="5"/>
+  <path d="M64 22 C64 22 40 52 40 68 a24 24 0 0 0 48 0 C88 52 64 22 64 22 Z" fill="#ffffff"/>
+  <circle cx="64" cy="68" r="8" fill="#5b34c7"/>
+</svg>
