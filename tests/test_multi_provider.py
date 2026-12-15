@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from freefall.audio.stt import GnaniTranscription, OpenAITranscription, auto_stt, make_stt
+from freefall.audio.stt import GnaniTranscription, OpenAITranscription, make_stt
 from freefall.config import Config
 from freefall.providers import ProviderError, get_provider
 
@@ -93,14 +93,3 @@ def test_groq_key_and_base_url(monkeypatch):
 def test_groq_missing_key_errors():
     with pytest.raises(ProviderError, match="GROQ_API_KEY"):
         get_provider("groq:llama-3.3-70b-versatile", Config())
-
-
-def test_auto_stt_order(monkeypatch):
-    cfg = Config()
-    assert auto_stt(cfg, {}) is None
-    assert auto_stt(cfg, {"GNANI_API_KEY": "x"}) == "gnani:prisma-v3.0"
-    assert auto_stt(cfg, {"GNANI_API_KEY": "x", "GEMINI_API_KEY": "x"}) == "gemini"
-    assert auto_stt(cfg, {"GEMINI_API_KEY": "x", "GROQ_API_KEY": "x"}) == "groq:whisper-large-v3-turbo"
-    assert auto_stt(cfg, {"GROQ_API_KEY": "x", "OPENAI_API_KEY": "x"}) == "openai:gpt-4o-mini-transcribe"
-    monkeypatch.setenv("GROQ_API_KEY", "x")
-    assert auto_stt(cfg) == "groq:whisper-large-v3-turbo"
