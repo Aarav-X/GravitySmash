@@ -1,4 +1,5 @@
 """Exercise the microphone callbacks without sounddevice or an audio device."""
+
 import asyncio
 import sys
 from contextlib import contextmanager

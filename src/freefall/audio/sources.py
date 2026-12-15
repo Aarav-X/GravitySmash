@@ -1,5 +1,6 @@
 """Audio sources yielding mono PCM16 chunks: WAV files (real-time paced or
 fast) and the live microphone (optional `voice` extra)."""
+
 from __future__ import annotations
 
 import array
@@ -56,7 +57,9 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
     return out.tobytes()
 
 
-async def wav_chunks(path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
+async def wav_chunks(
+    path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS
+) -> AsyncIterator[tuple[bytes, int]]:
     pcm, rate = read_wav(path)
     step = rate * chunk_ms // 1000 * 2
     for i in range(0, len(pcm), step):
@@ -82,8 +85,12 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
 
     blocksize = rate * chunk_ms // 1000
     with sd.RawInputStream(
-        samplerate=rate, channels=1, dtype="int16", blocksize=blocksize,
-        callback=cb, finished_callback=finished,
+        samplerate=rate,
+        channels=1,
+        dtype="int16",
+        blocksize=blocksize,
+        callback=cb,
+        finished_callback=finished,
     ):
         while True:
             pcm = await q.get()
