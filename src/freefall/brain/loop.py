@@ -367,7 +367,17 @@ class Brain:
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
-        verdict: Verdict = await self.gate.finalize(cmd, await assessment)
+        assessed = await assessment
+        # The user can take over while the risk check is running. Check
+        # before asking for confirmation, since typing a reply itself
+        # triggers the CLI's input monitor.
+        if self.interrupted.is_set():
+            # Pair a client's safety.started with a block. The planner
+            # should replan after takeover, as for any skipped line.
+            await self.gate.finalize(cmd, Verdict("deny", "interrupted"))
+            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            return
+        verdict: Verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
@@ -582,6 +592,10 @@ class Brain:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                    # A skipped line must not trigger early completion on
+                    # the next turn in place of a fresh plan.
+                    if timing.dispatched_t is None:
+                        continue
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
