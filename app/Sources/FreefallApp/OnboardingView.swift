@@ -120,7 +120,7 @@ struct OnboardingView: View {
         } else {
             HStack(spacing: 10) {
                 Button("Open System Settings") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
-                Button("Not now") { next() }.buttonStyle(SecondaryButton())
+                Button(granted ? "Next" : "Not now") { next() }.buttonStyle(SecondaryButton())
             }
             .padding(.bottom, 14)
             HStack(spacing: 6) {
