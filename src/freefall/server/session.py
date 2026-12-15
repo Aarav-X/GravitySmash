@@ -5,7 +5,7 @@ import json
 import math
 import struct
 import uuid
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict
 from io import BytesIO
 
@@ -18,7 +18,7 @@ from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
-from ..providers import get_provider
+from ..providers import ProviderError, get_provider
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -27,6 +27,10 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+
+
+class LiveStartError(ValueError):
+    """A Live startup failure with a client-safe message."""
 
 
 class NoModel:
@@ -331,7 +335,10 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                try:
+                    await self.live_start(d.get("provider"))
+                except LiveStartError as exc:
+                    await self.emit("live.state", on=False, error=str(exc))
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -583,23 +590,30 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        backend = None
+        message = "Cannot start Live. Check the provider, API key and decider settings."
         try:
+            backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+            grounder = None
+            if cfg.grounder:
+                with suppress(Exception):
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            decider = get_decider(cfg.decider, cfg)
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+            agent = LiveAgent(self, backend, resolver, decider)
+            message = "Cannot connect to the Live provider. Check your connection and API key."
             await agent.start()
-        except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+        except Exception as exc:
+            if backend is not None:
+                with suppress(Exception):
+                    await backend.close()
+            # Provider exceptions and model names may contain URLs with credentials.
+            if isinstance(exc, ProviderError) and str(exc).startswith("no Gemini API key"):
+                message = "No Gemini API key configured. Set GEMINI_API_KEY to start Live."
+            elif isinstance(exc, ImportError) and "python-socks" in str(exc):
+                message = "Live needs python-socks to connect through the configured SOCKS proxy."
+            raise LiveStartError(message) from None
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
