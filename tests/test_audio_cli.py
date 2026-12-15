@@ -3,6 +3,8 @@ import asyncio
 import json
 import math
 
+import pytest
+
 from freefall.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
 from freefall.audio.sources import resample, wav_chunks
 from freefall.cli import build_parser, main
@@ -249,7 +251,240 @@ def test_openai_compatible_stt_sends_a_key_when_set(monkeypatch):
 
 
 def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
-    import pytest
-
     with pytest.raises(RuntimeError, match="no API key for STT openai:gpt-4o-mini-transcribe"):
         _stt_capture(monkeypatch, "openai:gpt-4o-mini-transcribe")
+
+
+def test_openai_stt_http_error_does_not_leak_key(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "sk-test-secret-key-123456")
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text='{"error":{"message":"bad key sk-test-secret-key-123456"}}')
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with patch.object(stt_mod, "client", return_value=mock_client):
+            rec = stt_mod.make_stt("openai-compatible:local-stt", Config())
+            with pytest.raises(RuntimeError, match="STT HTTP 503") as excinfo:
+                asyncio.run(rec.transcribe(tone(0.1), RATE))
+    finally:
+        asyncio.run(mock_client.aclose())
+    assert "sk-test-secret-key" not in str(excinfo.value)
+
+
+def test_voice_pipeline_tracks_final_stt_outcomes(tmp_path):
+    path = tmp_path / "speech.wav"
+    write_wav(path, tone(0.15), RATE)
+
+    class FailSTT:
+        name = "fail"
+
+        async def transcribe(self, pcm, rate):
+            raise RuntimeError("raw provider response body sk-secret-123456")
+
+    pipe = VoicePipeline(FailSTT(), None)
+    events = asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
+    assert pipe.final_attempts == 1 and pipe.final_failures == 1
+    assert pipe.all_final_transcriptions_failed
+    assert [e.kind for e in events] == ["ignored"]
+    assert events[0].text == "stt failed"
+
+    class EmptySTT:
+        name = "empty"
+
+        async def transcribe(self, pcm, rate):
+            return ""
+
+    pipe = VoicePipeline(EmptySTT(), None)
+    events = asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
+    assert pipe.final_attempts == 1 and pipe.final_failures == 0
+    assert not pipe.all_final_transcriptions_failed
+    assert events == []
+
+
+def _run_voice_cli(monkeypatch, tmp_path, pcm, handler, answers=None):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall import cli
+    from freefall.audio import stt as stt_mod
+    from freefall.capture.capturer import Capturer
+    from freefall.config import Config
+    from freefall.types import DisplayGeometry, Frame
+
+    path = tmp_path / "voice.wav"
+    write_wav(path, pcm, RATE)
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = Config(
+        provider="fake:demo",
+        decider="fake",
+        stt="openai-compatible:local-stt",
+        partial_every_s=1000.0,
+        data_dir=str(tmp_path / "data"),
+        runs_dir=str(tmp_path / "runs"),
+    )
+    monkeypatch.setattr(cli, "load_config", lambda *_a, **_k: cfg)
+    display = DisplayGeometry(1, 0, 0, 64, 48, 1)
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda *_: display)
+    monkeypatch.setattr("freefall.capture.displays.cursor_position", lambda: (0.0, 0.0))
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: SimpleNamespace(name="fake"))
+
+    def fake_start(capturer):
+        capturer.ring.push(Frame(b"\xff\xd8jpeg", 64, 48, capturer.clock.now(), display=display))
+        return capturer
+
+    monkeypatch.setattr(Capturer, "start", fake_start)
+    monkeypatch.delenv("OPENAI_COMPATIBLE_API_KEY", raising=False)
+    if answers is None:
+        monkeypatch.delenv("FREEFALL_FAKE_ANSWERS", raising=False)
+    else:
+        monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps(answers))
+    try:
+        with patch.object(stt_mod, "client", return_value=mock_client):
+            return cli.main(["run", "--dry-run", "--voice-file", str(path), "--no-tap", "--quiet"])
+    finally:
+        asyncio.run(mock_client.aclose())
+
+
+def test_cli_voice_file_stt_http_503_reports_speech_recognition_failure(monkeypatch, tmp_path, capsys):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(503, text="upstream overloaded raw-provider-body sk-secret-leak-123456")
+
+    rc = _run_voice_cli(monkeypatch, tmp_path, tone(0.15), handler)
+    out = capsys.readouterr().out
+    assert rc != 0
+    assert "speech recognition failed" in out
+    assert "no utterance addressed to the agent" not in out
+    assert "upstream overloaded" not in out and "raw-provider-body" not in out
+    assert "sk-secret-leak" not in out
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("timeout_type", ["read", "connect"])
+def test_cli_voice_file_stt_timeout_reports_speech_recognition_failure(
+    monkeypatch, tmp_path, capsys, timeout_type
+):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        exc = httpx.ReadTimeout if timeout_type == "read" else httpx.ConnectTimeout
+        raise exc("provider timed out at https://secret.example?key=sk-secret-123456", request=req)
+
+    rc = _run_voice_cli(monkeypatch, tmp_path, tone(0.15), handler)
+    out = capsys.readouterr().out
+    assert rc != 0
+    assert "speech recognition failed" in out
+    assert "no utterance addressed to the agent" not in out
+    assert "provider timed out" not in out and "secret.example" not in out
+    assert "sk-secret" not in out
+    assert len(calls) == 1
+
+
+def test_cli_voice_file_reports_failure_when_every_utterance_fails(monkeypatch, tmp_path, capsys):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(503, text="both attempts failed raw body")
+
+    pcm = tone(0.15) + silence(0.6) + tone(0.15)
+    rc = _run_voice_cli(monkeypatch, tmp_path, pcm, handler)
+    out = capsys.readouterr().out
+    assert rc != 0
+    assert "speech recognition failed" in out
+    assert "no utterance addressed to the agent" not in out
+    assert "both attempts failed" not in out
+    assert len(calls) == 2
+
+
+def test_cli_voice_file_silence_keeps_no_utterance_message(monkeypatch, tmp_path, capsys):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"text": "should not be called"})
+
+    rc = _run_voice_cli(monkeypatch, tmp_path, silence(0.2), handler)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "no utterance addressed to the agent; nothing to do" in out
+    assert "speech recognition failed" not in out
+    assert calls == []
+
+
+def test_cli_voice_file_empty_transcript_keeps_no_utterance_message(monkeypatch, tmp_path, capsys):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"text": ""})
+
+    rc = _run_voice_cli(monkeypatch, tmp_path, tone(0.15), handler)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "no utterance addressed to the agent; nothing to do" in out
+    assert "speech recognition failed" not in out
+    assert len(calls) == 1
+
+
+def test_cli_voice_file_unaddressed_speech_keeps_no_utterance_message(monkeypatch, tmp_path, capsys):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"text": "yeah see you tomorrow"})
+
+    rc = _run_voice_cli(
+        monkeypatch, tmp_path, tone(0.15), handler, answers={"addressed_to_agent": 0.1}
+    )
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "no utterance addressed to the agent; nothing to do" in out
+    assert "speech recognition failed" not in out
+    assert len(calls) == 1
+
+
+def test_cli_voice_file_recovers_when_a_later_utterance_succeeds(monkeypatch, tmp_path, capsys):
+    import httpx
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        if len(calls) == 1:
+            return httpx.Response(503, text="first utterance failed raw body")
+        return httpx.Response(200, json={"text": "open settings"})
+
+    pcm = tone(0.15) + silence(0.6) + tone(0.15)
+    rc = _run_voice_cli(monkeypatch, tmp_path, pcm, handler)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "task: open settings" in out
+    assert "speech recognition failed" not in out
+    assert "no utterance addressed to the agent" not in out
+    assert len(calls) == 2

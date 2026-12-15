@@ -50,6 +50,13 @@ class VoicePipeline:
     events: list[VoiceEvent] = field(default_factory=list)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    final_attempts: int = 0
+    final_failures: int = 0
+
+    @property
+    def all_final_transcriptions_failed(self) -> bool:
+        """True when voiced speech reached STT but every final call raised."""
+        return self.final_attempts > 0 and self.final_failures == self.final_attempts
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -80,6 +87,8 @@ class VoicePipeline:
         vad: EnergyVAD | None = None
         last_partial = 0.0
         self._fired = False
+        self.final_attempts = 0
+        self.final_failures = 0
         pending: asyncio.Task | None = None
         pending_fired = False
 
@@ -143,11 +152,15 @@ class VoicePipeline:
                 await asyncio.gather(pending, return_exceptions=True)
 
     async def _final(self, pcm: bytes, rate: int, start: float) -> None:
+        self.final_attempts += 1
         t0 = time.perf_counter()
         try:
             text = await self.stt.transcribe(pcm, rate)
-        except Exception as exc:
-            self.events.append(VoiceEvent("ignored", f"stt failed: {exc}", time.monotonic() - start))
+        except Exception:
+            self.final_failures += 1
+            # Never copy the provider's error text into an event: it can echo
+            # request bodies or credentials.
+            self.events.append(VoiceEvent("ignored", "stt failed", time.monotonic() - start))
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:

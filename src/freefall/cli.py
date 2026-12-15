@@ -557,6 +557,10 @@ async def _run_async(args, cfg: Config) -> int:
                 out(f"voice input unavailable: {exc}")
                 return 2
             if task_text is None:
+                pipe = getattr(brain, "_voice_pipeline", None)
+                if pipe is not None and pipe.all_final_transcriptions_failed:
+                    out("speech recognition failed: all transcription attempts failed")
+                    return 1
                 out("no utterance addressed to the agent; nothing to do")
                 return 1
             voice_task = brain._voice_task  # type: ignore[attr-defined]
@@ -616,6 +620,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         brain.add_utterance(text)
 
     pipe = VoicePipeline(stt, decider, partial_every_s=cfg.partial_every_s, on_intent=on_intent, on_final=on_final)
+    brain._voice_pipeline = pipe  # type: ignore[attr-defined]
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
