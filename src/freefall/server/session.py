@@ -18,6 +18,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
+from ..brain.gaze import FrameGaze
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -193,6 +194,7 @@ class Session:
         self.platform = None
         self.last_error = None
         self.capabilities = set()
+        self.gaze = None
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
         self.media_seq = 0
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
@@ -296,6 +298,7 @@ class Session:
             self.display = data["displays"][0]["id"]
         self.displays = {d["id"]: d for d in displays if isinstance(d, dict) and type(d.get("id")) is int}
         self.capabilities = {c for c in data.get("capabilities", []) if isinstance(c, str)}
+        self.gaze = FrameGaze() if "gaze" in self.capabilities else None
         target = data.get("target_app")
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
@@ -321,6 +324,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"gaze": True} if self.gaze else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -445,6 +449,8 @@ class Session:
                     raise ValueError("invalid frame metadata")
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
+                        if self.gaze and "gaze" in d and f.seq == self.ring.seq:
+                            self.gaze.update(f, d["gaze"])
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
@@ -609,6 +615,7 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
+            gaze=self.gaze,
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
@@ -884,7 +891,7 @@ class Session:
         decider = get_decider(cfg.decider, cfg)
         elements = self.elements if self.target_app and not self.local else None
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-        agent = LiveAgent(self, backend, resolver, decider)
+        agent = LiveAgent(self, backend, resolver, decider, gaze=self.gaze)
         try:
             await agent.start()
         except Exception:

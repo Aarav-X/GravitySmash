@@ -21,6 +21,8 @@ public struct CapturedFrame: Sendable {
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
+    /// Actual private mask used for this JPEG. Stays on the client.
+    var maskRects: [[Int]]?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
@@ -37,6 +39,8 @@ public struct CaptureOptions: Sendable {
     public var heartbeat: Double = 1.0
     /// Let the model see Freefall's own windows (overlay, popover).
     public var includeOwnWindows = false
+    /// The local preview must never become a second ring in the captured JPEG.
+    var gazeWindow: CGWindowID?
     /// `screen`: the whole display, every window. `app` (Private mode): only
     /// `targetApp`'s windows, masked; nothing at all without a target app.
     public var mode: CaptureMode = .defaultMode
@@ -160,7 +164,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
-            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
+            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me, gazeWindow: options.gazeWindow)
             followDrawLayer(scDisplay)
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
@@ -291,7 +295,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The whole display, with Freefall's own windows left out except the
     /// drawing layer while the model may see its drawings (OwnWindowFilter).
-    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
+    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t,
+                              gazeWindow: CGWindowID? = nil) -> SCContentFilter {
         let layer = OwnWindows.drawLayer()
         let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
         switch choice {
@@ -300,7 +305,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let keep = content.windows.filter { except.contains($0.windowID) }
             return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
         case .excludeWindows(let ids):
-            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) || $0.windowID == gazeWindow })
         }
     }
 
@@ -311,6 +316,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func followDrawLayer(_ d: SCDisplay) {
         guard drawObserver == nil else { return }
         let includeOwn = options.includeOwnWindows
+        let gazeWindow = options.gazeWindow
         drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
                                                               queue: .main) { [weak self] _ in
             guard let self, let s = self.stream else { return }
@@ -318,7 +324,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 else { return }
                 let me = ProcessInfo.processInfo.processIdentifier
-                try? await s.updateContentFilter(Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me))
+                try? await s.updateContentFilter(Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me, gazeWindow: gazeWindow))
             }
         }
     }
@@ -376,6 +382,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard !stopped else { return }
         let jpeg: Data?
         var windows: Int?
+        var mask: [[Int]]?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
@@ -385,6 +392,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
             windows = out.windows
+            mask = out.rects
             jpeg = out.jpeg
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
@@ -392,7 +400,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             jpeg = Self.jpeg(pb, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows)
+        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, mask: mask)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -421,12 +429,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// outside the app's window rectangles (Quartz points) in a frame showing
     /// `area`, then encode. Nil when no window is in the frame (send nothing).
     static func maskedJPEG(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)], width: Int, height: Int,
-                           area: DisplayGeometry, quality: Double, context: CIContext) -> (jpeg: Data, windows: Int)? {
+                           area: DisplayGeometry, quality: Double, context: CIContext) -> (jpeg: Data, windows: Int, rects: [[Int]])? {
         let rects = CaptureSource.maskRects(windows: windows, mapping: Mapping(shotW: width, shotH: height, display: area))
         guard !rects.isEmpty, let data = jpeg(masked(img, rects: rects, height: height), quality: quality, context: context) else {
             return nil
         }
-        return (data, rects.count)
+        return (data, rects.count, rects)
     }
 
     /// Black frame with only `rects` (frame pixels, top-left origin) copied in.
@@ -439,13 +447,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, mask: [[Int]]? = nil) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows))
+                              cropped: area != fullDisplay, windows: windows, maskRects: mask))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

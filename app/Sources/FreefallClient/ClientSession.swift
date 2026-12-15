@@ -21,6 +21,9 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    public var gazeSource: GazeSource = .off
+    public var gazeRadius = 16
+    public var showGazeCircle = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -88,6 +91,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var gazeStatus: (String) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -145,6 +149,14 @@ public final class ClientSession {
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var stateTimer: Timer?
+    var gazeReader: GazeReader?
+    var gazeTimer: Timer?
+    var gazeFrame: CapturedFrame?
+    var lastGazeStatus = ""
+    var gazePreview: GazePreview?
+    var gazeRadius: Int
+    var showGazeCircle: Bool
+    var lastGazeSent = -1.0
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -161,6 +173,8 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
         confirmCountdown = config.confirmCountdown
+        gazeRadius = GazeRing.clamp(config.gazeRadius)
+        showGazeCircle = config.showGazeCircle
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
@@ -193,6 +207,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.captureEnabled && config.gazeSource != .off { c.append("gaze") }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -265,6 +280,12 @@ public final class ClientSession {
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
+        gazeTimer?.invalidate()
+        gazeReader?.stop()
+        gazeReader = nil
+        gazeFrame = nil
+        gazePreview?.close()
+        gazePreview = nil
         connection.close()
     }
 
@@ -272,6 +293,9 @@ public final class ClientSession {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+        if config.captureEnabled && config.gazeSource != .off && (overlay != nil || showGazeCircle) {
+            gazePreview = GazePreview()
+        }
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -288,6 +312,8 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        gazeFrame = nil
+        gazePreview?.hide()
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async { self?.sendFrame(f) }
         }
@@ -295,6 +321,8 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
+                self?.gazeFrame = nil
+                self?.gazePreview?.hide()
                 if e.contains("target app exited") { self?.capturing = false }
             }
         }
@@ -338,6 +366,7 @@ public final class ClientSession {
 
     func configCapture() -> CaptureOptions {
         var o = config.capture
+        o.gazeWindow = gazePreview?.windowID
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
@@ -485,7 +514,15 @@ public final class ClientSession {
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        var meta = f.meta
+        if config.gazeSource != .off {
+            gazeFrame = f
+            if gazeReader != nil {
+                meta.gaze = gazePixel(f)
+                lastGazeSent = clock.now()
+            }
+        }
+        send(EventType.mediaFrameMeta, meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
@@ -587,6 +624,13 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                if config.captureEnabled && config.gazeSource != .off {
+                    if c.gaze == true {
+                        startGaze()
+                    } else {
+                        events.gazeStatus("This brain does not support gaze. Update it and reconnect.")
+                    }
+                }
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -1003,6 +1047,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            gazePreview?.hide()
             voice.flush()
             escapePressed()
         }
