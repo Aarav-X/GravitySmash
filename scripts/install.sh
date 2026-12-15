@@ -6,7 +6,7 @@
 #   scripts/install.sh --brain    only the Python brain (no Swift build)
 #   scripts/install.sh --open     open Freefall.app when done
 #
-# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
+# Needs macOS 14+, Swift 6 with SwiftUI support and Python 3.11+ (or uv,
 # which fetches Python for you). Installs pinned dependencies only, into
 # .venv inside this folder. Writes one small file that tells the app where
 # its brain lives: ~/Library/Application Support/Freefall/brain.json.
@@ -34,6 +34,26 @@ START=$(date +%s)
 [ "$(uname -s)" = Darwin ] || fail "Freefall runs on macOS only."
 MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
 [ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+
+if [ "$APP_BUILD" = 1 ]; then
+  command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
+  SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
+  [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
+
+  # Some macOS 27 SDKs require a SwiftUI plugin missing from the Command
+  # Line Tools. Probe @State with the selected tools, not the OS version.
+  # Leave unrelated diagnostics to the real build.
+  if ! PROBE=$(printf '%s\n' 'import SwiftUI' 'struct Probe: View { @State var text = ""; var body: some View { Text(text) } }' |
+      "${SWIFT_EXEC:-swiftc}" -swift-version 5 -typecheck - 2>&1); then
+    case "$PROBE" in
+      *"plugin for module 'SwiftUIMacros' not found"*)
+        fail "The selected Swift toolchain is missing SwiftUIMacros, required by SwiftUI @State.
+Install full Xcode if needed, then use it for this build only:
+    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make app
+For the Python brain alone, run make brain-only." ;;
+    esac
+  fi
+fi
 
 # ---------------------------------------------------------------- Python brain
 step "Python brain (.venv)"
@@ -77,9 +97,6 @@ echo "    recorded in $SUPPORT/brain.json"
 # ---------------------------------------------------------------- Swift app
 if [ "$APP_BUILD" = 1 ]; then
   step "Freefall.app (Swift)"
-  command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
-  SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
-  [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
   "$ROOT/app/scripts/bundle.sh"
 fi
 
