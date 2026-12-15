@@ -150,7 +150,30 @@ freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microph
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voice stays on this Mac (below)
 freefall replay runs/                                                  # timing table of the last run
+freefall receipt runs/example.jsonl -o receipt.html                    # export a recorded session
 ```
+
+### Export a run receipt
+
+On Mac, select a task in **History** and choose **Export receipt**. The HTML file includes
+recorded actions, task status, decisions and timings. The save dialog has separate options for
+private text and images, both off by default. Review the file before sharing it.
+
+**Settings > Privacy > Task history** can save the first and last available frame of each task
+as thumbnails. This is off by default. It uses frames already shared during the task, including
+the app-only view in Private mode. A short task may have only one frame or none. Images can show
+private text. Thumbnails live inside the local History record and expire with it. Turning the
+setting off removes thumbnails from History. Exported copies must be deleted separately.
+
+For the CLI, pass a single recorded JSONL file to `freefall receipt`. Open the new HTML file in any browser, offline.
+Each task shows the recorded commands, gate decisions, errors and timings. Expand **Six clocks** for the
+timing breakdown. A task without a final result is marked incomplete. The report only covers events in
+the log, which has no screenshots. A confirmation decision alone does not tell you how the user answered.
+
+By default the export omits command arguments, prompts, replies, summaries and raw errors.
+`--include-commands` includes command text, which can contain private messages, paths and typed input.
+Review it before sharing. The exporter refuses to overwrite files. Exported files are separate copies
+and must be deleted separately.
 
 ### Voice that stays on your Mac
 
