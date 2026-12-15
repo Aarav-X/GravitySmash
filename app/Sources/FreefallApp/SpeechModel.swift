@@ -12,6 +12,11 @@ final class SpeechModels: ObservableObject {
     @Published private(set) var working: String?  // the model being downloaded or removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
     private var process: Process?
+    private let command: ([String]) throws -> BrainLaunch.Command
+
+    init(command: @escaping ([String]) throws -> BrainLaunch.Command = BrainProcess.tool) {
+        self.command = command
+    }
 
     func state(_ id: String) -> SpeechModelState { states[id] ?? .checking }
 
@@ -43,8 +48,8 @@ final class SpeechModels: ObservableObject {
         }
     }
 
-    func remove(_ id: String) {
-        guard process == nil else { return }
+    func remove(_ id: String, then done: @escaping (Bool) -> Void) {
+        guard process == nil else { return done(false) }
         working = id
         removalErrors[id] = nil
         var output: [String] = []
@@ -54,8 +59,10 @@ final class SpeechModels: ObservableObject {
                 // Files may remain: show why, and re-read what is really on disk.
                 self?.removalErrors[id] = why
                 self?.refresh()
+                done(false)
             } else {
                 self?.states[id] = .missing
+                done(true)
             }
         }
     }
@@ -72,7 +79,7 @@ final class SpeechModels: ObservableObject {
     /// not at all once cancelled.
     private func run(_ action: [String], line: @escaping (String) -> Void, end: @escaping (Bool) -> Void) {
         guard process == nil else { return }
-        guard let cmd = try? BrainProcess.tool(["speech-model"] + action) else {
+        guard let cmd = try? command(["speech-model"] + action) else {
             available = false
             return end(false)
         }
@@ -157,8 +164,9 @@ struct SpeechRecognitionSection: View {
                 case .ready:
                     if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
                     Button("Remove") {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                        models.remove(m.id) { removed in
+                            if removed, state.speechModel == m.id { state.speechModel = "" }
+                        }
                     }
                     .disabled(models.working != nil)
                 }
