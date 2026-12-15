@@ -79,11 +79,20 @@ public final class Executor {
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
         guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        return Self.liveStack(target: pid)
+    }
+    /// Without a target app: the same stack with one process marked as the
+    /// target (the app an element belongs to). Replaceable in tests.
+    public var stackForApp: (pid_t) -> [StackedWindow] = { Executor.liveStack(target: $0) }
+
+    /// Every on-screen window right now, front to back, `pid`'s marked as target.
+    static func liveStack(target pid: pid_t) -> [StackedWindow] {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
         let own = OwnWindows.snapshot()
-        return Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+        return clickStack(info, target: pid, own: ProcessInfo.processInfo.processIdentifier,
+                          ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
     }
 
     /// The windows a HID click can land on, front to back, from
@@ -534,6 +543,20 @@ public final class Executor {
 
     // MARK: element commands (press #N, type #N "...", focus #N)
 
+    /// The process element commands may act in, or why not. With a target app,
+    /// that app only. Without one (the whole screen), the app the element was
+    /// listed from; in drive mode it must still be in front, otherwise the
+    /// table is of an earlier app and the brain replans.
+    func elementPID(listed pid: pid_t) -> (pid: pid_t?, error: String?) {
+        if let name = targetApp {
+            guard let target = Apps.find(name)?.processIdentifier else { return (nil, "no_target_app") }
+            return pid == target ? (target, nil) : (nil, "off_target_element")
+        }
+        if pid == ownPID { return (nil, "off_target_element") }
+        if mode == .drive && frontmostPID() != pid { return (nil, "stale_target") }
+        return (pid, nil)
+    }
+
     /// Act on an element of an `ax.elements` table. Refuses an element that
     /// is not in the target app (`off_target_element`) and one whose role,
     /// name or frame changed since the table was sent (`stale_target`).
@@ -545,8 +568,9 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        let owner = elementPID(listed: expected.pid)
+        guard let pid = owner.pid else { return fail(owner.error ?? "off_target_element") }
+        guard node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
@@ -578,6 +602,11 @@ public final class Executor {
         func atCenter(_ c: Command) -> ExecOutcome {
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
+            }
+            // Without a target app a click reaches whatever window is on top.
+            if targetApp == nil, mode != .dryRun,
+               !CaptureSource.showsTarget(Double(p.x), Double(p.y), stack: stackForApp(pid)) {
+                return fail("stale_target", "element covered by another window")
             }
             switch c {
             case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
