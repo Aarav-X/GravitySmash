@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from freefall.act.events import HeldState, plan_events, release_all
 from freefall.act.executor import Executor
 from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
@@ -15,8 +17,6 @@ RETINA = Mapping(shot_w=1280, shot_h=831, origin_x=0, origin_y=0, width_pt=1512,
 
 
 def test_failed_chord_releases_only_posted_keys():
-    import pytest
-
     class Failing(DryRunBackend):
         def post(self, event):
             if event.key == "a":
@@ -65,8 +65,6 @@ def test_parse_combo_plus_and_safety():
 def test_layout_shifted_and_option_punctuation():
     """Italian ISO layout stub: no real keyboard, nothing is posted."""
     from types import SimpleNamespace
-
-    import pytest
 
     from freefall.act.quartz import QuartzBackend
 
@@ -209,26 +207,32 @@ def test_parse_combo_aliases():
     assert parse_combo("cmd+nope") is None
 
 
-def test_live_typing_honours_a_stop_queued_during_the_first_chunk():
+@pytest.mark.parametrize(("size", "stop_at"), [(7, 1), (45, 1), (45, 3)])
+def test_live_typing_honours_a_stop_even_during_the_last_chunk(size, stop_at):
     ks = KillSwitch()
 
-    class StopAfterFirst(DryRunBackend):
+    class StopDuringTyping(DryRunBackend):
+        chunks = 0
+
         def post(self, event):
             super().post(event)
             if event.kind == "unicode":
-                asyncio.get_running_loop().call_soon(ks.trigger, "stop")
+                self.chunks += 1
+                if self.chunks == stop_at:
+                    asyncio.get_running_loop().call_soon(ks.trigger, "stop")
 
-    backend = StopAfterFirst()
+    backend = StopDuringTyping()
     executor = Executor(backend, SessionClock(), ks, live=True)
 
     async def go():
         await executor.execute(parse_line("hold shift"), None)
-        return await executor.execute(parse_line('type "' + "x" * 45 + '"'), None)
+        return await executor.execute(parse_line('type "' + "x" * size + '"'), None)
 
     result = asyncio.run(go())
     assert result.error == "stopped by kill switch" and not result.injected
-    assert [e.kind for e in backend.posted] == ["key_down", "unicode", "key_up"]
-    assert backend.posted[1].text == "x" * 20
+    assert [e.kind for e in backend.posted] == ["key_down"] + ["unicode"] * stop_at + ["key_up"]
+    assert result.events == backend.posted[1:-1]
+    assert "".join(e.text for e in result.events) == "x" * min(size, 20 * stop_at)
     assert backend.posted[-1].key == "shift" and not executor.held.keys
 
 

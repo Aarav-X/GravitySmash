@@ -21,6 +21,8 @@ def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
     brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
     provider.chunk = len(script)
     brain.executor.live = True
+    output = []
+    brain.print = output.append
     monitor = UserInputMonitor(brain.killswitch)
     brain.executor.user_event_count = lambda: monitor.user_events
     post = backend.post
@@ -34,6 +36,7 @@ def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
     result = asyncio.run(brain.run("fill the form"))
     assert result.status == "stopped" and "typing interrupted" in result.summary
     assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * 20)]
+    assert [line for line in output if line.startswith("  posted:")] == [f"  posted: {backend.posted[0].describe()}"]
 
 
 def test_failed_cli_open_cannot_type_in_the_previous_app():

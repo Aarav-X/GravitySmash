@@ -76,7 +76,8 @@ class Executor:
         prev: OSEvent | None = None
         count = self.user_event_count if self.live and res.command.verb == "type" else None
         before = count() if count is not None else 0
-        for ev in res.events:
+        posted = 0
+        for index, ev in enumerate(res.events, 1):
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
@@ -89,10 +90,14 @@ class Executor:
                 res.error = "stopped by kill switch"
                 break
             self.backend.post(ev)
+            posted = index
             if self.live and ev.kind == "unicode":
                 # Backends pace each chunk synchronously. Let queued stops run
                 # before the next chunk or a following command such as Enter.
                 await asyncio.sleep(0)
+                if self.killswitch.stopped:
+                    res.error = "stopped by kill switch"
+                    break
                 if count is not None and count() != before:
                     res.error = "typing interrupted by user input"
                     break
@@ -110,6 +115,9 @@ class Executor:
             if ev.x is not None and ev.y is not None:
                 self.pointer = (ev.x, ev.y)
             prev = ev
+        if self.live and res.error:
+            # The CLI reports these events as posted. Omit the unsent tail.
+            del res.events[posted:]
 
     def release_all(self) -> list[OSEvent]:
         """Let go of every held key and button: Esc twice, a stop, a failed
