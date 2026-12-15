@@ -125,11 +125,12 @@ def parse(vendor: str, body: Any) -> list[Model]:
 # ------------------------------------------------------------------- tested
 def tested_ids(vendor: str, path: Path | None = None) -> set[str]:
     try:
-        data = json.loads((path or TESTED_FILE).read_text())
+        data = json.loads((path or TESTED_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return set()
-    ids = (data.get("models") or {}).get(vendor) if isinstance(data, dict) else None
-    return {str(i) for i in ids} if isinstance(ids, list) else set()
+    models = data.get("models") if isinstance(data, dict) else None
+    ids = models.get(vendor) if isinstance(models, dict) else None
+    return {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
 
 
 # -------------------------------------------------------------------- fetch
