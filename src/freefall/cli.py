@@ -551,31 +551,31 @@ def cmd_doctor(args) -> int:
         try:
             print(text)
         except UnicodeEncodeError:
-            # A redirected Windows stream may not support the model name or reply.
-            encoding = sys.stdout.encoding
+            # A redirected Windows stream may not support every diagnostic character.
+            encoding = getattr(sys.stdout, "encoding", None) or "ascii"
             print(text.encode(encoding, errors="backslashreplace").decode(encoding))
 
     cfg = _config_from_args(args)
-    print(f"freefall {__version__} doctor\n")
-    print("Permissions (granted to the app that runs this terminal):")
+    report(f"freefall {__version__} doctor\n")
+    report("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
     for name, status, why in perms:
-        print(f"  {name:<17} {status:<14} {why}")
+        report(f"  {name:<17} {status:<14} {why}")
     try:
         from .capture.displays import cursor_position, list_displays
 
-        print("\nDisplays:")
+        report("\nDisplays:")
         unit = "px" if sys.platform == "win32" else "pt"
         for d in list_displays():
             main = " main" if d.is_main else ""
-            print(
+            report(
                 f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
             )
         cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        report(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
-        print(f"\nDisplays: error {exc}")
-    print("\nProvider keys (env var names only, values never printed):")
+        report(f"\nDisplays: error {exc}")
+    report("\nProvider keys (env var names only, values never printed):")
     for vendor in (
         "openai",
         "anthropic",
@@ -590,7 +590,7 @@ def cmd_doctor(args) -> int:
         src = cfg.api_key_source(vendor)
         status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
         report(f"  {vendor:<18} {status}")
-    print("\nLocal OpenAI-compatible servers:")
+    report("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
         report(f"  {vendor:<18} {status}")
@@ -603,9 +603,9 @@ def cmd_doctor(args) -> int:
         how = "start with freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
-    print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
+    report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
     if args.ping:
-        print("\nPing (tiny text request, a fraction of a cent each):")
+        report("\nPing (tiny text request, a fraction of a cent each):")
         specs = args.ping_spec or [s for v, s in DEFAULT_PING_MODELS.items() if cfg.api_key(v)]
         for spec in specs:
             report(f"  {spec:<40} {asyncio.run(_ping(spec, cfg))}")
@@ -629,9 +629,9 @@ def cmd_doctor(args) -> int:
     for note in doctor_notes(cfg):
         report(f"\nNote: {note}")
     if not fixes:
-        print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
+        report('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
     else:
-        print(f"\nTo fix ({len(fixes)}):")
+        report(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):
             report(f"  {i}. {fix}")
     return 0

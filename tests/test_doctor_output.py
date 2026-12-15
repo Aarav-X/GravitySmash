@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from io import BytesIO, TextIOWrapper
+from types import SimpleNamespace
 
 import pytest
 
@@ -59,3 +60,16 @@ def test_redirected_doctor_finishes_after_a_unicode_ping(doctor, monkeypatch):
     assert r"ok, reply '\u4f60\u597d'" in text
     assert "ChatGPT plan: not used" in text
     assert "All good" in text
+
+
+def test_doctor_reports_display_errors_even_when_stdout_has_no_encoding(doctor, monkeypatch):
+    def unavailable():
+        raise OSError("屏幕")
+
+    monkeypatch.setattr(displays, "list_displays", unavailable)
+    buf = BytesIO()
+    with TextIOWrapper(buf, encoding="ascii", write_through=True) as out:
+        with redirect_stdout(SimpleNamespace(write=out.write, flush=out.flush, encoding=None)):
+            assert cli.main(["doctor"]) == 0
+        assert rb"Displays: error \u5c4f\u5e55" in buf.getvalue()
+        assert b"ChatGPT plan: not used" in buf.getvalue()
