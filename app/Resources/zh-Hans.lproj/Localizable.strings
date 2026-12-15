@@ -1,0 +1,200 @@
+/* Freefall macOS 应用简体中文本地化 */
+
+/* Popover & Status */
+"Ask Freefall to do something" = "告诉 Freefall 你想做什么";
+"Hold" = "按住";
+"to talk from any app" = "在任意应用中说话";
+"Not connected" = "未连接";
+"Connecting" = "正在连接";
+"Not reachable" = "无法连接";
+"Connected" = "已连接";
+"Ready" = "就绪";
+"Listening" = "正在聆听";
+"Thinking" = "正在思考";
+"Acting" = "正在执行";
+"Waiting" = "等待确认";
+"Live" = "实时模式";
+"Recent" = "最近任务";
+"See all" = "查看全部";
+"Nothing yet. Ask for something above." = "暂无记录，在上方输入或说出指令即可开始。";
+"History" = "历史记录";
+"Settings" = "设置";
+"Settings…" = "设置…";
+"Check for Updates…" = "检查更新…";
+"Quit" = "退出";
+"Quit Freefall" = "退出 Freefall";
+"Stop" = "停止";
+"Retry" = "重试";
+"Copy" = "复制";
+"Insert" = "插入";
+"Dismiss" = "关闭";
+"Later" = "稍后";
+"Download…" = "下载…";
+"OK" = "好";
+"Change" = "更改";
+"Other models" = "其他模型";
+"What Freefall sends" = "Freefall 会发送哪些数据";
+
+/* Input modes */
+"Dry-run" = "演习模式";
+"Background" = "后台模式";
+"Drive" = "接管模式";
+"Guide" = "引导模式";
+"Shows what it would do. Nothing is clicked." = "仅演示计划执行的位置，不会实际点击。";
+"Acts in your apps while you keep working. Your pointer stays put." = "在目标应用后台操作，不抢占你的鼠标指针。";
+"Uses your real mouse and keyboard. Move to take over." = "使用你的真实鼠标和键盘，随时移动即可接管。";
+"Explains, points and draws. You do the clicking; it never acts." = "仅讲解、指点与标注，不会替你点击或输入。";
+"Turn on Allow Drive mode in Settings first" = "请先在「设置 → 安全」中开启「允许接管模式」";
+
+/* Settings Sidebar */
+"General" = "通用";
+"Voice" = "语音";
+"Models" = "模型";
+"Safety" = "安全";
+"Shortcuts" = "快捷键";
+"Privacy" = "隐私";
+"About" = "关于";
+
+/* Settings: General */
+"Behaviour" = "行为";
+"Input mode" = "操作模式";
+"Speed" = "执行速度";
+"Careful" = "谨慎";
+"Fast" = "快速";
+"Careful waits for the screen to settle after every step." = "「谨慎」模式会在每一步操作后等待界面稳定再继续。";
+"Show the buddy" = "显示悬浮光标助手";
+"Follow my cursor when idle" = "空闲时跟随鼠标";
+"Drawing on screen" = "屏幕标注";
+"Let Freefall draw on my screen" = "允许 Freefall 在屏幕上标注";
+"Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it." = "绘制方框、箭头、编号步骤、批注与文字回答。按 Esc 全部清除，点击单条可关闭。";
+"Let the model see its drawings" = "让模型看到自己绘制的标注";
+"On: the drawings are in the screenshots, so the model can check where it drew. Private mode never includes them." = "开启后截图会包含标注内容，便于模型核对位置。隐私模式下永远不会包含。";
+"Pointer speed" = "光标速度";
+"Slow" = "慢";
+"Normal" = "中";
+"Startup" = "启动与更新";
+"Open Freefall at login" = "开机登录时自动打开 Freefall";
+"Check for updates once a day" = "每天检查一次更新";
+"Asks GitHub for a newer signed release and only tells you; nothing downloads without your OK. Off: Freefall checks only when you pick Check for Updates in the menu-bar icon's right-click menu." = "向 GitHub 检查是否有新版签名发布并仅提示你，未经同意不会自动下载。关闭后仅在右键菜单点击「检查更新」时检查。";
+"Setup" = "初始化";
+"Onboarding" = "首次引导";
+"Run onboarding again" = "重新运行新手引导";
+
+/* Settings: Safety */
+"Ask before sending, deleting, paying or entering a password" = "发送消息、删除数据、支付或输入密码前先询问";
+"Everything else runs without asking. Off: Freefall never asks." = "其他常规操作将直接执行。关闭后 Freefall 不再弹确认提示。";
+"Countdown" = "确认倒计时";
+"How long a confirmation waits. If you don't choose Now, Freefall does not do it." = "确认弹窗等待的秒数。若未选择立即执行，Freefall 会自动放弃该操作。";
+"Allow Drive mode" = "允许接管模式（Drive）";
+"Drive uses your real mouse and keyboard. Press Esc twice to stop." = "接管模式会直接操作你的真实鼠标与键盘。连按两次 Esc 可随时急停。";
+"Esc twice, always on" = "连按两次 Esc（始终开启）";
+"Pointer tolerance" = "指针接管灵敏度";
+"Standard" = "标准";
+"Assistive" = "辅助设备";
+
+/* Settings: Models & Brain */
+"Brain" = "后台大脑";
+"Start the brain automatically" = "自动启动后台大脑";
+"When nothing answers at a local brain URL, Freefall starts one with your model and keys." = "当本地大脑地址无响应时，Freefall 会使用你选择的模型和密钥自动拉起。";
+"Provider and model" = "服务商与模型";
+"API keys" = "API 密钥";
+"Key" = "密钥项";
+"Saved in Keychain" = "已存入钥匙串";
+"Replace" = "更换";
+"Paste the key" = "粘贴 API 密钥";
+"Save" = "保存";
+"Could not save to Keychain. Try again." = "无法保存到系统钥匙串，请重试。";
+"Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment." = "密钥仅保存在你的 macOS 登录钥匙串中，只以环境变量形式传给本机由 Freefall 启动的后台大脑进程，不会写入文件、日志或通过网络传输。保存密钥或修改模型会自动重启大脑。";
+"Use my ChatGPT plan" = "使用我的 ChatGPT 订阅";
+"Check again" = "重新检测";
+
+/* Settings: Voice */
+"Microphone" = "麦克风";
+"System default" = "系统默认";
+"Not connected (system default)" = "未连接（使用系统默认）";
+"Format" = "音频格式";
+"24 kHz mono, 40 ms chunks" = "24 kHz 单声道，40 ms 分块";
+"The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default." = "仅在按住语音快捷键或开启实时模式时打开麦克风。若所选麦克风拔出，会自动回退到系统默认设备。";
+"Speech to text" = "语音转文字";
+"Voice stays on this Mac" = "语音仅留在本机（外置 Whisper 服务）";
+"Language" = "识别语言";
+"The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts." = "你说话使用的语言，会同时传给语音转写和规划模型，适用于 Freefall 自动启动的大脑。";
+"Speech recognition" = "语音识别引擎";
+"Understand speech with" = "语音识别方式";
+"Cloud" = "云端识别";
+"Models on this Mac" = "本机内置语音模型";
+"Download" = "下载";
+"In use" = "使用中";
+"Remove" = "移除";
+"Cancel" = "取消";
+"On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app" = "当前后台大脑未包含本地语音运行时。源码安装请使用 Python 3.12 或 3.13 在项目目录运行 make app。";
+"On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app" = "本机语音识别需要 Python 3.12 或 3.13。安装 Python 3.13 后删除 .venv 并重新运行 make app。";
+"Spoken replies" = "语音播报回复";
+"Speak replies" = "朗读回复";
+"Off by default. Answers are always written on screen; this reads them out loud too." = "默认关闭。回答始终会以文字显示在屏幕上，开启后同时朗读。";
+"Voice engine" = "播报引擎";
+"On this Mac" = "本机语音";
+"OpenAI (cloud)" = "OpenAI（云端）";
+"Default" = "默认";
+"Rate" = "语速";
+"Test" = "试听";
+"Play a test reply" = "播放测试语音";
+
+/* Settings: Shortcuts */
+"Keys" = "快捷键设置";
+"Push to talk (hold)" = "按住说话";
+"Open the command box" = "呼出命令输入框";
+"Stop everything" = "全部急停";
+"Also stop with" = "额外急停快捷键";
+"Confirm / cancel" = "确认 / 取消";
+"Restore ⌃Space" = "恢复默认 ⌃Space";
+"Press keys" = "请按下按键";
+"None" = "未设置";
+"Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused." = "连按两次 Esc 始终会立即急停且不可更改。与 macOS 系统冲突的快捷键（如聚焦搜索、截屏、切换应用等）会被拒绝。";
+
+/* Settings: Privacy */
+"What leaves your Mac" = "离开本机的数据范围";
+"Share" = "共享范围";
+"Whole screen" = "整个屏幕";
+"Private mode: one app" = "隐私模式：仅单个应用";
+"App to share" = "共享的应用";
+"Pick an app" = "选择一个应用";
+"What the model sees" = "模型可见内容";
+"Let the model see Freefall" = "让模型看到 Freefall 自身界面";
+"Off: the buddy, pills and popover are hidden from screen capture." = "关闭后，悬浮光标、提示胶囊与弹窗不会出现在截图中。";
+"Memory" = "任务记忆";
+"Remember my recent tasks and preferences" = "记住我最近的任务和偏好";
+"Kept only on this Mac in ~/.freefall/memory.json (readable by you alone). A short summary goes to the model you picked with each request, so it plans with your context. Nothing else leaves the Mac." = "仅保存在本机 ~/.freefall/memory.json（仅当前用户可读）。每次请求会附带简短摘要供模型参考。";
+"Nothing remembered yet." = "暂无记忆记录。";
+"Preference" = "偏好";
+"Task" = "任务";
+"Clear memory" = "清空记忆";
+"Notes for one app" = "单应用专属备注";
+"Instructions the model follows in one app only, such as how to sign emails in your mail app. An app's notes are sent only with requests while that app is the one Freefall works in or the one in front, never for other apps. They never turn confirmations off." = "仅在特定应用中生效的额外指令（例如邮件签名格式）。仅当 Freefall 正在操作或前台为该应用时才会发送，且不会跳过安全确认。";
+"Notes are off in the brain's config (app_notes = false), so none are sent." = "后台大脑已关闭应用备注（app_notes = false），不会发送任何备注。";
+"App" = "应用";
+"Choose a running app" = "选择一个运行中的应用";
+"Note" = "备注";
+"One line, up to 200 characters" = "一行内容，最多 200 个字符";
+"Add note" = "添加备注";
+"Remove all notes" = "删除全部备注";
+"Every note for this app is deleted. This cannot be undone." = "该应用的所有备注都将被永久删除，无法恢复。";
+"Permissions" = "系统权限";
+"Screen Recording" = "屏幕录制";
+"Accessibility" = "辅助功能";
+"Allow" = "允许";
+"Open" = "前往设置";
+
+/* History */
+"No tasks yet" = "暂无历史任务";
+"No tasks match your search" = "没有匹配搜索条件的任务";
+"Replay in Dry-run" = "以演习模式重放";
+"Copy log" = "复制日志";
+"Waited for you" = "等待你的确认";
+
+/* Share / Disclosure */
+"Before Freefall starts" = "开始使用 Freefall 前";
+"I understand" = "我已了解";
+
+/* About */
+"Version %@. Open source, model-agnostic." = "版本 %@。开源、支持任意模型。";

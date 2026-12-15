@@ -1,0 +1,5 @@
+/* Freefall macOS 系统权限弹窗说明（简体中文） */
+"NSScreenCaptureUsageDescription" = "Freefall 需要查看屏幕内容，以便理解你的指令并确认操作结果。";
+"NSMicrophoneUsageDescription" = "按住语音快捷键时，Freefall 会使用麦克风听取你的语音指令。";
+"NSAppleEventsUsageDescription" = "Freefall 会根据你的指令通过 Apple Events 控制 Mac 上的应用。";
+"NSAccessibilityUsageDescription" = "Freefall 需要辅助功能权限来帮你点击按钮、输入文字，并在你触碰鼠标或键盘时立即暂停。";

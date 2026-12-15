@@ -116,7 +116,7 @@ struct PopoverView: View {
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
+                Text(LocalizedStringKey(statusText.0)).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
             Button(action: openSettings) {

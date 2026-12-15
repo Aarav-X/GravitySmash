@@ -5,6 +5,12 @@ import SwiftUI
 typealias P = Theme.Palette
 typealias T = Theme.Typography
 
+/// Looks up a UI string in the app bundle's `.lproj` tables; returns `key` as-is
+/// in English or when running headless tests without a bundled `.lproj`.
+func L(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: key, value: nil, table: nil)
+}
+
 /// The Drop as a brand mark.
 struct DropMark: View {
     var size: CGFloat = 16
@@ -39,7 +45,7 @@ struct ModeSegments: View {
             ForEach(InputMode.allCases, id: \.self) { m in
                 let disabled = m == .drive && !driveAllowed
                 Button { if !disabled { mode = m } } label: {
-                    Text(m.title)
+                    Text(LocalizedStringKey(m.title))
                         .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
                         .foregroundStyle(disabled ? P.ink3 : P.ink)
                         .frame(maxWidth: .infinity)
@@ -53,8 +59,8 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
-                .accessibilityLabel(m.title)
+                .help(disabled ? L("Turn on Allow Drive mode in Settings first") : L(m.note))
+                .accessibilityLabel(L(m.title))
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
         }
@@ -116,7 +122,7 @@ struct SectionHeader: View {
     var trailing: AnyView? = nil
     var body: some View {
         HStack {
-            Text(text).font(T.caption).foregroundStyle(P.ink3)
+            Text(LocalizedStringKey(text)).font(T.caption).foregroundStyle(P.ink3)
             Spacer()
             trailing
         }
@@ -179,7 +185,7 @@ struct CanopySwitch: ToggleStyle {
 struct FormHeader: View {
     let text: String
     init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(T.caption).foregroundStyle(P.ink3) }
+    var body: some View { Text(LocalizedStringKey(text)).font(T.caption).foregroundStyle(P.ink3) }
 }
 
 func formatDuration(_ s: Double) -> String {
