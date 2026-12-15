@@ -28,7 +28,7 @@ ALL_OK = [("Screen Recording", "ok", ""), ("Input Monitoring", "ok", ""), ("Post
 
 def _clear_keys(monkeypatch):
     for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-                 "OPENROUTER_API_KEY", "TYPESAFE_API_KEY"):
+                 "OPENROUTER_API_KEY", "LLMTR_API_KEY", "TYPESAFE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -59,6 +59,15 @@ def test_doctor_points_to_a_model_you_have_a_key_for(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "x")
     fixes = doctor_fixes(ALL_OK, {"gemini"}, set(), Config(provider="anthropic:claude-haiku-5-5"))
     assert any("needs ANTHROPIC_API_KEY" in f and "--provider gemini:" in f for f in fixes)
+
+
+def test_doctor_counts_an_llmtr_key_and_suggests_its_model(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("LLMTR_API_KEY", "x")
+    fixes = doctor_fixes(ALL_OK, {"llmtr"}, set(), Config())
+    assert not any("No model is reachable" in f for f in fixes)
+    assert any("needs OPENROUTER_API_KEY" in f and "--provider llmtr:google/gemini-3.1-flash-lite" in f for f in fixes)
+    assert doctor_fixes(ALL_OK, {"llmtr"}, set(), Config(provider="llmtr:google/gemini-3.1-flash-lite")) == []
 
 
 def test_doctor_local_server_counts_as_a_model(monkeypatch):
