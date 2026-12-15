@@ -262,7 +262,13 @@ struct SettingsView: View {
     var shortcuts: some View {
         Form {
             Section(header: FormHeader("Keys")) {
-                LabeledContent("Push to talk") { Keycap(text: Freefall.talkShortcut) }
+                Picker("Push to talk", selection: $state.talkShortcutID) {
+                    ForEach(Freefall.talkShortcuts, id: \.id) { shortcut in
+                        Text(shortcut.display).tag(shortcut.id)
+                    }
+                }
+                Text("Hold the shortcut to talk from any app. Changes apply immediately.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
             }
