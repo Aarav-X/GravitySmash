@@ -102,7 +102,9 @@ if ($Hits) {
 }
 
 Write-Host "4/4 MSI (WiX $WixVersion)"
-$Tools = Join-Path $Out "tools"
+# Keep each pin in its own directory so changing -WixVersion or building
+# another release cannot silently reuse the previous wix.exe.
+$Tools = Join-Path $Out ("tools\wix-" + [Uri]::EscapeDataString($WixVersion))
 if (-not (Test-Path (Join-Path $Tools "wix.exe"))) {
   dotnet tool install --tool-path $Tools wix --version $WixVersion
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
