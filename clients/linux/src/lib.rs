@@ -12,6 +12,10 @@
 //!   screen, window source for Private mode) with frames from PipeWire
 //!   (`pipewire` feature); drive-mode input through the RemoteDesktop portal;
 //!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
+//! - Spoken replies ([`speech`]): `say` lines go to speech-dispatcher
+//!   (`spd-say`), or `espeak-ng` when that is what is installed; `--tts off`
+//!   silences them, Esc twice stops speech at once, and with no speech
+//!   backend replies print only.
 //! - Accessibility on both ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over
 //!   D-Bus, only the target's own connections (pid plus start time), checked
 //!   again for every bus name met while walking. Background mode acts through
@@ -36,6 +40,7 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod speech;
 pub mod target;
 pub mod windows;
 
@@ -49,6 +54,7 @@ pub mod pw;
 pub mod x11;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::backend::TtsMode;
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -65,8 +71,12 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let spoken = match a.tts {
+        TtsMode::System => " Replies are spoken aloud (--tts off silences them).",
+        TtsMode::Off => "",
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{spoken} \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -209,6 +219,7 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        speech: Box::new(crate::speech::SystemSpeech::detect()),
                     },
                     target,
                     monitor,
@@ -236,6 +247,7 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        speech: Box::new(crate::speech::SystemSpeech::detect()),
                     },
                     target,
                     monitor,

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, TtsMode};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -31,6 +31,10 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Speak `say` replies through the speech backend (`--tts`). System by
+    /// default; replies always print as well, and print only when no speech
+    /// backend is present.
+    pub tts: TtsMode,
 }
 
 impl ClientConfig {
@@ -42,6 +46,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            tts: TtsMode::System,
         }
     }
 }
@@ -164,7 +169,28 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        // A new request supersedes whatever reply is still being spoken.
+        self.stop_speech();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Stop any spoken reply at once. A failure is logged, never fatal:
+    /// speech must not break the session.
+    pub fn stop_speech(&mut self) {
+        if let Err(e) = self.b.speech.stop() {
+            self.log.push(format!("speech stop failed: {e}"));
+        }
+    }
+
+    /// Speak one `say` reply if TTS is on and a backend is present. The
+    /// reply is always recorded (and printed by the runner) either way.
+    fn speak(&mut self, text: &str) {
+        if self.stopped || self.cfg.tts == TtsMode::Off || !self.b.speech.available() {
+            return;
+        }
+        if let Err(e) = self.b.speech.speak(text) {
+            self.log.push(format!("speech failed: {e}"));
+        }
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -277,7 +303,10 @@ impl<T: Transport> Client<T> {
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => self.labels.push(l.label.clone()),
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.speak(&s.text.clone());
+            }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 let mut results: Vec<CommandResult> = Vec::new();
@@ -551,6 +580,8 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                // Esc twice stops everything, speech included, at once.
+                self.stop_speech();
                 NackScope::Escape
             }
         };
@@ -582,9 +613,11 @@ impl<T: Transport> Client<T> {
     }
 }
 
-/// Exit, an error or a panic: never leave a key or button down.
+/// Exit, an error or a panic: never leave a key or button down, and never
+/// leave a reply still speaking.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
+        let _ = self.b.speech.stop();
         let _ = self.release_input();
     }
 }

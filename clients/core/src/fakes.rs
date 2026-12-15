@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Speech};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -166,11 +166,48 @@ impl FakeInput {
 #[derive(Default, Clone)]
 pub struct FakeProbe {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub spoken: Rc<RefCell<Vec<String>>>,
+    pub speech_stops: Rc<RefCell<u32>>,
+    pub speech_available: Rc<RefCell<bool>>,
 }
 
 impl ProcessProbe for FakeProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         self.alive.borrow().get(&pid).copied()
+    }
+}
+
+/// Records spoken replies instead of making sound, so tests assert speech
+/// without audio. `available` can be turned off to model a machine with no
+/// speech backend (replies then print only).
+#[derive(Clone)]
+pub struct FakeSpeech {
+    pub spoken: Rc<RefCell<Vec<String>>>,
+    pub stops: Rc<RefCell<u32>>,
+    pub available: Rc<RefCell<bool>>,
+}
+
+impl Default for FakeSpeech {
+    fn default() -> Self {
+        FakeSpeech {
+            spoken: Rc::new(RefCell::new(Vec::new())),
+            stops: Rc::new(RefCell::new(0)),
+            available: Rc::new(RefCell::new(true)),
+        }
+    }
+}
+
+impl Speech for FakeSpeech {
+    fn available(&self) -> bool {
+        *self.available.borrow()
+    }
+    fn speak(&mut self, text: &str) -> Result<(), String> {
+        self.spoken.borrow_mut().push(text.to_string());
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), String> {
+        *self.stops.borrow_mut() += 1;
+        Ok(())
     }
 }
 
@@ -185,6 +222,9 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub spoken: Rc<RefCell<Vec<String>>>,
+    pub speech_stops: Rc<RefCell<u32>>,
+    pub speech_available: Rc<RefCell<bool>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -203,6 +243,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let speech = FakeSpeech::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -213,6 +254,9 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        spoken: speech.spoken.clone(),
+        speech_stops: speech.stops.clone(),
+        speech_available: speech.available.clone(),
     };
     (
         Backends {
@@ -220,6 +264,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            speech: Box::new(speech),
         },
         handles,
     )

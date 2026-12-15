@@ -563,3 +563,66 @@ fn client_state_never_names_another_app() {
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
+
+#[test]
+fn say_replies_are_spoken_as_they_arrive_and_still_recorded() {
+    use freefall_client_core::backend::TtsMode;
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert_eq!(c.cfg.tts, TtsMode::System, "spoken replies are the default");
+    brain.say("say", json!({"text": "It is the blue button."}));
+    c.pump(T).unwrap();
+    brain.say("say", json!({"text": "Top right, next to Save."}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        *h.spoken.borrow(),
+        ["It is the blue button.", "Top right, next to Save."]
+    );
+    assert_eq!(c.said, ["It is the blue button.", "Top right, next to Save."]);
+}
+
+#[test]
+fn tts_off_and_no_backend_keep_replies_print_only() {
+    use freefall_client_core::backend::TtsMode;
+    // --tts off: recorded, never spoken.
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    c.cfg.tts = TtsMode::Off;
+    brain.say("say", json!({"text": "silent please"}));
+    c.pump(T).unwrap();
+    assert!(h.spoken.borrow().is_empty());
+    assert_eq!(c.said, ["silent please"]);
+
+    // No speech backend on the machine: same print-only behaviour.
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    *h.speech_available.borrow_mut() = false;
+    brain.say("say", json!({"text": "no backend here"}));
+    c.pump(T).unwrap();
+    assert!(h.spoken.borrow().is_empty());
+    assert_eq!(c.said, ["no backend here"]);
+}
+
+#[test]
+fn esc_twice_and_a_new_request_stop_speech_at_once() {
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    brain.say("say", json!({"text": "a long reply still speaking"}));
+    c.pump(T).unwrap();
+    assert_eq!(h.spoken.borrow().len(), 1);
+
+    // A new request supersedes the reply still being spoken.
+    let stops = *h.speech_stops.borrow();
+    c.send_text("another question").unwrap();
+    assert_eq!(*h.speech_stops.borrow(), stops + 1);
+    brain.expect("input.text.append");
+
+    // Esc twice stops speech immediately, and nothing speaks after it.
+    brain.say("say", json!({"text": "speaking again"}));
+    c.pump(T).unwrap();
+    let stops = *h.speech_stops.borrow();
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert_eq!(*h.speech_stops.borrow(), stops + 1);
+    brain.expect("computer.input.nack");
+    brain.say("say", json!({"text": "must not speak"}));
+    c.pump(T).unwrap();
+    assert_eq!(h.spoken.borrow().len(), 2);
+    assert_eq!(c.said.len(), 3, "the reply is still recorded");
+}
