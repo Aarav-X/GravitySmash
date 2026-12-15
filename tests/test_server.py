@@ -257,15 +257,18 @@ def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
         s.tasks.close()
 
 
-@pytest.mark.parametrize("size, meta", [
-    ((160, 96), {}),
-    ((128, 80), {}),
-    ((128, 96), {"display": 2}),
-    ((128, 96), {"scale": 2}),
-    ((128, 96), {"region": [300, 40, 128, 96]}),
-    ((128, 96), {"region": [0, 0, 256, 192]}),
-    ((128, 96), {"region": None}),
-])
+@pytest.mark.parametrize(
+    "size, meta",
+    [
+        ((160, 96), {}),
+        ((128, 80), {}),
+        ((128, 96), {"display": 2}),
+        ((128, 96), {"scale": 2}),
+        ((128, 96), {"region": [300, 40, 128, 96]}),
+        ((128, 96), {"region": [0, 0, 256, 192]}),
+        ((128, 96), {"region": None}),
+    ],
+)
 def test_pointer_geometry_has_no_grace_period(size, meta):
     s = Session(Config())
     try:
