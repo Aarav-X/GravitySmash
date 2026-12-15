@@ -571,3 +571,68 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+
+
+def test_background_mode_recovers_from_no_target_app(monkeypatch):
+    seen_prompts: list[str] = []
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            seen_prompts.append(messages[-1].content)
+            if len(seen_prompts) == 1:
+                yield "press cmd+l\n"
+            else:
+                yield "click 40 30\n"
+                yield 'done "ok"\n'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="focus address bar")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "press cmd+l"
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error="no_target_app")],
+            )
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "click 40 30"
+            await ack(ws, second)
+            third = (await until(ws, "computer.commands"))["cmds"][0]
+            assert third["line"] == 'done "ok"'
+            await ack(ws, third)
+            await until(ws, "task.updated", state="done")
+            assert "Mode: background" in seen_prompts[0]
+            assert "no_target_app" in seen_prompts[1]
+            assert 'open "App Name"' in seen_prompts[1]
+
+    asyncio.run(run())
+
+
+def test_drive_mode_no_target_app_stops_task(monkeypatch):
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            yield "click 40 30\n"
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", drive_consent=True)
+            await send(ws, "bad")
+            await until(ws, "error")
+            await s.call("set_mode", mode="drive")
+            await send(ws, "input.text.append", text="click target")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error="no_target_app")],
+            )
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
