@@ -7,7 +7,10 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from freefall.config import Config
+from freefall.decide.fake import FakeDecider
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -25,6 +28,37 @@ def session(cfg):
 
 def labels(session):
     return [c.kwargs["label"] for c in session.emit.await_args_list if c.args == ("computer.label.updated",)]
+
+
+def test_remote_decide_waits_for_a_frame(monkeypatch):
+    async def run():
+        s = Session(Config(), ws=AsyncMock())
+        decider = FakeDecider()
+        monkeypatch.setattr("freefall.server.session.get_decider", lambda *args: decider)
+        try:
+            asyncio.get_running_loop().call_soon(s.ring.push, Frame(b"jpeg", 64, 40, s.clock.now()))
+            await s.call("decide", questions=[QUESTION])
+            assert decider.calls[0]["images"] == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_remote_decide_times_out_without_calling_the_model(monkeypatch):
+    async def run():
+        s = Session(Config(), ws=AsyncMock())
+        s.ring.wait_first = AsyncMock(return_value=None)
+        decider = FakeDecider()
+        monkeypatch.setattr("freefall.server.session.get_decider", lambda *args: decider)
+        try:
+            with pytest.raises(ValueError, match="no screen frame"):
+                await s.call("decide", questions=[QUESTION])
+            assert not decider.calls
+        finally:
+            await s.close()
+
+    asyncio.run(run())
 
 
 def test_decide_shows_thinking_then_listening():

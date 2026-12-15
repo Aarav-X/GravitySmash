@@ -1109,12 +1109,11 @@ class Session:
                 jpeg_quality=self.cfg.jpeg_quality,
                 gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
             ).start()
-        if self.local and op in ("act", "decide") and not await self.ring.wait_first():
+        needs_frame = op in ("observe", "decide") or (self.local and op == "act")
+        if needs_frame and not await self.ring.wait_first():
             raise ValueError("no screen frame")
         match op:
             case "observe":
-                if not await self.ring.wait_first():
-                    raise ValueError("no screen frame")
                 f = self.ring.newest()
                 return dict(
                     jpeg=f.b64(),
