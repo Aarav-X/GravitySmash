@@ -1435,7 +1435,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p != 0.5 and p >= self.cfg.early_done_threshold:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -1474,10 +1474,11 @@ class Brain:
                 summary = self._done_summary
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
-                    # The action may have succeeded. A missing verdict is no reason to repeat it.
+                if self.cfg.verify_done and not self.cfg.dry_run and (p is None or p == 0.5):
+                    # The action may have succeeded. Don't repeat it just because the decider can't tell.
                     result.status, result.summary = "unverified", summary
-                    result.error = "model said done but step_done returned no verdict"
+                    reason = "returned no verdict" if p is None else "was inconclusive (p=0.5)"
+                    result.error = f"model said done but step_done {reason}"
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this
