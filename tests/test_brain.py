@@ -335,13 +335,12 @@ def test_a_repeated_line_is_skipped_but_the_rest_of_the_turn_runs():
     assert "click 746 519 (skipped: the same action already ran" in provider.calls[3]["messages"][1].content
 
 
-def test_scrolling_that_moves_the_screen_is_not_stuck():
-    brain, provider, backend, _ = _live("scroll 640 400 0 500\n", max_turns=5)
+def _screen_moves_after_each_action(brain):
     run = brain.executor.execute
 
     async def execute(cmd, frame):
         res = await run(cmd, frame)
-        # The page moved: a new, changed frame arrives after each scroll. It
+        # The screen moved: a new, changed frame arrives after each action. It
         # reuses the last frame's time, as a coarse clock (Windows) can: the
         # guard must not depend on timestamps to see the change.
         brain.ring.push(Frame(b"\xff\xd8moved" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t,
@@ -349,8 +348,45 @@ def test_scrolling_that_moves_the_screen_is_not_stuck():
         return res
 
     brain.executor.execute = execute
+
+
+def test_scrolling_that_moves_the_screen_is_not_stuck():
+    brain, provider, backend, _ = _live("scroll 640 400 0 500\n", max_turns=5)
+    _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("find the pricing table"))
     assert result.status == "max_turns" and result.turns == 5
+
+
+def test_the_same_click_that_keeps_changing_the_screen_is_not_stuck():
+    """A wizard's Next button sits in the same place on every page: clicking it
+    again is progress as long as each click changes the screen."""
+    brain, provider, backend, _ = _live("click 900 700\n", max_turns=5)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("finish the setup wizard"))
+    assert result.status == "max_turns" and result.turns == 5 and _clicks(backend) == 5
+    assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls)
+
+
+def test_the_same_click_stops_once_the_screen_stops_changing():
+    """The wizard's last page: Next no longer changes anything, so the
+    following repeats count and the run ends as stuck."""
+    brain, provider, backend, _ = _live("click 900 700\n", max_turns=8)
+    run = brain.executor.execute
+    pages = iter(range(2))  # the first two clicks turn a page, later ones do nothing
+
+    async def execute(cmd, frame):
+        res = await run(cmd, frame)
+        if next(pages, None) is not None:
+            brain.ring.push(Frame(b"\xff\xd8page" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t,
+                                  display=DISPLAY))
+        return res
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("finish the setup wizard"))
+    # Clicks 1-2 turn pages, click 3 changes nothing (warned), the 4th copy is skipped.
+    assert result.status == "stuck" and result.turns == 4 and _clicks(backend) == 3
+    assert "exactly the same actions as last turn: click 900 700" in provider.calls[3]["messages"][1].content
+    assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls[:3])
 
 
 def test_scrolling_that_changes_nothing_is_stuck():

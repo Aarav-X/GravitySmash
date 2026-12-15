@@ -728,18 +728,17 @@ class Brain:
     def _after_repeat(self, changes0: int | None) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
         True when the turn only tried to repeat itself again (every action
-        was skipped): the run is stuck. Identical scrolls or key presses that
-        keep changing the screen are moving through something, not stuck;
-        clicks, typing and opens are judged by the lines alone, since a
-        playing video or a blinking caret changes the screen too."""
+        was skipped): the run is stuck. A repeat counts only when the screen
+        did not change during the turn: the same click on a wizard's Next, or
+        the same scroll down a page, that keeps changing the screen is making
+        progress, not stuck."""
         acts = self._turn_actions
         if not acts:
             return False  # a turn without actions (say, wait) neither repeats nor resets
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
-        browsing = all(a.split(maxsplit=1)[0] in ("scroll", "press") for a in acts)
-        if acts == self._prev_actions and not (browsing and moved):
+        if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:
             self._repeat_streak = 0
