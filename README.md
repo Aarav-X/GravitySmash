@@ -39,6 +39,38 @@ make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
 
+## Windows (terminal only, preview)
+
+The Python brain and command line work on Windows 10/11. The menu-bar app is macOS-only for now.
+
+You need Windows 10/11 and Python 3.11+ (or [uv](https://docs.astral.sh/uv/)). In PowerShell:
+
+```powershell
+git clone https://github.com/walidboulanouar/freefall; cd freefall
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+.\.venv\Scripts\freefall.exe doctor
+.\.venv\Scripts\freefall.exe run --provider fake:demo --decider local --text "show me a dry run"
+```
+
+Add `-Voice` for the live microphone extra or `-Dev` for pytest. To install by hand instead:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\pip install -e ".[dev]"      # add ,voice for the microphone
+.\.venv\Scripts\freefall doctor
+```
+
+What works on Windows today:
+
+- `freefall doctor`, `freefall bench capture` and `freefall replay`.
+- `freefall run` in dry-run (the default) and `--live`: input goes through Win32 `SendInput` behind the same executor and safety gate. Esc twice within one second stops everything; touching the mouse or keyboard pauses the agent; injected events are tagged so they do not interrupt it.
+- `freefall run --voice-file ...` (and `--voice` with the optional `voice` extra) using any STT provider key.
+- `freefall serve` (WebSocket brain protocol) and `freefall mcp` for other agents. With no connected client the MCP tools run in dry-run only, as on macOS.
+
+Not on Windows yet: the menu-bar app and its Background/Drive modes, `--exclude-app` capture filtering, the accessibility tree (pixels still work), `bench live` (macOS FixtureApp), and signed installers. There are no macOS-style permission prompts; run from an elevated terminal only if you need to control elevated windows (Windows UIPI).
+
+Config is read from `%APPDATA%\freefall\config.toml` and `.\freefall.toml`.
+
 ## How it works
 
 <p align="center">
@@ -284,7 +316,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS (Windows CLI preview) | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -330,7 +362,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later.
+**Windows or Linux?** Windows 10/11 is supported through the Python CLI and brain (see [Windows (terminal only, preview)](#windows-terminal-only-preview)); the menu-bar app is macOS 14 or later. Linux is not supported yet.
 
 ## Roadmap
 

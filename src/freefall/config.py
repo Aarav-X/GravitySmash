@@ -1,7 +1,8 @@
 """Typed configuration from TOML + environment + CLI overrides.
 
 Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
-./freefall.toml, environment (FREEFALL_*), CLI flags.
+%APPDATA%/freefall/config.toml (Windows), ./freefall.toml, environment
+(FREEFALL_*), CLI flags.
 
 API keys are never stored in config. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
@@ -10,6 +11,7 @@ works without the key touching disk.
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -47,10 +49,15 @@ FREEFALL_ENVS = {
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
 }
 
-CONFIG_PATHS = [
-    Path.home() / ".config" / "freefall" / "config.toml",
-    Path("freefall.toml"),
-]
+def _config_paths() -> list[Path]:
+    paths = [Path.home() / ".config" / "freefall" / "config.toml"]
+    if sys.platform == "win32" and os.environ.get("APPDATA"):
+        paths.append(Path(os.environ["APPDATA"]) / "freefall" / "config.toml")
+    paths.append(Path("freefall.toml"))
+    return paths
+
+
+CONFIG_PATHS = _config_paths()
 
 
 @dataclass
@@ -171,7 +178,7 @@ def _coerce(current: Any, raw: str) -> Any:
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
-    paths = [Path(path)] if path else CONFIG_PATHS
+    paths = [Path(path)] if path else _config_paths()
     for p in paths:
         if p.is_file():
             with p.open("rb") as fh:

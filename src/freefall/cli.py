@@ -500,6 +500,10 @@ def cmd_replay(args) -> int:
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
     if args.target == "live":
+        if sys.platform != "darwin":
+            print("error: `bench live` runs against the macOS FixtureApp (and uses say/afconvert); "
+                  "use `freefall bench capture` on Windows.", file=sys.stderr)
+            return 2
         from .bench_live import bench_live
 
         cfg = _config_from_args(args)
