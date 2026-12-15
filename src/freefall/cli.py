@@ -15,6 +15,7 @@ from typing import TextIO
 
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
+from .platforms import local_platform
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -159,9 +160,28 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+# The Linux client and how to get it (clients/README.md).
+LINUX_CLIENT = (
+    "freefall-linux (clients/linux: make build-clients), or Freefall-x86_64.AppImage "
+    "(make appimage-linux), which also starts this brain"
+)
+
+
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    """The brain on Linux only plans; the Linux client captures and acts, so
+    there are no macOS permissions to check here."""
+    return [
+        ("Screen capture", "client", "done by the Linux client, not this brain"),
+        ("Input", "client", "done by the Linux client, not this brain"),
+    ]
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
-    if sys.platform == "win32":
+    host = local_platform()
+    if host == "windows":
         return _perm_checks_windows()
+    if host == "linux":
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -417,12 +437,17 @@ def doctor_fixes(
             "For an offline demo run freefall run --provider fake:demo --text hi"
         )
     elif not usable:
+        app = (
+            ""
+            if local_platform() == "linux"
+            else "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
+            "only to the brain it starts, not to this terminal. "
+        )
         fixes.append(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
             "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
             "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
-            "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
-            "only to the brain it starts, not to this terminal. To try it with no model at all: "
+            f"{app}To try it with no model at all: "
             "freefall run --provider fake:demo --text hi"
         )
     elif not _vendor_has_key(cfg, cfg.provider):
@@ -575,13 +600,7 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
-def cmd_doctor(args) -> int:
-    cfg = _config_from_args(args)
-    print(f"freefall {__version__} doctor\n")
-    print("Permissions (granted to the app that runs this terminal):")
-    perms = _perm_checks()
-    for name, status, why in perms:
-        print(f"  {name:<17} {status:<14} {why}")
+def _print_displays() -> None:
     try:
         from .capture.displays import cursor_position, list_displays
 
@@ -596,6 +615,21 @@ def cmd_doctor(args) -> int:
         print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
         print(f"\nDisplays: error {exc}")
+
+
+def cmd_doctor(args) -> int:
+    cfg = _config_from_args(args)
+    print(f"freefall {__version__} doctor\n")
+    linux = local_platform() == "linux"
+    if linux:
+        print(f"Linux: this brain plans; the Linux client captures and acts: {LINUX_CLIENT}.")
+    else:
+        print("Permissions (granted to the app that runs this terminal):")
+    perms = _perm_checks()
+    for name, status, why in perms:
+        print(f"  {name:<17} {status:<14} {why}")
+    if not linux:  # the Linux client reads the displays, not this brain
+        _print_displays()
     print("\nProvider keys (env var names only, values never printed):")
     for vendor in (
         "openai",
@@ -616,11 +650,13 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
+    selection = (None, None) if sys.platform == "win32" or linux else app_selection()
     for line in selected_key_report(cfg, *selection):
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
+    if linux:
+        how = "start with freefall serve, or run the AppImage"
+    elif sys.platform == "win32":
         how = "start with freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
@@ -658,7 +694,10 @@ def cmd_doctor(args) -> int:
         fixes.append(plan_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
-    if not fixes:
+    if not fixes and linux:
+        # `freefall run` captures with Quartz, which a Linux brain does not have.
+        print(f"\nAll good. Start the brain with freefall serve and connect the Linux client: {LINUX_CLIENT}.")
+    elif not fixes:
         print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
     else:
         print(f"\nTo fix ({len(fixes)}):")
@@ -1525,7 +1564,10 @@ def cmd_serve(args):
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-            check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
+            check = {
+                "windows": f"netstat -ano | findstr :{args.port}",
+                "linux": f"ss -ltnp 'sport = :{args.port}'",
+            }.get(local_platform(), f"lsof -i :{args.port}")
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "
                 f"(check with: {check}), or pass --port.",
