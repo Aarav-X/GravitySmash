@@ -979,7 +979,7 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
+            let out = backend.execute(command, mapping: mapping, isCurrent: { self.generation == ticket })
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)

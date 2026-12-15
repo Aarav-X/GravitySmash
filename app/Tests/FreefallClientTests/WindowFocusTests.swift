@@ -7,7 +7,7 @@ import Testing
     @Test func ranksTitlesWithoutTakingFocusInDryRun() {
         var raised = ""
         let windows = ["notes.txt — Summer-Planting-Notes", "Summer Planning", "README — Other Project"].map { title in
-            WindowFocus.Candidate(title: title) { raised = title; return true }
+            WindowFocus.Candidate(title: title) { _ in raised = title; return true }
         }
         func pick(_ text: String, _ mode: InputMode = .drive) -> ExecOutcome {
             WindowFocus.choose(WindowFocus.words(text), from: windows, mode: mode, clock: SessionClock())
@@ -18,6 +18,13 @@ import Testing
         #expect(pick("summer plating").ok && raised == windows[0].title)
         #expect(pick("summer planning").ok && raised == windows[1].title)
         #expect(pick("summer planting notes").observed == ["open": "window"])
+    }
+
+    @Test func stoppedLookupNeverRaisesItsWindow() {
+        var raised = false
+        let item = WindowFocus.Candidate(title: "Summer notes") { _ in raised = true; return true }
+        let out = WindowFocus.choose(["summer"], from: [item], mode: .drive, clock: SessionClock(), isCurrent: { false })
+        #expect(out.error == "stopped" && !raised)
     }
 
     @Test func applicationHintsAreSeparateFromTitleWords() {

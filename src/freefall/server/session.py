@@ -839,6 +839,7 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "window_not_found": "no matching open window. Which app or title should I look for?",
         "window_ambiguous": "several windows match. Which app or more specific title should I look for?",
+        "window_accessibility": "enable Freefall in System Settings > Privacy & Security > Accessibility to focus a window",
         "window_requires_drive": "switch to Drive to bring a window forward",
         "window_focus_failed": "macOS could not focus the matching window",
         "off_target_app": "this session only acts in its target app",
@@ -895,7 +896,13 @@ class Session:
                         else "stopped"
                     )
                 )
-                if why in {"window_ambiguous", "window_not_found", "window_requires_drive", "window_focus_failed"}:
+                if why in {
+                    "window_ambiguous",
+                    "window_not_found",
+                    "window_accessibility",
+                    "window_requires_drive",
+                    "window_focus_failed",
+                }:
                     message = self.INSTANT_ERRORS[why]
                     self.tasks.note(message, t.id)
                     await self.emit("say", text=message)

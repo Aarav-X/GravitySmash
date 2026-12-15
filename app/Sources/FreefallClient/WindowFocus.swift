@@ -6,7 +6,7 @@ import FreefallCore
 enum WindowFocus {
     struct Candidate {
         let title: String
-        let raise: () -> Bool
+        let raise: (_ isCurrent: () -> Bool) -> Bool
     }
 
     static func words(_ text: String) -> [String] {
@@ -50,9 +50,12 @@ enum WindowFocus {
         return (suffix.map { Array(query.dropLast($0.count)) } ?? query, suffix)
     }
 
-    static func run(_ text: String, mode: InputMode, targetApp: String?, clock: SessionClock) -> ExecOutcome {
+    static func run(_ text: String, mode: InputMode, targetApp: String?, clock: SessionClock, isCurrent: () -> Bool) -> ExecOutcome {
         guard mode == .drive || mode == .dryRun else {
             return ExecOutcome(ok: false, error: mode == .guide ? Executor.guideRefusal : "window_requires_drive", via: "none")
+        }
+        if mode == .drive && !AXPermission.trusted {
+            return ExecOutcome(ok: false, error: "window_accessibility", via: "none")
         }
         let apps: [NSRunningApplication]
         if let targetApp { apps = Apps.find(targetApp).map { [$0] } ?? [] }
@@ -66,6 +69,7 @@ enum WindowFocus {
         let rows = CGWindowListCopyWindowInfo(.excludeDesktopElements, kCGNullWindowID) as? [[String: Any]] ?? []
         var candidates: [Candidate] = []
         for (app, names) in named where request.app.map(names.contains) ?? true {
+            guard isCurrent() else { return ExecOutcome(ok: false, error: "stopped", via: "none") }
             let root = AXNode.application(pid: app.processIdentifier)
             AXUIElementSetMessagingTimeout(root.element, 0.2)
             var accessible: [String] = []
@@ -73,7 +77,7 @@ enum WindowFocus {
                 let title = window.title
                 guard !title.isEmpty else { continue }
                 accessible.append(title)
-                candidates.append(Candidate(title: title) { raise(window, in: app, root: root, title: title) })
+                candidates.append(Candidate(title: title) { raise(window, in: app, root: root, title: title, isCurrent: $0) })
             }
             for row in rows where row[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier {
                 guard row[kCGWindowLayer as String] as? Int == 0,
@@ -81,14 +85,15 @@ enum WindowFocus {
                 if let i = accessible.firstIndex(of: title) {
                     accessible.remove(at: i)
                 } else {
-                    candidates.append(Candidate(title: title) { raiseFromMenu(title, in: app, root: root) })
+                    candidates.append(Candidate(title: title) { raiseFromMenu(title, in: app, root: root, isCurrent: $0) })
                 }
             }
         }
-        return choose(request.query, from: candidates, mode: mode, clock: clock)
+        return choose(request.query, from: candidates, mode: mode, clock: clock, isCurrent: isCurrent)
     }
 
-    static func choose(_ query: [String], from candidates: [Candidate], mode: InputMode, clock: SessionClock) -> ExecOutcome {
+    static func choose(_ query: [String], from candidates: [Candidate], mode: InputMode, clock: SessionClock,
+                       isCurrent: () -> Bool = { true }) -> ExecOutcome {
         let ranked = candidates.map { ($0, score(query, title: $0.title)) }
         guard let best = ranked.map({ $0.1 }).max(), best > 0 else {
             return ExecOutcome(ok: false, error: "window_not_found", via: "none")
@@ -96,17 +101,18 @@ enum WindowFocus {
         let matches = ranked.filter { $0.1 == best }
         guard matches.count == 1 else { return ExecOutcome(ok: false, error: "window_ambiguous", via: "none") }
         if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run", observed: ["open": "window"]) }
-        guard mode == .drive, matches[0].0.raise() else { return ExecOutcome(ok: false, error: "window_focus_failed", via: "none") }
+        guard isCurrent() else { return ExecOutcome(ok: false, error: "stopped", via: "none") }
+        guard mode == .drive, matches[0].0.raise(isCurrent) else { return ExecOutcome(ok: false, error: "window_focus_failed", via: "none") }
         return ExecOutcome(ok: true, via: "ax-focus", postedAt: clock.now(), observed: ["open": "window"])
     }
 
-    private static func raiseFromMenu(_ title: String, in app: NSRunningApplication, root: AXNode) -> Bool {
+    private static func raiseFromMenu(_ title: String, in app: NSRunningApplication, root: AXNode, isCurrent: () -> Bool) -> Bool {
         let windowMenu = Bundle(for: NSApplication.self).localizedString(forKey: "Window", value: "Window", table: nil)
         guard !app.isTerminated, let bar = root.node(kAXMenuBarAttribute),
               let item = bar.children.first(where: { $0.title == windowMenu || $0.title == "Window" }),
               let menu = item.children.first(where: { $0.role == kAXMenuRole }) else { return false }
         let entries = menu.children.filter { $0.role == kAXMenuItemRole && $0.title == title && $0.enabled }
-        guard entries.count == 1, app.activate(), entries[0].perform(kAXPressAction) else { return false }
+        guard entries.count == 1, isCurrent(), app.activate(), isCurrent(), entries[0].perform(kAXPressAction) else { return false }
         return waitForFocus(app, root: root) { $0.title == title }
     }
 
@@ -119,11 +125,11 @@ enum WindowFocus {
         return false
     }
 
-    private static func raise(_ window: AXNode, in app: NSRunningApplication, root: AXNode, title: String) -> Bool {
-        guard !app.isTerminated, window.title == title, window.pid == app.processIdentifier else { return false }
+    private static func raise(_ window: AXNode, in app: NSRunningApplication, root: AXNode, title: String, isCurrent: () -> Bool) -> Bool {
+        guard !app.isTerminated, window.title == title, window.pid == app.processIdentifier, isCurrent() else { return false }
         if (window.attr(kAXMinimizedAttribute) as? Bool) == true && !window.set(kAXMinimizedAttribute, kCFBooleanFalse) { return false }
-        guard app.activate(), window.perform(kAXRaiseAction) else { return false }
-        if window.isSettable(kAXMainAttribute) { _ = window.set(kAXMainAttribute, kCFBooleanTrue) }
+        guard isCurrent(), app.activate(), isCurrent(), window.perform(kAXRaiseAction) else { return false }
+        if window.isSettable(kAXMainAttribute), isCurrent() { _ = window.set(kAXMainAttribute, kCFBooleanTrue) }
         return waitForFocus(app, root: root) { CFEqual($0.element, window.element) }
     }
 }
