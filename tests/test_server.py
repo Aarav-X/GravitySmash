@@ -5,6 +5,7 @@ import json
 import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -18,16 +19,16 @@ from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 from freefall.server.session import HEADER, Session
-from freefall.server.dispatch import WireGate, stale
+from freefall.server.dispatch import WireGate, WireSink, stale
 from freefall.commands import parse_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
 DELETE = "press shift+delete" if sys.platform == "win32" else "press cmd+delete"
 
 
-def frame(seq=17, color="white"):
+def frame(seq=17, color="white", size=(128, 96)):
     buf = BytesIO()
-    Image.new("RGB", (128, 96), color).save(buf, "JPEG")
+    Image.new("RGB", size, color).save(buf, "JPEG")
     return HEADER.pack(1, 0.5, seq) + buf.getvalue()
 
 
@@ -254,6 +255,56 @@ def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
         assert verdict.action == "deny" and "not confirmed" in verdict.reason
     finally:
         s.tasks.close()
+
+
+@pytest.mark.parametrize("size, meta", [
+    ((160, 96), {}),
+    ((128, 80), {}),
+    ((128, 96), {"display": 2}),
+    ((128, 96), {"scale": 2}),
+    ((128, 96), {"region": [300, 40, 128, 96]}),
+    ((128, 96), {"region": [0, 0, 256, 192]}),
+    ((128, 96), {"region": None}),
+])
+def test_pointer_geometry_has_no_grace_period(size, meta):
+    s = Session(Config())
+    try:
+        s.media(frame())
+        old = s.ring.newest()
+        old.meta.update(scale=1, region=[0, 0, 128, 96])
+        s.media(frame(18, size=size))
+        latest = s.ring.newest()
+        latest.meta.update({**old.meta, **meta})
+        for age in (0.1, 2):
+            assert stale(parse_line("drag 5 5 10 10"), old, latest, old.t + age)
+            assert not stale(parse_line("press enter"), old, latest, old.t + age)
+    finally:
+        s.tasks.close()
+
+
+def test_moving_crop_rejects_old_click_even_with_identical_jpegs():
+    async def run():
+        s = Session(Config(), ws=AsyncMock())
+        s.request = AsyncMock(return_value={"ok": True})
+        s.cmd_id = "c_1"
+        try:
+            for seq, x in [(17, 20), (18, 400), (19, 400)]:
+                s.media(frame(seq))
+                data = dict(seq=seq, display=7, scale=1, region=[x, 0, 128, 96])
+                await s.receive(json.dumps(dict(type="media.frame.meta", data=data)))
+            old, moved, latest = s.ring.latest(3)
+            assert old.jpeg == moved.jpeg == latest.jpeg
+            sink = WireSink(s)
+            click = parse_line("click 5 5")
+            assert (await sink.execute(click, old)).error == "stale_target"
+            s.request.assert_not_awaited()
+            assert (await sink.execute(click, moved)).error is None
+            s.request.assert_awaited_once()
+            assert s.request.await_args.kwargs["cmds"][0]["frame_seq"] == 18
+        finally:
+            s.tasks.close()
+
+    asyncio.run(run())
 
 
 def test_region_freshness():
