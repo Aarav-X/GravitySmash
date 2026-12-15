@@ -2,6 +2,7 @@
 
   openai:<model>      OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
+  openai-compatible:<model>  a local or self-hosted server; the key is optional
   gemini:<model>      Google Gemini generateContent with inline WAV audio
   fake:<text>         returns fixed text (tests)
 """
@@ -35,12 +36,18 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
     return buf.getvalue()
 
 
+# Local OpenAI-compatible servers (LiteLLM, vLLM, faster-whisper-server, ...)
+# often run without a key, like the openai-compatible planner provider.
+KEYLESS_VENDORS = {"openai-compatible"}
+
+
 class OpenAITranscription:
     def __init__(
         self, model: str, api_key: str | None, base_url: str, vendor: str = "openai",
         *, language: str = "",
     ):
         self.model = model
+        self.vendor = vendor
         self.name = f"{vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
@@ -48,7 +55,7 @@ class OpenAITranscription:
         self.last_ms = 0.0
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if not self._key:
+        if not self._key and self.vendor not in KEYLESS_VENDORS:
             raise RuntimeError(f"no API key for STT {self.name}")
         data = {"model": self.model, "response_format": "json"}
         if self.language:
@@ -56,7 +63,7 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
-            headers={"authorization": f"Bearer {self._key}"},
+            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
             data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
