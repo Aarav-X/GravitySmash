@@ -207,6 +207,12 @@ final class AppState: ObservableObject {
     var closingMic = false  // the short tail after the talk keys come up
     /// Bumped by Stop: a transcription started before it is dropped.
     var hearGeneration = 0
+    /// Hands-free listening (popover): the mic stays open and a sentence that
+    /// starts with "Freefall" is a request. Off at every launch.
+    @Published var handsFree = false
+    let handsFreeListener = HandsFreeListener()
+    /// Push to talk borrowed the mic from hands-free; give it back after.
+    var resumeHandsFree = false
     /// Spoken requests heard before the brain connected, with the pointer at
     /// release so a spoken "click" keeps its target.
     var pendingSpoken: [(text: String, pointer: CGPoint)] = []
@@ -558,6 +564,7 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if handsFree { setHandsFree(false) }  // Live owns the mic
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
         guard consent.covers(recipients(includeLive: true)) else {
@@ -613,6 +620,12 @@ final class AppState: ObservableObject {
                 return
             }
         }
+        if handsFree {
+            // The talk keys take the mic for this one request.
+            handsFreeListener.stop()
+            mic.stop()
+            resumeHandsFree = true
+        }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
@@ -627,6 +640,7 @@ final class AppState: ObservableObject {
             overlay.model.set(state: .listening)
         } catch {
             if onMac { transcriber.cancel() }
+            resumeHandsFreeIfNeeded()
             overlay.model.showError("Microphone unavailable")
         }
     }
@@ -638,6 +652,7 @@ final class AppState: ObservableObject {
         guard recordingOnMac else {
             mic.stop()  // hands over the last chunk first
             session?.endAudio()
+            resumeHandsFreeIfNeeded()
             return
         }
         recordingOnMac = false
@@ -650,6 +665,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.mic.stop()
             self.closingMic = false
+            self.resumeHandsFreeIfNeeded()
             guard generation == self.hearGeneration else { return }  // stopped meanwhile
             self.finishHeard(pointer: pointer, generation: generation)
         }
@@ -662,15 +678,80 @@ final class AppState: ObservableObject {
             case .nothing(let problem):
                 if let message = problem.message { self.overlay.model.showError(message) } else { self.overlay.model.set(state: .idle) }
             case .words(let text):
-                if let session = self.session, self.status == .connected, self.disclosureAccepted {
-                    session.sendSpoken(text, pointer: pointer)
-                } else {
-                    // Sent once the brain is up; the typed draft is left alone.
-                    self.pendingSpoken.append((text, pointer))
-                    if self.status != .connecting { self.connect() }
-                }
+                self.sendHeard(text, pointer: pointer)
             }
         }
+    }
+
+    /// Words heard on this Mac go to the brain like typed text, with the pointer.
+    func sendHeard(_ text: String, pointer: CGPoint) {
+        if let session, status == .connected, disclosureAccepted {
+            session.sendSpoken(text, pointer: pointer)
+        } else {
+            // Sent once the brain is up; the typed draft is left alone.
+            pendingSpoken.append((text, pointer))
+            if status != .connecting { connect() }
+        }
+    }
+
+    // MARK: - Hands-free
+
+    func setHandsFree(_ on: Bool) {
+        if !on {
+            handsFree = false
+            resumeHandsFree = false
+            handsFreeListener.stop()
+            if !listening && !live { mic.stop() }
+            if overlay.model.state == .listening { overlay.model.set(state: .idle) }
+            return
+        }
+        guard !handsFree else { return }
+        guard !live else { overlay.model.showError("Turn Live off first"); return }
+        guard hearOnMac else { overlay.model.showError("Turn on speech-to-text on this Mac"); return }
+        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        if LocalTranscriber.undecided {
+            LocalTranscriber.requestPermission { [weak self] ok in if ok { self?.setHandsFree(true) } }
+            return
+        }
+        handsFree = true
+        if !listening && !closingMic { startHandsFree() }  // else when the talk keys let go
+    }
+
+    private func startHandsFree() {
+        let l = handsFreeListener
+        l.onRequest = { [weak self] text in
+            guard let self, self.handsFree else { return }
+            self.overlay.model.set(state: .thinking)
+            self.sendHeard(text, pointer: Displays.pointer)
+        }
+        l.onAddressed = { [weak self] on in
+            guard let self else { return }
+            if on { self.overlay.model.set(state: .listening) }
+            else if self.overlay.model.state == .listening { self.overlay.model.set(state: .idle) }
+        }
+        l.onFailure = { [weak self] problem in
+            guard let self else { return }
+            self.setHandsFree(false)
+            self.overlay.model.showError(problem.message ?? "Hands-free stopped")
+        }
+        if session == nil || status != .connected { connect() }
+        do { try l.start() } catch {
+            setHandsFree(false)
+            overlay.model.showError((error as? LocalTranscriber.Problem)?.message ?? "Speech recognition unavailable")
+            return
+        }
+        mic.onLevel = nil
+        mic.onChunk = { [weak l] c in l?.append(c) }
+        do { try mic.start() } catch {
+            setHandsFree(false)
+            overlay.model.showError("Microphone unavailable")
+        }
+    }
+
+    private func resumeHandsFreeIfNeeded() {
+        guard resumeHandsFree || handsFree else { return }
+        resumeHandsFree = false
+        if handsFree && !live && !listening { startHandsFree() }
     }
 
     /// Stop (Esc twice, the Stop button) also drops a spoken request that is
@@ -678,6 +759,7 @@ final class AppState: ObservableObject {
     func stopHearing() {
         hearGeneration &+= 1
         pendingSpoken.removeAll()
+        if handsFree { setHandsFree(false) }  // Esc twice stops listening too
         guard recordingOnMac || closingMic else {
             transcriber.cancel()  // a transcription still finishing after release
             return

@@ -274,7 +274,7 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                Text("The microphone opens while you hold the talk keys, and stays open while Live or Hands-free is on. Hands-free turns speech into text on this Mac and acts only on sentences that start with \u{201C}Freefall\u{201D}; Esc twice turns it off.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Turn speech into text on this Mac", isOn: $state.hearOnMac)
                 Text(state.hearOnMac
                      ? "On-device recognition only: your recording stays on this Mac and only the words go to the brain. Works with any model, no key needed. Needs Dictation on, with your language added (System Settings > Keyboard > Dictation)."

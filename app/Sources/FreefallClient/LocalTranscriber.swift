@@ -43,6 +43,13 @@ public final class LocalTranscriber: @unchecked Sendable {
     private var ended = false  // the recognizer gave its final result or an error
     private var onDone: ((Heard) -> Void)?
 
+    /// Main queue: the words so far, each time they change (hands-free uses
+    /// this to notice the end of a sentence).
+    public var onPartial: ((String) -> Void)?
+    /// Main queue: recognition ended on its own (an error or a final result)
+    /// before `finish`, with the words so far.
+    public var onEnded: ((Heard) -> Void)?
+
     public init() {}
 
     public static var undecided: Bool { SFSpeechRecognizer.authorizationStatus() == .notDetermined }
@@ -89,10 +96,17 @@ public final class LocalTranscriber: @unchecked Sendable {
                 guard self.request === req else { return }  // a newer recording took over
                 // The final result can come back empty after good partials
                 // (on-device recognition does this): keep the last words heard.
-                if let words = result?.bestTranscription.formattedString, !words.isEmpty { self.latest = words }
+                if let words = result?.bestTranscription.formattedString, !words.isEmpty, words != self.latest {
+                    self.latest = words
+                    if let onPartial = self.onPartial { DispatchQueue.main.async { onPartial(words) } }
+                }
                 if let error { self.lastError = error }
                 if error != nil || result?.isFinal == true {
                     self.ended = true
+                    if self.onDone == nil, let onEnded = self.onEnded {
+                        let heard = Self.outcome(words: self.latest, error: self.lastError)
+                        DispatchQueue.main.async { onEnded(heard) }
+                    }
                     self.deliver()
                 }
             }
