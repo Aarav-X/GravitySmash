@@ -35,8 +35,14 @@ def test_deadline_includes_final_verification():
     assert result.turns == result.commands == 1
 
 
-@pytest.mark.parametrize(("command", "kind"), [("hold mouse", "mouse"), ("hold shift", "key")])
-def test_deadline_releases_input_before_a_stalled_stream_finishes_closing(command, kind):
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("hold shift\n", ["key_down", "key_up"]),
+        ("move 10 10\nhold mouse\nmove 80 50\n", ["mouse_move", "mouse_down", "mouse_drag", "mouse_drag", "mouse_up"]),
+    ],
+)
+def test_deadline_releases_input_before_a_stalled_stream_finishes_closing(script, expected):
     async def run():
         brain, provider, backend, _ = make("", max_seconds=0.15)
         closing, finish = asyncio.Event(), asyncio.Event()
@@ -44,7 +50,7 @@ def test_deadline_releases_input_before_a_stalled_stream_finishes_closing(comman
 
         async def stream(*args, **kwargs):
             try:
-                yield command + "\n"
+                yield script
                 await asyncio.Event().wait()
             finally:
                 closing.set()
@@ -56,11 +62,15 @@ def test_deadline_releases_input_before_a_stalled_stream_finishes_closing(comman
         try:
             await asyncio.wait_for(closing.wait(), 2)
             assert not job.done()
-            assert [e.kind for e in backend.posted] == [kind + "_down", kind + "_up"]
+            assert [e.kind for e in backend.posted] == expected
+            if expected[-1] == "mouse_up":
+                start, back = backend.posted[0], backend.posted[-2]
+                assert (back.x, back.y) == (start.x, start.y)
         finally:
             finish.set()
             result = await asyncio.wait_for(job, 2)
-        assert result.status == "timeout" and len(backend.posted) == 2
+        assert result.status == "timeout" and result.commands == len(script.splitlines())
+        assert [e.kind for e in backend.posted] == expected
         assert [data["status"] for kind, data in events if kind == "run_done"] == ["timeout"]
 
     asyncio.run(run())
