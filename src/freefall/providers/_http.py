@@ -46,6 +46,20 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return text[:limit]
 
 
+async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
+    """Mark event boundaries with None, including a missing final blank line."""
+    async for line in resp.aiter_lines():
+        if not line:
+            yield None
+        elif line.startswith("data:"):
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            if data:
+                yield data
+    yield None
+
+
 async def sse_json(
     url: str,
     *,
@@ -62,17 +76,28 @@ async def sse_json(
         if resp.status_code >= 400:
             body = await resp.aread()
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
-        async for line in resp.aiter_lines():
-            if not line or line.startswith(":"):
-                continue
-            if line.startswith("data:"):
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    yield json.loads(data)
-                except json.JSONDecodeError:
+        pending: list[str] = []
+        async for data in _sse_data(resp):
+            if data is None:
+                if not pending:
                     continue
+                raw = "\n".join(pending)
+                pending.clear()
+            elif pending:
+                pending.append(data)
+                continue
+            else:
+                # Some compatible servers omit separators between complete objects.
+                raw = data
+            try:
+                event = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                # Only an incomplete first line can continue after a newline.
+                if data is not None and exc.pos == len(raw):
+                    pending.append(data)
+                continue
+            if isinstance(event, dict):
+                yield event
 
 
 async def post_json(
