@@ -103,4 +103,20 @@ import Testing
         #expect(guess("vs") == nil)  // fewer than 3 letters
         #expect(guess("Visual Studio Code") == nil)  // the whole name is resolve's job
     }
+
+    @Test func resolvesWebPagesAndOnlyWebPages() {
+        #expect(resolve("gmail.com") == .url("https://gmail.com"))
+        #expect(resolve("mail.google.com/mail/u/0") == .url("https://mail.google.com/mail/u/0"))
+        #expect(resolve("https://example.org/x?y=1") == .url("https://example.org/x?y=1"))
+        #expect(resolve("http://localhost:3000") == .url("http://localhost:3000"))
+        #expect(resolve("file:///etc/passwd") == nil)
+        #expect(resolve("javascript:alert(1)") == nil)
+        #expect(resolve("slack://open") == nil)
+        #expect(resolve("https://user:pw@example.org") == nil)
+        #expect(resolve("Notes.app") == .app(path: "/System/Applications/Notes.app"))  // an app, not a site
+        #expect(resolve("readme.txt") == nil)  // a file name, not a site
+        #expect(resolve("report.pdf") == nil)
+        #expect(resolve("example.io") == .url("https://example.io"))
+        #expect(exact("zoom.us") == .app(path: "/Applications/zoom.us.app"))  // an installed app, not the site
+    }
 }

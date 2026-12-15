@@ -82,6 +82,16 @@ def global_shortcut(cmd: Command) -> bool:
     return keys in GLOBAL_COMBOS
 
 
+_WEB = re.compile(r"^(https?://\S+|(localhost|[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24})(:\d+)?(/\S*)?)$", re.I)
+
+
+def looks_like_web(name: str) -> bool:
+    """`open "gmail.com"` / `open "https://..."`: a page, not an app name.
+    The client decides for real (OpenTarget.webURL); this only steers checks."""
+    n = name.strip()
+    return bool(_WEB.match(n)) and not n.lower().endswith(".app")
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
     Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
@@ -390,7 +400,9 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
-        if cmd.verb == "open" and res.error is None:
+        if cmd.verb == "open" and res.error is None and not looks_like_web(cmd.args["text"]):
+            # A web page opens in a browser, not in an app called "gmail.com":
+            # keep checking for the app opened before it, if any.
             self._opened = cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error

@@ -114,6 +114,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         return Intent("type", text=body)
 
     if verb == "open" and rest:
+        if re.match(r"^\S+\.\S+\s+(in|on|with)\s+\S", rest, flags=re.I):
+            return None  # "open gmail.com in Chrome": the model opens Chrome, then the page
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()

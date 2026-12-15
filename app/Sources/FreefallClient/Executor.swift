@@ -487,6 +487,14 @@ public final class Executor {
                 failed = e != nil
                 done.signal()
             }
+        case .url(let link, let browser):
+            guard let url = URL(string: link), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return "open_failed" }
+            let app = browser.map { URL(fileURLWithPath: $0) } ?? ws.urlForApplication(toOpen: url)
+            guard let app else { return "open_failed" }
+            ws.open([url], withApplicationAt: app, configuration: cfg) { _, e in
+                failed = e != nil
+                done.signal()
+            }
         case .folder(let path):
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
@@ -497,6 +505,16 @@ public final class Executor {
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
         return failed ? "open_failed" : nil
+    }
+
+    /// The app the last successful `open` launched or brought forward.
+    var lastOpenedApp: String?
+
+    /// Can this app open web pages (Chrome, Safari, Firefox, ...)?
+    static func isBrowser(_ path: String) -> Bool {
+        guard let probe = URL(string: "https://example.com") else { return false }
+        let app = URL(fileURLWithPath: path).standardizedFileURL
+        return NSWorkspace.shared.urlsForApplications(toOpen: probe).contains { $0.standardizedFileURL == app }
     }
 
     /// With a target app, `open` may only bring that app forward.
@@ -516,7 +534,7 @@ public final class Executor {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        guard let target = resolveOpen(name) else { return fail("open_not_found") }
+        guard var target = resolveOpen(name) else { return fail("open_not_found") }
         let kind: String
         switch target {
         case .app(let path):
@@ -525,12 +543,19 @@ public final class Executor {
         case .folder:
             kind = "folder"
             if targetApp != nil { return fail("off_target_app") }
+        case .url(let url, _):
+            kind = "url"
+            if targetApp != nil { return fail("off_target_app") }
+            // "open Chrome, then open gmail.com": the page goes to the browser
+            // just opened, else to the default browser.
+            if let b = lastOpenedApp, Self.isBrowser(b) { target = .url(url, browser: b) }
         }
         if mode == .dryRun {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if case .app(let path) = target { lastOpenedApp = path }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
     }
 

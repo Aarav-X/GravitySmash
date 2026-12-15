@@ -1,6 +1,6 @@
 import Foundation
 
-/// What `open "name"` means on this Mac: a plain folder or an app.
+/// What `open "name"` means on this Mac: a plain folder, an app or a web page.
 ///
 /// Pure: the file system is injected, so tests need no real apps. Paths
 /// resolve only to existing plain folders (never a file, a package or a
@@ -11,6 +11,44 @@ import Foundation
 public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
     case app(path: String)
+    /// An http(s) page; `browser` is the app to show it in (nil = default browser).
+    case url(String, browser: String? = nil)
+
+    /// "gmail.com", "mail.google.com/mail" or "https://example.org/x" as an
+    /// https or http URL; nil for anything else. Other schemes (file:,
+    /// javascript:, custom app links) are never opened this way.
+    static let fileExtensions: Set<String> = [
+        "txt", "md", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "pages", "numbers", "rtf", "csv",
+        "json", "xml", "png", "jpg", "jpeg", "gif", "heic", "svg", "mp3", "mp4", "mov", "wav", "zip", "gz", "tar",
+        "dmg", "pkg", "log", "py", "js", "ts", "swift", "rs", "go", "sh", "html", "htm",
+    ]
+
+    public static func webURL(_ text: String) -> String? {
+        let n = text.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, !n.contains(where: { $0.isWhitespace }) else { return nil }
+        let low = n.lowercased()
+        let full: String
+        if low.hasPrefix("https://") || low.hasPrefix("http://") {
+            full = n
+        } else if low.contains("://") || low.hasPrefix("/") || low.hasPrefix("~") || low.hasSuffix(".app") {
+            return nil
+        } else {
+            // "readme.txt" or "report.pdf" is a file someone named, not a site.
+            if !n.contains("/"), let ext = low.split(separator: ".").last, fileExtensions.contains(String(ext)) { return nil }
+            full = "https://" + n
+        }
+        guard let c = URLComponents(string: full), let scheme = c.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", c.user == nil, c.password == nil,
+              let host = c.host?.lowercased(), !host.isEmpty else { return nil }
+        // A host name with a real-looking top-level domain, or localhost.
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        if host != "localhost" {
+            guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }),
+                  let tld = labels.last, (2...24).contains(tld.count), tld.allSatisfy({ $0.isLetter }),
+                  host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }) else { return nil }
+        }
+        return c.string
+    }
 
     /// Spoken folder names -> path under the home folder ("" = home itself),
     /// or an absolute path.
@@ -42,7 +80,8 @@ public enum OpenTarget: Equatable, Sendable {
             let path = sub.hasPrefix("/") ? sub : sub.isEmpty ? home : home + "/" + sub
             if isFolder(path) { return .folder(path: path) }
         }
-        guard !n.contains("/") else { return nil }
+        // A slash or a scheme is never part of an app name: a web page or nothing.
+        if n.contains("/") || n.contains(":") { return webURL(n).map { .url($0) } }
         let want = low.hasSuffix(".app") ? low : low + ".app"
         for dir in appDirectories(home: home) {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
@@ -56,7 +95,8 @@ public enum OpenTarget: Equatable, Sendable {
                 return .app(path: dir + "/" + hit)
             }
         }
-        return nil
+        // "gmail.com": an app name ("draw.io", "zoom.us") wins above, then the web.
+        return webURL(n).map { .url($0) }
     }
 
     /// A best guess for a name no app has exactly, so callers try it last
