@@ -304,6 +304,44 @@ def test_live_ax_poll_still_finds_a_target_missing_from_the_table():
     asyncio.run(run())
 
 
+def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
+    async def run():
+        s, _ = local_session()
+        commands = asyncio.Queue()
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                commands.put_nowait(data["cmds"][0])
+
+        s.local, s.emit = False, emit  # Fake client, withhold the first acknowledgement.
+        await s.live_start()
+        try:
+            async with asyncio.timeout(3):
+                task = await s.live.tool_task("delegate", "scroll down")
+                first = await commands.get()
+                # Dispatch through Live so the stop call itself is in the set of active tools.
+                await s.live._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
+                await asyncio.gather(*s.live.tasks, return_exceptions=True)
+                assert s.live.backend.results == [("task", {"ok": True})]
+                assert s.job.cancelled() and not s.pending
+                assert (await s.call("task_status", id=task["task_id"]))["state"] == "stopped"
+
+                # The next action needs a frame strictly newer than the stop.
+                s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now() + 0.1))
+                await s.start("scroll up")
+                second = await commands.get()
+                assert second["cmd_id"] != first["cmd_id"]
+                ack = dict(cmd_id=second["cmd_id"], at=1, ok=True)
+                await s.receive(json.dumps(dict(type="computer.command.results", data=dict(results=[ack]))))
+                await s.job
+                assert [line for _, _, line in s.acted] == [second["line"]]
+                s.idle()
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_late_disconnect_cleanup_does_not_turn_off_replacement():
     async def run():
         s, _ = local_session()
