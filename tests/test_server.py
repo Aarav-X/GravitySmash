@@ -615,3 +615,16 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
 
     asyncio.run(run())
     assert sent == []
+
+
+@pytest.mark.parametrize("display", [{}, 1, {"id": True}, {"id": -1}, {"id": 2**32}])
+def test_session_create_rejects_malformed_displays(display):
+    async def run():
+        session = Session(Config())
+        try:
+            with pytest.raises(ValueError):
+                await session.create({"modes": ["dry-run"], "displays": [display]})
+        finally:
+            await session.close()
+
+    asyncio.run(run())

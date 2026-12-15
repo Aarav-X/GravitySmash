@@ -310,7 +310,11 @@ class Session:
         displays = data.get("displays", [])
         if not isinstance(modes, list) or not isinstance(displays, list):
             raise ValueError("invalid session capabilities")
-        if displays and (type(displays[0]["id"]) is not int or not 0 <= displays[0]["id"] <= 0xFFFFFFFF):
+        if displays and (
+            not isinstance(displays[0], dict)
+            or type(displays[0].get("id")) is not int
+            or not 0 <= displays[0]["id"] <= 0xFFFFFFFF
+        ):
             raise ValueError("invalid display")
         self.modes = MODES.intersection(modes) | {"dry-run"}
         self.consent = data.get("drive_consent") is True
