@@ -13,6 +13,7 @@ works without the key touching disk.
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import sys
 import tomllib
@@ -412,6 +413,9 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # NaN and infinity can reduce the capture loop's wait to zero.
+    if not math.isfinite(cfg.fps):
+        raise ConfigError("fps must be finite (check --fps, FREEFALL_FPS or the config file)")
     return cfg
 
 
