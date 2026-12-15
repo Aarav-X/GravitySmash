@@ -13,7 +13,7 @@
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
-Each app has two setups. **Local** starts `freefall mcp` for you over stdio and needs no token. **Network** talks to a server you start yourself on `127.0.0.1`, protected by a secret token. Pick local unless the app can't start commands. Provider keys go in the environment where the server starts.
+Most apps have two setups. **Local** starts `freefall mcp` for you over stdio and needs no token. **Network** talks to a server you start yourself on `127.0.0.1`, protected by a secret token. Pick local unless the app can't start commands. Provider keys go in the environment where the server starts. Claude Desktop's config file only starts local stdio servers, so it has just the local setup.
 
 If an app says it cannot find `freefall`, use the full path instead: `command -v freefall` on macOS and Linux, `(Get-Command freefall).Source` in PowerShell.
 
@@ -119,6 +119,136 @@ mcpServers:
 
 Continue looks up `secrets.FREEFALL_MCP_TOKEN` in the environment and in a `.env` file in the same Continue folder. If the token is wrong, Continue reports `MCP server(s) failed to load` with a `Streamable HTTP error`.
 
+## Claude Desktop
+
+Documented against Claude Desktop 19.9903.1. Its `claude_desktop_config.json` starts local stdio servers only; remote connectors are a separate OAuth/public-HTTPS flow, so use the local setup here.
+
+In `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS (`%APPDATA%\Claude\claude_desktop_config.json` on Windows, `~/.config/Claude/claude_desktop_config.json` on Linux):
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "command": "freefall",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop after saving. If `freefall` is not on its PATH, use the full path from `command -v freefall` or `(Get-Command freefall).Source` as `command`.
+
+## VS Code (Copilot)
+
+Documented against the VS Code 1.151 MCP configuration reference. For all workspaces, edit `~/.copilot/mcp-config.json`; to share a server with a workspace, use `.mcp.json` at the workspace root. Both use `mcpServers`.
+
+Local:
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "type": "stdio",
+      "command": "freefall",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Network:
+
+```json
+{
+  "mcpServers": {
+    "freefall": {
+      "type": "http",
+      "url": "http://127.0.0.1:8766/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FREEFALL_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+Set `FREEFALL_MCP_TOKEN` in the environment of the process that runs the Copilot connection, then restart VS Code. If your install still uses the older `.vscode/mcp.json` editor-managed format, that file uses `servers` instead of `mcpServers` and `${env:FREEFALL_MCP_TOKEN}` in header values.
+
+## Zed
+
+Documented against Zed 1.32 docs. Edit `~/.config/zed/settings.json` (`%APPDATA%\Zed\settings.json` on Windows), or add the same `context_servers` entry to `.zed/settings.json` for one project.
+
+Local:
+
+```json
+{
+  "context_servers": {
+    "freefall": {
+      "command": "freefall",
+      "args": ["mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+Network:
+
+```json
+{
+  "context_servers": {
+    "freefall": {
+      "url": "http://127.0.0.1:8766/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Zed does not expand environment variables in remote-server headers, so replace `YOUR_TOKEN` with the token and keep `settings.json` private. Prefer the local setup unless you need the network path.
+
+## Goose
+
+Documented against Goose 1.63 docs. Edit `~/.config/goose/config.yaml` (`%APPDATA%\Block\goose\config\config.yaml` on Windows).
+
+Local:
+
+```yaml
+extensions:
+  freefall:
+    name: freefall
+    type: stdio
+    cmd: freefall
+    args: ["mcp"]
+    enabled: true
+    timeout: 300
+```
+
+Network:
+
+```yaml
+extensions:
+  freefall:
+    name: freefall
+    type: streamable_http
+    uri: http://127.0.0.1:8766/mcp
+    headers:
+      Authorization: "Bearer ${FREEFALL_MCP_TOKEN}"
+    env_keys: [FREEFALL_MCP_TOKEN]
+    enabled: true
+    timeout: 300
+```
+
+`env_keys` tells Goose to resolve `FREEFALL_MCP_TOKEN` from its environment or secret store instead of writing the token into `config.yaml`.
+
 ## Claude Code, Cursor
 
 See the short setups in the [README](README.md#use-it-from-other-agents-mcp). Both use the local setup above.
+
+## MCP Registry
+
+`server.json` at the repository root is the manifest for `io.github.walidboulanouar/freefall`, using the registry schema dated 2025-12-11. It intentionally has `websiteUrl` but no `packages` or `remotes`: Freefall is not published to a package registry, and `freefall mcp --http` is loopback-only rather than a public endpoint. `tests/test_mcp_server_json.py` validates it offline against the pinned schema.
+
+A maintainer can publish it with the official `mcp-publisher` tool: run `mcp-publisher login github`, then `mcp-publisher publish` from the repository root. GitHub authentication covers the `io.github.walidboulanouar` namespace. If Freefall later gets a package or public remote endpoint, replace the `websiteUrl`-only entry with `packages` or `remotes` and the ownership marker required for that package type.
