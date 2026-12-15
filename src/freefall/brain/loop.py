@@ -92,7 +92,7 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | error
+    status: str  # done | asked | unverified | stuck | max_turns | timeout | stopped | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -177,6 +177,7 @@ class Brain:
         self.user_idle = user_idle
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
+        self._repeat_guard: list[tuple[str, str]] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
         self.timings: list[ActionTiming] = []
@@ -517,8 +518,8 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
-    async def _turn(self, turn: int) -> tuple[int, bool]:
-        """Run one planner turn. Returns (#commands, stopped_early)."""
+    async def _turn(self, turn: int) -> tuple[int, bool, list[tuple[str, str]]]:
+        """Run one planner turn. Returns (#commands, stopped_early, action lines)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         # The element table read for this frame (the client sends it just
@@ -601,6 +602,15 @@ class Brain:
         timing_obj = None
 
         done_queued = False
+        guard = self._repeat_guard
+        actions: list[tuple[str, str]] = []
+        pending: list[tuple[Command, ActionTiming]] = []
+
+        def enqueue(cmd: Command, timing: ActionTiming) -> None:
+            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            assessment = asyncio.create_task(self.gate.assess(cmd, frame, context))
+            assessments.append(assessment)
+            queue.put_nowait((cmd, timing, assessment))
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued
@@ -629,10 +639,12 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context))
-                assessments.append(assessment)
-                queue.put_nowait((p, t, assessment))
+                if p.verb in MUTATING:
+                    actions.append((p.verb, p.raw))
+                if guard:
+                    pending.append((p, t))
+                else:
+                    enqueue(p, t)
                 if p.verb == "done":
                     done_queued = True
 
@@ -653,6 +665,14 @@ class Brain:
                     parser.feed(chunk)
             else:
                 handle(parser.flush(), self.clock.now(), line_start)
+            # Only hold a possible third attempt. A changed plan can share
+            # the entire prefix of the previous one, so compare at EOF.
+            if guard:
+                if stopped or actions == guard:
+                    n_cmds = 0
+                else:
+                    for cmd, timing in pending:
+                        enqueue(cmd, timing)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -688,13 +708,13 @@ class Brain:
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
-        if n_cmds == 0:
+        if n_cmds == 0 and not pending:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
-        return n_cmds, stopped
+        return n_cmds, stopped, actions
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -839,6 +859,8 @@ class Brain:
         else:
             await self.ground_target(task, first)
         result = RunResult("max_turns")
+        previous: list[tuple[str, str]] = []
+        self._repeat_guard = []
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
@@ -856,6 +878,7 @@ class Brain:
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
+                previous, self._repeat_guard = [], []
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             turn += 1
             early = None
@@ -892,7 +915,7 @@ class Brain:
                 self._hold.set()
                 self._hold = None
             try:
-                n, stopped = await turn_task
+                n, stopped, actions = await turn_task
             except Exception as exc:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
@@ -900,6 +923,23 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if stopped or self.cfg.guide:
+                previous, self._repeat_guard = [], []
+            elif actions and actions == previous:
+                if self._repeat_guard:
+                    result.status = "stuck"
+                    lines = "; ".join(
+                        "type [redacted]" if verb in {"type", "el_type"} else line
+                        for verb, line in actions
+                    )
+                    result.error = f"Stopped before a third identical attempt: {lines[:300]}"
+                    break
+                self._repeat_guard = actions
+                self.feedback.append(
+                    "You tried the same actions twice. Try a different approach or say what is blocking you."
+                )
+            else:
+                previous, self._repeat_guard = actions, []
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.

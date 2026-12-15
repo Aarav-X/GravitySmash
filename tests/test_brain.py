@@ -296,3 +296,40 @@ def test_a_question_after_some_work_still_hands_over():
                                  dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+
+def test_repeated_actions_warn_then_stop_before_third_dispatch():
+    scripts = [f'say "Attempt {i}"\nclick 746 519\nclick 10 10\n' for i in range(6)]
+    brain, provider, backend, _ = make(
+        scripts, decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+        max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+    )
+    result = asyncio.run(brain.run("search for cats"))
+    assert result.status == "stuck" and result.turns == len(provider.calls) == 3
+    assert len(clicks(backend)) == 4
+    assert "same actions" in provider.calls[2]["messages"][1].content
+    assert "click 746 519" in result.error and "click 10 10" in result.error
+
+
+def test_changed_sequence_with_repeated_prefix_runs_and_resets_guard():
+    first = "click 10 10\n"
+    changed = first + "click 20 20\n"
+    brain, _, backend, _ = make(
+        [first, first, changed, changed, 'done "ok"\n'], max_turns=5,
+        dry_run=False, early_done_threshold=None, app_response_timeout_s=0.01,
+    )
+    result = asyncio.run(brain.run("select rows"))
+    assert result.status == "done"
+    assert len(clicks(backend)) == 6
+
+
+def test_wait_only_turns_do_not_trigger_repetition_guard():
+    brain, _, _, _ = make(["wait 10\n"] * 3 + ['done "ready"\n'], max_turns=4)
+    assert asyncio.run(brain.run("wait for page")).status == "done"
+
+
+def test_stuck_error_omits_typed_text():
+    brain, _, _, _ = make('write "private message"\n')
+    result = asyncio.run(brain.run("write a message"))
+    assert result.status == "stuck"
+    assert "type" in result.error and "private message" not in result.error
