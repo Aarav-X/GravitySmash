@@ -164,14 +164,31 @@ final class AppState: ObservableObject {
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
+    @Published var voiceEndpoint: String { didSet { defaults.set(voiceEndpoint, forKey: "voiceEndpoint"); speechChanged() } }
+    @Published var voiceModel: String { didSet { defaults.set(voiceModel, forKey: "voiceModel"); speechChanged() } }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(
+            enabled: voiceOn,
+            engine: voiceEngine,
+            voice: voiceName.isEmpty ? nil : voiceName,
+            rate: voiceRate,
+            endpoint: voiceEngine == .custom ? voiceEndpoint : nil,
+            model: voiceEngine == .custom ? voiceModel : nil
+        )
+    }
+
+    var speechKeyLookup: () -> String? {
+        switch voiceEngine {
+        case .system: return { nil }
+        case .openai: return { KeychainStore.read(account: "OPENAI_API_KEY") }
+        case .custom: return { KeychainStore.read(account: "OPENAI_COMPATIBLE_API_KEY") }
+        }
     }
 
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(speechSettings, key: speechKeyLookup)
     }
 
     @Published var status: ConnectionStatus = .off
@@ -226,6 +243,8 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        voiceEndpoint = d.string(forKey: "voiceEndpoint") ?? SpeechSettings.defaultCustomEndpoint
+        voiceModel = d.string(forKey: "voiceModel") ?? SpeechSettings.defaultCustomModel
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -427,8 +446,8 @@ final class AppState: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
         cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        // Read only when the selected engine needs a key; it stays in this process.
+        cfg.speechKey = speechKeyLookup
         let s = ClientSession(config: cfg, overlay: overlay)
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }

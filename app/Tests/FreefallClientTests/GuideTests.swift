@@ -298,4 +298,39 @@ final class FakeSink: PCMSink {
         #expect(errors.value.first?.contains("HTTP 401") == true)
         #expect(!errors.value.joined().contains("sk-secret"))
     }
+
+    @Test func customOpenAICompatibleSpeechEndpointValidationAndStreaming() async throws {
+        // Endpoint normalization: localhost http and remote https are accepted; remote cleartext http and creds are rejected.
+        #expect(OpenAISpeech.resolveEndpoint("http://localhost:8880")?.absoluteString == "http://localhost:8880/v1/audio/speech")
+        #expect(OpenAISpeech.resolveEndpoint("http://127.0.0.1:8880/v1")?.absoluteString == "http://127.0.0.1:8880/v1/audio/speech")
+        #expect(OpenAISpeech.resolveEndpoint("https://tts.example.com/v1/audio/speech")?.absoluteString == "https://tts.example.com/v1/audio/speech")
+        #expect(OpenAISpeech.resolveEndpoint("http://tts.example.com/v1") == nil)
+        #expect(OpenAISpeech.resolveEndpoint("https://user:pass@tts.example.com/v1") == nil)
+        #expect(OpenAISpeech.resolveEndpoint("   ") == nil)
+
+        // Speech.make builds a custom OpenAISpeech without requiring an API key, and falls back on unsafe URLs.
+        let localServer = SpeechSettings(engine: .custom, voice: "af_heart", endpoint: "http://localhost:8880/v1", model: "kokoro")
+        let engine = Speech.make(localServer, openAIKey: { nil }) as? OpenAISpeech
+        #expect(engine != nil && engine?.name == "custom")
+        let unsafe = SpeechSettings(engine: .custom, voice: "af_heart", endpoint: "http://remote.example.com/v1", model: "kokoro")
+        #expect(Speech.make(unsafe, openAIKey: { nil }) is SystemSpeech)
+
+        // Streaming request omits Authorization when no key is set and sends custom model/voice.
+        let sink = FakeSink()
+        let reqs = Box<[URLRequest]>([])
+        let chunk = Data(repeating: 2, count: 4_800)
+        let url = try #require(OpenAISpeech.resolveEndpoint("http://localhost:8880/v1"))
+        let tts = OpenAISpeech(
+            key: nil, voice: "af_heart", rate: 0.5, endpoint: url, model: "kokoro",
+            engineName: "custom", sink: sink, fetch: Self.slowFetch([chunk], requests: reqs)
+        )
+        tts.speak("Open source voice works.")
+        await waitUntil { sink.chunks.count == 1 }
+        let req = try #require(reqs.value.first)
+        #expect(req.url?.absoluteString == "http://localhost:8880/v1/audio/speech")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == nil)
+        let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(body?["model"] as? String == "kokoro" && body?["voice"] as? String == "af_heart")
+        #expect(body?["response_format"] as? String == "pcm")
+    }
 }

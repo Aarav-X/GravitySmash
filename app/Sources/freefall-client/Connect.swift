@@ -38,14 +38,26 @@ enum Connect {
             cfg.pointerTolerance = tol
         }
         cfg.speakLive = args.flags.contains("speak")
-        // --tts system|openai|off: speak `say` lines (off by default here).
+        // --tts system|openai|custom|off: speak `say` lines (off by default here).
         switch args.options["tts"] {
         case nil, "off": break
-        case "system": cfg.speech = SpeechSettings(engine: .system)
+        case "system": cfg.speech = SpeechSettings(engine: .system, voice: args.options["tts-voice"])
         case "openai":
-            cfg.speech = SpeechSettings(engine: .openai)
+            cfg.speech = SpeechSettings(engine: .openai, voice: args.options["tts-voice"])
             cfg.speechKey = { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
-        case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
+        case "custom":
+            let url = args.options["tts-url"] ?? SpeechSettings.defaultCustomEndpoint
+            guard OpenAISpeech.resolveEndpoint(url) != nil else {
+                fail("invalid --tts-url '\(url)' (use http://localhost... or https://...)")
+            }
+            cfg.speech = SpeechSettings(
+                engine: .custom,
+                voice: args.options["tts-voice"],
+                endpoint: url,
+                model: args.options["tts-model"] ?? SpeechSettings.defaultCustomModel
+            )
+            cfg.speechKey = { ProcessInfo.processInfo.environment["OPENAI_COMPATIBLE_API_KEY"] }
+        case let t?: fail("unknown --tts '\(t)' (system|openai|custom|off)")
         }
         if args.flags.contains("overlay") {
             let o = OverlayController()
