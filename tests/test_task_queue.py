@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import asynccontextmanager
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -53,6 +54,27 @@ async def session(monkeypatch, path=":memory:"):
         store.close()
 
 
+def test_private_store_contains_only_the_queue(tmp_path):
+    from freefall.tasks.queue import open_queue_store
+
+    db = open_queue_store(str(tmp_path), "a" * 32)
+    try:
+        RequestQueue(db)
+        tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        assert tables.fetchall() == [("pending_requests",)]
+    finally:
+        db.close()
+
+
+def test_posix_queue_refuses_an_unverifiable_owner(monkeypatch, tmp_path):
+    from freefall.tasks import queue
+
+    monkeypatch.setattr(queue, "os", SimpleNamespace(name="posix"))
+    with pytest.raises(ValueError, match="queue directory must be private"):
+        queue.open_queue_store(str(tmp_path), "a" * 32)
+    assert not list((tmp_path / "queues").iterdir())
+
+
 def test_missing_task_cannot_start_a_queued_turn(monkeypatch):
     async def run():
         async with session(monkeypatch) as (s, _):
@@ -82,7 +104,6 @@ def test_typed_and_transcribed_fifo(monkeypatch):
             for text, replay in [("interrupt", False), ("then replay", True)]:
                 with pytest.raises(ValueError, match="busy"):
                     await s.receive(event("input.text.append", text=text, replay=replay))
-            assert s.request_pointer == {"x": 1, "y": 2}
             assert [r.text for r in s.queue.pending()] == ["check news", "check calendar"]
             assert "check news" not in s.tasks.summary()
             assert len(models) == 1
@@ -92,7 +113,42 @@ def test_typed_and_transcribed_fifo(monkeypatch):
             await s.job
             assert [t.title for t in s.tasks.list("done")] == ["check mail", "check news", "check calendar"]
             assert len(models) == 3 and all(m.calls for m in models)
-            assert not s.stopped and not s.queue.pending() and s.request_pointer is None
+            assert not s.stopped and not s.queue.pending()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["then click", "after that scroll down"])
+def test_queue_never_transfers_a_pointer(monkeypatch, text):
+    async def run():
+        async with session(monkeypatch) as (s, _):
+            display = s.ring.newest().meta.get("display")
+            s.displays = {display: dict(origin=[0, 0], width_pt=128, height_pt=96)}
+            send = s.emit
+            lines, errors, snapshots = [], [], []
+
+            async def record(kind, **data):
+                if kind == "computer.commands":
+                    lines.extend(cmd["line"] for cmd in data["cmds"])
+                elif kind == "error":
+                    errors.append(data["message"])
+                elif kind == "queue.updated":
+                    snapshots.append(data)
+                await send(kind, **data)
+
+            s.emit = record
+            await s.receive(event("input.text.append", text="click", pointer={"x": 10, "y": 20}))
+            first = s.job
+            await s.receive(event("input.text.append", text=text, pointer={"x": 90, "y": 80}))
+            await first
+            await s.job
+            await asyncio.gather(*s.queue_updates)
+            assert snapshots[0]["items"] and not snapshots[-1]["items"]
+            if text == "then click":
+                assert lines == ["click 10 20"]
+                assert len(errors) == 1 and "pointer" in errors[0] and snapshots[-1]["paused"]
+            else:
+                assert lines == ["click 10 20", "scroll 64 48 0 360"] and not errors
 
     asyncio.run(run())
 
@@ -171,6 +227,42 @@ def test_guard_blocks_handoff(monkeypatch):
             assert [r.text for r in s.queue.pending()] == ["check calendar"]
             with pytest.raises(ValueError):
                 s.resume_queue()
+
+    asyncio.run(run())
+
+
+def test_queued_request_requires_its_own_confirmation(monkeypatch):
+    # The first task must be verified before the queue can ask about the next one.
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"step_done": 1.0}')
+
+    async def run():
+        async with session(monkeypatch) as (s, _):
+            s.mode = "background"
+            s.modes.add(s.mode)
+            s.platform = "windows"
+            s.target_app = "FixtureApp"
+            scripts = iter(['done "ready"\n', "press shift+del\n"])
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script=next(scripts)))
+            confirmations, commands = [], []
+
+            async def reply(kind, **data):
+                if kind == "confirm.request":
+                    confirmations.append(s.current)
+                    await s.receive(event("confirm.reply", confirm_id=data["confirm_id"], approved=False))
+                if kind == "computer.commands":
+                    for cmd in data["cmds"]:
+                        commands.append(cmd["line"])
+                        s.resolve(cmd["cmd_id"], dict(ok=True, at=1))
+
+            s.emit = reply
+            await s.start("check mail", user=True)
+            await s.receive(event("queue.add", text="remove the selection"))
+            await s.receive(event("queue.add", text="check news"))
+            await s.job
+            await s.job
+            assert confirmations == [2]
+            assert "press shift+del" not in commands
+            assert s.queue.paused and [r.text for r in s.queue.pending()] == ["check news"]
 
     asyncio.run(run())
 

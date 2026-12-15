@@ -3,6 +3,24 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct ProtocolTests {
+    @Test func queueMovesUseStableIDsAndIgnoreStaleRows() throws {
+        let snapshot = try JSONDecoder().decode(QueueUpdated.self, from: Data("""
+        {"paused":true,"items":[
+          {"id":8,"text":"First","mode":"guide","compatible":false},
+          {"id":4,"text":"Second","mode":"dry-run","compatible":true},
+          {"id":9,"text":"Third","mode":"dry-run","compatible":true}
+        ]}
+        """.utf8))
+        #expect(snapshot.paused)
+        #expect(snapshot.items.first?.compatible == false)
+        #expect(snapshot.moving(8, to: 2) == [4, 9, 8])
+        #expect(snapshot.moving(9, to: 0) == [9, 8, 4])
+        #expect(snapshot.moving(42, to: 0) == nil)
+        #expect(snapshot.moving(4, to: 1) == nil)
+        #expect(snapshot.moving(9, to: 3) == nil)
+        #expect(snapshot.items.map(\.id) == [8, 4, 9])
+    }
+
     @Test func envelopeRoundTrip() throws {
         let create = SessionCreate(
             displays: [DisplayInfo(id: 1, widthPt: 1512, heightPt: 982, scale: 2, originX: 0, originY: 0)],

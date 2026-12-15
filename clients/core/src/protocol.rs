@@ -18,6 +18,12 @@ pub mod ev {
     pub const TASK_ACTIVATE: &str = "task.activate";
     pub const TASK_DISMISS: &str = "task.dismiss";
     pub const TASK_FINISH: &str = "task.finish";
+    // The popover advertises task.queue. These clients do not opt in.
+    pub const QUEUE_ADD: &str = "queue.add";
+    pub const QUEUE_PAUSE: &str = "queue.pause";
+    pub const QUEUE_RESUME: &str = "queue.resume";
+    pub const QUEUE_CANCEL: &str = "queue.cancel";
+    pub const QUEUE_REORDER: &str = "queue.reorder";
     pub const CONFIRM_REPLY: &str = "confirm.reply";
     pub const CLIENT_STATE: &str = "client.state";
     pub const FRAME_META: &str = "media.frame.meta";
@@ -41,6 +47,7 @@ pub mod ev {
     pub const INK_DRAW: &str = "ink.draw";
     pub const SAY: &str = "say";
     pub const TASK_UPDATED: &str = "task.updated";
+    pub const QUEUE_UPDATED: &str = "queue.updated";
     pub const CLOCK_REPORT: &str = "clock.report";
     pub const ERROR: &str = "error";
     pub const LIVE_STATE: &str = "live.state";
@@ -49,7 +56,7 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 18] = [
+pub const CLIENT_TO_BRAIN: &[&str] = &[
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -58,6 +65,11 @@ pub const CLIENT_TO_BRAIN: [&str; 18] = [
     ev::TASK_ACTIVATE,
     ev::TASK_DISMISS,
     ev::TASK_FINISH,
+    ev::QUEUE_ADD,
+    ev::QUEUE_PAUSE,
+    ev::QUEUE_RESUME,
+    ev::QUEUE_CANCEL,
+    ev::QUEUE_REORDER,
     ev::CONFIRM_REPLY,
     ev::CLIENT_STATE,
     ev::FRAME_META,
@@ -69,7 +81,7 @@ pub const CLIENT_TO_BRAIN: [&str; 18] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -79,6 +91,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::INK_DRAW,
     ev::SAY,
     ev::TASK_UPDATED,
+    ev::QUEUE_UPDATED,
     ev::CLOCK_REPORT,
     ev::ERROR,
     ev::LIVE_STATE,

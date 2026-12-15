@@ -1,8 +1,10 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+import hashlib
 import json
 import math
+import sqlite3
 import struct
 import sys
 import time
@@ -33,7 +35,7 @@ from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import redact
 from ..tasks import TaskStore
-from ..tasks.queue import RequestQueue, follow_up
+from ..tasks.queue import RequestQueue, follow_up, open_queue_store
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
@@ -174,6 +176,9 @@ class Session:
         self.ring = FrameRing(cfg.ring_size)
         self.tasks = TaskStore()
         self.queue = queue
+        self.queue_store: sqlite3.Connection | None = None
+        self.queue_updates: set[asyncio.Task] = set()
+        self.closing = False
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -346,6 +351,12 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        if "task.queue" in self.capabilities and not self.local:
+            try:
+                self.queue_store = open_queue_store(self.cfg.data_dir, data.get("queue_key"))
+                self.queue = RequestQueue(self.queue_store)
+            except (OSError, sqlite3.Error) as exc:
+                raise ValueError("queue unavailable") from exc
         await self.emit(
             "session.created",
             session=self.id,
@@ -357,6 +368,7 @@ class Session:
             voice_local=voice_stays_local(self.cfg),
         )
         await self.emit("computer.label.updated", label=self.status)
+        await self.publish_queue()
 
     def media(self, msg):
         kind, ts, seq = HEADER.unpack_from(msg)
@@ -573,6 +585,14 @@ class Session:
                 if not self.target_app or self.local:
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
+            case "queue.add" | "queue.pause" | "queue.resume" | "queue.cancel" | "queue.reorder":
+                if self.queue is None:
+                    raise ValueError("queue unavailable")
+                try:
+                    self.queue_control(self.queue, event["type"], d)
+                except (ValueError, sqlite3.Error, OverflowError):
+                    await self.emit("error", code="queue", message="Queue change failed. Check the current list.")
+                await self.publish_queue()
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
@@ -742,6 +762,49 @@ class Session:
         if self.turn_busy():
             raise ValueError("busy, stop the active task first")
 
+    def queue_control(self, queue: RequestQueue, kind: str, data: dict) -> None:
+        if kind == "queue.add" and data.keys() == {"text"}:
+            if self.guard_tripped() or self.stopping:
+                raise ValueError("queue unavailable")
+            queue.append(data["text"], self.mode, self.target_app, self.capture_mode, self.queue_policy())
+            # Queue while idle stages work for review. Only Resume starts it.
+            if self.current not in self.user_tasks:
+                queue.paused = True
+        elif kind == "queue.pause" and not data:
+            queue.paused = True
+        elif kind == "queue.resume" and not data:
+            self.resume_queue()
+        elif kind == "queue.cancel" and data.keys() == {"id"} and type(data["id"]) is int:
+            queue.remove(data["id"])
+        elif kind == "queue.reorder" and data.keys() == {"ids"}:
+            ids = data["ids"]
+            if not isinstance(ids, list) or len(ids) > 32 or any(type(key) is not int for key in ids):
+                raise ValueError("invalid queue order")
+            queue.reorder(ids)
+        else:
+            raise ValueError("invalid queue control")
+
+    def queue_policy(self):
+        # A reconnect must not silently switch providers or turn confirmations off.
+        policy = json.dumps([self.cfg.provider, self.cfg.decider, self.confirmations])
+        return hashlib.sha256(policy.encode()).hexdigest()
+
+    def queue_compatible(self, request):
+        return (request.mode, request.target, request.capture, request.policy) == (
+            self.mode,
+            self.target_app,
+            self.capture_mode,
+            self.queue_policy(),
+        )
+
+    async def publish_queue(self):
+        if self.queue is None:
+            return
+        items = [
+            dict(id=r.id, text=r.text, mode=r.mode, compatible=self.queue_compatible(r)) for r in self.queue.pending()
+        ]
+        await self.emit("queue.updated", paused=self.queue.paused, items=items)
+
     def resume_queue(self):
         if self.queue is None:
             raise ValueError("queue unavailable")
@@ -760,7 +823,7 @@ class Session:
             return
         if pending := queue.pending():
             request = pending[0]
-            if (request.mode, request.target, request.capture) != (self.mode, self.target_app, self.capture_mode):
+            if not self.queue_compatible(request):
                 return
             # Never reuse pointer coordinates from an earlier screen.
             self.request_pointer = None
@@ -781,17 +844,27 @@ class Session:
         # The job must have released the turn before start checks idle().
         # Stop pauses synchronously, even if this callback is already scheduled.
         def finished(job):
-            if job is not self.job or queue is not self.queue or queue.paused:
+            if job is not self.job or queue is not self.queue or self.stopping or self.closing:
                 return
             if job.cancelled() or job.exception() is not None or task_id in self.stopped:
                 queue.paused = True
-                return
             try:
                 self._advance()
             except Exception:
                 log("Queue paused: could not start the next request")
+            update = asyncio.create_task(self._notify_queue())
+            self.queue_updates.add(update)
+            update.add_done_callback(self.queue_updates.discard)
 
         task.add_done_callback(finished)
+
+    async def _notify_queue(self):
+        try:
+            await self.publish_queue()
+        except Exception:
+            if self.queue is not None:
+                self.queue.paused = True
+            log("Queue paused: could not publish the pending list")
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         # Only new app requests can opt into automatic execution. History
@@ -807,7 +880,11 @@ class Session:
             and self.current in self.user_tasks
             and (request := follow_up(text))
         ):
-            self.queue.append(request, self.mode, self.target_app, self.capture_mode)
+            try:
+                self.queue.append(request, self.mode, self.target_app, self.capture_mode, self.queue_policy())
+            except (ValueError, sqlite3.Error):
+                await self.emit("error", code="queue", message="Could not queue the request. Check space and length.")
+            await self.publish_queue()
             return
         return self._start(text, mode, provider, decider, key, user)
 
@@ -1167,9 +1244,13 @@ class Session:
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
+            await self.publish_queue()
 
     async def close(self):
+        self.closing = True
         async with AsyncExitStack() as cleanup:
+            if self.queue_store is not None:
+                cleanup.callback(self.queue_store.close)
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)
@@ -1177,6 +1258,9 @@ class Session:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             await self.stop(False)
+            for update in self.queue_updates:
+                update.cancel()
+            await asyncio.gather(*self.queue_updates, return_exceptions=True)
 
     async def call(self, op, **args):
         if self.local and op == "run_task":

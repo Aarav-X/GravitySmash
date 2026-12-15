@@ -8,6 +8,7 @@ struct PopoverView: View {
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
+    @State private var reviewingID: Int? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,6 +23,9 @@ struct PopoverView: View {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
+            if let error = state.queueError {
+                Text(error).font(T.callout).foregroundStyle(P.cutaway).padding(.horizontal, 14).padding(.top, 6)
+            }
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
@@ -39,7 +43,11 @@ struct PopoverView: View {
                 now(t).padding(14)
             }
             Divider().overlay(P.hairline)
-            recent.padding(14)
+            if let queue = state.taskQueue, !queue.items.isEmpty {
+                waiting(queue).padding(14)
+            } else {
+                recent.padding(14)
+            }
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
@@ -146,7 +154,14 @@ struct PopoverView: View {
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
-                .onSubmit { state.ask(state.draft) }
+                .accessibilityLabel("Request")
+                .onSubmit { if state.addingRequest == nil { state.ask(state.draft) } }
+            if state.taskQueue != nil {
+                Button("Queue") { state.enqueueDraft() }
+                    .buttonStyle(LinkButton(color: P.canopy))
+                    .disabled(state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.addingRequest != nil)
+                    .help("Save locally for later. When idle, press Resume to start.")
+            }
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
@@ -264,7 +279,7 @@ struct PopoverView: View {
                         .accessibilityLabel("Stop task")
                     }
                     .padding(.bottom, 8)
-                    ZStack(alignment: .topLeading) {
+                    let steps = ZStack(alignment: .topLeading) {
                         Rectangle().fill(P.hairlineStrong).frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8)
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(t.steps) { s in
@@ -272,6 +287,14 @@ struct PopoverView: View {
                                     .transition(.move(edge: .top).combined(with: .opacity))
                             }
                         }
+                    }
+                    if state.taskQueue?.items.isEmpty == false, t.steps.count > 3 {
+                        ScrollView { steps }
+                            .defaultScrollAnchor(.bottom)
+                            .frame(height: 3 * 24)
+                            .accessibilityLabel("Current task steps")
+                    } else {
+                        steps
                     }
                 }
                 .padding(10)
@@ -296,6 +319,98 @@ struct PopoverView: View {
         .frame(height: 24)
         .accessibilityElement(children: .combine)
         .accessibilityValue("\(s.status.rawValue), \(String(format: "%.1f", s.totalMs / 1000)) seconds")
+    }
+
+    func waiting(_ queue: QueueUpdated) -> some View {
+        let blocked = queue.items.first?.compatible == false
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(queue.paused ? "Queue paused" : "Up next").font(T.caption).foregroundStyle(P.ink3)
+                Text("\(queue.items.count)").font(T.mono).foregroundStyle(P.ink2)
+                Spacer()
+                Button(queue.paused ? "Resume" : "Pause") {
+                    state.queueError = nil
+                    if queue.paused { state.session?.resumeQueue() } else { state.session?.pauseQueue() }
+                }
+                .buttonStyle(LinkButton(color: P.canopy))
+                .disabled(queue.paused && blocked)
+                .help(queue.paused ? "Run the waiting requests in order" : "Finish the current task, then wait")
+            }
+            if blocked, let first = queue.items.first {
+                Text("Restore the original \(first.mode) session settings, move this request or cancel it.")
+                    .font(T.caption).foregroundStyle(P.ink2)
+            }
+            if let reviewingID, let item = queue.items.first(where: { $0.id == reviewingID }) {
+                HStack {
+                    Button("Back to queue") { self.reviewingID = nil }.buttonStyle(LinkButton())
+                    Spacer()
+                    Text(item.mode).font(T.caption).foregroundStyle(P.ink2)
+                }
+                ScrollView {
+                    Text(verbatim: item.text).font(T.body).foregroundStyle(P.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(height: 96)
+                .focusable()
+                .accessibilityLabel("Full request")
+            } else {
+                List {
+                    ForEach(queue.items) { item in
+                        queueRow(item, in: queue)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                    }
+                    .onMove { offsets, destination in
+                        guard offsets.count == 1, let from = offsets.first, queue.items.indices.contains(from) else { return }
+                        move(queue.items[from], to: destination > from ? destination - 1 : destination, in: queue)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 30)
+                .frame(height: CGFloat(min(4, queue.items.count)) * 32)
+                .accessibilityLabel("Waiting requests")
+            }
+        }
+        .onDisappear { reviewingID = nil }
+    }
+
+    func queueRow(_ item: QueueUpdated.Item, in queue: QueueUpdated) -> some View {
+        let index = queue.items.firstIndex(of: item) ?? 0
+        return HStack(spacing: 4) {
+            Image(systemName: "line.3.horizontal").foregroundStyle(P.ink3).accessibilityHidden(true)
+            Button { reviewingID = item.id } label: {
+                Text(verbatim: item.text).font(T.body).foregroundStyle(P.ink).lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .help("Read the full request")
+            .accessibilityLabel("Review request \(index + 1) of \(queue.items.count), \(String(item.text.prefix(80)))")
+            .accessibilityHint("Opens the full request without starting it")
+            Button { move(item, to: index - 1, in: queue) } label: {
+                Image(systemName: "chevron.up").frame(width: 24, height: 24)
+            }
+            .disabled(index == 0).accessibilityLabel("Move request \(index + 1) up").help("Move up")
+            Button { move(item, to: index + 1, in: queue) } label: {
+                Image(systemName: "chevron.down").frame(width: 24, height: 24)
+            }
+            .disabled(index + 1 == queue.items.count).accessibilityLabel("Move request \(index + 1) down").help("Move down")
+            Button {
+                state.queueError = nil
+                state.session?.cancelQueued(item.id)
+            } label: { Image(systemName: "xmark.circle").frame(width: 24, height: 24) }
+            .accessibilityLabel("Cancel request \(index + 1)").help("Cancel waiting request")
+        }
+        .buttonStyle(.borderless)
+        .frame(height: 30)
+    }
+
+    func move(_ item: QueueUpdated.Item, to index: Int, in queue: QueueUpdated) {
+        guard let ids = queue.moving(item.id, to: index) else { return }
+        state.queueError = nil
+        state.session?.reorderQueue(ids)
     }
 
     var recent: some View {

@@ -11,6 +11,11 @@ public enum EventType {
     public static let taskActivate = "task.activate"
     public static let taskDismiss = "task.dismiss"
     public static let taskFinish = "task.finish"
+    public static let queueAdd = "queue.add"
+    public static let queuePause = "queue.pause"
+    public static let queueResume = "queue.resume"
+    public static let queueCancel = "queue.cancel"
+    public static let queueReorder = "queue.reorder"
     public static let confirmReply = "confirm.reply"
     public static let clientState = "client.state"
     public static let mediaFrameMeta = "media.frame.meta"
@@ -38,6 +43,7 @@ public enum EventType {
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
+    public static let queueUpdated = "queue.updated"
     public static let clockReport = "clock.report"
     public static let error = "error"
 }
@@ -117,6 +123,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
+    public var queue_key: String?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
@@ -130,6 +137,26 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
         self.capabilities = capabilities
+    }
+}
+
+/// A full snapshot of waiting user requests, separate from planner task history.
+public struct QueueUpdated: Codable, Equatable, Sendable {
+    public struct Item: Codable, Equatable, Identifiable, Sendable {
+        public var id: Int
+        public var text: String
+        public var mode: String
+        public var compatible: Bool
+    }
+    public var paused: Bool
+    public var items: [Item]
+
+    public func moving(_ id: Int, to index: Int) -> [Int]? {
+        var ids = items.map(\.id)
+        guard ids.indices.contains(index), let from = ids.firstIndex(of: id), from != index else { return nil }
+        ids.remove(at: from)
+        ids.insert(id, at: index)
+        return ids
     }
 }
 
