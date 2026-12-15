@@ -176,3 +176,79 @@ def test_doctor_without_bundle_still_prints(monkeypatch, capsys):
     assert main(["doctor"]) == 0
     out_text = capsys.readouterr().out
     assert "freefall" in out_text and "doctor" in out_text
+
+
+def test_bundle_scrubs_url_passwords_home_paths_and_unseen_key_shapes(canary_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    log_dir = tmp_path / "Library" / "Logs" / "Freefall"
+    log_dir.mkdir(parents=True)
+    (log_dir / "brain.log").write_text(
+        "HTTPS_PROXY=http://user:CANARYPASS@proxy:8080\n"
+        '  File "/Users/alicecanary/Documents/x.py", line 3\n'
+        "gsk_" + "canarykey123456789" + "\n"
+        + "0123456789abcdef" * 2 + "01234567" + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "bundle.zip"
+    diagnostics.write_bundle(out, "doctor\n", [("Microphone", "ok", "--voice")],
+                             Config(runs_dir=str(tmp_path / "runs")))
+    blob = "\n".join(_zip_texts(out).values())
+    for canary in ("CANARYPASS", "alicecanary", "canarykey123456789", "0123456789abcdef" * 2 + "01234567"):
+        assert canary not in blob
+    assert "[redacted]@proxy:8080" in blob
+    assert "~/Documents/x.py" in blob
+
+
+def test_clean_text_scrubs_midline_typed_text_and_exception_messages():
+    stuck = diagnostics.clean_text("task 3 stuck: click 10 10; type hunter2canary; press return\n")
+    assert "hunter2canary" not in stuck
+    assert "click 10 10" in stuck and "press return" in stuck
+    failed = diagnostics.clean_text("task 2 failed: Task failed: ValueError: CANARYTITLE window\n")
+    assert "CANARYTITLE" not in failed
+    assert "ValueError:" in failed and MARK in failed
+
+
+def test_doctor_entry_keeps_system_settings_shortcut_targets():
+    out = diagnostics.clean_text(
+        "Shortcut: open 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'\n"
+    )
+    assert "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" in out
+    # An ordinary open payload is still scrubbed.
+    assert CANARY_TYPED not in diagnostics.clean_text(f'open "{CANARY_TYPED}"\n')
+
+
+def test_doctor_bundle_reads_runs_from_runs_dir_outside_cwd(canary_env, tmp_path, monkeypatch):
+    import freefall.cli as cli
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    elsewhere = tmp_path / "elsewhere"
+    runs = tmp_path / "shared-runs"
+    elsewhere.mkdir()
+    runs.mkdir()
+    (runs / "session.jsonl").write_text(
+        json.dumps({
+            "t": 0.1, "type": "timing", "turn": 1, "index": 0,
+            "command": f'type "{CANARY_TYPED}"',
+            "frame_t": 0.0, "request_t": 0.1, "headers_t": 0.11, "line_start_t": 0.2,
+            "line_done_t": 0.3, "dispatched_t": 0.31, "app_response_t": 0.4,
+            "feedback_t": 0.5, "extra": {"verdict": "allow"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(elsewhere)
+
+    async def no_servers(cfg):
+        return []
+
+    monkeypatch.setattr(cli, "_perm_checks", lambda: [("Microphone", "ok", "--voice")])
+    monkeypatch.setattr(cli, "_local_servers", no_servers)
+    monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
+    monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("off", None))
+    monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("not checked", None))
+    monkeypatch.setattr(cli, "_port_open", lambda host, port: False)
+
+    out = tmp_path / "from-cli.zip"
+    assert main(["doctor", "--bundle", str(out), "--runs-dir", str(runs)]) == 0
+    texts = _zip_texts(out)
+    assert "command" in texts["last-run.txt"]
+    assert CANARY_TYPED not in texts["last-run.txt"]

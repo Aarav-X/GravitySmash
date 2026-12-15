@@ -58,4 +58,29 @@ import Testing
                                     destination: dest) { _ in false }
         }
     }
+
+    @Test func commandPrefersBundledPythonAndPassesRunsDir() throws {
+        let dest = URL(fileURLWithPath: "/tmp/out.zip")
+        let app = "/built/Freefall.app"
+        let bundled = app + "/Contents/Resources/brain/python/bin/python3"
+        let cmd = try Diagnostics.command(
+            install: nil, bundlePath: app, uvCandidates: [], destination: dest, runsDir: "/repo/runs") { path in
+            path == bundled
+        }
+        #expect(cmd.executable == bundled)
+        #expect(cmd.bundled)
+        #expect(cmd.arguments == BrainLaunch.bundledFlags
+            + ["-m", "freefall.cli", "doctor", "--bundle", "/tmp/out.zip", "--runs-dir", "/repo/runs"])
+    }
+
+    @Test func runsDirResolvesNextToTheRecordedBrain() {
+        let app = "/repo/app/build/Freefall.app"
+        let found = Diagnostics.runsDir(
+            install: BrainLaunch.Install(python: nil, root: "/recorded"), bundlePath: app) { path in
+            path == "/recorded/pyproject.toml"
+        }
+        #expect(found == "/recorded/runs")
+        let missing = Diagnostics.runsDir(install: nil, bundlePath: app) { _ in false }
+        #expect(missing == nil)
+    }
 }

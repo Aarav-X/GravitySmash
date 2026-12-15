@@ -26,22 +26,27 @@ public enum Diagnostics {
     }
 
     /// The command that runs `freefall doctor --bundle <destination>` with
-    /// the installed brain's Python. Same resolution as the serve command:
-    /// recorded venv Python, then the venv next to the app, then `uv run`.
-    /// `exists` is injected for tests.
+    /// the brain's Python, resolved exactly like every other brain tool
+    /// (bundled app Python first, then the recorded venv, then `uv run`).
+    /// `runsDir` is the serving brain's run log folder, when known, so the
+    /// bundle's last-run table comes from the same place the brain wrote it.
     public static func command(install: BrainLaunch.Install?, bundlePath: String, uvCandidates: [String],
-                               destination: URL, exists: (String) -> Bool) throws -> BrainLaunch.Command {
-        let doctor = ["doctor", "--bundle", destination.path]
+                               destination: URL, runsDir: String? = nil,
+                               exists: (String) -> Bool) throws -> BrainLaunch.Command {
+        var arguments = ["doctor", "--bundle", destination.path]
+        if let runsDir, !runsDir.isEmpty { arguments += ["--runs-dir", runsDir] }
+        return try BrainLaunch.tool(install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
+                                    arguments: arguments, exists: exists)
+    }
+
+    /// The run log folder next to the recorded brain (the folder the app's
+    /// brain writes to), or nil when no install root is known.
+    public static func runsDir(install: BrainLaunch.Install?, bundlePath: String,
+                               exists: (String) -> Bool) -> String? {
         let nearRoot = BrainLaunch.rootNextTo(bundlePath: bundlePath)
-        let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
-        let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
-        if let py = pythons.compactMap({ $0 }).first(where: exists) {
-            return BrainLaunch.Command(executable: py, arguments: ["-m", "freefall.cli"] + doctor)
+        for root in [install?.root, nearRoot].compactMap({ $0 }) where exists(root + "/pyproject.toml") {
+            return root + "/runs"
         }
-        if let root = roots.first, let uv = uvCandidates.first(where: exists) {
-            return BrainLaunch.Command(executable: uv,
-                                       arguments: ["run", "--quiet", "--project", root, "python", "-m", "freefall.cli"] + doctor)
-        }
-        throw BrainLaunch.LaunchError.notInstalled
+        return nil
     }
 }

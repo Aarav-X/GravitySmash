@@ -269,10 +269,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard panel.runModal() == .OK, let dest = panel.url else { return }
         let cmd: BrainLaunch.Command
         do {
+            let install = state.brain.install ?? BrainProcess.readInstall()
             cmd = try Diagnostics.command(
-                install: state.brain.install ?? BrainProcess.readInstall(),
+                install: install,
                 bundlePath: Bundle.main.bundlePath, uvCandidates: BrainProcess.uvCandidates,
-                destination: dest, exists: { FileManager.default.fileExists(atPath: $0) })
+                destination: dest,
+                runsDir: Diagnostics.runsDir(install: install, bundlePath: Bundle.main.bundlePath,
+                                             exists: { FileManager.default.fileExists(atPath: $0) }),
+                exists: { FileManager.default.fileExists(atPath: $0) })
         } catch {
             let alert = NSAlert()
             alert.messageText = "Could not save diagnostics"

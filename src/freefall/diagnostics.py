@@ -84,6 +84,22 @@ _JSON_TEXT_FIELD = re.compile(
     r"(?P<payload>" + _PAYLOAD + r")"
 )
 
+# A typed payload can also sit mid-line after a separator, for example the
+# brain's stuck message: "...; type hunter2; press return". Scrub up to the
+# next separator and keep the rest of the line.
+_MIDLINE_PAYLOAD = re.compile(
+    r"(?P<sep>[;:]\s*)(?P<verb>type|write|say|note)(?P<bsp>[ \t]+)(?P<rest>[^;\n]+)", re.IGNORECASE
+)
+# task_crashed logs "Task failed: <Type>: <message>", and the message can
+# carry screen text (window titles, labels). Keep the type, drop the words.
+_TASK_FAILED = re.compile(r"(?P<head>Task failed:\s*[A-Za-z_][\w.]*:)\s*.*$")
+# Another user's home folder in a path (/Users/alice/, C:\\Users\\alice\\) names
+# the account; the bundle only needs to show it was under a home folder.
+_HOME_PATH = re.compile(r"(?:/Users/[^/\s'\"]+|/home/[^/\s'\"]+|[A-Za-z]:\\Users\\[^\\\s'\"]+)")
+# A bare 40-hex string in a log is a key shape (Deepgram) more often than a
+# commit id, and a diagnostics bundle does not need either.
+_HEX40 = re.compile(r"\b[0-9a-fA-F]{40}\b")
+
 # JSON keys that hold free text rather than structured status. The whole value
 # is replaced so a payload cannot survive in a format we did not anticipate.
 _WHOLE_TEXT_KEYS = frozenset({
@@ -155,6 +171,10 @@ def resolve_bundle_path(
 
 def _replace_payload(match: re.Match[str]) -> str:
     groups = match.groupdict()
+    # The doctor's own fix hints name System Settings panes to open; those
+    # targets are not secrets and a reader needs them intact.
+    if (groups.get("cmd") or "").lower() == "open" and "x-apple.systempreferences:" in (groups.get("payload") or ""):
+        return match.group(0)
     return f"{groups.get('cmd', '')}{groups.get('ref') or ''}{groups.get('sep') or ''}{MARK}"
 
 
@@ -181,9 +201,14 @@ def _replace_unquoted(match: re.Match[str]) -> str:
 
 
 def _scrub_plain_line(line: str) -> str:
+    if m := _TASK_FAILED.search(line):
+        return line[:m.start()] + m.group("head") + " " + MARK
     line = _TASK_LINE.sub(lambda m: m.group("prefix") + MARK, line, count=1)
     for pattern in _PAYLOAD_VERB_PATTERNS:
         line = pattern.sub(_replace_payload, line)
+    line = _MIDLINE_PAYLOAD.sub(
+        lambda m: f"{m.group('sep')}{m.group('verb')}{m.group('bsp')}{MARK}", line
+    )
     if n := _PROSE_LINE.search(line):
         line = line[:n.start()] + n.group("prefix") + MARK
     return _UNQUOTED_LINE.sub(_replace_unquoted, line, count=1)
@@ -216,9 +241,14 @@ def _scrub_line(line: str) -> str:
 
 
 def clean_text(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
-    """Scrub typed command text, then pass every line and the whole text through redact()."""
+    """Scrub typed command text, home paths and key shapes, then redact()."""
     if not text:
         return text
+    text = _HEX40.sub(MARK, text)
+    home = str(Path.home())
+    if home and home != "/":
+        text = text.replace(home, "~")
+    text = _HOME_PATH.sub("~", text)
     out: list[str] = []
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")

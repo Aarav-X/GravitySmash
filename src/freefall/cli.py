@@ -1165,6 +1165,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.add_argument("--bundle", nargs="?", const="", default=None, metavar="PATH",
                    help="save a diagnostics zip with secrets removed (PATH optional)")
+    d.add_argument("--runs-dir", help="run log folder for the bundle (default: configured runs_dir)")
     d.set_defaults(func=cmd_doctor)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
