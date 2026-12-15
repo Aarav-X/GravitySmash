@@ -581,6 +581,17 @@ import Testing
         #expect(m.confirm == nil)
     }
 
+    @Test func confirmWaitUsesTheShorterOfBrainAndSettings() {
+        #expect(ClientSession.confirmWait(requested: 60, limit: 3) == 3)
+        #expect(ClientSession.confirmWait(requested: 60, limit: 10) == 10)
+        #expect(ClientSession.confirmWait(requested: 5, limit: 10) == 5)
+        #expect(ClientSession.confirmWait(requested: .nan, limit: 3) == 3)
+        #expect(ClientSession.confirmWait(requested: 60, limit: 0) == 10)
+        var cfg = SessionConfig()
+        cfg.confirmCountdown = 3
+        #expect(ClientSession(config: cfg).confirmCountdown == 3)
+    }
+
     @Test func leavingTheWaitingStateAnswersNoOnce() {
         let m = BuddyModel()
         var answers: [(String, Bool)] = []

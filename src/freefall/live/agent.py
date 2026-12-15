@@ -136,6 +136,35 @@ def diff_box(prev: Image.Image | None, cur: Image.Image, threshold: int = 24) ->
     return frac, full
 
 
+# Outcome words that mean the line did not run. They also appear inside text
+# the user asked to type, so only the outcome is inspected, never the command.
+_ACT_FAIL = ("denied", "error", "skipped", "busy", "refused")
+
+
+def act_failed(status: str) -> bool:
+    """True when one `act` result says that line did not run.
+
+    A result is either a bare outcome (`busy: ...`, `denied: ...`) or a command
+    plus the outcome the brain appends (`type "busy" (ok)`,
+    `click 1 2 (denied: risk 1.00 (not confirmed))`).
+    """
+    text = (status or "").strip()
+    if not text or text == "no result":
+        return True
+    marks = [text.rfind("(" + word) for word in (*_ACT_FAIL, "ok", "pointer ")]
+    start = max(marks)
+    if start < 0:
+        head = text.split(":", 1)[0].strip().lower()
+        return head in _ACT_FAIL
+    outcome = text[start + 1:]
+    if outcome.startswith("ok"):
+        return False
+    if outcome.startswith("pointer "):
+        kind = outcome.split()[1].rstrip(",") if len(outcome.split()) > 1 else ""
+        return kind not in {"done", "pressed"}
+    return outcome.startswith(_ACT_FAIL)
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -394,7 +423,7 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 

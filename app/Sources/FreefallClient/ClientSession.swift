@@ -12,6 +12,10 @@ public struct SessionConfig {
     public var captureMode: CaptureMode = .defaultMode
     /// Ask before sending, deleting, paying or entering credentials. Off: never ask.
     public var confirmations = true
+    /// How long the confirmation pill waits before answering no. The brain's
+    /// countdown is a backstop (it keeps the request open longer); Settings
+    /// picks this shorter one. 10 matches the old hard cap.
+    public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
@@ -82,6 +86,9 @@ public struct SessionEvents {
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
     public let config: SessionConfig
+    /// Pill timeout, copied from `config` so Settings can change it on the
+    /// session that is already open.
+    public var confirmCountdown: Double
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -120,6 +127,7 @@ public final class ClientSession {
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
+        confirmCountdown = config.confirmCountdown
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
@@ -511,9 +519,18 @@ public final class ClientSession {
         }
     }
 
+    /// The pill waits the shorter of the brain's countdown and Settings.
+    /// A missing or nonsense value falls back to the 10 s cap.
+    static func confirmWait(requested: Double, limit: Double) -> Double {
+        let cap = limit.isFinite && limit > 0 ? limit : 10
+        let asked = requested.isFinite && requested > 0 ? requested : cap
+        return min(asked, cap)
+    }
+
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
+            o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
+                                   countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

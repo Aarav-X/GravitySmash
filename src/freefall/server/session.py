@@ -66,6 +66,9 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        # live_act is in progress. idle() watches this as well as `job`:
+        # Live does not use `job`, and a second turn would share one cmd_id.
+        self.acting = False
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -438,8 +441,12 @@ class Session:
             ))
         return b
 
+    def turn_busy(self):
+        """True while a planner task or a Live `act` owns the single turn."""
+        return self.stopping or self.acting or (self.job is not None and not self.job.done())
+
     def idle(self):
-        if self.stopping or self.job and not self.job.done():
+        if self.turn_busy():
             raise ValueError("busy, stop the active task first")
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None):
@@ -642,17 +649,27 @@ class Session:
         await self.stop(False)
 
     async def live_act(self, lines):
-        """Live tool `act`: the same path as MCP act (safety gate, modes)."""
-        if self.job and not self.job.done():
+        """Live tool `act`: the same path as MCP act (safety gate, modes).
+
+        Takes the one acting turn before the first await. Otherwise a typed
+        task, an instant command, or `task` delegate can start while this
+        click is in flight: both share `cmd_id`, the first acknowledgement is
+        dropped, and the model retries an action that already ran.
+        """
+        if self.turn_busy():
             return ["busy: a delegated task is running (task stop to cancel it)"]
-        self.validate_mode(self.mode)
-        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
-            return ["denied: " + DryRunOnly.MESSAGE]
-        await self.fresh()
+        self.acting = True
         try:
-            return await self.brain().raw(lines)
+            self.validate_mode(self.mode)
+            if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+                return ["denied: " + DryRunOnly.MESSAGE]
+            await self.fresh()
+            try:
+                return await self.brain().raw(lines)
+            finally:
+                await self.label("Listening")
         finally:
-            await self.label("Listening")
+            self.acting = False
 
     async def stop(self, notify=True):
         self.stopping = True

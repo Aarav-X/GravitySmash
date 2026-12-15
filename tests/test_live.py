@@ -11,7 +11,7 @@ from PIL import Image
 
 from freefall.config import Config
 from freefall.live import make_backend, match_ax
-from freefall.live.agent import voiced
+from freefall.live.agent import LiveAgent, act_failed, voiced
 from freefall.live.base import Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
@@ -338,6 +338,83 @@ def test_grounder_follows_the_provider_coordinate_space():
     px = Stub("pixels", "click 500 500")
     assert asyncio.run(grounder(px).locate("Search", frame)) == (500, 500)
     assert "1000x800" in px.prompt
+
+
+def test_act_failed_ignores_words_inside_the_command():
+    assert not act_failed('type "busy" (ok)')
+    assert not act_failed('type "error log" (ok, simulated)')
+    assert not act_failed('type "access denied" (ok)')
+    assert not act_failed('click 1036 568 (ok)')
+    assert act_failed('click 1 2 (denied: risk 1.00 (not confirmed))')
+    assert act_failed('click 1 2 (error: stale_target)')
+    assert act_failed('press escape (skipped: interrupted)')
+    assert act_failed('press escape (refused: guide mode never acts)')
+    assert act_failed("busy: a delegated task is running (task stop to cancel it)")
+    assert act_failed("denied: scripted")
+    assert act_failed("no result")
+    assert act_failed('point "go" (pointer error (offline), setup 1 ms)')
+    assert not act_failed('point "go" (pointer done, 1 steps, setup 1 ms)')
+
+
+def test_tool_act_does_not_stop_after_typing_those_words():
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent.__new__(LiveAgent)
+        agent.s = s
+        agent.refs = {}
+        agent.act_lock = asyncio.Lock()
+        agent.last_act_t = None
+        seen = []
+
+        async def live_act(lines):
+            seen.append(lines[0])
+            if lines[0].startswith("press"):
+                return [f"{lines[0]} (denied: risk 1.00 (not confirmed))"]
+            return [f"{lines[0]} (ok)"]
+
+        s.live_act = live_act
+        typed = await agent.tool_act(['type "busy"', 'type "error log"'])
+        denied = await agent.tool_act(['type "hello"', "press return", 'type "after"'])
+        return typed, denied, seen
+
+    typed, denied, seen = asyncio.run(run())
+    assert typed["ok"] and len(typed["done"]) == 2
+    assert not denied["ok"] and "denied:" in denied["error"]
+    assert seen == ['type "busy"', 'type "error log"', 'type "hello"', "press return"]
+
+
+def test_live_act_blocks_another_turn_until_it_finishes():
+    async def run():
+        s, _ = local_session()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fresh():
+            entered.set()
+            await release.wait()
+
+        s.fresh = fresh
+        first = asyncio.create_task(s.live_act(["press escape"]))
+        await entered.wait()
+        assert s.acting
+        second = await s.live_act(["press tab"])
+        with pytest.raises(ValueError, match="busy"):
+            await s.start("scroll down")
+        release.set()
+        done = await first
+        assert not s.acting
+        s.idle()
+        s.job = asyncio.create_task(asyncio.Event().wait())
+        try:
+            busy = await s.live_act(["press escape"])
+        finally:
+            s.job.cancel()
+        return second, done, busy
+
+    second, done, busy = asyncio.run(run())
+    assert second[0].startswith("busy")
+    assert done[-1].startswith("press escape") and "(ok" in done[-1]
+    assert busy[0].startswith("busy") and not busy[0].startswith("press")
 
 
 def test_make_backend_specs():
