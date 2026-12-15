@@ -1,0 +1,10 @@
+sidebar buttons described indirectly, by what the user wants to see rather than the label
+writing verbs other than write: draft, put, jot down, compose a reply saying
+dropping a draft with forget it, scratch that, never mind
+questions that mention a person by name and must not jump to that person
+questions containing next, back, home, later, saved, threads that must not press a button
+messages right after the name that begin with sorry, actually, wait, don't, but
+search verbs: dig up, look up, pull up messages about, hunt for
+compose requests that name the person inside them: let Priya know, ask Jonas if
+word swaps phrased as make that X, change that to X
+messages to a channel right after its name: message the design channel …

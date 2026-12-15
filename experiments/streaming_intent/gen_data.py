@@ -35,12 +35,12 @@ NAV_OBJECTS = {
 NAV_VERBS = ["open", "show", "show me", "go to", "check", "take me to", "pull up", "bring up", "jump to",
              "switch to", "I want to see", "let's see", "let me see", "can you open", "open up"]
 NAV_FIXED = {  # phrases that are not verb + object
-    "Back": ["go back", "go back^ one", "back one", "take me back", "previous page", "back a page",
-             "the previous screen"],
-    "Forward": ["go forward", "forward one", "next page"],
+    "Back": ["go back>", "back one", "take me back>", "previous page", "back a page", "the previous screen"],
+    "Forward": ["go forward>", "forward one", "next page"],
     "Home": ["go home", "head home"],
 }
 NAV = list(NAV_OBJECTS) + ["Back", "Forward"]
+# A phrase ending in ">" may still continue ("go back to general"): its click lands on the next word.
 NAV_EXTRA = ["More", "Search"]  # on screen, never asked for in these templates
 
 PEOPLE_TRAIN = ["Ragnar Hansen", "Anna Berg", "Jonas Lie", "Ingrid Dahl", "Lars Moen", "Sara Khan", "Tom Riis",
@@ -284,6 +284,8 @@ class Builder:
             text = r.choice(fixed)
         else:
             text = f"{r.choice(NAV_VERBS)} {r.choice(NAV_OBJECTS[name])}"
+        if text.endswith(">"):
+            return f"{text[:-1]} {{defer:click @{name}}}", set(), [], []
         phrase = text.split()
         marked = [i for i, w in enumerate(phrase) if w.endswith("^")]
         trigger = marked[0] if marked else len(phrase) - 1
@@ -344,7 +346,7 @@ class Builder:
                                       "but hold off on sending"])
             tags.add("negative_send")
         elif ending < 0.72:
-            markup += " " + r.choice(["never mind {cancel}", "forget it {cancel}", "scratch that {cancel}"])
+            markup += " " + r.choice(["never mind", "forget it", "scratch that"]) + " <end> {cancel}"
             tags.add("cancel")
         return markup
 
@@ -419,6 +421,8 @@ class Builder:
                 markup += " " + r.choice(["and", "and then", "then", "", "", "and also"]) + " "
             markup += self.filler() + part
         markup = " ".join(markup.split())
+        markup = re.sub(r"\{defer:([^}]*)\} (\S+)", r"\2 {\1}", markup)  # act on the word after
+        markup = re.sub(r"\{defer:([^}]*)\}$", r"<end> {\1}", markup)
         if r.random() < 0.1:  # some recognizers write everything in lowercase
             markup = re.sub(r"(\{[^}]*\})|([^{]+)", lambda m: m.group(1) or m.group(2).lower(), markup)
         people += self.extra_people
@@ -489,12 +493,30 @@ def _check_into(seen: dict, examples, strict: bool) -> list[Example]:
     return kept
 
 
+def drop_draft_at_pause(markup: str) -> str:
+    """Older Claude-written lines cancel a never-sent draft on "mind"/"it"/"that"; LABELING.md now says <end>."""
+    if "{send" in markup or "; send}" in markup:
+        return markup
+    return re.sub(r"(never mind|forget it|scratch that) \{cancel\}\s*(<end>)?\s*$", r"\1 <end> {cancel}", markup)
+
+
+def compose_navigates(words: list[str], gold: list[list[str]]) -> bool:
+    """True if a person named inside a compose request also got a goto (LABELING.md: compose does not navigate)."""
+    requests = [a[len('compose "'):-1].lower().split() for acts in gold for a in acts if a.startswith("compose ")]
+    return any(a.startswith("goto ") and w.lower() in req for w, acts in zip(words, gold) for a in acts
+               for req in requests)
+
+
 def load_claude() -> list[Example]:
+    """Claude-written requests, normalised to the current LABELING.md; lines that break it are dropped."""
     out = []
     for path in sorted((Path(__file__).parent / "claude_data").glob("round*.jsonl")):
         for line in path.read_text().splitlines():
             d = json.loads(line)
-            words, gold = compile_markup(d["markup"])
+            markup = re.sub(r"[,.?!]", "", drop_draft_at_pause(d["markup"]))  # transcripts carry no punctuation
+            words, gold = compile_markup(markup)
+            if compose_navigates(words, gold):
+                continue
             out.append(Example([tuple(e) for e in d["elements"]], words, gold, {"claude"}))
     return out
 

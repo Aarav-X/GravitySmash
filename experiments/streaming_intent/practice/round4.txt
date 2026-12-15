@@ -1,0 +1,89 @@
+# Round 4 practice set: 8 speakers x 10 requests, labelled per LABELING.md.
+# Ingrid, 58, finance controller: terse, careful, digits
+go to general {goto #general}
+message Kari {goto Kari ; focus message} [the Q3 numbers are final] send {send}
+search {search} for [invoice 4471] <end> {key enter}
+open my saved items {click @Later}
+go to Jonas {goto Jonas} and write {focus message} [please approve the budget by friday] actually thursday {erase 1 ; type "thursday"} send {send}
+when is the next payroll run <end> {ask "when is the next payroll run"}
+open calendar {open Calendar}
+go to release notes {goto #release-notes} channel
+dm priya {goto Priya ; focus message} [I'll send the report later today] but don't send it yet
+go back <end> {click @Back}
+# Marco, 24, junior developer: chatty, fillers
+um okay go to dev {goto #dev} channel
+so like write {focus message} [hey um does anyone know why the build is down again] send {send} it
+can you uh find {search} [flaky test] <end> {key enter}
+message sindre {goto Sindre ; focus message} [are you free to pair at 2] actually make that 3 {erase 1 ; type "3"} send {send}
+what did sindre say about the merge conflict yesterday <end> {ask "what did sindre say about the merge conflict yesterday"}
+ok and open terminal {open Terminal}
+go to anna {goto Anna} no wait jonas {goto Jonas}
+um show me my threads {click @Threads}
+ping yonas {goto yonas ; focus message} [I pushed the fix can you take a look] and send {send}
+write {focus message} [brb grabbing lunch back in 20] send {send} it no wait don't {cancel}
+# Wei, 35, data analyst: non-native English
+please go to the channel design {goto #design}
+I want search {search} [the dashboard error] <end> {key enter}
+message tia {goto tia ; focus message} [the data is ready you can check now] send {send}
+how many users we have in last month <end> {ask "how many users we have in last month"}
+open more menu {click @More}
+look up {search} [retention report for march] no april {erase 1 ; type "april"} <end> {key enter}
+go to priya {goto Priya} and say {focus message} [sorry I am late for meeting] send {send}
+show me the drafts {click @Drafts & sent}
+go to Ragnor {goto Ragnor} and tell him the numbers is updated <end> {compose "tell him the numbers is updated"}
+scroll up {scroll up} please
+# Fatima, 42, product manager: fast, chains requests
+open slack {open Slack} go to release notes {goto #release-notes} and write {focus message} [version four point two ships tomorrow but the notes come later] send {send}
+go to thea {goto Thea} and ask her if the mockups are ready for review <end> {compose "ask her if the mockups are ready for review"}
+summarize the design channel from this week <end> {ask "summarize the design channel from this week"}
+go to infra {goto #infra} actually no general {goto #general}
+message anna {goto Anna ; focus message} [can we move our 1 on 1 to thursday] no friday {erase 1 ; type "friday"} send {send}
+open huddles {click @Huddles}
+search {search} messages about [roadmap q1] <end> {key enter}
+go to dev {goto #dev} and remind them to update the changelog before friday and send {compose "remind them to update the changelog before friday" ; send} it
+write {focus message} [heads up the launch moved to next week] scratch that say {clear} [launch is still on track] send {send}
+pull up my history {click @History}
+# Tom, 67, part-time consultant: polite, wordy
+could you please open slack {open Slack} for me
+I'd like to go to the general {goto #general} channel oh no I mean random {goto #random}
+please write {focus message} [good morning everyone I hope you all had a lovely weekend also the office is closed friday] <end>
+would you kindly show me the people directory {click @Directories}
+who is in charge of the infra budget <end> {ask "who is in charge of the infra budget"}
+go to Kari {goto Kari} Lund and thank her for the lovely lunch yesterday <end> {compose "thank her for the lovely lunch yesterday"}
+message carrie {goto carrie ; focus message} [could we push our call to half past 3] hmm never mind <end> {cancel}
+take me back to the previous page {click @Back}
+open my mail {open Mail} please
+Search {search} for [the contract from Anna Berg] <end> {key enter}
+# Lena, 29, designer: lowercase, casual
+go to design {goto #design}
+write {focus message} [new mockups are up in figma take a look when you have a sec] send {send}
+dm thea {goto Thea ; focus message} [want to grab coffee] actually make that tea {erase 1 ; type "tea"} [later] send {send}
+take me home {click @Home}
+show my saved stuff {click @Later}
+did anyone comment on my thread in design <end> {ask "did anyone comment on my thread in design"}
+message priya {goto Priya ; focus message} [the icons are almost done I'll drop them in the folder tonight] send {send}
+switch to figma {open Figma}
+go to random {goto #random} and say {focus message} [who's up for lunch] send {send} it
+what's new in activity since this morning <end> {ask "what's new in activity since this morning"}
+# Raj, 31, site reliability engineer: terse
+go infra {goto #infra}
+write {focus message} [don't deploy anything until the failover is done] send {send}
+ping jonas {goto Jonas ; focus message} [can you roll back the deploy] send {send}
+search {search} [disk alert] <end> {key enter}
+scroll down {scroll down}
+check my notifications {click @Activity}
+message sindre {goto Sindre ; focus message} [restart the api pods on node 4] no 5 {erase 1 ; type "5"} send {send}
+what's the error rate since the last deploy <end> {ask "what's the error rate since the last deploy"}
+go to dev {goto #dev} write {focus message} [heads up rebooting the build box at 6] send {send} wait no cancel {cancel} that
+next page {click @Forward}
+# Olu, 46, sales lead: chatty, likes to delegate the wording
+okay go to Anna {goto Anna} and let her know the client signed and send {compose "let her know the client signed" ; send} it
+tell ragnar the demo went really well <end> {compose "tell ragnar the demo went really well"}
+message Priya {goto Priya ; focus message} [great job today and thanks for covering the call] send {send}
+go to general {goto #general} and announce that we hit our q4 target and hit send {compose "announce that we hit our q4 target" ; send}
+who's on the Acme call tomorrow <end> {ask "who's on the Acme call tomorrow"}
+start a new message {click @New message}
+go to Jonas {goto Jonas} and write {focus message} [hey jonas can you send me the deck] um forget it <end> {cancel}
+show me all my direct messages {click @DMs}
+look for {search} [the pricing sheet sindre shared] <end> {key enter}
+message thea {goto Thea ; focus message} [I'm heading home early see you tomorrow] send {send} then open calendar {open Calendar}

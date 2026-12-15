@@ -22,19 +22,23 @@ makes clear. `[ ... ]` is dictated text: the compiler types it word by word, so 
 - App: at its name, label in proper casing (`open Slack` for "slack").
 - Person: at the first name. Label the first name as it appears in the element list when the transcript has
   it right or only differs in case. When the recognizer misheard it ("Ragnor", "tia"), label the name **as
-  heard** (`goto Ragnor`); the executor matches heard names to the screen by sound. Later words of the name
-  get nothing.
+  heard** (`goto Ragnor`, `goto tia`), keeping the transcript's casing; the executor matches heard names to
+  the screen by sound. Later words of the name get nothing.
 - Channel: at its last word (`goto #release-notes`). "channel" after it gets nothing.
 - Sidebar button: at the word that makes the button clear, usually the last word of the phrase
   ("show me my saved items" → at "items"). A word that could still begin a question or a message does not
-  decide ("next" alone is not Forward; "next page" is).
+  decide ("next" alone is not Forward; "next page" is). When such a word ends the request, click on `<end>`.
+  "go back" / "take me back" / "go forward" may still continue ("go back to general"), so they click on the
+  next word, or on `<end>`. Nouns that end a button phrase (threads, drafts, huddles, direct messages) click
+  at the noun.
 - Questions and tasks for the bigger model ("what's the latest from Ragnar", "summarize…", "when is…"): no
   action until `<end>`, then `ask "the words as spoken"`. Names and button words inside a question trigger
   nothing.
 
 ## Writing
 
-- A verb that starts dictation (write, type, say, reply, draft, put, …) gets `focus message`.
+- A verb that starts dictation (write, type, say, reply, draft, put, …) gets `focus message`. A restarting
+  verb gets `clear` only (the box is already focused).
 - "message X …", "DM X …", "ping X …": `goto X ; focus message` at the name, then the text.
 - Words that may end the text are held until the next word shows whether they belong to it: and, no, sorry,
   actually, never, then, but, wait, don't, also, and "I" when it starts the text or follows a held word. The
@@ -46,12 +50,17 @@ makes clear. `[ ... ]` is dictated text: the compiler types it word by word, so 
 - `send` only on the word send (or post, "hit send"). "but don't send it", "hold off on sending":
   nothing.
 - After a send: "no wait don't send", "cancel that" → `cancel` on the word that makes it clear (don't, cancel,
-  stop). Before any send: "never mind", "forget it", "scratch that" with no new verb → `cancel`.
+  stop), right away, so the held send never goes out.
+- Before any send, dropping the draft ("never mind", "forget it", "scratch that") at the end of the request
+  → `cancel` on `<end>`. If a new verb follows instead, it is a restart (`clear` on the verb).
 - compose (the bigger model writes the text): "tell her…", "let him know…", "ask her if…", "remind them to…",
   "announce that…", "thank her for…". `compose "the request as spoken"` on send if sent
   (`compose "…" ; send`), otherwise on `<end>`. A name in the request stays in it ("let Priya know…").
+  The request starts at its verb (no "can you", "um" or "and" before it) and stops before "and send".
+  Compose does not navigate: "tell Anna…" composes; it does not open Anna's chat.
 
 ## Search
 
 `search` on the word that makes it a search (search, find, look up, look for, dig up), the query as `[ ]`,
-then `<end> {key enter}`. A swap inside the query is a word swap.
+then `<end> {key enter}`. "for", "about", "messages about" after the search word are not part of the query.
+A swap inside the query is a word swap.

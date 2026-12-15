@@ -1,0 +1,108 @@
+{
+ "requests": 400,
+ "step_accuracy": 0.9935740514075887,
+ "action_accuracy": 0.983484073928431,
+ "request_success": 0.98,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.9831460674157303,
+ "corrections_n": 178,
+ "invalid_actions": 0,
+ "ms_per_word_median": 9.255917044356465,
+ "ms_per_word_p95": 52.63504199683666,
+ "by_tag": {
+  "ask": "50/51",
+  "cancel": "25/25",
+  "compose": "51/51",
+  "correction": "142/144",
+  "direct": "45/50",
+  "multi": "311/317",
+  "negative_send": "31/32",
+  "plain": "15/15",
+  "search": "38/39",
+  "send": "157/162",
+  "write": "215/221"
+ },
+ "failures": [
+  {
+   "words": "message Aisha who owns the billing page and send that <end>",
+   "diff": [
+    "who: want type \"who\" | got .",
+    "owns: want type \"owns\" | got .",
+    "the: want type \"the\" | got .",
+    "billing: want type \"billing\" | got .",
+    "page: want type \"page\" | got .",
+    "send: want send | got compose \"who owns the billing page\" ; send"
+   ]
+  },
+  {
+   "words": "message Aisha Diallo and then message elin let's see mentions and write back and the wifi is down again and don't send it <end>",
+   "diff": [
+    "let's: want . | got type \"let's\"",
+    "see: want . | got type \"see\"",
+    "mentions: want click 5 | got type \"mentions\"",
+    "write: want focus message | got clear",
+    "back: want . | got type \"and\""
+   ]
+  },
+  {
+   "words": "switch to infra actually Elin Ruud and open the conversation with Victor then let me see the member list uh find API keys <end>",
+   "diff": [
+    "member: want click 2 | got click 24"
+   ]
+  },
+  {
+   "words": "dm victor and also i printed the slides and send that <end>",
+   "diff": [
+    "printed: want type \"and also i printed\" | got .",
+    "the: want type \"the\" | got .",
+    "slides: want type \"slides\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "switch to Safari and also send a DM to mia who owns the billing page and post it <end>",
+   "diff": [
+    "who: want type \"who\" | got .",
+    "owns: want type \"owns\" | got .",
+    "the: want type \"the\" | got .",
+    "billing: want type \"billing\" | got .",
+    "page: want type \"page\" | got .",
+    "post: want send | got compose \"who owns the billing page\" ; send"
+   ]
+  },
+  {
+   "words": "um switch to Finder and DM Eirik show them the new version and send <end>",
+   "diff": [
+    "show: want type \"show\" | got .",
+    "them: want type \"them\" | got .",
+    "the: want type \"the\" | got .",
+    "new: want type \"new\" | got .",
+    "version: want type \"version\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "switch to Notion message Sindre Bakke show them the new version and post that <end>",
+   "diff": [
+    "show: want type \"show\" | got .",
+    "them: want type \"them\" | got .",
+    "the: want type \"the\" | got .",
+    "new: want type \"new\" | got .",
+    "version: want type \"version\" | got .",
+    "post: want send | got click 17"
+   ]
+  },
+  {
+   "words": "message Mia Sandberg no security alerts and then what was decided about the pricing <end>",
+   "diff": [
+    "security: want . | got type \"no security\"",
+    "alerts: want goto #security-alerts | got type \"alerts\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r3",
+ "set": "test_template",
+ "fewshot": 0,
+ "seconds": 129
+}

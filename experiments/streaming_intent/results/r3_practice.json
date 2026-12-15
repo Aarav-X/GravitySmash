@@ -1,0 +1,96 @@
+{
+ "requests": 98,
+ "step_accuracy": 0.9711981566820277,
+ "action_accuracy": 0.9324324324324325,
+ "request_success": 0.8877551020408163,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.9047619047619048,
+ "corrections_n": 21,
+ "invalid_actions": 0,
+ "ms_per_word_median": 14.949271106161177,
+ "ms_per_word_p95": 57.312624994665384,
+ "by_tag": {
+  "cancel": "3/3",
+  "correction": "15/17",
+  "negative_send": "2/2",
+  "plain": "45/52",
+  "send": "28/30"
+ },
+ "failures": [
+  {
+   "words": "go to Priya no not Priya Anna <end>",
+   "diff": [
+    "Priya: want . | got goto Priya",
+    "Anna: want goto Anna | got ."
+   ]
+  },
+  {
+   "words": "show me where people mentioned me <end>",
+   "diff": [
+    "people: want . | got click 14",
+    "me: want click 3 | got ."
+   ]
+  },
+  {
+   "words": "return to where I was <end>",
+   "diff": [
+    "was: want click 8 | got ."
+   ]
+  },
+  {
+   "words": "open my voice calls <end>",
+   "diff": [
+    "calls: want click 12 | got ."
+   ]
+  },
+  {
+   "words": "browse all the channels <end>",
+   "diff": [
+    "channels: want click 14 | got click 11"
+   ]
+  },
+  {
+   "words": "type I actually finished it last night and it works and send <end>",
+   "diff": [
+    "finished: want type \"I actually finished\" | got type \"actually finished\""
+   ]
+  },
+  {
+   "words": "write please don't deploy before lunch go ahead and send <end>",
+   "diff": [
+    "deploy: want type \"don't deploy\" | got type \"deploy\"",
+    "go: want . | got type \"go\"",
+    "ahead: want . | got type \"ahead\""
+   ]
+  },
+  {
+   "words": "let Priya know the invoice went out <end>",
+   "diff": [
+    "Priya: want goto Priya | got ."
+   ]
+  },
+  {
+   "words": "search for budget review sorry forecast <end>",
+   "diff": [
+    "forecast: want erase 1 ; type \"forecast\" | got type \"sorry forecast\""
+   ]
+  },
+  {
+   "words": "can you open the terminal for me <end>",
+   "diff": [
+    "terminal: want open Terminal | got click 13"
+   ]
+  },
+  {
+   "words": "get me back to Slack <end>",
+   "diff": [
+    "back: want . | got click 8"
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r3",
+ "set": "natural_v2",
+ "fewshot": 0,
+ "seconds": 20
+}
