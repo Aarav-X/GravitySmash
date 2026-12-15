@@ -253,7 +253,13 @@ final class AppState: ObservableObject {
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(speechSettings, key: speechKey)
+    }
+
+    /// The picked cloud voice's key, read only when one is picked; it stays in this process.
+    var speechKey: () -> String? {
+        let account = voiceEngine.cloud?.keyAccount
+        return { account.flatMap { KeychainStore.read(account: $0) } }
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -266,7 +272,7 @@ final class AppState: ObservableObject {
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
-        testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        testVoice = Speech.make(s, key: speechKey)
         testVoice?.speak(text)
     }
 
@@ -476,7 +482,8 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, groqHears: groqHearsVoice)
+                              voiceLocal: voiceStaysLocal, groqHears: groqHearsVoice,
+                              groqSpeaks: voiceOn && voiceEngine == .groq && KeychainStore.has(account: "GROQ_API_KEY"))
     }
 
     /// Groq transcribes the voice: its key is the only voice key and the voice is not kept on this Mac
@@ -725,8 +732,7 @@ final class AppState: ObservableObject {
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        cfg.speechKey = speechKey
         if quietSessions {
             cfg.captureEnabled = false
             cfg.blankFrames = true
