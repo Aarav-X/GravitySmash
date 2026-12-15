@@ -10,7 +10,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -210,6 +209,8 @@ def test_manifest_schema_is_strict(raw):
 
 # ---------------------------------------------------------------- download
 def test_download_verifies_and_writes_only_into_folder(gh, feed_dir, key, tmp_path):
+    from unittest.mock import patch
+
     priv, keys = key
     release(feed_dir, "0.3.0", priv)
     out_dir = tmp_path / "profile" / "updates"
