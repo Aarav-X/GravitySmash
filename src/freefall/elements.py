@@ -1,16 +1,17 @@
 """Accessibility element tables from the client (`ax.elements`, PROTOCOL.md).
 
-The client reads the target app's accessibility tree into a numbered table
+The client reads the target app's accessibility tree (on the whole screen
+without a target app: the app in front and the Dock's icons) into a numbered table
 (id, role, name, value, enabled, rect in the frame's pixels) and pushes it
 when it changes. The planner gets it next to the screenshot and may act on an
 element by id (`press #12`, `type #7 "Jev"`, `focus #3`) instead of guessing
 pixels. The client re-reads the element before acting and refuses with
 `stale_target` when its role, name or frame changed since the table.
 
-Privacy: tables are accepted only from a client that limits capture and input
-to one target app; the client reads only that app's process. Elements whose
-centre is outside the frame are dropped here as well, so nothing the
-screenshot does not show reaches a model through the table.
+Privacy: with a target app the client reads only that app's process. On the
+whole screen it lists only elements of the app in front that no other window
+covers, and the names of the Dock's icons. Elements whose centre is outside the frame are dropped here as well,
+so nothing the screenshot does not show reaches a model through the table.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
 ACTIONABLE = {
     "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink",
     "AXDisclosureTriangle", "AXTab", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow",
-    "AXSlider", "AXIncrementor", "AXColorWell",
+    "AXSlider", "AXIncrementor", "AXColorWell", "AXDockItem",
 }
 
 

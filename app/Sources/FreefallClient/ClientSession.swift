@@ -361,17 +361,42 @@ public final class ClientSession {
     var tables = ElementTableStore<AXNode>()
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
     var readingElements = false
+    var frontReadScheduled = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
 
-    /// After each frame, read the target app's element table for it and send
-    /// it when it changed (else a short `unchanged` note, so the brain knows
-    /// the table it has still holds for this frame). Only with a target app:
-    /// the table holds that app's elements and nothing else (in Private mode,
-    /// of the process instance the capture is bound to). One read at a time;
-    /// the newest frame waiting goes next.
+    /// The app in front changes all day on the whole screen, so reading it is
+    /// kept cheap: one walk takes at most `frontReadBudget` seconds, and while
+    /// the brain is idle the next one waits `frontReadRest` times as long as
+    /// the last one took.
+    static let frontReadBudget = 0.4
+    static let frontReadRest = 3.0
+    var frontRead: (pid: pid_t?, next: Date) = (nil, .distantPast)
+    /// The brain is planning or acting (its label): every frame then gets a fresh table.
+    var brainWorking = false {
+        didSet { if brainWorking, !oldValue { readPendingElements() } }
+    }
+
+    /// Seconds to wait before reading the app in front again: none while the
+    /// brain works or after an app switch, so it never plans on an old table.
+    static func frontReadDelay(pid: pid_t?, last: (pid: pid_t?, next: Date), working: Bool, now: Date) -> Double {
+        working || pid != last.pid ? 0 : max(0, last.next.timeIntervalSince(now))
+    }
+
+    /// Whether this session lists elements at all: of the target app, or of
+    /// the app in front when the whole screen is shared. Private mode without
+    /// an app reads nothing.
+    static func listsElements(capture: CaptureMode, targetApp: String?) -> Bool { targetApp != nil || capture == .screen }
+
+    /// After each frame, read the element table for it and send it when it
+    /// changed (else a short `unchanged` note, so the brain knows the table it
+    /// has still holds for this frame). With a target app the table holds that
+    /// app's elements and nothing else (in Private mode, of the process
+    /// instance the capture is bound to). On the whole screen without one, it
+    /// holds the visible elements of the app in front (none when that is
+    /// Freefall itself), then the Dock's icons. One read at a time; the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        guard Self.listsElements(capture: config.captureMode, targetApp: config.targetApp), !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -380,23 +405,49 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
+        if target == nil {
+            let wait = Self.frontReadDelay(pid: Apps.frontmost?.processIdentifier, last: frontRead, working: brainWorking,
+                                           now: Date())
+            if wait > 0 {
+                pendingElements = (seq, mapping)
+                readingElements = false
+                guard !frontReadScheduled else { return }
+                frontReadScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    guard let self else { return }
+                    self.frontReadScheduled = false
+                    self.readPendingElements()
+                }
+                return
+            }
+            pendingElements = nil  // this frame is newer than any waiting one
+        }
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = target != nil
+                ? ElementReader.table(of: app, mapping: mapping)
+                : ElementReader.table(of: app, mapping: mapping, stack: app.map { Executor.liveStack(target: $0.processIdentifier) },
+                                      budget: Self.frontReadBudget, dock: DockBar.entries(mapping: mapping))
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
+                if target == nil {
+                    self.frontRead = (app?.processIdentifier, Date().addingTimeInterval(ms / 1000 * Self.frontReadRest))
+                }
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
                 self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
-                if let next = self.pendingElements {
-                    self.pendingElements = nil
-                    self.refreshElements(seq: next.seq, mapping: next.mapping)
-                }
+                self.readPendingElements()
             }
         }
+    }
+
+    func readPendingElements() {
+        guard !readingElements, let next = pendingElements else { return }
+        pendingElements = nil
+        refreshElements(seq: next.seq, mapping: next.mapping)
     }
 
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
@@ -453,7 +504,8 @@ public final class ClientSession {
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
-                if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
+                brainWorking = l.label != "Paused" && l.label != "Listening"
+                if !brainWorking { halt(nack: nil) }
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
             }

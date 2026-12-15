@@ -41,18 +41,23 @@ public enum AXSearch {
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    /// each listed element with its AX handle. With `visible`, only elements
+    /// whose centre (Quartz global points) it accepts; the front window is
+    /// then walked first, so hidden windows cannot use up the budget. The walk
+    /// stops at `deadline`.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+                        visible: ((Double, Double) -> Bool)? = nil, deadline: Date? = nil) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
-        var stack = root.allWindows
+        var stack = visible == nil ? root.allWindows : root.allWindows.reversed()
         var seen = 0
         while let n = stack.popLast(), seen < maxNodes, out.count < limit {
+            if let deadline, Date() >= deadline { break }
             seen += 1
             let role = n.role
             if isSecure(role: role, subrole: n.subrole) { continue }  // and nothing under it
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1, visible?(Double(f.midX), Double(f.midY)) ?? true,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
