@@ -1,4 +1,5 @@
 """Offline capture recovery with generated pixels and a deterministic clock."""
+
 from types import SimpleNamespace
 
 import pytest
