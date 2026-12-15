@@ -21,7 +21,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
-    @State var pane: Pane? = .general
+    @FFState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
 
     var body: some View {
@@ -196,8 +196,8 @@ struct SettingsView: View {
         }
     }
 
-    @State var keyDraft = KeychainDraft()
-    @State var keyAccount = "OPENAI_API_KEY"
+    @FFState var keyDraft = KeychainDraft()
+    @FFState var keyAccount = "OPENAI_API_KEY"
 
     var models: some View {
         Form {
@@ -330,7 +330,7 @@ struct SettingsView: View {
         }
     }
 
-    @State var microphoneList: [AudioInputDevice] = []
+    @FFState var microphoneList: [AudioInputDevice] = []
 
     var voice: some View {
         Form {
@@ -411,8 +411,8 @@ struct SettingsView: View {
         .onAppear { microphoneList = state.microphones.inputDevices() }
     }
 
-    @State var launchAtLogin = false
-    @State var launchNote: String?
+    @FFState var launchAtLogin = false
+    @FFState var launchNote: String?
 
     var startupSection: some View {
         Section(header: FormHeader("Startup")) {
@@ -436,7 +436,7 @@ struct SettingsView: View {
         }
     }
 
-    @State var memoryContents = MemoryStore.Contents()
+    @FFState var memoryContents = MemoryStore.Contents()
 
     var memorySection: some View {
         Section(header: FormHeader("Memory")) {
