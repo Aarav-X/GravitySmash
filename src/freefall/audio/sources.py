@@ -72,12 +72,22 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
     loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue()
+    q: asyncio.Queue[bytes | None] = asyncio.Queue()
 
-    def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
+    def cb(indata, frames, t, status) -> None:
         loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
 
+    def finished() -> None:
+        loop.call_soon_threadsafe(q.put_nowait, None)
+
     blocksize = rate * chunk_ms // 1000
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
+    with sd.RawInputStream(
+        samplerate=rate, channels=1, dtype="int16", blocksize=blocksize,
+        callback=cb, finished_callback=finished,
+    ):
         while True:
-            yield await q.get(), rate
+            pcm = await q.get()
+            if pcm is None:
+                # Normal EOF would flush a cut-off utterance as a final transcript.
+                raise RuntimeError("microphone stream stopped unexpectedly. Check your input device and try again.")
+            yield pcm, rate
