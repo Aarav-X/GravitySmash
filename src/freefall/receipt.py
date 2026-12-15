@@ -38,7 +38,9 @@ def _table(headings: tuple[str, ...], rows: list[str]) -> str:
     return f"<div><table><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
 
 
-def _task(index: int, mode: str, events: list[dict], status: str, include_commands: bool) -> str:
+def _task(
+    index: int, mode: str, events: list[dict], status: str, include_commands: bool, verified_p: object = None
+) -> str:
     actions, timings = [], []
     for i, event in enumerate(events, 1):
         command = event.get("command")
@@ -71,6 +73,8 @@ def _task(index: int, mode: str, events: list[dict], status: str, include_comman
     title = (
         f"<section><h2>Task {index} · <strong>{status}</strong></h2><p>{mode} · {len(actions)} recorded commands</p>"
     )
+    if type(verified_p) in (int, float) and 0 <= verified_p <= 1:
+        title += f"<p>Recorded completion check score: {verified_p:.2f}</p>"
     if not actions:
         return title + "<p>No command timings recorded.</p></section>"
     main = _table(("#", "Turn", "Command", "Gate", "Result", "Frame to dispatch (ms)"), actions)
@@ -105,7 +109,7 @@ def render_receipt(records: Iterable[dict], *, include_commands: bool = False) -
             status = event.get("status")
             if status not in _STATUSES:
                 status = "Unknown"
-            sections.append(_task(len(sections) + 1, mode, events, status, include_commands))
+            sections.append(_task(len(sections) + 1, mode, events, status, include_commands, event.get("verified_p")))
             events = []
             mode = default_mode
             pending = False

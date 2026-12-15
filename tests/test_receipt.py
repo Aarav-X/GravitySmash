@@ -85,6 +85,18 @@ def test_invalid_or_empty_input_creates_no_file(tmp_path, capsys, content):
     assert not output.exists()
 
 
+def test_completion_score_is_scoped_to_the_task_and_only_shown_when_recorded():
+    html = render_receipt(
+        [
+            {"type": "run_done", "status": "unverified", "verified_p": 0.13},
+            {"type": "run_done", "status": "done"},
+            {"type": "run_done", "status": "stopped", "verified_p": "private"},
+        ]
+    )
+    assert html.count("completion check score") == 1
+    assert "0.13" in html and "private" not in html
+
+
 def test_receipt_wont_overwrite_source(tmp_path):
     path = tmp_path / "run.jsonl"
     data = json.dumps({"type": "run_done", "status": "done"})
