@@ -109,10 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if state.modelOffer != nil { state.checkChatGPTPlan() }
         if !state.onboarded { show("onboarding") } else { state.connect() }
         ready = true
-        if let request = pendingAsk {
-            pendingAsk = nil
-            fillAsk(request)
-        }
+        flushPendingAsk()
     }
 
     /// `freefall://ask?text=...` only fills and focuses the ask field. It never
@@ -122,10 +119,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             switch AppLink.parse(url) {
             case .ask(let request):
                 for note in request.notes { NSLog("Freefall: %@", note) }
-                if ready {
+                if ready && state.onboarded {
                     fillAsk(request)
                 } else {
-                    pendingAsk = request  // keep the latest link until launch setup finishes
+                    // Held until launch setup and onboarding are done: the
+                    // popover never opens with link text over onboarding.
+                    pendingAsk = request
                 }
             case .ignored(let reason):
                 NSLog("Freefall: ignored link: %@", reason)
@@ -133,9 +132,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Apply a held link once the app is ready and onboarded.
+    private func flushPendingAsk() {
+        guard ready, state.onboarded, let request = pendingAsk else { return }
+        pendingAsk = nil
+        fillAsk(request)
+    }
+
     private func fillAsk(_ request: AppLink.Ask) {
-        state.draft = request.text
-        state.askFocusTicket &+= 1
+        if !state.fillFromLink(request.text) {
+            NSLog("Freefall: ignored link, the ask field already has text")
+        }
         guard let b = statusItem?.button else { return }
         NSApp.activate(ignoringOtherApps: true)
         if !popover.isShown {
@@ -333,6 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
+            self?.flushPendingAsk()  // a link held for onboarding lands now
         }
         w.isReleasedWhenClosed = false
         w.center()

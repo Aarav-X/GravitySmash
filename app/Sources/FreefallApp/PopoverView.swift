@@ -22,6 +22,12 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if state.draftFromLink {
+                Text("From a link: check before sending")
+                    .font(T.caption).foregroundStyle(P.cutaway)
+                    .padding(.horizontal, 14).padding(.bottom, 6)
+                    .accessibilityLabel("From a link. Check before sending.")
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {

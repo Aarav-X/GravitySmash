@@ -83,7 +83,44 @@ private func isIgnored(_ outcome: AppLink.Outcome) -> Bool {
         #expect(ask.text.count == AppLink.maxTextLength)
         #expect(ask.text == String(long.prefix(AppLink.maxTextLength)))
         #expect(ask.truncated)
-        #expect(ask.notes == ["link text truncated to 4000 characters"])
+        #expect(ask.notes == ["link text truncated to 500 characters"])
+    }
+
+    @Test func controlAndFormatCharactersCollapseToOneVisibleLine() {
+        // Newlines, tabs and other controls become spaces; line and paragraph
+        // separators too; format characters (bidi overrides, zero-width, BOM)
+        // are dropped; space runs collapse. Nothing hidden can ride along.
+        let link = "freefall://ask?text=open%0Amy%0D%09calendar%E2%80%A8then%E2%80%A9email%E2%80%AE%20%20%E2%81%A6%E2%80%8B%EF%BB%BFnow"
+        let outcome = AppLink.parse(link)
+        guard case .ask(let ask) = outcome else {
+            Issue.record("expected an ask request, got \(outcome)")
+            return
+        }
+        #expect(ask.text == "open my calendar then email now")
+        for scalar in ask.text.unicodeScalars {
+            #expect(scalar.properties.generalCategory != .control)
+            #expect(scalar.properties.generalCategory != .format)
+            #expect(scalar.value != 0x2028 && scalar.value != 0x2029)
+        }
+        #expect(!ask.text.contains("  "))
+    }
+
+    @Test func hugeLinkIsCutToTheCapAndFlagged() {
+        let huge = String(repeating: "a", count: 100_000)
+        let encoded = huge.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let outcome = AppLink.parse("freefall://ask?text=\(encoded)")
+        guard case .ask(let ask) = outcome else {
+            Issue.record("expected a capped ask request")
+            return
+        }
+        #expect(ask.text.count == AppLink.maxTextLength)
+        #expect(ask.truncated)
+    }
+
+    @Test func plusDecodesAsSpaceButEscapedPlusStays() {
+        #expect(AppLink.parse("freefall://ask?text=open+calendar") == .ask(AppLink.Ask(text: "open calendar")))
+        #expect(AppLink.parse("freefall://ask?text=a%2Bb") == .ask(AppLink.Ask(text: "a+b")))
+        #expect(AppLink.parse("freefall://ask?text=a%20b+c") == .ask(AppLink.Ask(text: "a b c")))
     }
 
     @Test func parsingOnlyReturnsDataAndNeverExecutesTheRequest() {
