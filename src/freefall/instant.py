@@ -27,7 +27,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .act.keys import command_key, parse_combo
+from .act.keys import MODIFIERS, command_key, normalize_key, parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 
@@ -89,12 +89,25 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
+def _punctuation_key(s: str) -> bool:
+    """Is the final comma or period a key in a press command?"""
+    m = re.match(r"press\s+(?:the\s+)?", s, re.I)
+    if not m:
+        return False
+    prefix = s[m.end() : -1]
+    if not prefix or prefix.rstrip().endswith("+"):
+        return True
+    # "Ctrl Shift ." names a key, but "Enter ." ends a sentence.
+    return prefix[-1].isspace() and all(normalize_key(k) in MODIFIERS for k in prefix.replace("+", " ").split())
+
+
 def _clean(text: str) -> str:
     s = text.strip().replace("’", "'")
     s = _POLITE.sub("", s)
-    s = re.sub(r",?\s+please[.!]*$", "", s, flags=re.I)
-    # In "press ctrl+." the period is a key. In "press ctrl+f." it is not.
-    if s.lower().startswith("press ") and re.search(r"[\s+]\.$", s):
+    s, polite = re.subn(r"\s+please[.!]*$", "", s, flags=re.I)
+    if polite and s.endswith(",") and not _punctuation_key(s):
+        s = s[:-1]
+    if s.endswith(".") and _punctuation_key(s):
         return s
     return s.rstrip(" .!").strip()
 
