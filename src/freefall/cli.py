@@ -1456,15 +1456,27 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
-    )
+
+    def ready(port: int) -> None:
+        print(
+            f"brain listening on ws://{args.host}:{port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+            flush=True,
+        )
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, on_ready=ready))
     except OSError as exc:
+        if sys.platform == "win32" and exc.filename is None:
+            # asyncio can rebuild WSAEACCES as EACCES without the WinError.
+            code = getattr(exc, "winerror", None) or exc.errno
+            if code in (10013, errno.EACCES):
+                print(f"error: Windows denied access to port {args.port}. Try another --port.", file=sys.stderr)
+                return 2
+            if code == 10049:
+                print(f"error: cannot bind {args.host}:{args.port}. Choose a local --host.", file=sys.stderr)
+                return 2
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+        if exc.errno == errno.EADDRINUSE or (sys.platform == "win32" and exc.errno == 10048):
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "
