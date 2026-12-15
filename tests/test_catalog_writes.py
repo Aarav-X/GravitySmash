@@ -40,6 +40,27 @@ def test_overlapping_refreshes_publish_only_complete_files(tmp_path, monkeypatch
     assert list(target.parent.iterdir()) == [target]
 
 
+@pytest.mark.parametrize("winerror", [5, 32])
+def test_transient_windows_lock_retries_publication_without_refetching(tmp_path, monkeypatch, winerror):
+    cfg = Config(data_dir=str(tmp_path))
+    target = catalog.cache_path(cfg, "openrouter")
+    replace = os.replace
+    attempts = []
+
+    def busy_once(src, dst):
+        attempts.append(src)
+        if len(attempts) == 1:
+            exc = PermissionError("file in use")
+            exc.winerror = winerror
+            raise exc
+        replace(src, dst)
+
+    monkeypatch.setattr(catalog.os, "replace", busy_once)
+    assert refresh(cfg, "new").source == "network"
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert json.loads(target.read_text())["models"][0]["id"] == "new"
+
+
 def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeypatch):
     cfg = Config(data_dir=str(tmp_path))
     refresh(cfg, "saved")
@@ -47,7 +68,9 @@ def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeyp
     original = target.read_bytes()
 
     def locked(src, dst):
-        raise PermissionError("private path")
+        exc = PermissionError("private path")
+        exc.winerror = 5
+        raise exc
 
     monkeypatch.setattr(catalog.os, "replace", locked)
     fresh = refresh(cfg, "new")

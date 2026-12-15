@@ -174,6 +174,20 @@ def _read_cache(path: Path) -> tuple[float, list[Model]] | None:
         return None
 
 
+def _replace_cache(src: str, path: Path) -> None:
+    # On Windows another refresh can briefly hold the destination open.
+    # Retry only the rename, never the download.
+    for delay in (0.001, 0.004, 0.016, 0.032):
+        try:
+            os.replace(src, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+    os.replace(src, path)
+
+
 def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = [{k: v for k, v in asdict(m).items() if k != "tested"} for m in models]
@@ -182,7 +196,7 @@ def _write_cache(path: Path, fetched_at: float, models: list[Model]) -> None:
     try:
         with tmp:
             json.dump({"fetched_at": fetched_at, "models": rows}, tmp)
-        os.replace(tmp.name, path)
+        _replace_cache(tmp.name, path)
     except OSError:
         Path(tmp.name).unlink(missing_ok=True)
         raise
