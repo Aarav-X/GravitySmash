@@ -1,0 +1,99 @@
+"""The standalone planner has no enclosing WebSocket session timeout."""
+
+import asyncio
+
+import pytest
+
+from test_brain import make
+
+
+def test_late_first_token_never_clicks():
+    brain, provider, backend, _ = make('click 10 10\ndone "ok"\n', max_seconds=0.05)
+    provider.first_token_s = 0.2
+    result = asyncio.run(brain.run("select the field"))
+    assert result.status == "timeout"
+    assert not backend.posted and result.commands == 0
+
+
+def test_deadline_cancels_queued_input_and_releases_held_keys():
+    script = 'hold shift\nwait 500\nclick 10 10\ndone "ok"\n'
+    brain, provider, backend, _ = make(script, max_seconds=0.15)
+    provider.chunk = len(script)
+    result = asyncio.run(brain.run("extend selection"))
+    assert result.status == "timeout" and result.turns == 1
+    assert [t.command for t in result.timings] == ["hold shift"]
+    assert result.commands == 1
+    assert [(e.kind, e.key) for e in backend.posted] == [("key_down", "shift"), ("key_up", "shift")]
+    assert brain.executor.held.describe() == "none"
+
+
+def test_deadline_includes_final_verification():
+    brain, _, _, decider = make('done "checked"\n', max_seconds=0.1)
+    decider.delay_s = 0.4
+    result = asyncio.run(brain.run("check the label"))
+    assert result.status == "timeout" and result.verified_p is None
+    assert result.turns == result.commands == 1
+
+
+def test_deadline_closes_a_stalled_stream_and_records_one_timeout():
+    async def run():
+        brain, provider, backend, _ = make("", max_seconds=0.15)
+        closed = asyncio.Event()
+        events = []
+
+        async def stream(*args, **kwargs):
+            try:
+                yield "hold mouse\n"
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        provider.stream = stream
+        brain._log = lambda kind, **fields: events.append((kind, fields))
+        result = await asyncio.wait_for(brain.run("select"), 2)
+        assert result.status == "timeout" and closed.is_set()
+        assert [e.kind for e in backend.posted] == ["mouse_down", "mouse_up"]
+        assert [data["status"] for kind, data in events if kind == "run_done"] == ["timeout"]
+
+    asyncio.run(run())
+
+
+def test_confirmation_returning_after_deadline_cannot_start_input(monkeypatch):
+    brain, _, backend, decider = make('type "sample"\ndone "ok"\n', max_seconds=5)
+    decider.answers["risk"] = 4
+
+    async def late_confirmation(cmd, verdict):
+        # Advance the session clock without yielding to the timeout callback.
+        monkeypatch.setattr(brain.clock, "now", lambda: 10.0)
+        return True
+
+    brain.gate.live = True
+    brain.gate.confirm = late_confirmation
+    result = asyncio.run(brain.run("fill the form"))
+    assert result.status == "timeout" and backend.posted == []
+
+
+def test_provider_timeout_is_still_a_provider_error():
+    async def stream(*args, **kwargs):
+        yield "wait 0\n"
+        raise TimeoutError("provider timed out")
+
+    brain, provider, *_ = make("", max_seconds=5)
+    provider.stream = stream
+    result = asyncio.run(brain.run("test"))
+    assert result.status == "error" and "provider timed out" in result.error
+
+
+def test_external_cancel_is_not_a_deadline():
+    async def run():
+        brain, provider, *_ = make("", max_seconds=5)
+        provider.first_token_s = 60
+        task = asyncio.create_task(brain.run("test"))
+        async with asyncio.timeout(2):
+            while not provider.calls:
+                await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())

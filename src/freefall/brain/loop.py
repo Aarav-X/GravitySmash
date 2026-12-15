@@ -184,6 +184,7 @@ class Brain:
         self.interrupted = asyncio.Event()
         self.task_from_partial = False
         self._done_summary: str | None = None
+        self._deadline: float | None = None
         self._last_dispatch_t: float | None = None
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
@@ -333,8 +334,11 @@ class Brain:
         return Command("el_point", {"el": n, "element": el, "table": table.table, "label": label}, line, cmd.index,
                        source=cmd.as_written)
 
+    def _out_of_time(self) -> bool:
+        return self._deadline is not None and self.clock.now() >= self._deadline
+
     async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> None:
-        if self.killswitch.stopped or self.interrupted.is_set():
+        if self.killswitch.stopped or self.interrupted.is_set() or self._out_of_time():
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
             if assessment is not None:
                 assessment.cancel()
@@ -378,6 +382,10 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
+            return
+        # A synchronous callback can return after the deadline, before the
+        # event loop has had a chance to deliver the timeout cancellation.
+        if self._out_of_time():
             return
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
@@ -815,38 +823,58 @@ class Brain:
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error."""
+        result = RunResult("max_turns")
+        # The CLI has no enclosing session deadline. A single turn can stall
+        # during streaming, dispatch or verification, before the next check.
+        deadline = asyncio.timeout(self.cfg.max_seconds)
+        self._deadline = self.clock.now() + self.cfg.max_seconds
         try:
-            return await self._run(task)
-        except BaseException:
+            async with deadline:
+                await self._run(task, result)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+        finally:
+            expired = deadline.expired() or self._out_of_time()
+            self._deadline = None
             for w in self._watchers:
                 w.cancel()
-            self._watchers = []
             released = self.executor.release_all()
             if released:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-            raise
+            await asyncio.gather(*self._watchers, return_exceptions=True)
+            self._watchers = []
+        if expired:
+            # Count finished lines even if a turn never returned its count.
+            # A pointer line and its substeps share the same turn and index.
+            count = len({(t.turn, t.index) for t in self.timings})
+            result = RunResult("timeout", turns=result.turns, commands=count)
+        result.timings = self.timings
+        for t in self.timings:
+            self._log("timing", **t.to_dict())
+        self._log("run_done", status=result.status, summary=result.summary, turns=result.turns,
+                  commands=result.commands, error=result.error)
+        return result
 
-    async def _run(self, task: str) -> RunResult:
+    async def _run(self, task: str, result: RunResult) -> None:
         self.task = task
-        start = self.clock.now()
         if self.tasks.active() is None:
             self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            result.status, result.error = "error", "no frames captured (Screen Recording permission?)"
+            return
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
         else:
             await self.ground_target(task, first)
-        result = RunResult("max_turns")
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
-            if self.clock.now() - start > self.cfg.max_seconds:
-                result.status = "timeout"
+            if self._out_of_time():
                 break
             if self.interrupted.is_set():
                 released = self.executor.release_all()
@@ -858,6 +886,7 @@ class Brain:
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             turn += 1
+            result.turns = turn
             early = None
             if (
                 self._turn_mutated
@@ -887,7 +916,7 @@ class Brain:
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
+                    result.turns -= 1  # that planner turn was abandoned before it acted
                     break
                 self._hold.set()
                 self._hold = None
@@ -944,20 +973,6 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-        result.turns = turn
-        # Clocks still waiting for a screen change are not worth waiting for.
-        for w in self._watchers:
-            w.cancel()
-        await asyncio.gather(*self._watchers, return_exceptions=True)
-        self._watchers = []
-        released = self.executor.release_all()
-        if released:
-            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-        result.timings = self.timings
-        for t in self.timings:
-            self._log("timing", **t.to_dict())
-        self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
-        return result
 
 
 def timing_table(timings: list[ActionTiming]) -> str:
