@@ -128,20 +128,19 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+fn exe_stem(path: &str) -> &str {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
+        _ => file,
+    }
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
-    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
-    let want = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let want = want
-        .strip_suffix(".exe")
-        .or_else(|| want.strip_suffix(".EXE"))
-        .unwrap_or(want);
-    !want.is_empty() && stem.eq_ignore_ascii_case(want)
+    let want = exe_stem(name);
+    !want.is_empty() && exe_stem(image_path).eq_ignore_ascii_case(want)
 }
 
 /// Pick the app instance for `--private NAME`: the process of the topmost
@@ -319,6 +318,15 @@ mod tests {
     }
 
     #[test]
+    fn private_matches_a_mixed_case_exe_suffix_on_either_side() {
+        assert!(exe_matches("notepad.exe", "C:/Windows/Notepad.Exe"));
+        assert!(exe_matches(r"C:\Apps\笔记.Pro.eXe", "笔记.pro"));
+        assert!(!exe_matches("editor.exe.bak", "editor"));
+        assert!(!exe_matches("editor.exe.exe", "editor"));
+        assert!(!exe_matches(".ExE", ".ExE"));
+    }
+
+    #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
         assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
@@ -340,6 +348,7 @@ mod tests {
             })
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
+        assert_eq!(find_target(&list, "Notepad.ExE", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
     }
 }
