@@ -1,7 +1,7 @@
 """Windows display/capture/doctor selection. Skipped on other platforms."""
+
 from __future__ import annotations
 
-import ctypes
 import sys
 from types import SimpleNamespace
 
@@ -21,6 +21,8 @@ def test_display_number_from_device_name():
 @pytest.mark.parametrize("index", [2, 0], ids=["explicit", "under-cursor"])
 @pytest.mark.parametrize("error", [31, 0])
 def test_monitor_info_failure_cannot_select_another_screen(monkeypatch, index, error):
+    import ctypes.wintypes
+
     from freefall.capture import displays, displays_win
 
     failed = None
