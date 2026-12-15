@@ -108,6 +108,28 @@ def test_gemini_events_parsing():
     assert kinds[-1][0] == "closed"
 
 
+@pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
+def test_live_uses_system_socks_proxy(backend, monkeypatch):
+    from python_socks.async_.asyncio import Proxy
+
+    # macOS reports a system SOCKS proxy with an http:// prefix.
+    monkeypatch.setattr("urllib.request.getproxies", lambda: {"socks": "http://127.0.0.1:1080"})
+    monkeypatch.setattr("urllib.request.proxy_bypass", lambda host: False)
+    dial = AsyncMock(side_effect=OSError("mock SOCKS dial"))
+    monkeypatch.setattr(Proxy, "connect", dial)
+
+    async def run():
+        # Stay offline even if a backend stops using the system proxy.
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "create_connection", AsyncMock(side_effect=AssertionError("unexpected network")))
+        with pytest.raises(OSError, match="mock SOCKS dial"):
+            await backend(api_key="k", base_url="https://live.invalid").connect("sys", [])
+
+    asyncio.run(run())
+    dial.assert_awaited_once()
+    assert dial.await_args.args == ("live.invalid", 443)
+
+
 def test_openai_session_update_has_tools_and_vad():
     b = OpenAIRealtimeBackend(api_key="k")
     from freefall.live import TOOLS
