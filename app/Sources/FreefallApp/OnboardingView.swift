@@ -33,6 +33,7 @@ struct OnboardingView: View {
         .ignoresSafeArea()
         .animation(Theme.Motion.soft, value: page)
         .onAppear { perms.poll() }
+        .onDisappear { perms.stop() }
         .onChange(of: granted) { _, g in
             if g, isPermissionPage {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { next() }

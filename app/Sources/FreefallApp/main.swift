@@ -153,13 +153,21 @@ final class Hotkey {
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         let me = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
+        let handlerStatus = InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
             guard let data, let event else { return noErr }
             let hk = Unmanaged<Hotkey>.fromOpaque(data).takeUnretainedValue()
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
-        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+        if handlerStatus != noErr {
+            NSLog("Freefall: push-to-talk event handler install failed (\(handlerStatus))")
+            handler = nil
+        }
+        let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+        if status != noErr {
+            NSLog("Freefall: push-to-talk hotkey registration failed (\(status))")
+            ref = nil
+        }
     }
 
     deinit {

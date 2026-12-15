@@ -572,9 +572,14 @@ final class PermissionsModel: ObservableObject {
     var timer: Timer?
 
     func poll() {
-        timer?.invalidate()
+        guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
     }
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+    deinit { stop() }
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
