@@ -88,18 +88,35 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
         let Some([x, y, kw, kh]) = clamp_rect(local, w, h) else {
             continue;
         };
-        for oy in y..y + kh {
-            for ox in x..x + kw {
-                // Global pixel -> position inside the window capture.
-                let gx = region[0] + ox as f64 - l.origin[0];
-                let gy = region[1] + oy as f64 - l.origin[1];
-                if gx < 0.0 || gy < 0.0 || gx >= l.image.width as f64 || gy >= l.image.height as f64 {
-                    continue; // outside what the window capture holds: stays black
-                }
-                let src = l.image.px(gx as u32, gy as u32);
-                let i = (oy as usize * w as usize + ox as usize) * 4;
-                out.data[i..i + 3].copy_from_slice(&src[..3]);
+        // Find contiguous source columns, then reuse each span across rows.
+        let src_x = |ox: u32| region[0] + ox as f64 - l.origin[0];
+        let mut ox = x;
+        while ox < x + kw {
+            let gx = src_x(ox);
+            if !(0.0..l.image.width as f64).contains(&gx) {
+                ox += 1;
+                continue;
             }
+            let sx = gx as u32;
+            // Usually one run. With fractional origins the global-to-window
+            // calculation can repeat or skip a column at a rounding boundary.
+            let limit = (x + kw - ox).min(l.image.width - sx);
+            let len = (1..limit).find(|&i| src_x(ox + i) as u32 != sx + i).unwrap_or(limit);
+            let bytes = len as usize * 4;
+            for oy in y..y + kh {
+                let gy = region[1] + oy as f64 - l.origin[1];
+                if !(0.0..l.image.height as f64).contains(&gy) {
+                    continue;
+                }
+                let s = (gy as usize * l.image.width as usize + sx as usize) * 4;
+                let d = (oy as usize * w as usize + ox as usize) * 4;
+                let src = &l.image.data[s..s + bytes];
+                let dst = &mut out.data[d..d + bytes];
+                for (to, from) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    to[..3].copy_from_slice(&from[..3]); // keep the frame opaque
+                }
+            }
+            ox += len;
         }
     }
     out
@@ -226,6 +243,51 @@ mod tests {
         );
         assert_eq!(&out.data[..3], &[9, 9, 9]);
         assert_eq!(&out.data[4..7], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn composite_keeps_lower_pixels_outside_the_upper_capture() {
+        let region = [-3.0, -1.0, 5.0, 3.0];
+        let lower = solid(5, 3, [9, 7, 8]);
+        let mut upper = solid(3, 2, [0, 7, 8]);
+        for (i, pixel) in upper.data.chunks_exact_mut(4).enumerate() {
+            pixel[0] = i as u8 + 1;
+            pixel[3] = 0;
+        }
+        // The upper window's keep rect is larger than its captured pixels.
+        let layers = [
+            Layer {
+                image: &lower,
+                origin: [-3.0, -1.0],
+                keep: region,
+            },
+            Layer {
+                image: &upper,
+                origin: [-2.0, -1.0],
+                keep: region,
+            },
+        ];
+        let out = composite(region, &layers);
+        let expected = [9, 1, 2, 3, 9, 9, 4, 5, 6, 9, 9, 9, 9, 9, 9];
+        let pixels: Vec<_> = expected.into_iter().flat_map(|blue| [blue, 7, 8, 255]).collect();
+        assert_eq!(out.data, pixels);
+    }
+
+    #[test]
+    fn composite_keeps_the_pixel_mapping_at_fractional_origins() {
+        let mut image = solid(7, 1, [0, 0, 0]);
+        for (i, pixel) in image.data.chunks_exact_mut(4).enumerate() {
+            pixel[0] = i as u8 + 1;
+        }
+        let layer = Layer {
+            image: &image,
+            origin: [0.1, 0.0],
+            keep: [1.1, 0.0, 5.0, 1.0],
+        };
+        // At x=4, (0.1 + 4) - 0.1 rounds just below 4, repeating column 3.
+        let out = composite([0.1, 0.0, 7.0, 1.0], &[layer]);
+        let blue: Vec<_> = out.data.chunks_exact(4).map(|p| p[0]).collect();
+        assert_eq!(blue, [0, 2, 3, 4, 4, 6, 0]);
     }
 
     #[test]
