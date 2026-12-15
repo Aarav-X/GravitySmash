@@ -40,6 +40,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -52,11 +53,17 @@ TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
-TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    "Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type \"hello\", "
-    "done \"summary\"). Freefall checks every line with its safety gate before anything happens."
-)
+def _tool_description(platform: str | None = None) -> str:
+    is_mac = (platform or sys.platform) == "darwin"
+    return (
+        f"Hand Freefall the next command lines to run on the user's {'Mac' if is_mac else 'computer'}. "
+        "Each string is one command in the Freefall grammar from your instructions "
+        f"(for example: press {'cmd' if is_mac else 'ctrl'}+t, click 412 230, type \"hello\", "
+        "done \"summary\"). Freefall checks every line with its safety gate before anything happens."
+    )
+
+
+TOOL_DESCRIPTION = _tool_description()
 TOOL_SPEC: dict[str, Any] = {
     "type": "function",
     "name": TOOL_NAME,
