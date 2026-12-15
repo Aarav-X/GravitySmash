@@ -1,8 +1,10 @@
-"""Live model catalogs (OpenRouter, Vercel AI Gateway) filtered to models that
-can drive Freefall: they take images and call tools.
+"""Live model catalogs (OpenRouter, Vercel AI Gateway, Gemini, Groq, OmniRoute)
+filtered to models that can drive Freefall: they take images and call tools.
 
-The catalog request is a plain GET of the public model list: no key, no
-cookie, no prompt, no screen. It goes to the same host as the provider
+The catalog request is a plain GET of the model list: no cookie, no prompt,
+no screen. OpenRouter and Vercel list models publicly without a key; Gemini,
+Groq and OmniRoute require their own provider key, sent only to that
+provider's configured base URL. It goes to the same host as the provider
 (`config.base_url(vendor) + "/models"`), with a client of its own so no
 default header of the model clients can ride along. The result is cached in
 the profile folder (`data_dir/catalog/<vendor>.json`) with its fetch date for
@@ -28,7 +30,9 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+CATALOG_VENDORS = ("openrouter", "vercel", "gemini", "groq", "omniroute")
+# Vendors whose /models endpoint needs a key (sent only to that vendor's host).
+KEYED_CATALOGS = ("gemini", "groq", "omniroute")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
 USER_AGENT = "freefall-catalog/1"
@@ -101,16 +105,158 @@ def _vercel(entry: dict[str, Any]) -> Model | None:
     )
 
 
-PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {"openrouter": _openrouter, "vercel": _vercel}
+def _gemini(entry: dict[str, Any]) -> Model | None:
+    raw = str(entry.get("name") or entry.get("id") or "")
+    model_id = raw.removeprefix("models/").strip()
+    if not model_id:
+        return None
+    methods = entry.get("supportedGenerationMethods") or entry.get("supported_generation_methods") or []
+    if methods and "generateContent" not in methods:
+        return None
+    low = model_id.lower()
+    # Only planner models from Gemini's "Text-out models" family: leave out
+    # embeddings, image/video/music generators, TTS/audio, Live API, Computer
+    # Use, Decisions, transcribe and robotics models.
+    if any(
+        t in low
+        for t in (
+            "embedding",
+            "aqa",
+            "imagen",
+            "nano-banana",
+            "veo",
+            "lyria",
+            "genie",
+            "tts",
+            "audio",
+            "transcribe",
+            "live",
+            "computer-use",
+            "image",
+            "decision",
+            "robotics",
+            "deep-research",
+            "omni",
+        )
+    ):
+        return None
+    return Model(
+        id=model_id,
+        name=str(entry.get("displayName") or entry.get("display_name") or model_id),
+        vision=True,  # Gemini generateContent text-out models accept images
+        tools=True,  # and function/tool declarations
+        context=int(entry.get("inputTokenLimit") or entry.get("input_token_limit") or 0),
+    )
+
+
+def _groq(entry: dict[str, Any]) -> Model | None:
+    model_id = str(entry.get("id") or entry.get("name") or "").strip()
+    if not model_id or entry.get("active") is False:
+        return None
+    low = model_id.lower()
+    if any(t in low for t in ("whisper", "tts", "playai", "guard", "rerank")):
+        return None
+    vision = any(t in low for t in ("vision", "llama-4", "scout", "maverick", "llava", "pixtral", "vl"))
+    return Model(
+        id=model_id,
+        name=str(entry.get("displayName") or model_id),
+        vision=vision,
+        tools=True,
+        context=int(entry.get("context_window") or entry.get("context_length") or 0),
+    )
+
+
+_VISION_HINTS = (
+    "vision",
+    "gpt-4",
+    "gpt-5",
+    "o1",
+    "o3",
+    "o4",
+    "gemini",
+    "claude",
+    "llama-4",
+    "scout",
+    "maverick",
+    "pixtral",
+    "llava",
+    "grok",
+    "vl",
+    "mistral-large",
+    "mistral-medium",
+    "glm-4v",
+)
+
+
+def _capability(entry: dict[str, Any], keys: tuple[str, ...], modalities: tuple[str, ...]) -> bool | None:
+    for key in keys:
+        if isinstance(entry.get(key), bool):
+            return bool(entry[key])
+    caps = entry.get("capabilities")
+    if isinstance(caps, dict):
+        for key in keys:
+            if isinstance(caps.get(key), bool):
+                return bool(caps[key])
+    arch = entry.get("architecture") or {}
+    inputs = arch.get("input_modalities") if isinstance(arch, dict) else None
+    if isinstance(inputs, list):
+        return any(m in inputs for m in modalities)
+    mods = entry.get("modalities") or {}
+    if isinstance(mods, dict) and isinstance(mods.get("input"), list):
+        return any(m in mods["input"] for m in modalities)
+    return None
+
+
+def _omniroute(entry: dict[str, Any]) -> Model | None:
+    if entry.get("type", "language") not in ("language", "text", "llm"):
+        return None
+    model_id = str(entry.get("id") or entry.get("name") or "").strip()
+    if not model_id:
+        return None
+    low = model_id.lower()
+    if any(t in low for t in ("embedding", "whisper", "tts", "imagen", "veo", "rerank")):
+        return None
+    vision = _capability(entry, ("vision", "supports_vision", "input_image", "image"), ("image", "vision"))
+    tools = _capability(
+        entry, ("tools", "tool_use", "supports_tools", "function_calling", "tool-use"), ("tool", "tools")
+    )
+    if vision is None:
+        vision = any(t in low for t in _VISION_HINTS)
+    if tools is None:
+        params = entry.get("supported_parameters") or []
+        tags = entry.get("tags") or []
+        # Routers often omit parameter metadata: assume tools unless it says otherwise.
+        tools = True if not params and not tags else ("tools" in params or "tool-use" in tags or "tools" in tags)
+    return Model(
+        id=model_id,
+        name=str(entry.get("name") or entry.get("displayName") or model_id),
+        vision=vision,
+        tools=tools,
+        context=int(entry.get("context_window") or entry.get("context_length") or entry.get("inputTokenLimit") or 0),
+    )
+
+
+PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {
+    "openrouter": _openrouter,
+    "vercel": _vercel,
+    "gemini": _gemini,
+    "groq": _groq,
+    "omniroute": _omniroute,
+}
 
 
 def parse(vendor: str, body: Any) -> list[Model]:
-    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(body, dict):
+        raise CatalogError(f"{vendor} catalog: no model list in the answer")
+    if vendor == "gemini":
+        data = body.get("models")
+    else:
+        data = body.get("data")
     if not isinstance(data, list):
         raise CatalogError(f"{vendor} catalog: no model list in the answer")
     out = []
     for entry in data:
-        if not isinstance(entry, dict) or not entry.get("id"):
+        if not isinstance(entry, dict) or not (entry.get("id") or (vendor == "gemini" and entry.get("name"))):
             continue
         try:
             model = PARSERS[vendor](entry)
@@ -138,16 +284,19 @@ def catalog_url(vendor: str, cfg: Config) -> str:
     return f"{cfg.base_url(vendor)}/models"
 
 
-def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
-    """GET the public model list. Only user-agent and accept headers are sent:
-    no key, no cookie (a fresh client with no cookie jar shared with anything)."""
+def fetch(url: str, transport: httpx.BaseTransport | None = None, headers: dict[str, str] | None = None) -> Any:
+    """GET a model list. Only user-agent/accept plus the vendor's own auth header
+    (when its endpoint needs a key): no cookie jar shared with anything."""
     # trust_env=False: no ~/.netrc credentials and no proxy auth from the environment.
+    req_headers = {"user-agent": USER_AGENT, "accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
     with httpx.Client(
         timeout=TIMEOUT,
         transport=transport,
         follow_redirects=False,
         trust_env=False,
-        headers={"user-agent": USER_AGENT, "accept": "application/json"},
+        headers=req_headers,
     ) as c:
         resp = c.get(url)
         if resp.status_code >= 400:
@@ -158,6 +307,41 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
             return resp.json()
         except ValueError:
             raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
+
+
+def _headers(vendor: str, cfg: Config) -> dict[str, str]:
+    if vendor not in KEYED_CATALOGS:
+        return {}
+    key = cfg.api_key(vendor)
+    if not key:
+        env = cfg.key_envs.get(vendor, [])
+        name = env[0] if env else f"{vendor.upper()}_API_KEY"
+        raise CatalogError(f"no {vendor} API key (set {name}) to list its models")
+    if vendor == "gemini":
+        return {"x-goog-api-key": key}
+    return {"authorization": f"Bearer {key}"}
+
+
+def _fetch_body(vendor: str, url: str, cfg: Config, transport: httpx.BaseTransport | None) -> Any:
+    headers = _headers(vendor, cfg)
+    if vendor == "gemini":
+        # Gemini ListModels is paginated (pageSize max 1000).
+        merged: list[Any] = []
+        from urllib.parse import quote
+
+        token = ""
+        for _ in range(20):
+            sep = "&" if "?" in url else "?"
+            page_url = f"{url}{sep}pageSize=1000" + (f"&pageToken={quote(token, safe='')}" if token else "")
+            body = fetch(page_url, transport, headers)
+            if not isinstance(body, dict) or not isinstance(body.get("models"), list):
+                raise CatalogError("gemini catalog: no model list in the answer")
+            merged.extend(body["models"])
+            token = str(body.get("nextPageToken") or "")
+            if not token:
+                break
+        return {"models": merged}
+    return fetch(url, transport, headers)
 
 
 def cache_path(cfg: Config, vendor: str) -> Path:
@@ -200,7 +384,7 @@ def load(
         cat = Catalog(vendor, cached[1], cached[0], "cache")
     else:
         try:
-            models = parse(vendor, fetch(url, transport))
+            models = parse(vendor, _fetch_body(vendor, url, cfg, transport))
         except (CatalogError, httpx.HTTPError) as exc:
             reason = str(exc) if isinstance(exc, CatalogError) else type(exc).__name__
             if not cached:

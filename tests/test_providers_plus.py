@@ -474,3 +474,121 @@ def test_vercel_key_shape_is_redacted():
 def test_cache_dates_are_utc():
     cat = catalog.Catalog("openrouter", [], 0.0, "cache")
     assert cat.date == "1970-01-01 00:00 UTC"
+
+
+# ------------------------------------------------- Groq, OmniRoute, Gemini catalog
+GROQ_BODY = {
+    "object": "list",
+    "data": [
+        {"id": "meta-llama/llama-4-scout-17b-16e-instruct", "context_window": 131072, "active": True},
+        {"id": "llama-3.3-70b-versatile", "context_window": 131072, "active": True},
+        {"id": "whisper-large-v3", "active": True},
+    ],
+}
+GEMINI_BODY = {
+    "models": [
+        {
+            "name": "models/gemini-3.1-flash-lite",
+            "displayName": "Gemini 3.1 Flash Lite",
+            "inputTokenLimit": 1000000,
+            "supportedGenerationMethods": ["generateContent", "countTokens"],
+        },
+        {
+            "name": "models/gemini-3.5-flash-lite",
+            "displayName": "Gemini 3.5 Flash Lite",
+            "inputTokenLimit": 1000000,
+            "supportedGenerationMethods": ["generateContent"],
+        },
+        {
+            "name": "models/gemini-4-hydrogen",
+            "displayName": "Gemini 4 Hydrogen",
+            "inputTokenLimit": 2000000,
+            "supportedGenerationMethods": ["generateContent"],
+        },
+        {
+            "name": "models/gemini-3.1-flash-tts",
+            "displayName": "Gemini 3.1 Flash TTS",
+            "supportedGenerationMethods": ["generateContent"],
+        },
+        {
+            "name": "models/gemini-3.8-live",
+            "displayName": "Gemini 3.8 Live",
+            "supportedGenerationMethods": ["bidiGenerateContent"],
+        },
+        {
+            "name": "models/gemini-3.8-flash-image",
+            "displayName": "Gemini 3.8 Flash Image",
+            "supportedGenerationMethods": ["generateContent"],
+        },
+        {
+            "name": "models/gemini-embedding-001",
+            "displayName": "Gemini Embedding",
+            "supportedGenerationMethods": ["embedContent"],
+        },
+        {
+            "name": "models/gemini-decision-1",
+            "displayName": "Gemini Decision 1",
+            "supportedGenerationMethods": ["generateContent"],
+        },
+    ]
+}
+
+
+def test_groq_provider_uses_bearer_key_and_streams(offline, server, monkeypatch):
+    key = "gsk_test0000secret0000value"
+    monkeypatch.setenv("GROQ_API_KEY", key)
+    monkeypatch.setenv("FREEFALL_GROQ_BASE_URL", server.url + "/openai/v1")
+    server.routes[("POST", "/openai/v1/chat/completions")] = lambda body: sse(
+        {"choices": [{"delta": {"content": "click 1 2\n"}}]}
+    )
+    p = get_provider("groq:meta-llama/llama-4-scout-17b-16e-instruct")
+    assert collect(p, images=[FRAME]) == "click 1 2\n"
+    req = server.requests[0]
+    assert req["headers"].get("authorization") == f"Bearer {key}"
+    assert req["body"]["model"] == "meta-llama/llama-4-scout-17b-16e-instruct"
+    assert offline == []
+
+
+def test_omniroute_provider_is_openai_compatible(offline, server, monkeypatch):
+    key = "omni_test0000secret0000value"
+    monkeypatch.setenv("OMNIROUTE_API_KEY", key)
+    monkeypatch.setenv("FREEFALL_OMNIROUTE_BASE_URL", server.url + "/v1")
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(
+        {"choices": [{"delta": {"content": "press return\n"}}]}
+    )
+    p = get_provider("omniroute:openai/gpt-4o")
+    assert collect(p) == "press return\n"
+    assert server.requests[0]["headers"].get("authorization") == f"Bearer {key}"
+    assert offline == []
+
+
+def test_gemini_catalog_uses_key_and_lists_generate_content_models(offline, server, monkeypatch, tmp_path):
+    key = "AIza" + "test0000" * 5
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    monkeypatch.setenv("FREEFALL_GEMINI_BASE_URL", server.url + "/v1beta")
+    server.routes[("GET", "/v1beta/models?pageSize=1000")] = lambda _: (
+        200,
+        "application/json",
+        json.dumps(GEMINI_BODY).encode(),
+    )
+    cfg = Config(data_dir=str(tmp_path))
+    cat = catalog.load("gemini", cfg)
+    assert [m.id for m in cat.models] == [
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+    ]
+    models = {m.id: m for m in cat.filtered(vision=True, tools=True)}
+    assert models["gemini-3.1-flash-lite"].context == 1000000
+    assert models["gemini-3.5-flash-lite"].name == "Gemini 3.5 Flash Lite"
+    assert models["gemini-4-hydrogen"].context == 2000000
+    req = server.requests[0]
+    assert req["headers"].get("x-goog-api-key") == key
+    assert offline == []
+
+
+def test_groq_and_omniroute_catalogs_need_their_keys(offline, monkeypatch, tmp_path):
+    with pytest.raises(catalog.CatalogError, match="GROQ_API_KEY"):
+        catalog.load("groq", Config(data_dir=str(tmp_path / "g")))
+    with pytest.raises(catalog.CatalogError, match="OMNIROUTE_API_KEY"):
+        catalog.load("omniroute", Config(data_dir=str(tmp_path / "o")))
