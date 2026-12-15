@@ -10,16 +10,19 @@ says so, and the gate, confirmations and modes do not read them at all.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 try:
     import fcntl
-except ImportError:  # Windows: no flock; the atomic replace still keeps the file whole
+except ImportError:  # Windows: no flock; a byte-range lock on the lock file does the same job
     fcntl = None
+    import msvcrt
 
 FILE_NAME = "app-notes.json"
 MAX_APPS = 10
@@ -73,6 +76,20 @@ def _check_line(line: str) -> str:
     if len(line) > MAX_CHARS:
         raise AppNotesError(f"a note is at most {MAX_CHARS} characters")
     return line
+
+
+def _replace(src: str, dst: Path) -> None:
+    # On Windows the rename is refused while anyone has the destination open
+    # (a reader, say), and that passes in moments. Retry only the rename.
+    for delay in (0.001, 0.004, 0.016, 0.032, 0.05, 0.1, 0.1, 0.1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(delay)
+    os.replace(src, dst)
 
 
 class AppNotes:
@@ -137,20 +154,33 @@ class AppNotes:
     def _locked(self):
         """One writer at a time (the app and a terminal can both change notes):
         an exclusive flock on a lock file next to the notes for the whole
-        read-modify-write. Where flock is missing (Windows) writes still go
-        through a unique temp file and an atomic replace, so the file stays
-        whole; only a simultaneous change could be lost there."""
+        read-modify-write. Windows has no flock, so it locks the first byte of
+        the same file with msvcrt instead."""
         # Private like the rest of the data folder (tasks, control endpoint).
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if fcntl is None:
-            yield
-            return
         fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                # msvcrt's blocking mode gives up after ten seconds; wait our own way.
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in (errno.EACCES, errno.EDEADLOCK):
+                            raise
+                        time.sleep(0.005)
+            try:
+                yield
+            finally:
+                if fcntl is None:
+                    # Windows frees a lock on close only "eventually": let go now.
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         finally:
-            os.close(fd)  # closing releases the lock
+            os.close(fd)  # closing releases the flock
 
     def _write(self, notes: dict[str, list[str]]) -> None:
         """Replace the file atomically. Call with the lock held."""
@@ -162,7 +192,7 @@ class AppNotes:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:  # mkstemp makes it 0600
                 json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.path)
+            _replace(tmp, self.path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
