@@ -349,3 +349,30 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_live_and_planner_know_the_open_command():
+    from freefall.brain.prompt import SYSTEM_PROMPT
+    from freefall.commands import Command, parse_line
+    from freefall.live.agent import LIVE_PROMPT
+
+    for prompt in (LIVE_PROMPT, SYSTEM_PROMPT):
+        assert 'open "Google Chrome"' in prompt
+        assert "cmd+space opens Spotlight" not in prompt
+    cmd = parse_line('open "Google Chrome"')
+    assert isinstance(cmd, Command) and cmd.args["text"] == "Google Chrome"
+
+
+def test_live_act_sends_open_to_the_session():
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        session = Mock()
+        session.ring.newest.return_value = None
+        session.live_act = AsyncMock(return_value=["ok"])
+        agent = LiveAgent(session, Mock(), Mock(), Mock())
+        out = await agent.tool_act(['open "Google Chrome"'])
+        assert out["ok"], out
+        session.live_act.assert_awaited_once_with(['open "Google Chrome"'])
+
+    asyncio.run(run())

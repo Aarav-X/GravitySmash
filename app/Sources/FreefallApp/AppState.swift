@@ -220,6 +220,7 @@ final class AppState: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
         let s = ClientSession(config: cfg, overlay: overlay)
+        s.voice.echoCancelled = { [weak mic] in mic?.speaker }
         s.events.connected = { [weak self, weak s] _ in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -332,7 +333,7 @@ final class AppState: ObservableObject {
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
-        do { try mic.start() } catch {
+        do { try mic.start(echoCancelling: true) } catch {
             overlay.model.showError("Microphone unavailable")
             return
         }
@@ -364,7 +365,7 @@ final class AppState: ObservableObject {
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
         do {
-            try mic.start()
+            try mic.start(echoCancelling: true)  // same kind as Live, see MicStreamer.start
             listening = true
             overlay.model.set(state: .listening)
         } catch {

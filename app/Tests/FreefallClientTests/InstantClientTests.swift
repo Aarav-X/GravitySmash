@@ -32,12 +32,12 @@ import Testing
         var out = executor(.dryRun, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "dry-run" && out.observed["open"] == "app" && out.planned.isEmpty)
         #expect(opens.calls.isEmpty)
-        // Background opens without bringing it forward; drive brings it forward.
+        // Without a target app, the opened app comes forward in background too.
         out = executor(.background, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "workspace")
         out = executor(.drive, opens: opens).execute(.open(target: "downloads"), mapping: nil)
         #expect(out.ok && out.observed["open"] == "folder")
-        #expect(opens.calls.map(\.1) == [false, true])
+        #expect(opens.calls.map(\.1) == [true, true])
         // Not found, in every mode, and no event is ever posted.
         for mode in InputMode.allCases {
             let e = executor(mode, opens: opens)
@@ -54,6 +54,16 @@ import Testing
         #expect(e.execute(.open(target: "downloads"), mapping: nil).error == "off_target_app")
         #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
         #expect(opens.calls.count == 1)
+        // Background with a target still opens without taking focus.
+        #expect(executor(.background, target: "FixtureApp", opens: opens).execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        #expect(opens.calls.map(\.1) == [true, false])
+    }
+
+    @Test func keysAfterOpenGoToTheOpenedApp() {
+        let e = executor(.background, opens: Opens())
+        e.openedPID = { _ in 4242 }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(e.lastPID == 4242 && e.targetPID(at: nil) == 4242)
     }
 
     @Test func instantLinesParseOnTheClient() {

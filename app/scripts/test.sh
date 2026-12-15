@@ -12,9 +12,12 @@ set -eu
 cd "$(dirname "$0")/.."
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
+# The @Test and #expect macros live in a plugin folder the compiler does not search by itself.
+CLT_PLUGINS=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then
   exec swift test \
     -Xswiftc -F -Xswiftc "$CLT_FW" \
+    -Xswiftc -plugin-path -Xswiftc "$CLT_PLUGINS" \
     -Xlinker -rpath -Xlinker "$CLT_FW" \
     -Xlinker -rpath -Xlinker "$CLT_LIB" \
     "$@"
