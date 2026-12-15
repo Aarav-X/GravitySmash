@@ -536,12 +536,17 @@ class Session:
             from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
             from ..capture.displays import pick_display
+            from ..capture.gate import ChangeGate
 
             self.capture = Capturer(
                 make_backend("auto", self.cfg.exclude_bundle_ids),
                 pick_display(self.cfg.display),
                 self.clock,
                 self.ring,
+                fps=self.cfg.fps,
+                max_edge=self.cfg.max_edge,
+                jpeg_quality=self.cfg.jpeg_quality,
+                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")

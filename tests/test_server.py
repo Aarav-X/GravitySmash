@@ -300,6 +300,48 @@ def test_sdk_tools():
     asyncio.run(run())
 
 
+def test_local_observe_uses_capture_settings(monkeypatch):
+    from base64 import b64decode
+
+    from freefall.capture.capturer import Capturer
+    from freefall.capture.gate import downscale
+    from freefall.types import DisplayGeometry
+
+    screen = Image.new("RGB", (128, 96), "white")
+    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
+
+    class Backend:
+        name = "synthetic"
+
+        def grab(self, display, max_edge):
+            return downscale(screen, max_edge)
+
+    def capture_one(self):
+        self.capture_once()
+        return self
+
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: Backend())
+    monkeypatch.setattr(Capturer, "start", capture_one)
+
+    async def run():
+        cfg = Config(
+            fps=1.0, max_edge=64, jpeg_quality=50, change_threshold=4.0, heartbeat_s=5.0,
+        )
+        session = Session(cfg)
+        async with create_connected_server_and_client_session(build(session)) as client:
+            result = await client.call_tool("freefall_observe", {})
+        assert not result.isError
+        with Image.open(BytesIO(b64decode(result.content[1].data))) as image:
+            assert image.size == (64, 48)
+        assert session.capture.fps == cfg.fps
+        assert session.capture.jpeg_quality == cfg.jpeg_quality
+        assert session.capture.gate.threshold == cfg.change_threshold
+        assert session.capture.gate.heartbeat_s == cfg.heartbeat_s
+
+    asyncio.run(run())
+
+
 def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     from freefall.mcp import Bridge
     from freefall.capture.capturer import Capturer
