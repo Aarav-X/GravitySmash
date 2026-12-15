@@ -165,6 +165,7 @@ class Session:
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
+        self._validated_jpeg: tuple[bytes, int, int] | None = None
         self.tasks = TaskStore()
         self.mode = "dry-run"
         self.modes = {"dry-run"}
@@ -376,15 +377,22 @@ class Session:
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
-        try:
-            image = Image.open(BytesIO(payload), formats=["JPEG"])
-        except Image.DecompressionBombError as exc:
-            raise ValueError("frame too large") from exc
-        with image as im:
-            if im.width * im.height > 16000000:
-                raise ValueError("frame too large")
-            im.load()
-            w, h = im.size
+        # An exact heartbeat can share the last accepted JPEG and its decoded
+        # dimensions. The privacy mask and observation time can still change.
+        payload = bytes(payload)
+        previous = self._validated_jpeg
+        if previous is not None and payload == previous[0]:
+            payload, w, h = previous
+        else:
+            try:
+                image = Image.open(BytesIO(payload), formats=["JPEG"])
+            except Image.DecompressionBombError as exc:
+                raise ValueError("frame too large") from exc
+            with image as im:
+                if im.width * im.height > 16000000:
+                    raise ValueError("frame too large")
+                im.load()
+                w, h = im.size
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -402,6 +410,8 @@ class Session:
                 except RuntimeError:
                     work.close()  # no event loop (unit tests)
             return
+        if self.cfg.ring_size:
+            self._validated_jpeg = (payload, w, h)
         prev = self.ring.newest()
         self.ring.push(
             Frame(
