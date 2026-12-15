@@ -5,14 +5,19 @@ display's top-left, Y growing down. Secondary monitors to the left or above can
 therefore have negative origins, matching Mapping's assumptions and mss's
 capture rectangles.
 """
+
 from __future__ import annotations
 
 import ctypes
 import re
+import sys
 from ctypes import wintypes
 
 from .._win32 import ensure_dpi_aware
 from ..types import DisplayGeometry
+
+if sys.platform != "win32":
+    raise ImportError("Win32 display enumeration requires Windows")
 
 MONITORINFOF_PRIMARY = 1
 
