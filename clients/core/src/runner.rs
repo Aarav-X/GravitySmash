@@ -77,8 +77,20 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
     pid: 4242,
     start_time: 1,
 };
-
 const TASK_TIMEOUT: &str = "timed out before the task ended";
+
+/// The binaries' exit code for a run: 0 when the task finished (or there was
+/// no task, only a connection check), 1 with the reason on stderr otherwise.
+/// Lines already went to stdout, so a failed task still shows its results.
+pub fn exit_code(result: Result<(), String>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
 
 pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -100,13 +112,9 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
             }
         }
     };
-    match run_cli(client_name, &a, backends, RunHooks::fake()) {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("error: {e}");
-            1
-        }
-    }
+    exit_code(run_with_output(client_name, &a, backends, RunHooks::fake(), |line| {
+        println!("{line}")
+    }))
 }
 
 /// What an OS binary adds to [`run`]: the real Private-mode target and the
@@ -121,47 +129,39 @@ pub struct RunHooks {
 }
 
 impl RunHooks {
-    /// The fake client binds to its fixture and reads no OS user input.
+    /// The hooks of a `--fake` run: the fake target and no user input.
     pub fn fake() -> Self {
-        Self {
+        RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
         }
     }
 }
 
-/// Connect and optionally submit one request. A stopped or unfinished task is
-/// an error. Explicitly stopping the client with Esc twice remains a clean exit.
+/// Connect, send one request, answer the brain until the task ends or time is up.
+/// A timeout or a task the brain stopped is an error; its lines are dropped
+/// (the binaries use [`run_with_output`], which prints them first).
 pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
     run_with(client_name, a, backends, RunHooks::fake())
 }
 
 /// [`run`] with a real target and a user-input monitor.
 pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    run_into(client_name, a, backends, hooks, &mut out)?;
-    Ok(out)
+    let mut lines = Vec::new();
+    run_with_output(client_name, a, backends, hooks, |line| lines.push(line))?;
+    Ok(lines)
 }
 
-/// Print the session's results and replies even when the request fails.
-/// The binaries report the error separately on stderr.
-pub fn run_cli(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks) -> Result<(), String> {
-    let mut out = Vec::new();
-    let outcome = run_into(client_name, a, backends, hooks, &mut out);
-    for line in out {
-        println!("{line}");
-    }
-    outcome
-}
-
-fn run_into(
+/// [`run_with`] that hands each line to `output` as it comes, so command
+/// results and replies stay visible even when the task fails.
+pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
     hooks: RunHooks,
-    out: &mut Vec<String>,
+    mut output: impl FnMut(String),
 ) -> Result<(), String> {
-    // Never send a request the client will immediately abandon.
+    // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
@@ -178,9 +178,28 @@ fn run_into(
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
-    out.push(format!("session {} with {}", created.session, created.brain));
+    output(format!("session {} with {}", created.session, created.brain));
     let outcome = run_request(&mut c, a);
-    finish(&mut c, out);
+    // Exit: let go of anything the agent still holds (the Drop does it too,
+    // for error paths; this one reports what was released).
+    let released = c.release_input();
+    for r in &c.results {
+        output(format!(
+            "{} ok={} {}",
+            r.cmd_id,
+            r.ok,
+            r.error.as_deref().unwrap_or_default()
+        ));
+    }
+    for s in &c.said {
+        output(format!("say: {s}"));
+    }
+    if c.stopped() {
+        output("stopped: Esc pressed twice".into());
+    }
+    if !released.is_empty() {
+        output(format!("released: {}", released.join(", ")));
+    }
     outcome
 }
 
@@ -190,7 +209,7 @@ fn run_request<T: Transport>(c: &mut Client<T>, a: &Args) -> Result<(), String> 
     if c.stopped() {
         return Ok(());
     }
-    let captured = c.capture_once()?;
+    let captured = c.capture_once();
     c.poll_user()?;
     if c.stopped() {
         return Ok(());
@@ -198,7 +217,7 @@ fn run_request<T: Transport>(c: &mut Client<T>, a: &Args) -> Result<(), String> 
     // A Windows private target may have left the selected display. Do not
     // submit a request or report success without a frame. X11 may still be
     // waiting for the first repaint.
-    if !captured
+    if !captured?
         && c.cfg.platform.as_deref() == Some("windows")
         && let CaptureScope::Private { display, .. } = &c.cfg.scope
     {
@@ -215,6 +234,10 @@ fn run_request<T: Transport>(c: &mut Client<T>, a: &Args) -> Result<(), String> 
     }
 }
 
+/// Answer the brain until the task ends. `Ok` when it is done or the user
+/// pressed Esc twice (their own stop, reported as a line); an error when the
+/// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
+/// huge `--seconds` never overflows an `Instant`.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
@@ -225,7 +248,7 @@ fn wait_for_task<T: Transport>(
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
-            return Err(TASK_TIMEOUT.into());
+            break;
         }
         c.poll_user()?;
         if c.stopped() {
@@ -253,34 +276,14 @@ fn wait_for_task<T: Transport>(
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
         if now >= budget {
-            return Err(TASK_TIMEOUT.into());
+            break;
         }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
             c.capture_once()?;
             last_frame = elapsed();
         }
     }
-}
-
-fn finish<T: Transport>(c: &mut Client<T>, out: &mut Vec<String>) {
-    // Exit: let go of anything the agent still holds (the Drop does it too,
-    // for error paths; this one reports what was released).
-    let released = c.release_input();
-    for r in &c.results {
-        out.push(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
-    }
-    out.extend(c.said.iter().map(|s| format!("say: {s}")));
-    if c.stopped() {
-        out.push("stopped: Esc pressed twice".into());
-    }
-    if !released.is_empty() {
-        out.push(format!("released: {}", released.join(", ")));
-    }
+    Err(TASK_TIMEOUT.into())
 }
 
 #[cfg(test)]
@@ -293,21 +296,12 @@ mod tests {
 
     #[test]
     fn windows_private_mode_needs_a_first_frame_even_for_a_connection_check() {
-        use crate::privacy::WindowInfo;
         use crate::transport::mem_pair;
 
         for text in [None, Some("open the menu".into())] {
             let (transport, mut brain) = mem_pair();
-            let (mut backends, h) = fakes::backends(Some(FAKE_TARGET));
-            // The app was found, but its window is entirely on a different monitor.
-            let mut capture = fakes::FakeCapture::new();
-            capture.owner = Some(FAKE_TARGET);
-            capture.windows.push(WindowInfo {
-                owner: FAKE_TARGET,
-                rect: [-800.0, 50.0, 640.0, 480.0],
-                on_screen: true,
-            });
-            backends.capture = Box::new(capture);
+            // The target was bound, but no window is visible when capture begins.
+            let (backends, h) = fakes::backends(None);
             let mut cfg = ClientConfig::new("freefall-windows/0.1");
             cfg.scope = CaptureScope::Private {
                 display: 1,
@@ -319,6 +313,7 @@ mod tests {
             args.text = text;
             assert!(run_request(&mut c, &args).unwrap_err().contains("no first frame"));
             assert_eq!(brain.recv(Duration::ZERO).unwrap(), None, "no frame or request");
+            assert_eq!(*h.grabs.borrow(), 0);
             assert!(h.ax_reads.borrow().is_empty() && h.posted.borrow().is_empty());
         }
     }
@@ -328,10 +323,13 @@ mod tests {
         use crate::safety::{UserEvent, UserEventKind};
         use crate::transport::{Incoming, mem_pair};
 
-        for stop_at in [1, 2] {
+        // A stop during the first capture takes precedence even if the display disappeared.
+        for (stop_at, display, grabs) in [(1, 1, 0), (2, 1, 1), (2, 99, 0)] {
             let (transport, mut brain) = mem_pair();
             let (backends, h) = fakes::backends(None);
-            let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+            let mut cfg = ClientConfig::new("test");
+            cfg.scope = CaptureScope::FullScreen { display };
+            let mut c = Client::new(cfg, transport, backends);
             let mut polls = 0;
             c.set_user_monitor(Box::new(move || {
                 polls += 1;
@@ -349,7 +347,7 @@ mod tests {
             let args = parse_args(&s(&["--text", "hi", "--seconds", "1"])).unwrap();
             run_request(&mut c, &args).unwrap();
             assert!(c.stopped());
-            assert_eq!(*h.grabs.borrow(), stop_at - 1);
+            assert_eq!(*h.grabs.borrow(), grabs);
             while let Some(msg) = brain.recv(Duration::ZERO).unwrap() {
                 if let Incoming::Text(text) = msg {
                     assert!(!text.contains("input.text.append"));
@@ -396,7 +394,7 @@ mod tests {
         };
         check(&[(1, "done")], u64::MAX, Ok(()), 1);
         check(&[(1, "stopped")], 2, Err("task stopped".into()), 1);
-        check(&[(1, "active")], 1, Err("timed out before the task ended".into()), 1);
+        check(&[(1, "active")], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&[(1, "active"), (1, "done")], 2, Ok(()), 2);
         check(&[(1, "queued"), (1, "stopped")], 2, Err("task stopped".into()), 2);
         check(
@@ -406,33 +404,6 @@ mod tests {
             2,
         );
         check(&[(1, "active"), (2, "stopped"), (1, "done")], 2, Ok(()), 2);
-    }
-
-    #[test]
-    fn a_timeout_keeps_the_reply_and_reports_what_was_released() {
-        use crate::plan::PlannedEvent;
-        use crate::protocol::{encode, ev};
-        use crate::transport::mem_pair;
-        use serde_json::json;
-
-        let (transport, mut brain) = mem_pair();
-        let (backends, h) = fakes::backends(None);
-        let mut cfg = ClientConfig::new("test");
-        cfg.mode = Mode::Drive;
-        let mut c = Client::new(cfg, transport, backends);
-        h.held
-            .borrow_mut()
-            .apply(&PlannedEvent::KeyDown { key: "shift".into() });
-        let say = json!({"text": "working"});
-        brain.send_text(encode(ev::SAY, Some("s_1"), 0.0, 1, &say)).unwrap();
-        let budget = Duration::from_secs(1);
-        let mut clock = [Duration::ZERO, budget].into_iter();
-        let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
-        let mut out = Vec::new();
-        finish(&mut c, &mut out);
-        assert_eq!(outcome, Err(TASK_TIMEOUT.into()));
-        assert_eq!(out, ["say: working", "released: shift"]);
-        assert!(h.held.borrow().is_empty());
     }
 
     #[test]

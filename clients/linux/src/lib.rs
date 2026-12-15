@@ -93,12 +93,7 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
 }
 
 /// Run against the brain with the real Linux backends.
-pub fn run_real(a: &Args) -> Result<Vec<String>, String> {
-    let (backends, hooks) = prepare(a)?;
-    runner::run_with(CLIENT_NAME, a, backends, hooks)
-}
-
-fn prepare(a: &Args) -> Result<(Backends, RunHooks), String> {
+pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {
@@ -106,7 +101,7 @@ fn prepare(a: &Args) -> Result<(Backends, RunHooks), String> {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
     };
-    Ok((real.backends, hooks))
+    runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -126,20 +121,15 @@ pub fn main() -> i32 {
             return 2;
         }
     };
+    let print = |line: String| println!("{line}");
     let result = if a.fake {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_cli(CLIENT_NAME, &a, backends, RunHooks::fake())
+        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
         eprintln!("{}", disclosure(&a));
-        prepare(&a).and_then(|(backends, hooks)| runner::run_cli(CLIENT_NAME, &a, backends, hooks))
+        run_real(&a, print)
     };
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("error: {e}");
-            1
-        }
-    }
+    runner::exit_code(result)
 }
 
 /// The Linux backends for this session.
