@@ -30,6 +30,9 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
+# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
+# trusted (test_windows_trusts_no_codex_and_says_why), and the stub runs by shebang.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
 
 
 @pytest.fixture
@@ -37,6 +40,8 @@ def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
+    if sys.platform == "win32":
+        pytest.skip("no Codex is trusted on Windows yet")
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
@@ -84,6 +89,7 @@ def make_exe(path: Path, mode=0o755) -> Path:
     return path
 
 
+@posix_only
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
     exe = make_exe(home / ".local/bin/codex")
@@ -96,6 +102,7 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
 
 
+@posix_only
 def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monkeypatch):
     """PATH=. or an empty PATH entry must not pick ./codex from wherever the brain runs."""
     work = tmp_path / "work"
@@ -120,13 +127,15 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     planted = make_exe(tmp_path / "repo/tools/codex")
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path / "repo")
-    (tmp_path / "repo/freefall.toml").write_text(f'codex_bin = "{planted}"\ncodex_effort = "medium"\n', encoding="utf-8")
+    (tmp_path / "repo/freefall.toml").write_text(f"codex_bin = {json.dumps(str(planted))}\ncodex_effort = \"medium\"\n",
+                                                 encoding="utf-8")
     cfg = config.load_config()
     assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
     assert "codex_bin" in capsys.readouterr().err
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 
+@posix_only
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
     installed = make_exe(home / ".local/bin/codex")
@@ -134,6 +143,7 @@ def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     assert chatgpt.find_codex(None, env={"PATH": str(shadow.parent)}, home=home) == str(installed)
 
 
+@posix_only
 @pytest.mark.parametrize("what", ["file", "folder", "link-target"])
 def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
@@ -212,6 +222,23 @@ def test_doctor_reports_presence_and_sign_in_without_tokens(codex, monkeypatch):
     assert "not found" in line and fix is None  # optional when not selected
     line, fix = chatgpt_plan_check(Config(provider="chatgpt:"), find=lambda cfg: None)
     assert fix and "never" not in fix and "Install it yourself" in fix
+
+
+def test_windows_trusts_no_codex_and_says_why(tmp_path, monkeypatch):
+    # Windows has no owner uid or mode bits to check, so no Codex is trusted
+    # there yet: no crash, nothing runs, and the user is told why.
+    exe = make_exe(tmp_path / "bin" / "codex")
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert chatgpt.trusted_executable(exe) is None
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=tmp_path) is None
+    assert chatgpt.find_codex(None, env={"PATH": str(exe.parent)}, home=tmp_path) is None
+    p = get_provider("chatgpt:", Config(codex_bin=str(exe)))
+    with pytest.raises(ProviderError, match="not supported on Windows yet"):
+        collect(p)
+    line, fix = chatgpt_plan_check(Config(provider="chatgpt:", codex_bin=str(exe)))
+    assert "not supported on Windows yet" in fix
+    line, fix = chatgpt_plan_check(Config(provider="fake:x", codex_bin=str(exe)))
+    assert "not found" in line and "not supported on Windows yet" in line and fix is None
 
 
 def test_chatgpt_needs_no_api_key_and_no_model():

@@ -367,8 +367,9 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     codex = (find or chatgpt.find_codex)(cfg)
     selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
     if not codex:
-        return ("Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
-                chatgpt.INSTALL_HINT if selected else None)
+        why = ("using your ChatGPT plan is not supported on Windows yet" if sys.platform == "win32"
+               else "optional: lets Freefall use your ChatGPT plan, provider chatgpt:")
+        return f"Codex CLI not found ({why})", chatgpt.install_hint() if selected else None
     state = (status or chatgpt.login_status)(codex)
     words = {"chatgpt": "signed in with ChatGPT", "api-key": "signed in with an API key (not a ChatGPT plan)",
              "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
