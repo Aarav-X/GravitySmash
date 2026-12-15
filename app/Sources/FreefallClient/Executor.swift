@@ -131,6 +131,10 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Test seam: choose the target of a background command without a window list.
+    public var targetPIDLookup: ((CGPoint?) -> pid_t?)?
+    /// Test seam: read the focused text element's value for the background `type` check.
+    public var typeValueReadBack: ((AXNode) -> String?)?
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -161,6 +165,7 @@ public final class Executor {
     // MARK: - Target resolution
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
+        if let lookup = targetPIDLookup { return lookup(point) }
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
         }
@@ -277,6 +282,14 @@ public final class Executor {
         lastPID = pid
         let app = AXNode.application(pid: pid)
 
+        // What a background `type` is about to change. The pid-events fallback
+        // below is checked against this: a posted event is not a success unless
+        // the focused text element can be read back and now contains the text.
+        let typeBefore: String? = {
+            guard case .type = cmd else { return nil }
+            return typeValue(app: app)
+        }()
+
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
@@ -300,6 +313,14 @@ public final class Executor {
         }
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
+
+        if case .type(let text) = cmd, let before = typeBefore {
+            guard let after = waitForPostedText(text, before: before, app: app) else {
+                return ExecOutcome(ok: false, error: "type_not_delivered", via: "pid-events",
+                                   postedAt: t, observed: observed, planned: planned, cursor: cursor)
+            }
+            observed["value"] = after
+        }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
@@ -400,9 +421,33 @@ public final class Executor {
 
     /// Insert text into the focused text element of the app.
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
-        let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
-        guard let node = candidates.first else { return nil }
+        guard let node = focusedTextNode(app: app) else { return nil }
         return axType(text, field: AXTextField(node), planned: planned)
+    }
+
+    /// The text element a background `type` goes to: the focused one, else the
+    /// one the last background click focused.
+    func focusedTextNode(app: AXNode) -> AXNode? {
+        [app.focused, lastFocused].compactMap { $0 }.first { $0.isText && $0.pid == app.pid }
+    }
+
+    /// The focused text element's value. Test seam included; nil when unreadable.
+    func typeValue(app: AXNode) -> String? {
+        if let read = typeValueReadBack { return read(app) }
+        return focusedTextNode(app: app)?.value
+    }
+
+    /// After a pid-events fallback, poll the focused element for the text.
+    /// Same settle window as the AX insert path; returns the new value if it landed.
+    func waitForPostedText(_ text: String, before: String, app: AXNode) -> String? {
+        let stepUs: useconds_t = 10_000
+        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+        for attempt in 0...maxPolls {
+            let after = typeValue(app: app) ?? ""
+            if Self.didAXInsert(text, before: before, after: after, requireCountIncrease: false) { return after }
+            if attempt < maxPolls { axTypeSleep(stepUs) }
+        }
+        return nil
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
