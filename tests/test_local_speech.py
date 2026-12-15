@@ -14,7 +14,7 @@ import pytest
 
 from freefall.audio import local_speech
 from freefall.audio.stt import make_stt
-from freefall.cli import main
+from freefall.cli import main, voice_check
 from freefall.config import Config
 
 SPEC = "whisper:small"
@@ -171,6 +171,21 @@ def test_the_extra_stays_out_of_the_default_install():
     extra = {p.split("==")[0] for p in project["optional-dependencies"]["local-stt"]}
     assert {"onnx-asr", "onnxruntime", "numpy"} <= extra
     assert not extra & {p.split("==")[0] for p in project["dependencies"]}
+
+
+def test_doctor_checks_on_device_speech(files, monkeypatch):
+    cfg = Config(stt=SPEC)
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    line, fix = voice_check(cfg)
+    assert "on this device" in line and f"speech-model install {SPEC}" in fix
+
+    local_speech.install(SPEC, http=web(files))
+    assert voice_check(cfg) == (line, None)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: False)
+    assert voice_check(cfg)[1] == local_speech.NO_RUNTIME
+    monkeypatch.setattr(local_speech, "python_supported", lambda: False)
+    assert voice_check(cfg)[1] == local_speech.UNSUPPORTED
 
 
 def test_local_speech_needs_no_key():
