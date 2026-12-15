@@ -767,13 +767,19 @@ async def _run_async(args, cfg: Config) -> int:
     voice_task = None
     try:
         if args.voice or args.voice_file:
-            from .audio.voice import TranscriptionFailed
+            from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
             except TranscriptionFailed as exc:
                 out(
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
+                )
+                return 3
+            except VoiceDecisionFailed:
+                out(
+                    "voice decision failed. Speech was transcribed, but the model could not tell "
+                    "whether you were addressing Freefall. Check --decider and try again."
                 )
                 return 3
             except Exception as exc:
@@ -833,7 +839,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
-    from .audio.voice import TranscriptionFailed
+    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -878,6 +884,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                             f"{stt.name} could not transcribe {n} utterance{'s' if n > 1 else ''} ({reasons})"
                         )
                     )
+                elif pipe.had_final_decision_failure:
+                    first.set_exception(VoiceDecisionFailed())
                 else:
                     first.set_result(None)
 
