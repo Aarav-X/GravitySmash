@@ -8,6 +8,7 @@ import pytest
 
 from freefall import audio, cli
 from freefall.audio import session
+from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety import KillSwitch
 
@@ -16,6 +17,8 @@ SILENCE = bytes(16000)
 
 
 def start(monkeypatch, chunks, words, run, switch, log, *, file=False, release=None):
+    # Exercise a supported microphone with a simulated lock state on every CI host.
+    monkeypatch.setattr(session, "platform", "darwin")
     stt = SimpleNamespace(name="fixture", transcribe=AsyncMock(side_effect=words))
     monkeypatch.setattr(audio, "make_stt", lambda *_: stt)
     monkeypatch.setattr(audio, "wav_chunks" if file else "mic_chunks", chunks)
@@ -165,6 +168,7 @@ def test_overflow_drops_only_newest_and_file_drains(monkeypatch):
 
 
 def test_long_utterances_are_checked_only_once_and_eof_finishes_the_last(monkeypatch, tmp_path):
+    monkeypatch.setattr(session, "platform", "linux")
     path = tmp_path / "requests.wav"
     audio.write_wav(path, (SPEECH * 20 + SILENCE * 2) * 2 + SPEECH * 20, 16000)
     words = ["open notes", "unrelated conversation", "then scroll down"]
@@ -191,12 +195,79 @@ def test_locked_desktop_never_opens_the_microphone(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "options,platform,message",
+    [
+        (["--voice-file", "test.wav", "--live"], "win32", "dry-run only"),
+        (["--voice-file", "test.wav", "--live", "--yes-live"], "darwin", "dry-run only"),
+        (["--voice"], "linux", "not supported on Linux yet"),
+        (["--voice", "--live"], "linux", "not supported on Linux yet"),
+    ],
+)
+def test_unsupported_sources_stop_before_confirmation_capture_or_audio(monkeypatch, capsys, options, platform, message):
+    monkeypatch.setattr(session, "platform", platform)
+    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started capture"))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("prompted for live mode"))
+    monkeypatch.setattr(audio, "make_stt", lambda *_: pytest.fail("created speech provider"))
+    command = ["run", "--continuous", *options]
+    assert cli.main(command) == 2
+    assert message in capsys.readouterr().err
+
+    # A direct caller also cannot use a recording for live input.
+    args = cli.build_parser().parse_args(command)
+    run, log = AsyncMock(), []
+    rc = asyncio.run(session.run_continuous(args, Config(), LocalDecider(), KillSwitch(), run, log.append))
+    assert rc == 2 and message in log[0]
+    run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "spec,endpoint,cloud",
+    [
+        ("openai:whisper-1", "https://speech.example/v1", True),
+        ("groq:whisper", "https://speech.example/v1", True),
+        ("gemini:flash", "https://speech.example/v1beta", True),
+        ("deepseek:asr", "https://speech.example", True),
+        ("openai-compatible:asr", "https://speech.example/v1", True),
+        ("openai-compatible:asr", "http://localhost:8000/v1", False),
+        ("openai:whisper-1", "http://[::1]:8000/v1", False),
+        ("whisper-local", "http://127.0.0.1:8178/v1", False),
+        ("fake:test", "", False),
+    ],
+)
+def test_listening_line_discloses_cloud_speech_before_microphone_opens(monkeypatch, spec, endpoint, cloud):
+    cfg = Config(stt=spec)
+    vendor = spec.split(":")[0]
+    monkeypatch.setenv(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL", endpoint)
+    monkeypatch.setattr(session, "platform", "win32")
+    monkeypatch.setattr(session, "desktop_unlocked", lambda: True)
+    args = SimpleNamespace(voice_file=None, live=False)
+    switch, log, run = KillSwitch(), [], AsyncMock()
+
+    async def chunks():
+        switch.trigger("test complete")
+        yield SILENCE, 16000
+
+    def open_microphone():
+        (line,) = [line for line in log if line.startswith("LISTENING continuously")]
+        assert ("every utterance is sent to cloud speech-to-text" in line.lower()) == cloud
+        assert "speech.example" not in line
+        return chunks()
+
+    monkeypatch.setattr(audio, "mic_chunks", open_microphone)
+    rc = asyncio.run(session.run_continuous(args, cfg, LocalDecider(), switch, run, log.append))
+    assert rc == 1 and switch.reason == "test complete"
+    run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     "args",
     [
         [],
         ["--text", "open notes"],
         ["--voice", "--text", "open notes"],
         ["--voice", "--voice-file", "fixture.wav"],
+        ["--voice", "--voice-file", ""],
+        ["--voice-file", " "],
         ["--voice", "--live", "--no-tap"],
         ["--voice", "--live", "--no-confirm"],
         ["--voice", "--live", "--stt", "fake:scroll down"],
@@ -204,5 +275,6 @@ def test_locked_desktop_never_opens_the_microphone(monkeypatch):
     ],
 )
 def test_invalid_continuous_options_never_start_capture(monkeypatch, args):
+    monkeypatch.setattr(session, "platform", "win32")
     monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started the CLI"))
     assert cli.main(["run", "--continuous", *args]) == 2

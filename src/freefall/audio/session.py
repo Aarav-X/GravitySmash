@@ -6,17 +6,45 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
+from sys import platform
 
-from ..config import Config
+import httpx
+
+from ..config import Config, _is_loopback
 from ..decide import Decider
 from ..safety import KillSwitch
 from .desktop import desktop_unlocked
+from .stt import STT, FakeSTT
 from .utterance import is_stop
 from .voice import stt_failure_reason
 
 MAX_PENDING = 8
 IDLE_SECONDS = 600
 _STOP = re.compile(r"(?:free[ -]?fall[\s,.:;!?–—]+)?stop(?: listening)?[.!?]*", re.IGNORECASE)
+
+
+def continuous_source_error(args) -> str | None:
+    """Check before the live prompt and capture, and for direct session callers."""
+    if args.voice_file is not None:
+        if args.live:
+            return "--voice-file --continuous is dry-run only. Remove --live or use --voice."
+        if not str(args.voice_file).strip():
+            return "--voice-file needs a WAV file path"
+    elif platform.startswith("linux"):
+        return "Continuous microphone input is not supported on Linux yet."
+    return None
+
+
+def _cloud_notice(stt: STT) -> str:
+    # Vendors can be pointed at a local server, or a compatible server elsewhere.
+    if isinstance(stt, FakeSTT):
+        return ""
+    try:
+        if _is_loopback(httpx.URL(getattr(stt, "base_url", None) or "").host):
+            return ""
+    except httpx.InvalidURL:
+        pass
+    return " Every utterance is sent to cloud speech-to-text before the address check."
 
 
 async def run_continuous(
@@ -31,6 +59,10 @@ async def run_continuous(
 ) -> int:
     from . import VoicePipeline, make_stt, mic_chunks, wav_chunks
 
+    if error := continuous_source_error(args):
+        out(error)
+        return 2
+
     loop = asyncio.get_running_loop()
     pending: asyncio.Queue[str | None] = asyncio.Queue(maxsize=MAX_PENDING)
     last_request = loop.time()
@@ -40,7 +72,7 @@ async def run_continuous(
         if not switch.stopped:
             if loop.time() - last_request >= IDLE_SECONDS:
                 switch.trigger("voice session idle")
-            elif (not args.voice_file or args.live) and not desktop_unlocked():
+            elif not args.voice_file and not desktop_unlocked():
                 switch.trigger("desktop locked or unavailable")
         return not switch.stopped
 
@@ -89,6 +121,10 @@ async def run_continuous(
         filters["require_wake_word"] = True
         out('Start each request with "Freefall". The check happens after transcription.')
     pipe = VoicePipeline(SessionSTT(), decider, partial_every_s=float("inf"), on_final=enqueue, **filters)
+    source_name = "WAV file" if args.voice_file else "microphone"
+    out(
+        f'LISTENING continuously ({source_name} -> {stt.name}).{_cloud_notice(stt)} Say "stop" or press Ctrl+C to stop.'
+    )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
 
     async def chunks():
@@ -131,8 +167,6 @@ async def run_continuous(
             out("no utterance addressed to the agent; nothing to do")
         return 0 if completed else 1
 
-    source_name = "WAV file" if args.voice_file else "microphone"
-    out(f'LISTENING continuously ({source_name} -> {stt.name}). Say "stop" or press Ctrl+C to stop.')
     listener = asyncio.create_task(listen())
     worker = asyncio.create_task(execute())
     try:

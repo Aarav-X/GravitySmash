@@ -49,10 +49,12 @@ def desktop_unlocked() -> bool:
             import Quartz
 
             session = Quartz.CGSessionCopyCurrentDictionary()
+            # Quartz can omit the lock flag on an unlocked console. Both
+            # positive session flags are still required in that case.
             return (
                 session.get(Quartz.kCGSessionOnConsoleKey) == 1
                 and session.get(Quartz.kCGSessionLoginDoneKey) == 1
-                and session.get("CGSSessionScreenIsLocked") == 0
+                and session.get("CGSSessionScreenIsLocked", 0) == 0
             )
     except Exception:
         return False

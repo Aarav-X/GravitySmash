@@ -57,23 +57,30 @@ def test_desktop_api_failure_closes_handle(user32, query, close):
 
 
 @pytest.mark.parametrize(
-    "console,logged_in,locked,expected",
+    "flags,expected",
     [
-        (True, True, False, True),
-        (True, True, True, False),
-        (False, True, False, False),
-        (True, False, False, False),
-        (None, True, False, False),
-        (True, None, False, False),
-        (True, True, None, False),
+        ({"console": True, "logged_in": True}, True),
+        ({"console": True, "logged_in": True, "CGSSessionScreenIsLocked": False}, True),
+        ({"console": 1, "logged_in": 1, "CGSSessionScreenIsLocked": 0}, True),
+        ({"console": True, "logged_in": True, "CGSSessionScreenIsLocked": True}, False),
+        ({"console": True, "logged_in": True, "CGSSessionScreenIsLocked": None}, False),
+        ({"console": True, "logged_in": True, "CGSSessionScreenIsLocked": "0"}, False),
+        ({"console": False, "logged_in": True, "CGSSessionScreenIsLocked": False}, False),
+        ({"console": True, "logged_in": False, "CGSSessionScreenIsLocked": False}, False),
+        ({"logged_in": True, "CGSSessionScreenIsLocked": False}, False),
+        ({"console": True, "CGSSessionScreenIsLocked": False}, False),
+        ({"console": False, "logged_in": True}, False),
+        ({"console": True, "logged_in": False}, False),
+        ({"logged_in": True}, False),
+        ({"console": True}, False),
+        ({"console": "1", "logged_in": True}, False),
     ],
 )
-def test_mac_console_session(monkeypatch, console, logged_in, locked, expected):
-    flags = {"console": console, "logged_in": logged_in, "CGSSessionScreenIsLocked": locked}
+def test_mac_console_session(monkeypatch, flags, expected):
     quartz = SimpleNamespace(
         kCGSessionOnConsoleKey="console",
         kCGSessionLoginDoneKey="logged_in",
-        CGSessionCopyCurrentDictionary=lambda: {k: v for k, v in flags.items() if v is not None},
+        CGSessionCopyCurrentDictionary=lambda: flags,
     )
     monkeypatch.setattr(desktop, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "Quartz", quartz)

@@ -151,19 +151,27 @@ is working. Try “scroll down”, pause for half a second, then say
 separately and runs in order. Up to eight requests can wait. If the queue
 fills, Freefall reports that it ignored the newest request.
 
-This is opt-in and starts in dry-run. Add `--live` to control the desktop
-with the usual input monitor, risk checks and confirmations. The terminal
-shows when listening starts and ends. The configured speech provider receives
-each utterance **before** the address check, including background speech.
-Install the `voice` extra for the microphone.
+Install the `voice` extra for the microphone. Continuous microphone input
+requires an unlocked desktop on macOS or Windows. It is not supported on Linux yet.
+Freefall starts in dry-run. Add `--live` to control the desktop with the usual
+input monitor, risk checks and confirmations.
+
+The terminal shows when listening starts and ends. If you use cloud
+speech-to-text, **every utterance is sent to the speech provider** before
+Freefall checks whether you were addressing it. This includes background
+speech, even in dry-run. The listening message warns you before the microphone
+opens. See the local Whisper option below to keep audio on this computer.
 
 Say **“stop”** on its own, press **Esc twice** with the monitor on, or use
 **Ctrl+C** to stop and discard waiting requests. Listening also stops after
 ten minutes without an accepted request, when the desktop locks or its state
 is unavailable, or if the microphone reports an error. If a task needs clarification,
 fails or cannot be verified in live mode, start a new session. Waiting
-requests are held only in memory. With `--voice-file`, a normal end of the
-recording lets the remaining requests finish.
+requests are held only in memory.
+
+To test a recording, use `freefall run --voice-file hello.wav --continuous`.
+This combination is **dry-run only**. Freefall rejects `--live` and lets
+waiting requests finish when the recording ends normally.
 
 For a single request, leave out `--continuous`.
 

@@ -958,8 +958,13 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
     if getattr(args, "continuous", False):
-        if args.text is not None or bool(args.voice) == bool(args.voice_file):
+        from .audio.session import continuous_source_error
+
+        if args.text is not None or args.voice == (args.voice_file is not None):
             print("--continuous needs exactly one of --voice or --voice-file and no --text", file=sys.stderr)
+            return 2
+        if error := continuous_source_error(args):
+            print(error, file=sys.stderr)
             return 2
         if args.live and (args.no_tap or args.no_confirm or not cfg.confirmations or cfg.risk_check == "off"):
             print("--continuous --live requires the input monitor, risk checks and confirmations", file=sys.stderr)
@@ -1189,7 +1194,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--continuous",
         action="store_true",
-        help="keep listening and run completed voice requests in order until stopped",
+        help="run voice requests in order while listening (--voice-file is dry-run only in this mode)",
     )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
