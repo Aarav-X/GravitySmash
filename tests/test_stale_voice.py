@@ -89,7 +89,11 @@ def test_running_intent_callback_can_receive_final_before_finishing():
             yield SILENCE, RATE
 
         pipeline = VoicePipeline(
-            stt, None, partial_every_s=0, on_intent=on_intent, on_final=lambda _text: final_seen.set(),
+            stt,
+            None,
+            partial_every_s=0,
+            on_intent=on_intent,
+            on_final=lambda _text: final_seen.set(),
         )
         await asyncio.wait_for(pipeline.run(chunks()), 3)
         assert intent_done.is_set()
@@ -192,8 +196,12 @@ def test_callback_failure_cancels_and_drains_the_other_callback(fail, early):
             yield SILENCE, RATE
 
         pipeline = VoicePipeline(
-            FakeSTT("scroll"), None, partial_every_s=0, min_words_for_intent=1,
-            on_intent=on_intent, on_final=blocked if fail == "intent" else error,
+            FakeSTT("scroll"),
+            None,
+            partial_every_s=0,
+            min_words_for_intent=1,
+            on_intent=on_intent,
+            on_final=blocked if fail == "intent" else error,
         )
         with pytest.raises(RuntimeError, match="callback failed"):
             await asyncio.wait_for(pipeline.run(chunks()), 2)
