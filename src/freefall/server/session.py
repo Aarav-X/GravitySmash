@@ -768,10 +768,15 @@ class Session:
         return self.describe(t)
 
     async def fresh(self):
-        if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+        while self.fresh_after is not None:
+            # A heartbeat can arrive after Stop but still have the same clock
+            # reading. Only a later sequence can break that tie.
+            cutoff = self.fresh_after
+            stamp, seq = cutoff
+            if not await self.ring.wait_for(lambda f, t=stamp, n=seq: f.t >= t and f.seq > n, 5):
                 raise ValueError("waiting for a fresh frame")
-            self.fresh_after = None
+            if self.fresh_after == cutoff:
+                self.fresh_after = None
 
     async def plan(self, b, t):
         try:
@@ -1062,7 +1067,8 @@ class Session:
         self.audio_overflow = False
         if self.live is not None:
             self.live.cancel_tools()
-        self.fresh_after = self.clock.now()
+        latest = self.ring.newest()
+        self.fresh_after = (self.clock.now(), latest.seq if latest is not None else -1)
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()
