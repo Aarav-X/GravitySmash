@@ -215,13 +215,27 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+def _normalize_type_quotes(value: str) -> str:
+    """Accept smart delimiters without rewriting punctuation inside dictation."""
+    opening = value[:1].translate(_SMART)
+    if opening not in ('"', "'"):
+        return value
+    if len(value) > 1 and value[-1].translate(_SMART) == opening:
+        return opening + value[1:-1] + opening
+    return opening + value[1:]  # let the parser reject a cut-off quote
+
+
 def _clean(line: str) -> str:
-    s = line.translate(_SMART).strip()
+    s = line.strip()
     s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
-    return s
+    # Translating the entire type line would corrupt even text escaped by quote().
+    prefix = re.match(r"(?:type|write)\b(?:\s*#\d+)?\s*:?\s*", s, re.I)
+    if prefix:
+        return prefix[0] + _normalize_type_quotes(s[prefix.end() :])
+    return s.translate(_SMART)
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:

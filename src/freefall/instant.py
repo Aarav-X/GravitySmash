@@ -87,7 +87,7 @@ class Intent:
 
 
 def _clean(text: str) -> str:
-    s = text.strip().replace("’", "'")
+    s = text.strip()
     s = _POLITE.sub("", s)
     s = re.sub(r",?\s+please[.!]*$", "", s, flags=re.I)
     return s.rstrip(" .!").strip()
@@ -95,9 +95,11 @@ def _clean(text: str) -> str:
 
 def _quoted(s: str) -> str | None:
     s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
+    if len(s) < 2:
+        return None
+    if s[0] in "'‘’" and s[-1] in "'’":
         return s[1:-1]
-    if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
+    if s[0] == s[-1] == '"' or (s[0] == "“" and s[-1] in "“”"):
         return s[1:-1]
     return None
 
@@ -139,6 +141,8 @@ def match(
             return None
         return Intent("type", text=body)
 
+    # Normalize spoken app names and keys only after preserving literal dictation.
+    rest = rest.replace("’", "'")
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
