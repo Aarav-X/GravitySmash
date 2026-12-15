@@ -477,3 +477,52 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_live_act_reserves_session_until_cancelled():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        entered = asyncio.Event()
+
+        async def wait():
+            entered.set()
+            await asyncio.Event().wait()
+
+        s.fresh = wait
+        action = asyncio.create_task(s.live.tool_act(["press enter"]))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            for text in ("scroll down", "research cats"):
+                with pytest.raises(ValueError, match="busy"):
+                    await s.start(text)
+            assert not (await s.live.tool_task("delegate", "research cats"))["ok"]
+            assert (await s.live_act(["press enter"]))[0].startswith("busy")
+            await s.stop()
+            assert action.cancelled()
+            s.idle()
+        finally:
+            action.cancel()
+            await asyncio.gather(action, return_exceptions=True)
+            await s.close()
+        s.idle()
+
+    asyncio.run(run())
+
+
+def test_live_act_distinguishes_typed_text_from_failure():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            line = 'type "busy error skipped denied"'
+            result = await s.live.tool_act([line, "press enter"])
+            assert result["ok"] and len(result["done"]) == 2
+            s.live_act = AsyncMock(return_value=[line + " (error: rejected)"])
+            failed = await s.live.tool_act([line, "press enter"])
+            assert not failed["ok"]
+            s.live_act.assert_awaited_once()
+        finally:
+            await s.close()
+
+    asyncio.run(run())

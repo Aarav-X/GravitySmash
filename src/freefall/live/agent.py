@@ -389,16 +389,21 @@ class LiveAgent:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
-            for line in lines[:12]:
-                resolved, err = await self._resolve_line(line.strip())
-                if err:
-                    return {"ok": False, "done": done, "error": err}
-                out = await self.s.live_act([resolved])
-                status = out[-1] if out else "no result"
-                done.append(status)
-                self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
-                    return {"ok": False, "done": done, "error": status}
+            with self.s.live_slot() as acquired:
+                if not acquired:
+                    return {"ok": False, "done": done, "error": "busy: another action is running"}
+                for line in lines[:12]:
+                    resolved, err = await self._resolve_line(line.strip())
+                    if err:
+                        return {"ok": False, "done": done, "error": err}
+                    out = await self.s.live_act([resolved])
+                    status = out[-1] if out else "no result"
+                    done.append(status)
+                    self.last_act_t = self.s.clock.now()
+                    # Only inspect the verdict, never the text of the command.
+                    verdict = status.removeprefix(resolved).strip()
+                    if not out or any(word in verdict for word in ("busy", "denied", "error", "skipped", "refused")):
+                        return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
     async def tool_check(self, question: str = "") -> dict:

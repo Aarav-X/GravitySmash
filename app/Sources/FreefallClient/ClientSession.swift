@@ -82,6 +82,7 @@ public struct SessionEvents {
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
     public let config: SessionConfig
+    public var confirmationCountdown: Int = 10
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -513,7 +514,8 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
+            let seconds = Double(max(1, min(10, confirmationCountdown)))
+            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, seconds))
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")

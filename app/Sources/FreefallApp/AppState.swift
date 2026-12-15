@@ -120,7 +120,12 @@ final class AppState: ObservableObject {
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
-    @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
+    @Published var countdown: Int {
+        didSet {
+            defaults.set(countdown, forKey: "countdown")
+            session?.confirmationCountdown = countdown
+        }
+    }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
@@ -430,6 +435,7 @@ final class AppState: ObservableObject {
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         let s = ClientSession(config: cfg, overlay: overlay)
+        s.confirmationCountdown = countdown
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }
             self.status = .connected

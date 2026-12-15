@@ -5,7 +5,7 @@ import json
 import math
 import struct
 import uuid
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import asdict
 from io import BytesIO
 
@@ -651,18 +651,35 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
+    @contextmanager
+    def live_slot(self):
+        """Reserve the session across a whole Live batch, including target lookups."""
+        owner = asyncio.current_task()
+        if self.job is owner:  # live_act inside the owning tool_act
+            yield True
+            return
+        if self.stopping or (self.job and not self.job.done()):
+            yield False
+            return
+        self.job = owner
+        try:
+            yield True
+        finally:
+            self.job = None
+
     async def live_act(self, lines):
         """Live tool `act`: the same path as MCP act (safety gate, modes)."""
-        if self.job and not self.job.done():
-            return ["busy: a delegated task is running (task stop to cancel it)"]
-        self.validate_mode(self.mode)
-        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
-            return ["denied: " + DryRunOnly.MESSAGE]
-        await self.fresh()
-        try:
-            return await self.brain().raw(lines)
-        finally:
-            await self.label("Listening")
+        with self.live_slot() as acquired:
+            if not acquired:
+                return ["busy: another action is running"]
+            self.validate_mode(self.mode)
+            if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+                return ["denied: " + DryRunOnly.MESSAGE]
+            await self.fresh()
+            try:
+                return await self.brain().raw(lines)
+            finally:
+                await self.label("Listening")
 
     async def stop(self, notify=True):
         self.stopping = True
