@@ -10,9 +10,11 @@ the combo rules can make a line ask; nobody confirms, so an ask is a deny.
 """
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from freefall.act import keys
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.decide.fake import FakeDecider
@@ -51,6 +53,20 @@ PC_SPLITS = [
     ["hold forwarddelete", "hold shift"],
     ["hold rightshift", "hold forwarddelete"],
 ]
+
+
+@pytest.fixture
+def platform():
+    # The Shift+Delete cases override this default with their client platform.
+    return "macos"
+
+
+@pytest.fixture(autouse=True)
+def client_keyboard(monkeypatch, platform):
+    # The key parser reads sys.platform independently of the gate. In particular,
+    # literal Delete is forward delete on Windows and backspace on a Mac.
+    os_name = {"macos": "darwin", "windows": "win32", "linux": "linux"}[platform]
+    monkeypatch.setattr(keys, "sys", SimpleNamespace(platform=os_name))
 
 
 def gate(platform="macos", **kw):

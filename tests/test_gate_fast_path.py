@@ -287,7 +287,8 @@ def test_line_breaks_still_ask_by_rule():
 
 def test_held_keys_turn_typing_into_chords_and_are_never_fast():
     # hold cmd, type "d" with shift held is Mail's Send: the chord rule asks.
-    v, _ = asyncio.run(assess('type #1 "d"', FIELD, held={"cmd", "shift"}))
+    mac = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+    v, _ = asyncio.run(assess('type #1 "d"', FIELD, held={"cmd", "shift"}, gate=mac))
     assert v.action == "confirm" and not v.fast
     v, d = asyncio.run(assess('type #1 "x"', FIELD, held={"shift"}))  # no chord, but still no fast path
     assert not v.fast and risk_calls(d) == 1
