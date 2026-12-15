@@ -124,6 +124,12 @@ public final class ClientSession {
     public private(set) var supportsRoutines = false
     public private(set) var busy = false
     public private(set) var stopped = false
+    private var planning = false
+    private var takeoverPending = false
+    var acceptsTakeover: Bool {
+        config.interruptsOnInput && !takeoverPending && !stopped &&
+            (planning || busy || !executor.held.isEmpty)
+    }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
@@ -236,11 +242,7 @@ public final class ClientSession {
         if config.inputTap || config.mode == .drive {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
-            let interrupts = config.interruptsOnInput
-            t.agentBusy = { [weak self] in
-                guard let self, interrupts else { return false }
-                return self.busy || !self.executor.held.isEmpty
-            }
+            t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
             t.onDecision = { [weak self] d, _ in
                 DispatchQueue.main.async { self?.userInput(d) }
             }
@@ -322,12 +324,35 @@ public final class ClientSession {
         Task {
             do { try await c.start() } catch {
                 await MainActor.run {
-                    self.capturing = false
-                    self.events.log("capture failed: \(error.localizedDescription)")
+                    self.captureStartFailed(c, error: error, permitted: ScreenCapturer.hasPermission)
                 }
             }
         }
         watchTargetApp()
+    }
+
+    private var lastCaptureFailure: String?
+
+    /// The socket can be healthy even when capture never produced a frame.
+    /// Keep system error text and private app names out of the overlay.
+    func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
+        guard capturer === source, !source.stopped else { return }
+        capturing = false
+        let cause = error as NSError
+        let message: String
+        if !permitted {
+            message = "Check Screen Recording permission"
+        } else if cause.domain == "Freefall", cause.code == 2 {
+            message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
+        } else {
+            message = "Screen capture failed. Try reconnecting."
+        }
+        events.log("capture failed: \(cause.domain) (\(cause.code))")
+        // Launching any app can trigger a retry in Private mode.
+        guard lastCaptureFailure != message else { return }
+        lastCaptureFailure = message
+        overlay?.model.showError(message)
+        events.error(ErrorEvent(code: "capture_start", message: message))
     }
 
     /// False when target-app capture refused (app not on screen yet) or the
@@ -516,6 +541,7 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
+        lastCaptureFailure = nil
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -647,11 +673,18 @@ public final class ClientSession {
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
-                if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
+                // The first response can take seconds. A confirmation
+                // is waiting for the user to click or type.
+                planning = l.label == "Thinking" || l.label == "Working"
+                if l.label == "Paused" || l.label == "Listening" {
+                    takeoverPending = false
+                    halt(nack: nil)
+                }
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
             }
         case EventType.commands:
+            guard !takeoverPending else { return }  // old commands may still be in flight
             if let c = try? env.payload(CommandsEvent.self) {
                 queue += c.cmds.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
@@ -662,6 +695,7 @@ public final class ClientSession {
                 if s.outcome == "block" { overlay?.model.showError(s.reason.map { String($0.prefix(40)) } ?? "Blocked for safety") }
             }
         case EventType.confirmRequest:
+            guard !takeoverPending else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
@@ -999,7 +1033,8 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
+                                             axOnly: cmd.ax_only == true)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
@@ -1060,6 +1095,8 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
+        planning = false
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
@@ -1075,7 +1112,8 @@ public final class ClientSession {
             return executor.releaseAll()
         }
         guard let scope else { return }
-        if !ids.isEmpty || scope == .escape || !released.isEmpty {
+        if interruptPlan || !ids.isEmpty || scope == .escape || !released.isEmpty {
+            if scope == .userInput { takeoverPending = true }
             send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }
