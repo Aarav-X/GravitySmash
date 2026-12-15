@@ -209,6 +209,47 @@ def test_parse_combo_aliases():
     assert parse_combo("cmd+nope") is None
 
 
+def test_live_typing_honours_a_stop_queued_during_the_first_chunk():
+    ks = KillSwitch()
+
+    class StopAfterFirst(DryRunBackend):
+        def post(self, event):
+            super().post(event)
+            if event.kind == "unicode":
+                asyncio.get_running_loop().call_soon(ks.trigger, "stop")
+
+    backend = StopAfterFirst()
+    executor = Executor(backend, SessionClock(), ks, live=True)
+
+    async def go():
+        await executor.execute(parse_line("hold shift"), None)
+        return await executor.execute(parse_line('type "' + "x" * 45 + '"'), None)
+
+    result = asyncio.run(go())
+    assert result.error == "stopped by kill switch" and not result.injected
+    assert [e.kind for e in backend.posted] == ["key_down", "unicode", "key_up"]
+    assert backend.posted[1].text == "x" * 20
+    assert backend.posted[-1].key == "shift" and not executor.held.keys
+
+
+def test_live_typing_ignores_earlier_input_and_its_own_tagged_events():
+    monitor = UserInputMonitor(KillSwitch())
+    monitor.handle("mouse_down", None, tagged=False)
+
+    class Tagged(DryRunBackend):
+        def post(self, event):
+            super().post(event)
+            monitor.handle("key_down", 0, tagged=True)
+
+    backend = Tagged()
+    executor = Executor(backend, SessionClock(), live=True)
+    executor.user_event_count = lambda: monitor.user_events
+    text = "a" * 20 + "b" * 20 + "last"
+    result = asyncio.run(executor.execute(parse_line(f'type "{text}"'), None))
+    assert result.error is None and result.injected
+    assert [e.text for e in backend.posted] == ["a" * 20, "b" * 20, "last"]
+
+
 def test_executor_dry_run_records_and_honours_killswitch():
     async def go():
         ks = KillSwitch()

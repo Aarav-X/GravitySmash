@@ -14,6 +14,28 @@ from freefall.decide.fake import FakeDecider
 from test_brain import make
 
 
+def test_user_takeover_during_typing_stops_the_line_and_queued_enter():
+    from freefall.act.interrupt import UserInputMonitor
+
+    script = 'type "' + "x" * 45 + '"\npress return\ndone "filled"\n'
+    brain, provider, backend, _ = make(script, dry_run=False, app_response_timeout_s=0.01)
+    provider.chunk = len(script)
+    brain.executor.live = True
+    monitor = UserInputMonitor(brain.killswitch)
+    brain.executor.user_event_count = lambda: monitor.user_events
+    post = backend.post
+
+    def take_over(event):
+        post(event)
+        if event.kind == "unicode":
+            monitor.handle("mouse_down", None, tagged=False)
+
+    backend.post = take_over
+    result = asyncio.run(brain.run("fill the form"))
+    assert result.status == "stopped" and "typing interrupted" in result.summary
+    assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "x" * 20)]
+
+
 def test_failed_cli_open_cannot_type_in_the_previous_app():
     script = 'open "Example"\ntype "sample"\npress return\ndone "filled"\n'
     brain, provider, backend, _ = make(script, dry_run=False, max_turns=1, app_response_timeout_s=0.01)
