@@ -1778,6 +1778,24 @@
         }
       }
     },
+    "Check Screen Recording permission" : {
+      "comment" : "Safety review: ask the user to check the permission, not to grant it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查“屏幕录制”权限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查「螢幕錄製」權限"
+          }
+        }
+      }
+    },
     "Check again" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1928,6 +1946,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇執行中的 App"
+          }
+        }
+      }
+    },
+    "Choose an app to share" : {
+      "comment" : "Safety review: only the selected app is shared.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择要共享的 App"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇要分享的 App"
           }
         }
       }
@@ -3298,19 +3334,19 @@
         }
       }
     },
-    "Fastest, but misses more words. Uses your Mac's language: French, English, German or Spanish." : {
+    "Fastest, but misses more words. English, French, German or Spanish. Uses your Mac's language by default." : {
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "速度最快，但漏词较多。根据 Mac 的语言设置使用法语、英语、德语或西班牙语。"
+            "value" : "速度最快，但漏词较多。支持英语、法语、德语和西班牙语。默认使用 Mac 的语言设置。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "速度最快，但較容易漏字。依照 Mac 的語言設定使用法文、英文、德文或西班牙文。"
+            "value" : "速度最快，但較容易漏字。支援英文、法文、德文和西班牙文。預設使用 Mac 的語言設定。"
           }
         }
       }
@@ -5541,6 +5577,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自你上次同意後新增的資料接收方：%@。"
+          }
+        }
+      }
+    },
+    "No brain to talk to: Live is off" : {
+      "comment" : "Safety review: Live is off after a connection failure.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接后端服务，已关闭实时模式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法連線至後端服務，已關閉即時模式"
           }
         }
       }
@@ -8096,6 +8150,23 @@
         }
       }
     },
+    "Screen capture failed. Try reconnecting." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕捕获失败，请尝试重新连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕擷取失敗，請嘗試重新連線。"
+          }
+        }
+      }
+    },
     "Screenshot" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8629,6 +8700,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "顯示小幫手"
+          }
+        }
+      }
+    },
+    "Show the shared app's window" : {
+      "comment" : "Safety review: show the selected app's window without widening the capture scope.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请显示正在共享的 App 窗口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請顯示正在分享的 App 視窗"
           }
         }
       }
@@ -9751,6 +9840,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法安裝語音辨識模型。"
+          }
+        }
+      }
+    },
+    "The speech model could not be removed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法移除语音识别模型。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法移除語音辨識模型。"
           }
         }
       }

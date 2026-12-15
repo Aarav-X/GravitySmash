@@ -89,6 +89,19 @@ def test_dynamic_settings_and_step_labels_are_translated() -> None:
     assert {"done", "active", "waiting", "todo", "failed"} <= english.keys()
 
 
+def test_capture_start_messages_fit_the_overlay() -> None:
+    # ClientSession looks these up at runtime. BuddyModel.showError clips after 40 characters.
+    messages = (
+        "Check Screen Recording permission",
+        "Choose an app to share",
+        "Show the shared app's window",
+        "Screen capture failed. Try reconnecting.",
+    )
+    for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
+        for message in messages:
+            assert len(table[message]) <= 40
+
+
 def test_port_is_a_string_in_every_language() -> None:
     key = "Port %@ is taken by another program. Quit it, or change the brain URL in Settings."
     for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
