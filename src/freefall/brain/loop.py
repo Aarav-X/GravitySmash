@@ -192,6 +192,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._turn_rejected = False  # a line could not be parsed or validated
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
@@ -614,8 +615,14 @@ class Brain:
                     continue
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
-                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
+                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}. Skipped the rest of the turn except releases.")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    self._turn_rejected = True
+                    continue
+                # A failed click or focus would send later typing to the old
+                # field. Keep explicit releases for input already held.
+                if self._turn_rejected and p.verb != "release":
+                    done_queued = p.verb == "done"
                     continue
                 n_cmds += 1
                 t = ActionTiming(
@@ -871,6 +878,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._turn_rejected = False
             self._turn_verbs = set()
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
@@ -900,6 +908,12 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._turn_rejected:
+                # A valid prefix (even a say or a click) does not mean the
+                # rejected plan finished. Give the planner the feedback first.
+                self._turn_mutated = False
+                await self._settle()
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
