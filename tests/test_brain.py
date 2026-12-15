@@ -115,7 +115,12 @@ def test_kill_switch_stops_run():
 
     async def go():
         async def kill():
-            await asyncio.sleep(0.05)
+            # Fire once the first click has landed, not after a wall-clock delay. On
+            # Windows the event loop's clock ticks about every 15 ms and it runs any
+            # timer due within one tick straight away, so the provider's 10 ms sleeps
+            # never wait and the whole script streams out well before 0.05 s.
+            while not backend.posted:
+                await asyncio.sleep(0)
             brain.killswitch.trigger("test")
 
         asyncio.create_task(kill())
