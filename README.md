@@ -152,6 +152,21 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Local screen and voice with Ollama
+
+Qwen3-VL can plan clicks from a screenshot on your Mac. Freefall maps its 0–1000 coordinates to the current frame, including when it shows only one app. The 4B Instruct model is a 3.3 GB download. Parakeet v3 adds on-device speech recognition. [Model details](https://ollama.com/library/qwen3-vl:4b-instruct)
+
+From a source checkout, run `make app` with Python 3.12 or 3.13. With Ollama running on this Mac (`ollama serve` in another terminal if needed), try a dry run.
+
+```bash
+ollama pull qwen3-vl:4b-instruct
+.venv/bin/freefall speech-model install parakeet:v3
+.venv/bin/freefall run --dry-run --provider ollama:qwen3-vl:4b-instruct \
+  --decider local --text "Click the search field"
+```
+
+To use push-to-talk in the macOS app, choose **Local** in Models, enter `qwen3-vl:4b-instruct`, and select **Parakeet v3** in Voice. To use the offline safety checker even with an OpenAI key saved, set `decider = "local"` in `~/.config/freefall/config.toml` and restart the brain. For a recorded request in the CLI, replace `--text "..."` above with `--stt parakeet:v3 --voice-file request.wav` (16-bit mono PCM).
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):

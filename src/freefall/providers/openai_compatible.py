@@ -58,8 +58,6 @@ class OpenAICompatibleProvider:
         self._key = api_key
         self.base_url = base_url
         self.timing = StreamTiming()
-        # One endpoint, many vendors' models: Gemini models (e.g. OpenRouter's
-        # google/gemini-*) point on a 0-1000 grid, the rest in pixels.
         self.coordinate_space = model_space(model)
 
     def headers(self) -> dict[str, str]:
