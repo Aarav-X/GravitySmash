@@ -91,6 +91,7 @@ def _key_vendor(spec: str) -> str | None:
         "google": "gemini",
         "gemini-live": "gemini",
         "gemini-computer-use": "gemini",
+        "openai-responses": "openai",
         "openai-realtime": "openai",
         "realtime": "openai",
     }.get(vendor, vendor)
@@ -164,7 +165,19 @@ def _perm_checks() -> list[tuple[str, str, str]]:
     return _perm_checks_macos()
 
 
-async def _ping(spec: str, cfg: Config) -> str:
+def _ping_specs(cfg: Config) -> list[str]:
+    from .providers import VENDORS
+
+    # Match adapters, not keys: Gemini Live shares a key with the text adapter.
+    selected, _ = split_spec(cfg.provider)
+    return [
+        cfg.provider if VENDORS.get(selected) == VENDORS[vendor] else default
+        for vendor, default in DEFAULT_PING_MODELS.items()
+        if cfg.api_key(vendor)
+    ]
+
+
+async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
     from .providers import get_provider
     from .providers.base import Message
 
@@ -178,9 +191,11 @@ async def _ping(spec: str, cfg: Config) -> str:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
         total = (time.perf_counter() - t0) * 1000
-        return f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
+        if not text.strip():
+            return False, "FAIL no text returned within the 20-token ping limit"
+        return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
 
 
 def _is_loopback(url: str) -> bool:
@@ -544,6 +559,14 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def agent_accounts_check(detect=None) -> list[str]:
+    """`codex login status`, `claude auth status` and `agy login --status`, at
+    once, each with a deadline; categories only, no credential file opened."""
+    from . import accounts
+
+    return accounts.summary((detect or accounts.detect)())
+
+
 def _port_open(host: str, port: int) -> bool:
     import socket
 
@@ -602,22 +625,31 @@ def cmd_doctor(args) -> int:
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
+    failed_pings = []
     if args.ping:
-        print("\nPing (tiny text request, a fraction of a cent each):")
-        specs = args.ping_spec or [s for v, s in DEFAULT_PING_MODELS.items() if cfg.api_key(v)]
+        print("\nPing (tiny text requests, provider charges may apply):")
+        specs = args.ping_spec or _ping_specs(cfg)
         for spec in specs:
-            print(f"  {spec:<40} {asyncio.run(_ping(spec, cfg))}")
+            ok, message = asyncio.run(_ping(spec, cfg))
+            print(f"  {spec:<40} {message}")
+            if not ok:
+                failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
     print(f"Pointer lane: {point_line}")
     voice_line, voice_fix = voice_check(cfg)
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    print("Agent CLIs signed in on this Mac (their own status command only):")
+    for line in agent_accounts_check():
+        print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
+    if failed_pings:
+        fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
         fixes.append(point_fix)
     if voice_fix:
@@ -683,6 +715,17 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"capture unavailable: {exc}")
         tele.close()
         return 2
+    killswitch = KillSwitch()
+    exec_backend = make_input_backend(live)
+    executor = Executor(exec_backend, clock, killswitch, live=live)
+    call_soon = asyncio.get_running_loop().call_soon_threadsafe
+
+    def capture_lost() -> None:
+        # Block new input immediately. Release held input on the planner
+        # thread even if the model never sends another token.
+        killswitch.trigger("screen capture failed")
+        call_soon(executor.release_all)
+
     ring = FrameRing(cfg.ring_size)
     capturer = Capturer(
         backend,
@@ -693,6 +736,7 @@ async def _run_async(args, cfg: Config) -> int:
         max_edge=cfg.max_edge,
         jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+        on_capture_lost=capture_lost,
     )
     unit = "px" if sys.platform == "win32" else "pt"
     out(
@@ -701,9 +745,6 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
-    killswitch = KillSwitch()
-    exec_backend = make_input_backend(live)
-    executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
@@ -712,6 +753,7 @@ async def _run_async(args, cfg: Config) -> int:
         confirm=terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+        fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
@@ -753,6 +795,7 @@ async def _run_async(args, cfg: Config) -> int:
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
+        executor.user_event_count = lambda: monitor.user_events
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
@@ -773,13 +816,19 @@ async def _run_async(args, cfg: Config) -> int:
     voice_task = None
     try:
         if args.voice or args.voice_file:
-            from .audio.voice import TranscriptionFailed
+            from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
             except TranscriptionFailed as exc:
                 out(
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
+                )
+                return 3
+            except VoiceDecisionFailed:
+                out(
+                    "voice decision failed. Speech was transcribed, but the model could not tell "
+                    "whether you were addressing Freefall. Check --decider and try again."
                 )
                 return 3
             except Exception as exc:
@@ -792,11 +841,19 @@ async def _run_async(args, cfg: Config) -> int:
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
+        # The database outlives this process. A new request owns its notes,
+        # even if a previous command left an unfinished task active.
+        request = tasks.add(task_text, activate=True)
+        brain.note_task_id = request.id
         out(f"task: {task_text}")
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
+    else:
+        # The planner can activate another task or finish this one explicitly.
+        if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
+            tasks.done(request.id)
     finally:
         executor.release_all()
         capturer.stop()
@@ -839,7 +896,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
-    from .audio.voice import TranscriptionFailed
+    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -861,10 +918,28 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
+    async def mic_with_feedback():
+        # A microphone has no end of file. Report each kind of final failure
+        # once while waiting for the first request, then let the user retry.
+        warned_stt = warned_decision = False
+        async for chunk in source:
+            yield chunk
+            if first.done():
+                continue
+            if not warned_stt and pipe.stt_failures:
+                out(f"speech-to-text failed ({pipe.stt_failures[-1]}). Check --stt. Still listening.")
+                warned_stt = True
+            if not warned_decision and pipe.had_final_decision_failure:
+                out(
+                    "voice decision failed. Freefall could not tell if you were addressing it. "
+                    "Check --decider. Still listening."
+                )
+                warned_decision = True
+
     async def run_pipe() -> None:
         try:
             async with aclosing(source):
-                await pipe.run(source)
+                await pipe.run(source if args.voice_file else mic_with_feedback())
         except asyncio.CancelledError:
             first.cancel()
             raise
@@ -884,6 +959,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                             f"{stt.name} could not transcribe {n} utterance{'s' if n > 1 else ''} ({reasons})"
                         )
                     )
+                elif pipe.had_final_decision_failure:
+                    first.set_exception(VoiceDecisionFailed())
                 else:
                     first.set_result(None)
 
@@ -915,6 +992,11 @@ def cmd_run(args) -> int:
         if sys.platform == "win32" and args.no_tap:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
+    # Before the live confirmation and before capture starts.
+    if not (args.voice or args.voice_file or (args.text or "").strip()):
+        print("nothing to do: pass --text or --voice/--voice-file")
+        return 2
+    if args.live:
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
@@ -1038,7 +1120,8 @@ def cmd_bench(args) -> int:
     )
     if args.provider:
         for _ in range(args.provider_n):
-            print(f"{args.provider}: {asyncio.run(_ping(args.provider, cfg))}")
+            _, message = asyncio.run(_ping(args.provider, cfg))
+            print(f"{args.provider}: {message}")
     return 0
 
 
@@ -1200,7 +1283,120 @@ def build_parser() -> argparse.ArgumentParser:
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
+
+    notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
+    notes.add_argument("--config", help="TOML config path")
+    notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    nsub = notes.add_subparsers(dest="notes_cmd")
+    nsub.add_parser("list", help="show every app's notes (the default)")
+    na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
+    na.add_argument("app")
+    na.add_argument("text")
+    nr = nsub.add_parser("remove", help="forget every note for an app")
+    nr.add_argument("app")
+    nsub.add_parser("clear", help="forget all notes for all apps")
+    notes.set_defaults(func=cmd_notes)
     return p
+
+
+def _running_apps() -> list[tuple[str, str]]:
+    """(bundle file name, name macOS shows) for each running app; empty off
+    macOS or without AppKit."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        from AppKit import NSWorkspace
+    except Exception:
+        return []
+    out = []
+    for running in NSWorkspace.sharedWorkspace().runningApplications():
+        shown, url = running.localizedName(), running.bundleURL()
+        if shown and url is not None:
+            out.append((str(url.lastPathComponent()), str(shown)))
+    return out
+
+
+def cmd_notes(args) -> int:
+    from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
+
+    try:
+        cfg = _config_from_args(args)
+    except ConfigError as exc:
+        if not getattr(args, "json", False):
+            raise
+        # Freefall.app shows this line in Settings instead of a silent failure.
+        message = f"The brain's config file has an error, so notes cannot be read or changed until it is fixed: {exc}"
+        print(json.dumps({"ok": False, "error": message, "app": None, "apps": {}, "enabled": True}))
+        return 2
+    store = AppNotes.in_data_dir(cfg.data_dir)
+    if getattr(args, "json", False):
+        return _notes_json(args, cfg, store)
+    try:
+        match args.notes_cmd or "list":
+            case "add":
+                app, lines = store.add(args.app, args.text)
+                print(f"{app}: {len(lines)} of {MAX_LINES} notes")
+                if shown := shown_name_hint(app, _running_apps()):
+                    print(
+                        f'note: macOS shows this app as "{shown}" here, and notes are matched by that name, '
+                        f'so these will not be used. Add them under it: freefall notes add "{shown}" "..."',
+                        file=sys.stderr,
+                    )
+            case "remove":
+                app = store.remove(args.app)
+                if app is None:
+                    print(f"no notes for {args.app.strip()}")
+                    return 1
+                print(f"removed the notes for {app}")
+            case "clear":
+                store.clear()
+                print("removed all app notes")
+            case _:
+                notes = store.all()
+                if not notes:
+                    print('no app notes yet: freefall notes add <App> "<note>"')
+                for app, lines in notes.items():
+                    print(f"{app}:")
+                    for line in lines:
+                        print(f"  - {line}")
+                print(
+                    f"(up to {MAX_APPS} apps, {MAX_LINES} notes each, {MAX_CHARS} characters per note; "
+                    f"stored in {store.path})"
+                )
+                if not cfg.app_notes:
+                    print("note: app_notes is off in the config, so these are not sent to the model")
+    except AppNotesError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _notes_json(args, cfg, store) -> int:
+    """One JSON object for Freefall.app (Settings > Privacy): the outcome, the
+    app name the notes are stored under, every app's notes, and whether notes
+    are sent at all. Exit 0 when the action worked. ASCII only (\\u escapes,
+    which Swift decodes): the output survives any locale's stdout encoding."""
+    from .app_notes import AppNotesError
+
+    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    try:
+        match args.notes_cmd or "list":
+            case "add":
+                out["app"], _ = store.add(args.app, args.text)
+            case "remove":
+                out["app"] = store.remove(args.app)
+                if out["app"] is None:
+                    out.update(ok=False, error=f"no notes for {args.app.strip()}")
+            case "clear":
+                store.clear()
+    except AppNotesError as exc:
+        out.update(ok=False, error=str(exc))
+    try:
+        out["apps"] = store.all()  # what is stored now, also after a refused change
+    except AppNotesError as exc:
+        out.update(ok=False, error=out["error"] or str(exc))
+    print(json.dumps(out, ensure_ascii=True))
+    return 0 if out["ok"] else 1
 
 
 def serve_notes(cfg: Config) -> list[str]:
@@ -1353,7 +1549,11 @@ def cmd_speech_model(args):
     from .audio import local_speech
 
     if args.action == "remove":
-        local_speech.remove(args.model)
+        try:
+            local_speech.remove(args.model)
+        except local_speech.LocalSpeechError as exc:
+            print(f"error {exc}", flush=True)
+            return 1
         print("missing", flush=True)
         return 0
     runtime = local_speech.runtime_available()

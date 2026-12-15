@@ -48,6 +48,10 @@ class TranscriptionFailed(RuntimeError):
     or speech meant for someone else (public issue #166)."""
 
 
+class VoiceDecisionFailed(RuntimeError):
+    """The decider could not judge a final transcript and no request was accepted."""
+
+
 def stt_failure_reason(exc: BaseException) -> str:
     """A short reason for a failed transcription: a status code or the kind of
     failure, never the provider's response text."""
@@ -77,6 +81,7 @@ class VoicePipeline:
     events: list[VoiceEvent] = field(default_factory=list)
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
+    had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
@@ -108,9 +113,11 @@ class VoicePipeline:
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
+        self.had_final_decision_failure = False
         self._fired = False
         pending: asyncio.Task | None = None
         pending_fired = False
+        accept_partials = False
 
         async def partial(pcm: bytes, rate: int) -> None:
             nonlocal pending_fired
@@ -119,20 +126,24 @@ class VoicePipeline:
                 text = clean_transcript(await self.stt.transcribe(pcm, rate))
             except Exception:
                 return
+            if not accept_partials:
+                return
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
             if self._fired or len(text.split()) < self.min_words_for_intent:
                 return
             p, dms = await self._addressed(text, partial=True)
-            if p is not None and p >= self.act_threshold and not self._fired:
+            if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
                 self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, stt_ms, dms))
                 await self._emit(self.on_intent, text)
 
         async def finish_utterance(pcm: bytes, rate: int) -> None:
-            nonlocal pending
+            nonlocal pending, accept_partials
+            # A recognizer or decider may still return a result when cancelled.
+            accept_partials = False
             # Stop unpublished partials. An intent callback that already
             # started may need the final transcript before it can return.
             if pending is not None and not pending_fired:
@@ -151,6 +162,7 @@ class VoicePipeline:
                     vad = EnergyVAD(rate=rate)
                 for ev in vad.feed(pcm):
                     if ev.kind == "start":
+                        accept_partials = True
                         last_partial = time.monotonic()
                         self._fired = False
                     elif ev.kind == "speech":
@@ -169,6 +181,7 @@ class VoicePipeline:
                 await pending
             return self.events
         finally:
+            accept_partials = False
             if pending is not None:
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
@@ -189,6 +202,8 @@ class VoicePipeline:
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
         # p is None only when a configured decider failed or gave no answer:
         # fail closed, so speech nobody judged as addressed never starts a task.
+        if p is None:
+            self.had_final_decision_failure = True
         kind = "final" if (p is not None and p >= 0.5) else "ignored"
         self.events.append(VoiceEvent(kind, text, time.monotonic() - start, p, stt_ms, dms))
         if kind == "final":

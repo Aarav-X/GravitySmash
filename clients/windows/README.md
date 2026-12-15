@@ -22,6 +22,16 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`freefall-linux`) shares this runner.
 
+If every build script fails on Windows with `LNK1104: cannot open file
+...build_script_build-*.exe`, the checkout path is too long: files under
+`clients\target` add about 130 characters, and the linker cannot open paths
+over 260. Clone to a shorter path, or point Cargo at a short folder for the
+session:
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\ft"
+```
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
@@ -58,8 +68,11 @@ Shift+Delete and checks other combos for risk, and typed text goes through
 the Windows shell deny rules.
 
 Coordinates: the client is per-monitor DPI aware (v2), so global points are
-physical pixels and every display reports scale 1. Display 1 is the primary
-monitor.
+physical pixels and every display reports scale 1. Full-screen capture uses
+the primary monitor (display 1). At startup, `--private APP` picks the monitor
+showing the largest part of the app's topmost visible window. It stays on
+that monitor for the session. If you move the app to another monitor, start
+a new session there.
 
 ## Tests
 

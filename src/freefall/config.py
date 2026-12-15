@@ -80,6 +80,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
+        "risk_fast_path",
         "confirmations",
         "pointer",
         "dexter_url",
@@ -101,6 +102,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Which display is captured, and the frame guard's allowed box.
         "display",
         "pointer_guard_box",
+        # Per-app notes go into the planner prompt: a user who turned them off
+        # keeps them off whatever a cloned repo says.
+        "app_notes",
     }
 )
 
@@ -108,12 +112,25 @@ CWD_CONFIG_UNTRUSTED = frozenset(
 def _is_loopback(host: str | None) -> bool:
     if not host:
         return False
-    if host.lower() == "localhost":
+    # "[::1]" as written in a URL, "localhost." as a fully qualified name.
+    name = host.strip("[]").lower().rstrip(".")
+    if name == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(name)
     except ValueError:
         return False  # any other name may resolve off this Mac
+    # ::ffff:127.0.0.1 is 127.0.0.1 (Python 3.11's is_loopback says no).
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+def ws_proxy(url: str) -> bool | None:
+    """`proxy=` for websockets' connect: None (direct) for a loopback host, so
+    a local server never sends its key and frames through a proxy (as the
+    httpx clients and dexter do); True (the system proxy) otherwise."""
+    return None if _is_loopback(urlsplit(url).hostname) else True
 
 
 def check_base_url(vendor: str, url: str) -> None:
@@ -169,6 +186,11 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
+    # First tier of the risk check: `press #N` on, or `type #N` of one plain
+    # line into, an ordinary named text field of the accessibility table
+    # skips the decider call; pixel lines never do (docs/safety.md layer 4).
+    # False: every mutating command waits for the decider.
+    risk_fast_path: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -217,6 +239,10 @@ class Config:
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")
+    # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the
+    # model only for the app they are written for. False: never sent. A
+    # client can turn them off per session (session.create `app_notes: false`).
+    app_notes: bool = True
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
@@ -398,6 +424,19 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # Path("") is the current directory. Only store notes, tasks or logs
+    # there if the user chose it explicitly (e.g. ".").
+    if not cfg.data_dir.strip():
+        raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
+    if not cfg.runs_dir.strip():
+        raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
+    # A zero-length deque silently drops every frame. A turn needs at least one.
+    if not 1 <= cfg.ring_size <= sys.maxsize:
+        raise ConfigError(
+            f"ring_size must be between 1 and {sys.maxsize} (check FREEFALL_RING_SIZE or the config file)"
+        )
+    if cfg.frames_per_turn < 1:
+        raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
     return cfg
 
 
