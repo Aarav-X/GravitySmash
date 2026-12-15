@@ -7,6 +7,7 @@ import pytest
 from freefall.decide.fake import FakeDecider
 from freefall.types import Frame
 
+from brain_host import as_brain_host
 from test_brain import make
 
 
@@ -59,12 +60,13 @@ def test_takeover_discards_the_pending_action_and_replans(action, risk):
     ],
 )
 @pytest.mark.parametrize("stop", [False, True])
-def test_interruption_during_field_retry_discards_the_original_line(when, expected, stop):
+def test_interruption_during_field_retry_discards_the_original_line(monkeypatch, when, expected, stop):
     from freefall.act.executor import ExecResult
     from freefall.elements import ElementStore
 
     from test_elements import FIELD, table
 
+    as_brain_host(monkeypatch, "macos")
     brain, _, _, decider = make(
         ['type #1 "sample"\n', 'done "fresh"\n'], platform="macos", app_client=True, dry_run=False
     )
