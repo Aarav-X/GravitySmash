@@ -12,7 +12,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import STTKeyMissing, make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -267,9 +267,12 @@ class Session:
                 await self.start(text)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
-            await self.emit(
-                "error", code="audio", message="Cannot transcribe or start task"
-            )
+            message = "Cannot transcribe or start task"
+            if isinstance(exc, STTKeyMissing):
+                target = " or ".join(exc.env_vars) or "that provider's key"
+                message += (f": {exc}. Set {target}, "
+                            "or set stt to a provider you have a key for, or type your request instead")
+            await self.emit("error", code="audio", message=message)
 
     async def receive(self, msg):
         if isinstance(msg, bytes):

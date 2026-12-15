@@ -109,6 +109,58 @@ def test_streaming_and_audio(monkeypatch):
     asyncio.run(run())
 
 
+def _audio_error(monkeypatch, stt):
+    """Send one audio clip to a session whose STT is `stt`; return the error event."""
+    for env in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(env, raising=False)
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt = stt
+            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            await send(ws, "input.audio.end")
+            return await until(ws, "error", code="audio")
+
+    return asyncio.run(run())
+
+
+def test_audio_without_an_stt_key_names_the_missing_key(monkeypatch):
+    # An Anthropic-only setup has no key for the default OpenAI transcription.
+    err = _audio_error(monkeypatch, "openai:gpt-4o-mini-transcribe")
+    assert err["message"].startswith("Cannot transcribe or start task: ")
+    assert "no API key for STT openai:gpt-4o-mini-transcribe" in err["message"]
+    assert "Set OPENAI_API_KEY," in err["message"]
+
+
+def test_the_hint_names_the_key_of_the_provider_that_is_missing_its_key(monkeypatch):
+    # A Gemini user must not be told to set an OpenAI key.
+    err = _audio_error(monkeypatch, "gemini:gemini-3.5-flash-lite")
+    assert "no API key for STT gemini:gemini-3.5-flash-lite" in err["message"]
+    assert "Set GEMINI_API_KEY or GOOGLE_API_KEY," in err["message"]
+    assert "OPENAI_API_KEY" not in err["message"]
+    # No default variable is known for groq: the hint stays generic and never guesses one.
+    err = _audio_error(monkeypatch, "groq:whisper-large-v3")
+    assert "Set that provider's key," in err["message"]
+
+
+def test_the_hint_follows_a_custom_key_variable_from_the_config(monkeypatch):
+    # key_envs lets people name their own variable; the hint must name that one, not the default.
+    from freefall.audio.stt import STTKeyMissing, make_stt
+
+    monkeypatch.delenv("MY_STT_KEY", raising=False)
+    cfg = Config(stt="openai:gpt-4o-mini-transcribe")
+    cfg.key_envs["openai"] = ["MY_STT_KEY"]
+    with pytest.raises(STTKeyMissing) as err:
+        asyncio.run(make_stt(cfg.stt, cfg).transcribe(bytes(160), 24000))
+    assert err.value.env_vars == ["MY_STT_KEY"]
+
+
+def test_audio_error_without_a_key_problem_stays_generic(monkeypatch):
+    # Anything else (here an unknown STT) keeps the short message: no internals leak.
+    err = _audio_error(monkeypatch, "nonsense:model")
+    assert err["message"] == "Cannot transcribe or start task"
+
+
 def test_nack_stops_pending_and_requires_fresh_frame():
     async def run():
         async with client() as (ws, s):
