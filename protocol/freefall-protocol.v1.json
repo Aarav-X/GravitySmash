@@ -142,7 +142,7 @@
     "InputTextAppend": {
       "x-events": ["input.text.append"], "x-direction": "client-to-brain",
       "type": "object", "required": ["text"], "additionalProperties": false,
-      "properties": {"text": {"type": "string"}},
+      "properties": {"text": {"type": "string"}, "pointer": {"$ref": "#/$defs/InputAudioEnd/properties/pointer"}},
       "examples": [{"text": "show me a dry run"}]
     },
     "CommandResults": {

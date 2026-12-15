@@ -76,14 +76,22 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
+            if let review = model.review, CGRect(origin: origin, size: size).contains(review.frame.origin) {
+                VoiceReviewBubble(review: review) { command in
+                    guard model.review?.id == review.id else { return }
+                    model.finishReview?(command)
+                }
+                .id(review.id)
+                .position(local(CGPoint(x: review.frame.midX, y: review.frame.midY)))
+            }
+            if (model.visible || model.review != nil) && onThisScreen {
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
                           burst: model.burstStart.map { pose.time - $0 })
                     .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .allowsHitTesting(false)
-                if let b = model.bubble {
+                if model.review == nil, let b = model.bubble {
                     let flip = center.x + 24 + 240 > size.width
                     let w: CGFloat = 264, h: CGFloat = 140
                     // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
@@ -107,7 +115,61 @@ struct OverlayRootView: View {
         .onPreferenceChange(PillFrameKey.self) { r in
             model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
         }
-        .accessibilityHidden(model.confirm == nil)
+        .accessibilityHidden(model.confirm == nil && model.review == nil)
+    }
+}
+
+private struct VoiceReviewBubble: View {
+    let review: BuddyModel.Review
+    let finish: (String?) -> Void
+    @State private var draft: String
+    @State private var editing = false
+    @FocusState private var focused: Bool
+
+    init(review: BuddyModel.Review, finish: @escaping (String?) -> Void) {
+        self.review = review
+        self.finish = finish
+        _draft = State(initialValue: review.text)
+    }
+
+    private func run() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { finish(text) }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if editing {
+                TextField("Voice command", text: $draft, axis: .vertical)
+                    .lineLimit(3...3)
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .onSubmit(run)
+                    .onKeyPress(.return) { run(); return .handled }
+            } else {
+                ScrollView {
+                    Text(draft).font(Theme.Typography.bubble)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            HStack(spacing: 10) {
+                Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if !editing {
+                    Button { editing = true } label: { Label("Edit", systemImage: "pencil") }
+                }
+                Button(action: run) { Label("Run", systemImage: "play.fill") }
+                    .buttonStyle(.borderedProminent).tint(Theme.Palette.canopy)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.leading, review.tailOnLeft ? 22 : 14)
+        .padding(.trailing, review.tailOnLeft ? 14 : 22)
+        .frame(width: review.frame.width, height: review.frame.height)
+        .floatingSurface(BubbleShape(tailOnLeft: review.tailOnLeft), material: .regularMaterial)
     }
 }
 
@@ -245,7 +307,38 @@ public final class OverlayController {
     /// Window numbers to exclude from capture by id (belt and braces).
     public var windowNumbers: [Int] { panels.map(\.windowNumber) }
 
+    func review(_ text: String, submit: @escaping (String) -> Void) {
+        dismissReview()
+        let pointer = Displays.pointer
+        guard let panel = panels.first(where: { CGDisplayBounds($0.displayID).contains(pointer) }) else {
+            model.showError("No display for voice review")
+            return
+        }
+        let bounds = CGDisplayBounds(panel.displayID).insetBy(dx: 10, dy: 38)
+        let width: CGFloat = 324, height: CGFloat = 126
+        let right = pointer.x < bounds.midX
+        let x = min(max(pointer.x + (right ? 34 : -34), bounds.minX + 16), bounds.maxX - 16)
+        let y = min(max(pointer.y + 24, bounds.minY + height / 2), bounds.maxY - height / 2)
+        let frame = CGRect(x: right ? x + 16 : x - 16 - width, y: y - height / 2, width: width, height: height)
+        model.pinForReview(at: CGPoint(x: x - Theme.Buddy.tipToCenter.width, y: y - Theme.Buddy.tipToCenter.height))
+        model.finishReview = { [weak self] command in
+            self?.dismissReview()
+            if let command { submit(command) }
+        }
+        model.review = BuddyModel.Review(text: text, frame: frame, tailOnLeft: right)
+        panel.makeKey()
+    }
+
+    public func dismissReview() {
+        guard model.review != nil else { return }
+        model.review = nil
+        model.finishReview = nil
+        for panel in panels where panel.isKeyWindow { panel.resignKey() }
+        step()
+    }
+
     func rebuild() {
+        dismissReview()
         for p in panels {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
@@ -269,8 +362,9 @@ public final class OverlayController {
         let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
-        OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
-        let overPill = pill?.contains(pointer) ?? false
+        let targets = [pill, model.review?.frame].compactMap { $0 }
+        OwnWindows.setTakingClicks(targets)
+        let overPill = targets.contains { $0.contains(pointer) }
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
         }

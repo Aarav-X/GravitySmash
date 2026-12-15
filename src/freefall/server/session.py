@@ -508,13 +508,15 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
+            no_frame = (result.error or "").startswith("no frames captured")
+            failure = "No screen frame. Check Screen Recording." if no_frame else "Task ended without verification"
+            self.tasks.note(result.summary or (failure if no_frame else result.status), t.id)
             if result.status != "done":
                 self.stopped.add(t.id)
                 await self.emit(
                     "error",
                     code=result.status,
-                    message="Task ended without verification",
+                    message=failure,
                 )
         except TimeoutError:
             message = "Task exceeded its time limit"

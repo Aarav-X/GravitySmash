@@ -16,7 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
-    private var reviewPanel: NSPanel?
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var labelObserver: Any?
@@ -74,7 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             DispatchQueue.main.async { self?.refreshIndicator() }
         }
         listeningObserver = state.$listening.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshIndicator() } }
-        state.showTranscript = { [weak self] text in self?.review(text) }
         state.showDisclosure = { [weak self] in
             guard let self, self.windows["onboarding"]?.isVisible != true else { return }
             self.show("disclosure")
@@ -111,27 +109,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func review(_ text: String) {
-        popover.performClose(nil)
-        reviewPanel?.orderOut(nil)
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 184),
-                            styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Freefall · Review voice command"
-        panel.isReleasedWhenClosed = false
-        panel.isFloatingPanel = true
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView: VoiceReview(text: text) { [weak self, weak panel] command in
-            guard let self, let panel, self.reviewPanel === panel else { return }
-            panel.orderOut(nil)
-            self.reviewPanel = nil
-            if let command { self.state.ask(command) }
-        })
-        reviewPanel = panel
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-    }
-
     @objc func togglePopover() {
         guard let b = statusItem?.button else { return }
         if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
@@ -153,41 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-    }
-}
-
-private struct VoiceReview: View {
-    @State var text: String
-    let finish: (String?) -> Void
-    @FocusState private var editing: Bool
-
-    private func run() {
-        let command = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !command.isEmpty { finish(command) }
-    }
-
-    var body: some View {
-        VStack(spacing: 14) {
-            TextField("Voice command", text: $text, axis: .vertical)
-                .lineLimit(4...4)
-                .font(.body)
-                .focused($editing)
-                .onSubmit(run)
-                .onKeyPress(.return) {
-                    run()
-                    return .handled
-                }
-            HStack {
-                Spacer()
-                Button("Cancel") { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button("Run", action: run)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(18)
-        .frame(width: 460, height: 184)
-        .onAppear { editing = true }
     }
 }
 

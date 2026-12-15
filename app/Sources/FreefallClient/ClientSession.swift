@@ -144,6 +144,7 @@ public final class ClientSession {
 
     /// One Esc: stop talking and wipe the drawings. Esc twice still stops everything.
     func escapePressed() {
+        overlay?.dismissReview()
         stopSpeaking()
         overlay?.model.clearInk()
     }
@@ -193,6 +194,7 @@ public final class ClientSession {
     }
 
     public func close() {
+        overlay?.dismissReview()
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -239,6 +241,9 @@ public final class ClientSession {
             do { try await c.start() } catch {
                 await MainActor.run {
                     self.capturing = false
+                    let denied = !CGPreflightScreenCaptureAccess()
+                    self.overlay?.model.showError(denied ? "Allow Screen Recording for Freefall" : "Screen capture failed")
+                    NSLog("Freefall capture failed: %@ %ld, authorized=%d", (error as NSError).domain, (error as NSError).code, !denied)
                     self.events.log("capture failed: \(error.localizedDescription)")
                 }
             }
@@ -304,13 +309,17 @@ public final class ClientSession {
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
+    private var reviewPointer: ClientState.Point?
+
     public func endAudio(review: Bool = false) {
         struct AudioEnd: Encodable {
             let pointer: ClientState.Point
             let review: Bool
         }
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, AudioEnd(pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded()), review: review))
+        let point = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
+        reviewPointer = review ? point : nil
+        send(EventType.inputAudioEnd, AudioEnd(pointer: point, review: review))
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -495,7 +504,22 @@ public final class ClientSession {
             }
         case EventType.inputTranscript:
             if let t = try? env.payload(AudioTranscript.self) {
-                if t.review { overlay?.model.set(state: .idle) }
+                if t.review, !stopped, let overlay {
+                    overlay.model.set(state: .idle)
+                    overlay.review(t.text) { [weak self, pointer = reviewPointer] text in
+                        guard let self, self.connection.isOpen, !self.stopped else {
+                            self?.overlay?.model.showError("Disconnected. Please try again.")
+                            return
+                        }
+                        struct Request: Encodable {
+                            let text: String
+                            let pointer: ClientState.Point?
+                        }
+                        self.resumeInput()
+                        self.overlay?.model.set(state: .thinking)
+                        self.send(EventType.inputTextAppend, Request(text: text, pointer: pointer))
+                    }
+                }
                 events.transcript(t)
             }
         case EventType.liveTranscript:

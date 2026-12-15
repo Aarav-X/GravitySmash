@@ -170,7 +170,6 @@ final class AppState: ObservableObject {
     }
     @Published var lastTranscript = ""
     @Published var canReview = false
-    var showTranscript: (String) -> Void = { _ in }
 
     func recognitionChanged() {
         defaults.set(recognitionID, forKey: "recognitionID")
@@ -458,9 +457,6 @@ final class AppState: ObservableObject {
         s.events.transcript = { [weak self] transcript in
             guard let self else { return }
             self.lastTranscript = transcript.text
-            if transcript.review {
-                self.showTranscript(transcript.text)
-            }
         }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
@@ -583,6 +579,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        overlay.dismissReview()
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
