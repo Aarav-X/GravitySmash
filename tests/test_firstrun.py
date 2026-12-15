@@ -4,14 +4,13 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
-
 import pytest
 
+from ws_test_server import ws_connection
 from freefall.cli import (app_selection, build_parser, doctor_fixes, doctor_notes, exit_with_app, main,
                               selected_key_report, serve_notes)
 from freefall.commands import Command, parse_all, parse_line
@@ -176,11 +175,8 @@ def test_demo_runs_end_to_end_in_dry_run():
 
     async def run():
         hub = Hub(Config(provider="fake:demo", decider="local"))
-        with TemporaryDirectory(dir="/tmp") as tmp:
-            async with (
-                unix_serve(hub.websocket, tmp + "/ws"),
-                unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-            ):
+        with TemporaryDirectory() as tmp:
+            async with ws_connection(hub.websocket, Path(tmp) / "ws") as ws:
                 await _send(ws, "session.create", mode="dry-run", modes=["dry-run"])
                 await ws.send(_frame())
                 await _send(ws, "input.text.append", text="show me a dry run")
@@ -211,11 +207,8 @@ def test_demo_runs_end_to_end_in_dry_run():
 @asynccontextmanager
 async def _session(cfg, mode):
     hub = Hub(cfg)
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        async with (
-            unix_serve(hub.websocket, tmp + "/ws"),
-            unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-        ):
+    with TemporaryDirectory() as tmp:
+        async with ws_connection(hub.websocket, Path(tmp) / "ws") as ws:
             await _send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"],
                         drive_consent=True)
             await ws.send(_frame())

@@ -4,7 +4,9 @@ import asyncio
 import hmac
 import json
 import os
+import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -59,22 +61,46 @@ class Bridge:
 
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
+        writer = None
         try:
-            reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
-        except (FileNotFoundError, ConnectionRefusedError):
-            pass
+            if sys.platform == "win32":
+                endpoint = json.loads(Path(path).read_text())
+                if not isinstance(endpoint, dict) or not isinstance(endpoint.get("token"), str):
+                    raise ValueError("invalid control endpoint")
+                port, token = int(endpoint["port"]), endpoint["token"]
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5
+                )
+            else:
+                token = None
+                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+            writer = None
         else:
+            response = None
             try:
-                writer.write(json.dumps(dict(op=op, **args)).encode() + b"\n")
+                request = dict(op=op, **args)
+                if token is not None:
+                    request["token"] = token
+                writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
-                response = json.loads(await reader.readline())
+                response = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            except (OSError, TimeoutError, ValueError):
+                response = None
             finally:
                 writer.close()
-            if "error" in response:
-                raise ValueError(response["error"])
-            if "value" in response:
-                await self.close()
-                return response["value"]
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+            if isinstance(response, dict):
+                if response.get("error") == "unauthorized":
+                    response = None  # stale endpoint file; fall back to local
+                elif "error" in response:
+                    raise ValueError(response["error"])
+                elif "value" in response:
+                    await self.close()
+                    return response["value"]
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)
