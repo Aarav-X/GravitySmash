@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -30,6 +31,25 @@ DENY_TEXT = re.compile(
     r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
+# Match command positions (including shell wrappers and pipelines) instead
+# of blocking ordinary prose such as "please format the report".
+WINDOWS_DENY_TEXT = re.compile(
+    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;"']|$)
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )""",
+    re.I | re.X,
+)
+WINDOWS_CONFIRM = ({"cmd", "l"}, {"cmd", "r"}, {"option", "f4"}, {"shift", "forwarddelete"})
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
     {"cmd", "shift", "delete"},
@@ -45,6 +65,9 @@ SAFE_COMBOS = [
     {"cmd", "space"}, {"cmd", "tab"}, {"cmd", "shift", "t"}, {"cmd", "r"}, {"cmd", "["}, {"cmd", "]"},
     {"cmd", "="}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
 ]
+WINDOWS_SAFE_COMBOS = [
+    {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "-")
+] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -95,8 +118,10 @@ class SafetyGate:
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb in TEXT_VERBS and DENY_TEXT.search(cmd.args["text"]):
-            return Verdict("deny", "dangerous shell text")
+        if cmd.verb in TEXT_VERBS:
+            text = cmd.args["text"]
+            if DENY_TEXT.search(text) or (sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
+                return Verdict("deny", "dangerous shell text")
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
             return Verdict("confirm", "persistent input or drag")
         if cmd.verb == "press":
@@ -104,6 +129,8 @@ class SafetyGate:
                     for k in cmd.args["keys"]}
             if {"cmd", "v"} <= keys or {"control", "v"} <= keys:
                 return Verdict("confirm", "clipboard contents are unknown")
+            if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM):
+                return Verdict("confirm", f"Windows shortcut {cmd.raw}")
             if any(c <= keys for c in CONFIRM_COMBOS):
                 return Verdict("confirm", f"irreversible key combo {'+'.join(cmd.args['keys'])}")
         return None
@@ -115,6 +142,8 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
+            if sys.platform == "win32":
+                return not (keys <= SAFE_KEYS or keys in WINDOWS_SAFE_COMBOS)
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
 

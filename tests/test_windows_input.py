@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
 
 
 def signed32(value: int) -> int:
@@ -22,13 +22,15 @@ def backend(monkeypatch):
     from freefall.act.windows import WindowsBackend
 
     monkeypatch.setattr("freefall.act.windows.time", SimpleNamespace(sleep=lambda _s: None))
-    instance = WindowsBackend()
+    instance = WindowsBackend.__new__(WindowsBackend)
+    instance._user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, mode: 30)
     instance._virtual_screen = lambda: (0, 0, 1920, 1080)
     sent: list = []
     instance._dispatch = sent.append
     return instance, sent
 
 
+@windows_only
 def test_input_struct_layout_matches_win32():
     from freefall.act import windows as W
 
@@ -84,10 +86,8 @@ def test_mouse_buttons_and_double_click(backend):
     flags = [i.mi.dwFlags for i in sent[-1]]
     assert flags[0] == (W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK)
     assert flags[-1] == W.MOUSEEVENTF_RIGHTDOWN
-    assert b.buttons_down == {"right"}
     b.post(OSEvent("mouse_up", button="right"))  # hold/release has no coordinates
     assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_RIGHTUP]
-    assert b.buttons_down == set()
     b.post(OSEvent("mouse_move", 30, 40))  # move with a held button is a drag on Windows too
     assert [i.mi.dwFlags for i in sent[-1]] == [W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK]
 
@@ -143,11 +143,12 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
     assert all(i.ki.wVk == 0 and i.ki.dwExtraInfo == OUR_TAG for i in inputs)
 
 
-def test_send_input_failure_surfaces_uipi(backend):
+def test_send_input_failure_surfaces_uipi(monkeypatch):
     from freefall.act.windows import WindowsBackend
     from freefall.act.events import OSEvent
 
-    b = WindowsBackend()
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 0, raising=False)
+    b = WindowsBackend.__new__(WindowsBackend)
     b._virtual_screen = lambda: (0, 0, 1920, 1080)
     b._user32 = SimpleNamespace(SendInput=lambda *a: 0)
     with pytest.raises(OSError, match="elevated"):
@@ -157,6 +158,7 @@ def test_send_input_failure_surfaces_uipi(backend):
         b.post(OSEvent("bogus"))
 
 
+@windows_only
 def test_backend_factory_selects_by_platform():
     from freefall.act.backend import make_input_backend
     from freefall.act.quartz import DryRunBackend

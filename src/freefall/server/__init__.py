@@ -14,6 +14,7 @@ import secrets
 import struct
 import sys
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -91,6 +92,7 @@ class Hub:
             if token is not None and (
                 not isinstance(req, dict)
                 or not isinstance(req.get("token"), str)
+                or not req["token"].isascii()
                 or not hmac.compare_digest(req["token"], token)
             ):
                 result = {"error": "unauthorized"}
@@ -118,44 +120,28 @@ class Hub:
             writer.close()
 
 
-class _WindowsControl:
-    def __init__(self, server, path):
-        self.server = server
-        self.path = path
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        self.path.unlink(missing_ok=True)
-        self.server.close()
-        await self.server.wait_closed()
-        return False
-
-
-async def _start_windows_control(hub, path):
-    """Loopback TCP control server authenticated by a random per-run token."""
+@asynccontextmanager
+async def _windows_control(hub: Hub, path: Path):
+    """Publish the endpoint atomically, only while the listener is alive."""
     token = secrets.token_hex(32)
-    server = await asyncio.start_server(
-        lambda reader, writer: hub.control(reader, writer, token=token), "127.0.0.1", 0, limit=256 << 10
-    )
-    path = Path(path)
-    tmp = None
-    try:
-        endpoint_port = server.sockets[0].getsockname()[1]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-        tmp = Path(tmp_name)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(json.dumps({"port": endpoint_port, "token": token}))
-        os.replace(tmp, path)
-    except BaseException:
-        if tmp is not None:
+
+    async def handle(reader, writer):
+        await hub.control(reader, writer, token=token)
+
+    async with await asyncio.start_server(handle, "127.0.0.1", 0, limit=256 << 10) as server:
+        endpoint = {"port": server.sockets[0].getsockname()[1], "token": token}
+        fd, filename = tempfile.mkstemp(dir=path.parent)
+        tmp = Path(filename)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(endpoint, fh)
+            os.replace(tmp, path)
+        finally:
             tmp.unlink(missing_ok=True)
-        server.close()
-        await server.wait_closed()
-        raise
-    return _WindowsControl(server, path)
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
 
 
 async def serve(host, port, cfg):
@@ -163,7 +149,7 @@ async def serve(host, port, cfg):
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
         if sys.platform == "win32":
-            async with await _start_windows_control(hub, path):
+            async with _windows_control(hub, path):
                 await asyncio.Future()
         else:
             async with await asyncio.start_unix_server(hub.control, path):

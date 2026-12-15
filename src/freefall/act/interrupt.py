@@ -56,9 +56,15 @@ class UserInputMonitor:
 
     def _run(self) -> None:
         if sys.platform == "win32":
-            from .interrupt_win import run_hook
+            try:
+                from .interrupt_win import run_hook
 
-            run_hook(self)
+                run_hook(self)
+            except Exception as exc:
+                self.error = f"Windows input monitor failed: {exc}"
+                if self._ready.is_set():
+                    self.killswitch.trigger(self.error)
+                self._ready.set()
             return
         self._run_quartz()
 
@@ -118,7 +124,8 @@ class UserInputMonitor:
     def start(self) -> "UserInputMonitor":
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
         self._thread.start()
-        self._ready.wait(2.0)
+        if not self._ready.wait(2.0):
+            self.error = "input monitor startup timed out"
         return self
 
     def stop(self) -> None:

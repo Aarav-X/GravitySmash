@@ -64,3 +64,4 @@ def test_hooks_install_and_stop_cleanly():
         assert mon.error is None
     finally:
         mon.stop()
+    assert not mon._thread.is_alive()

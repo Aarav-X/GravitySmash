@@ -18,9 +18,9 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for macOS and the [Windows terminal](#windows-10-and-11) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
-## Try it in 60 seconds
+## Try it in 60 seconds on macOS
 
 You need macOS 14 or later, the Command Line Tools (`xcode-select --install`, no Xcode) and Python 3.11+ or [uv](https://docs.astral.sh/uv/).
 
@@ -38,6 +38,25 @@ Terminal only, no app:
 make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
+
+## Windows 10 and 11
+
+Install Python 3.12 and Git. In PowerShell, run an offline demo that captures the screen without injecting input.
+
+```powershell
+git clone https://github.com/walidboulanouar/freefall
+cd freefall
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\freefall.exe doctor
+.\.venv\Scripts\freefall.exe run --provider fake:demo --decider local --text "Show me a dry run"
+```
+
+For a real model, set its API key in PowerShell and choose `--provider`. Dry-run is the default. The model receives the entire selected display, including other apps. Use `--display 1` for the primary monitor or omit it for the monitor under the cursor.
+
+Only `run --live` injects input. Stay in a normal desktop session. Elevated windows may reject input. Moving the mouse or typing pauses the agent. Press Esc twice within one second to stop. Win+L, Win+R, Alt+F4 and Shift+Delete require confirmation.
+
+`freefall serve` and `freefall mcp` communicate over loopback with a fresh token stored in `~/.freefall/control-<port>.json`. Keep that file private. Without a connected client, MCP stays in dry-run. The menu-bar app, Background and Drive modes, accessibility tree, `--exclude-app` and `bench live` remain macOS-only.
 
 ## How it works
 
@@ -284,7 +303,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS and Windows CLI | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -331,7 +350,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later.
+**Windows or Linux?** The Python CLI supports Windows 10 and 11. The menu-bar app requires macOS 14 or later. Linux is unsupported.
 
 ## Roadmap
 

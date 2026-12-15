@@ -11,7 +11,6 @@ from ctypes import wintypes
 
 from .._win32 import OUR_TAG, ensure_dpi_aware
 from .events import OSEvent
-from .keys import normalize_key
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -142,7 +141,8 @@ class WindowsBackend:
     def __init__(self) -> None:
         ensure_dpi_aware()
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.buttons_down: set[str] = set()
+        self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+        self._user32.SendInput.restype = wintypes.UINT
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -187,18 +187,14 @@ class WindowsBackend:
             # the event carries coordinates, matching QuartzBackend's placement.
             if e.x is not None and e.y is not None:
                 inputs += self._move_inputs(e.x, e.y)
-            if e.kind in {"mouse_move", "mouse_drag"}:
-                pass
-            elif e.kind == "mouse_down":
+            if e.kind == "mouse_down":
                 if e.button not in BUTTON_DOWN:
                     raise ValueError(f"unknown mouse button {e.button!r}")
                 inputs.append(_mouse_input(BUTTON_DOWN[e.button]))
-                self.buttons_down.add(e.button)
             elif e.kind == "mouse_up":
                 if e.button not in BUTTON_UP:
                     raise ValueError(f"unknown mouse button {e.button!r}")
                 inputs.append(_mouse_input(BUTTON_UP[e.button]))
-                self.buttons_down.discard(e.button)
             elif e.kind == "scroll":
                 # OSEvent scroll deltas are CGEvent line units: vertical negative
                 # = down (Windows wheel negative = down), horizontal positive =
@@ -210,8 +206,7 @@ class WindowsBackend:
             self._dispatch(inputs)
             return
         if e.kind in {"key_down", "key_up"}:
-            name = normalize_key(e.key or "") if e.key else None
-            vk = VK_NAMES.get(name) if name else None
+            vk = VK_NAMES.get(e.key or "")  # already canonicalized by the parser
             if vk is None:
                 raise ValueError(f"unavailable key on Windows: {e.key!r}")
             self._dispatch(self._vk_inputs(vk, up=e.kind == "key_up"))

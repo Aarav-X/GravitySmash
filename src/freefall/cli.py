@@ -263,7 +263,10 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
                      f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'")
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable:
+    if not usable and sys.platform == "win32":
+        fixes.append("No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
+                     "For an offline demo run freefall run --provider fake:demo --text hi")
+    elif not usable:
         fixes.append("No model is reachable: no API key in the environment and no local server running. Pick one: "
                      "export OPENROUTER_API_KEY=... (one key, many models), or start Ollama (ollama serve). "
                      "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
@@ -274,7 +277,7 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. "
-                     f"Export {env}=...{hint}.")
+                     f"Set {env} in your environment{hint}.")
     return fixes
 
 
@@ -349,11 +352,12 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
-    for line in selected_key_report(cfg, *app_selection()):
+    selection = (None, None) if sys.platform == "win32" else app_selection()
+    for line in selected_key_report(cfg, *selection):
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else
-          "not running (Freefall.app starts one by itself; by hand: freefall serve)"))
+          "not running (start with freefall serve)"))
     if args.ping:
         print("\nPing (tiny text request, a fraction of a cent each):")
         specs = args.ping_spec or [s for v, s in DEFAULT_PING_MODELS.items() if cfg.api_key(v)]
@@ -439,7 +443,7 @@ async def _run_async(args, cfg: Config) -> int:
     brain = Brain(
         provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
-        ax_chain=element_chain,
+        ax_chain=None if sys.platform == "win32" else element_chain,
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
@@ -450,16 +454,21 @@ async def _run_async(args, cfg: Config) -> int:
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
+        loop = asyncio.get_running_loop()
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=(lambda kind: brain.interrupt(f"user {kind}")) if live else None,
-            on_kill=lambda: out("KILL SWITCH: Esc x2, stopping"),
+            on_user_input=(lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")) if live else None,
+            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
-                out("refusing --live without the input tap (needs Input Monitoring). Use --no-tap to override.")
+                out("refusing --live without the input monitor")
+                monitor.stop()
+                tasks.close()
+                tele.close()
+                await aclose_all()
                 capturer.stop()
                 return 2
         else:
@@ -549,6 +558,9 @@ def cmd_run(args) -> int:
             print(f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
                   "so it runs in dry-run only. Pick a real model for --live.")
             return 2
+        if sys.platform == "win32" and args.no_tap:
+            print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
+            return 2
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
@@ -601,6 +613,9 @@ def cmd_replay(args) -> int:
 
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
+    if args.target == "live" and sys.platform == "win32":
+        print("bench live requires the macOS app", file=sys.stderr)
+        return 2
     if args.target == "live":
         from .bench_live import bench_live
 
@@ -614,8 +629,12 @@ def cmd_bench(args) -> int:
     from .capture.gate import encode_jpeg
 
     cfg = _config_from_args(args)
-    display = pick_display(cfg.display)
-    backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+    try:
+        display = pick_display(cfg.display)
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+    except Exception as exc:
+        print(f"capture unavailable: {exc}", file=sys.stderr)
+        return 2
     grabs, encs, sizes = [], [], []
     for _ in range(args.n):
         t0 = time.perf_counter()
@@ -637,7 +656,7 @@ def cmd_bench(args) -> int:
 
 # ------------------------------------------------------------------------ main
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for macOS")
+    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for macOS and Windows")
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -646,7 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--key-env", action="append", metavar="VENDOR=ENV",
                         help="read VENDOR's key from env var ENV (e.g. anthropic=MY_CLAUDE_KEY)")
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
-        sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture")
+        sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)")
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
 
     r = sub.add_parser("run", help="run the agent loop")
@@ -664,7 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="do not install the listen-only input tap")
+    r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 

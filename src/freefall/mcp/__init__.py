@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -50,6 +51,34 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+async def _exchange(reader, writer, request):
+    try:
+        writer.write(json.dumps(request).encode() + b"\n")
+        await writer.drain()
+        return json.loads(await reader.readline())
+    finally:
+        writer.close()
+
+
+async def _windows_request(path: Path, op: str, args: dict):
+    """A crashed server can leave a stale endpoint. Only connect to loopback."""
+    try:
+        endpoint = json.loads(path.read_text(encoding="utf-8"))
+        port, token = endpoint["port"], endpoint["token"]
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None
+        if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+            return None
+        async with asyncio.timeout(5):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16 << 20)
+            response = await _exchange(reader, writer, dict(op=op, token=token, **args))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if isinstance(response, dict) and response.get("error") != "unauthorized":
+        return response
+    return None
+
+
 class Bridge:
     def __init__(self):
         self.local = None
@@ -61,46 +90,20 @@ class Bridge:
 
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
-        writer = None
         try:
             if sys.platform == "win32":
-                endpoint = json.loads(Path(path).read_text())
-                if not isinstance(endpoint, dict) or not isinstance(endpoint.get("token"), str):
-                    raise ValueError("invalid control endpoint")
-                port, token = int(endpoint["port"]), endpoint["token"]
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5
-                )
+                response = await _windows_request(Path(path), op, args)
             else:
-                token = None
                 reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
-        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
-            writer = None
-        else:
+                response = await _exchange(reader, writer, dict(op=op, **args))
+        except (FileNotFoundError, ConnectionRefusedError):
             response = None
-            try:
-                request = dict(op=op, **args)
-                if token is not None:
-                    request["token"] = token
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await asyncio.wait_for(reader.readline(), 5))
-            except (OSError, TimeoutError, ValueError):
-                response = None
-            finally:
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except Exception:
-                    pass
-            if isinstance(response, dict):
-                if response.get("error") == "unauthorized":
-                    response = None  # stale endpoint file; fall back to local
-                elif "error" in response:
-                    raise ValueError(response["error"])
-                elif "value" in response:
-                    await self.close()
-                    return response["value"]
+        if isinstance(response, dict):
+            if "error" in response:
+                raise ValueError(response["error"])
+            if "value" in response:
+                await self.close()
+                return response["value"]
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)

@@ -115,7 +115,7 @@ class MSSBackend:
 
         # mss objects are thread-affine on Windows (capture runs on the
         # Capturer thread), so create one per grab instead of sharing it.
-        self._mss = getattr(mss, "MSS", mss.mss)
+        self._mss = mss.MSS
 
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
         region = {
@@ -133,16 +133,12 @@ class MSSBackend:
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
     if sys.platform == "win32":
-        # ScreenCaptureKit and app-exclusion filters are macOS-only; on Windows
-        # the portable mss (GDI) backend is the capture path.
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app requires macOS. Windows captures the entire selected display.")
         if prefer in ("sck", "screencapturekit"):
             raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
-        if prefer in ("auto", "mss"):
-            try:
-                return MSSBackend()
-            except Exception as exc:
-                errors.append(f"mss: {exc}")
-        raise CaptureError("; ".join(errors) or f"unknown capture backend {prefer}")
+        if prefer == "auto":
+            prefer = "mss"
     if prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)

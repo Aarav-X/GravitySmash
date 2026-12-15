@@ -25,21 +25,19 @@ def ensure_dpi_aware() -> None:
     global _DPI_AWARE
     if _DPI_AWARE or sys.platform != "win32":
         return
-    _DPI_AWARE = True
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    try:
-        # PER_MONITOR_AWARE_V2 (Windows 10 1703+)
-        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-            return
-    except Exception:
-        pass
-    try:
-        # PROCESS_PER_MONITOR_DPI_AWARE (Windows 8.1+)
-        if ctypes.WinDLL("shcore", use_last_error=True).SetProcessDpiAwareness(2) == 0:
-            return
-    except Exception:
-        pass
-    try:
-        user32.SetProcessDPIAware()  # system-DPI aware fallback
-    except Exception:
-        pass
+    # Windows 10 1703+ supports per-monitor awareness v2.
+    set_context = getattr(user32, "SetProcessDpiAwarenessContext", None)
+    if set_context and set_context(ctypes.c_void_p(-4)):
+        _DPI_AWARE = True
+        return
+
+    # Earlier builds support v1. If the host already set a DPI mode, Windows
+    # rejects changes. Verify that the current mode still gives physical pixels.
+    shcore = ctypes.WinDLL("shcore", use_last_error=True)
+    per_monitor = 2
+    if shcore.SetProcessDpiAwareness(per_monitor) != 0:
+        current = ctypes.c_int()
+        if shcore.GetProcessDpiAwareness(None, ctypes.byref(current)) != 0 or current.value != per_monitor:
+            raise RuntimeError("Per-monitor DPI awareness unavailable. Run Freefall in a fresh Python process.")
+    _DPI_AWARE = True

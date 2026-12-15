@@ -1,4 +1,5 @@
 import asyncio
+import sys
 
 from PIL import Image
 
@@ -48,7 +49,8 @@ def test_confirmation_cannot_be_split_or_padded():
 def test_safe_commands_skip_decider():
     d = FakeDecider()
     gate = SafetyGate(d)
-    for line in ("move 1 1", "scroll 1 1 0 10", "wait 10", "press down", 'say "x"', "press cmd+l"):
+    address = "press ctrl+l" if sys.platform == "win32" else "press cmd+l"
+    for line in ("move 1 1", "scroll 1 1 0 10", "wait 10", "press down", 'say "x"', address):
         assert run(gate.check(parse_line(line))).action == "allow"
     assert d.calls == []
 

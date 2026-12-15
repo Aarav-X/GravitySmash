@@ -38,6 +38,12 @@ _MONITORENUMPROC = ctypes.WINFUNCTYPE(
 )
 
 
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFOEXW)]
+user32.GetMonitorInfoW.restype = wintypes.BOOL
+user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), _MONITORENUMPROC, wintypes.LPARAM]
+user32.EnumDisplayMonitors.restype = wintypes.BOOL
+
+
 def _display_number(device: str, fallback: int) -> int:
     """'\\\\.\\DISPLAY2' -> 2 (stable per monitor), else the enumeration index."""
     match = re.search(r"(\d+)$", device or "")

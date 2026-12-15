@@ -109,7 +109,6 @@ def _api():
 def run_hook(monitor) -> None:
     """Install both hooks on the calling thread and pump messages until stopped."""
     user32, kernel32 = _api()
-    monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
     msg = wintypes.MSG()
     # Create this thread's message queue before another thread can post WM_QUIT.
     user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
@@ -151,18 +150,20 @@ def run_hook(monitor) -> None:
         monitor.error = f"could not install mouse hook (Windows error {err})"
         monitor._ready.set()
         return
-    # ctypes callbacks must stay alive while installed.
-    monitor._hook_procs = (kb_proc, mouse_proc_ref)
+    # Both callback objects stay in this stack frame until we unhook.
+    monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
     monitor._ready.set()
     try:
-        while True:
+        while not monitor.error:
             ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-            if ret <= 0:
+            if ret == -1:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if ret == 0:
                 break
     finally:
         user32.UnhookWindowsHookEx(h_keyboard)
         user32.UnhookWindowsHookEx(h_mouse)
-        monitor._hook_procs = None
+        monitor._hook_thread_id = None
 
 
 def stop_hook(monitor) -> None:

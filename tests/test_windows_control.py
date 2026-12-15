@@ -1,14 +1,19 @@
-"""Windows control channel: loopback TCP + per-run token (skipped elsewhere)."""
+"""Windows control channel: loopback TCP + per-run token."""
 from __future__ import annotations
 
 import asyncio
 import json
-import sys
+from types import SimpleNamespace
 from contextlib import asynccontextmanager
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
+@pytest.fixture(autouse=True)
+def windows_transport(monkeypatch):
+    from freefall import mcp, server
+
+    for module in (server, mcp):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
 
 
 def test_windows_control_channel_auth_and_cleanup(monkeypatch, tmp_path):
@@ -76,12 +81,12 @@ def test_windows_bridge_sends_control_token(monkeypatch, tmp_path):
         listener = await asyncio.start_server(handler, "127.0.0.1", 0)
         port = listener.sockets[0].getsockname()[1]
         control = tmp_path / "control.json"
-        control.write_text(json.dumps({"port": port, "token": "tok-123"}))
+        control.write_text(json.dumps({"port": port, "token": "a" * 64}))
         monkeypatch.setattr(mcp, "socket_path", lambda _port: control)
         bridge = mcp.Bridge()
         try:
             assert await bridge.call("tasks") == {"ok": True}
-            assert received["request"] == {"op": "tasks", "token": "tok-123"}
+            assert received["request"] == {"op": "tasks", "token": "a" * 64}
         finally:
             await bridge.close()
             listener.close()
@@ -90,7 +95,11 @@ def test_windows_bridge_sends_control_token(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
-def test_windows_bridge_ignores_malformed_endpoint(monkeypatch, tmp_path):
+@pytest.mark.parametrize("payload", [
+    "not json", "[]", '{"port": 1}', '{"port": 1, "token": ""}',
+    json.dumps({"port": 65536, "token": "c" * 64}),
+])
+def test_windows_bridge_ignores_malformed_endpoint(monkeypatch, tmp_path, payload):
     import freefall.mcp as mcp
 
     class FakeSession:
@@ -104,7 +113,8 @@ def test_windows_bridge_ignores_malformed_endpoint(monkeypatch, tmp_path):
             pass
 
     control = tmp_path / "control.json"
-    control.write_text(json.dumps({"port": 1}))  # missing token
+    control.write_text(payload)
+    monkeypatch.setattr(asyncio, "open_connection", lambda *_a, **_kw: pytest.fail("invalid endpoint"))
     monkeypatch.setattr(mcp, "socket_path", lambda _port: control)
     monkeypatch.setattr(mcp, "load_config", lambda: object())
     monkeypatch.setattr(mcp, "Session", FakeSession)
