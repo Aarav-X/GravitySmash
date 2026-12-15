@@ -163,6 +163,14 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
+If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
+
+```toml
+stt_language = "fr"
+```
+
+Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. This hint is sent only to the OpenAI-style speech-to-text endpoint (OpenAI, Groq, or a compatible provider that supports it), not Gemini transcription or Live mode. Leave it unset or empty to keep automatic language detection.
+
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
 | Permission | Why |

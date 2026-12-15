@@ -153,6 +153,7 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"
+    stt_language: str = ""  # ISO 639-1 hint for OpenAI-style transcription; empty = auto-detect
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)

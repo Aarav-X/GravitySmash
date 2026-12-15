@@ -36,21 +36,28 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 
 
 class OpenAITranscription:
-    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai"):
+    def __init__(
+        self, model: str, api_key: str | None, base_url: str, vendor: str = "openai",
+        *, language: str = "",
+    ):
         self.model = model
         self.name = f"{vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
+        self.language = language.strip()
         self.last_ms = 0.0
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key:
             raise RuntimeError(f"no API key for STT {self.name}")
+        data = {"model": self.model, "response_format": "json"}
+        if self.language:
+            data["language"] = self.language
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
             headers={"authorization": f"Bearer {self._key}"},
-            data={"model": self.model, "response_format": "json"},
+            data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
         )
@@ -128,7 +135,9 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "fake":
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
+        return OpenAITranscription(
+            model, config.api_key(vendor), config.base_url(vendor), vendor, language=config.stt_language,
+        )
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"))
     raise ValueError(f"unknown STT {spec!r}")

@@ -3,6 +3,8 @@ import asyncio
 import json
 import math
 
+import pytest
+
 from freefall.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
 from freefall.audio.sources import resample, wav_chunks
 from freefall.cli import build_parser, main
@@ -152,8 +154,6 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
     the source is a stub that raises."""
     import types
 
-    import pytest
-
     from freefall import audio, cli
     from freefall.config import Config
 
@@ -174,6 +174,58 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
         asyncio.run(go())
 
 
+@pytest.mark.parametrize(("setting", "expected"), [
+    ("", None),
+    ('stt_language = ""', None),
+    ('stt_language = "fr"', "fr"),
+    ('stt-language = "zh"', "zh"),
+])
+def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected):
+    from email import policy
+    from email.parser import BytesParser
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import load_config
+
+    monkeypatch.delenv("FREEFALL_STT_LANGUAGE", raising=False)
+    monkeypatch.delenv("FREEFALL_OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(setting, encoding="utf-8")
+    cfg = load_config(config_file)
+    pcm = tone(0.1)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.method == "POST"
+        assert str(req.url) == "https://api.openai.com/v1/audio/transcriptions"
+        assert req.headers["authorization"] == "Bearer test-key"
+        header = f"Content-Type: {req.headers['content-type']}\r\n\r\n".encode("ascii")
+        parts = BytesParser(policy=policy.default).parsebytes(header + req.content)
+        fields = {
+            part.get_param("name", header="content-disposition"): part
+            for part in parts.iter_parts()
+        }
+        assert fields["model"].get_payload(decode=True) == b"gpt-4o-mini-transcribe"
+        assert fields["response_format"].get_payload(decode=True) == b"json"
+        assert fields["file"].get_filename() == "audio.wav"
+        assert fields["file"].get_payload(decode=True) == stt_mod.pcm_to_wav(pcm, RATE)
+        if expected is None:
+            assert "language" not in fields
+        else:
+            assert fields["language"].get_payload(decode=True) == expected.encode("ascii")
+        return httpx.Response(200, json={"text": " test transcript "})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+            monkeypatch.setattr(stt_mod, "client", lambda _: mock_client)
+            rec = stt_mod.make_stt(cfg.stt, cfg)
+            assert await rec.transcribe(pcm, RATE) == "test transcript"
+
+    asyncio.run(run())
+
+
 def test_gemini_stt_mocked(monkeypatch):
     from unittest.mock import patch
 
@@ -190,12 +242,14 @@ def test_gemini_stt_mocked(monkeypatch):
         seen["key"] = req.headers.get("x-goog-api-key")
         body = json.loads(req.content)
         seen["mime"] = body["contents"][0]["parts"][0]["inline_data"]["mime_type"]
+        assert body["contents"][0]["parts"][1]["text"] == stt_mod.GeminiTranscription._PROMPT
+        assert "language" not in body
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "open settings"}]}}]})
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         with patch.object(stt_mod, "client", return_value=mock_client):
-            rec = stt_mod.make_stt("gemini:gemini-3.5-flash-lite", Config())
+            rec = stt_mod.make_stt("gemini:gemini-3.5-flash-lite", Config(stt_language="fr"))
             text = asyncio.run(rec.transcribe(tone(0.1), RATE))
     finally:
         asyncio.run(mock_client.aclose())
