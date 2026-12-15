@@ -144,6 +144,22 @@ BACKGROUND_HINT = (
     "typing or pressing keys there."
 )
 
+# Windows and Linux background clients refuse what the shortcut lines above
+# suggest (ctrl+l, alt+tab, win): without this a session there fails each
+# turn with bad_command and the model retries the same shortcut.
+BACKGROUND_HINT_WINDOWS = (
+    "Mode: background. You act inside one app's windows while the user keeps their own pointer and keyboard focus. "
+    "Shortcuts with ctrl, alt, shift or win (ctrl+l, ctrl+s, alt+tab, win) are refused in this mode, and so is "
+    "opening Start: use the element commands (press #N, type #N, focus #N) where the turn lists elements, "
+    "otherwise click the control and type, and plain keys (return, tab, arrows, backspace) still work."
+)
+BACKGROUND_HINT_LINUX = (
+    "Mode: background. You act inside one app while the user keeps their own pointer and keyboard focus. "
+    "Only the element commands work in this mode (press #N, type #N, focus #N): clicks, scrolls, shortcuts and "
+    "other keys are refused. If the turn lists no element you need, say so instead of retrying."
+)
+BACKGROUND_HINTS = {"macos": BACKGROUND_HINT, "windows": BACKGROUND_HINT_WINDOWS, "linux": BACKGROUND_HINT_LINUX}
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

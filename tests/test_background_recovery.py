@@ -372,3 +372,45 @@ def test_copy_grammar():
     assert g.args == dict(x=640, y=400, w=320, h=200) and g.raw == "copy 640 400 320 200"
     # Only the app client lists it; the terminal runner cannot copy.
     assert "copy X Y W H" not in system_prompt(platform="macos")
+
+
+@pytest.mark.parametrize(
+    "platform, says, not_says",
+    [
+        ("windows", "ctrl+l, ctrl+s, alt+tab, win", "Spotlight"),
+        ("linux", "Only the element commands work", "Spotlight"),
+        ("macos", "Spotlight", "are refused"),
+    ],
+)
+def test_background_hint_matches_what_the_client_refuses(monkeypatch, platform, says, not_says):
+    # Windows and Linux background clients refuse shortcuts the prompt
+    # otherwise suggests; the model is told so on every turn.
+    seen = []
+    planner(monkeypatch, [['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform=platform) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="open Safari and search for kites")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    _, context = seen[0]
+    assert "Mode: background." in context
+    assert says in context and not_says not in context
+
+
+def test_no_background_hint_outside_background_mode(monkeypatch):
+    seen = []
+    planner(monkeypatch, [['done "ok"']], seen)
+
+    async def run():
+        async with client("dry-run", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="open Safari and search for kites")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert "Mode: background." not in seen[0][1]
