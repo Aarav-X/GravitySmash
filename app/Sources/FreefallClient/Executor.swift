@@ -24,6 +24,8 @@ public struct ExecOutcome: Sendable {
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
+    /// A quit request is provisional until the client observes the app exit.
+    var quitCheck: (@Sendable () -> Bool)?
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
                 planned: [OSEvent] = [], cursor: CGPoint? = nil)
@@ -185,6 +187,7 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
+        if case .quit(let name) = cmd { return quit(name) }
         if case .open(let name) = cmd { return open(name) }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
@@ -556,6 +559,33 @@ public final class Executor {
             observed["opened_app"] = app.localizedName
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+    }
+
+    // MARK: - quit "name"
+
+    var quitTargets: () -> [QuitTarget] = QuitTarget.running
+
+    private func quit(_ name: String) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        guard held.isEmpty else { return fail("quit_input_held") }
+        let query = name.trimmingCharacters(in: .whitespaces)
+        let allowedPID = targetApp.flatMap { ScreenCapturer.targetProcess($0)?.processIdentifier }
+        let matches = quitTargets().filter { $0.matches(query) }
+        if targetApp != nil, matches.count != 1 || matches.first?.pid != allowedPID {
+            return fail("off_target_app")
+        }
+        guard matches.count <= 1 else { return fail("quit_ambiguous") }
+        guard let target = matches.first else { return fail("quit_not_running") }
+        guard target.pid != ownPID else { return fail("off_target_app") }
+        if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now()) }
+        guard target.request() else { return fail("quit_refused") }
+        if lastPID == target.pid {
+            lastPID = nil
+            lastFocused = nil
+        }
+        var out = ExecOutcome(ok: true, via: "workspace", postedAt: clock.now())
+        out.quitCheck = target.exited
+        return out
     }
 
     // MARK: - copy X Y W H

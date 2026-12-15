@@ -110,8 +110,10 @@ SYSTEM_PROMPT = _platform_prompt()
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
+- When the user asks to close or quit an application, write quit "Name" with its exact app name in the user's language or its bundle identifier. This works in the background, even without a visible window. Never use the app switcher, keyboard shortcuts or window buttons to quit an app. Closing only a document or window is a separate action. Never force quit or dismiss a save prompt. A successful quit confirms exit. If that completes the request, follow with done.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 OPEN_COMMAND_LINE = (
+    'quit "Name"               (request a normal app quit and wait for exit)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
@@ -122,7 +124,7 @@ BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
     'Mission Control) do nothing: open or switch apps with open "Name", and click inside a window before '
-    "typing or pressing keys there."
+    'typing or pressing keys there. Quit a named app directly with quit "Name". The client verifies its exit.'
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
