@@ -21,6 +21,7 @@ from .voice import stt_failure_reason
 
 MAX_PENDING = 8
 IDLE_SECONDS = 600
+_DECISION_FAILURE = "voice decision failed. Freefall could not tell if you were addressing it. Check --decider."
 _STOP = re.compile(r"(?:free[ -]?fall[\s,.:;!?–—]+)?stop(?: listening)?[.!?]*", re.IGNORECASE)
 
 
@@ -129,6 +130,7 @@ async def run_continuous(
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
 
     async def chunks():
+        warned = False
         async for pcm, rate in source:
             if switch.stopped:
                 return
@@ -136,7 +138,11 @@ async def run_continuous(
             if switch.stopped:
                 return
             if pipe.events:
-                if pipe.events[-1].kind == "ignored":
+                # A microphone has no clean EOF. Report a failed decision once and keep listening.
+                if not args.voice_file and pipe.had_final_decision_failure and not warned:
+                    out(_DECISION_FAILURE)
+                    warned = True
+                elif pipe.events[-1].kind == "ignored":
                     out("voice ignored")
                 pipe.events.clear()  # Do not retain a session-long transcript.
                 await asyncio.sleep(0)  # Give the worker a turn even with buffered audio.
@@ -165,6 +171,9 @@ async def run_continuous(
                 return 1
             completed += 1
         if not completed:
+            if pipe.had_final_decision_failure:
+                out(_DECISION_FAILURE)
+                return 3
             out("no utterance addressed to the agent; nothing to do")
         return 0 if completed else 1
 

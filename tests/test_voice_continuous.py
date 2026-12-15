@@ -16,10 +16,12 @@ from freefall.tasks import TaskStore
 from freefall.types import DisplayGeometry, Frame
 
 
-@pytest.mark.parametrize("outcome", ["done", "asked", "error", "timeout", "denied"])
-def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize("fast_path", [True, False])
+@pytest.mark.parametrize("outcome", ["done", "asked", "error", "timeout", "denied", "capture loss"])
+def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome, fast_path):
     async def run():
         planning, heard = asyncio.Event(), asyncio.Event()
+        capture_lost = None
         words = ["open calendar", "nice weather", "scroll down", "scroll down"]
         stt = SimpleNamespace(name="fake", transcribe=AsyncMock(side_effect=words))
 
@@ -45,7 +47,10 @@ def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
             await heard.wait()
             if outcome == "error":
                 raise ValueError("planner failed")
-            if outcome == "timeout":
+            if outcome == "capture loss":
+                assert capture_lost is not None
+                capture_lost()
+            if outcome in ("timeout", "capture loss"):
                 try:
                     await asyncio.Future()
                 except asyncio.CancelledError:
@@ -60,12 +65,15 @@ def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
 
         async def record(brain, task):
             assert not brain.gate.held and not brain.confirmed
+            assert brain.gate.fast_path is fast_path
             calls.append(("start", task))
             result = await original(brain, task)
             calls.append(("end", result.status))
             return result
 
         def capture(c):
+            nonlocal capture_lost
+            capture_lost = c.on_capture_lost
             c.ring.push(Frame(b"\xff\xd8jpeg", 640, 480, c.clock.now(), display=c.display))
             return c
 
@@ -84,12 +92,13 @@ def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
             monkeypatch.setattr(SafetyGate, "finalize", AsyncMock(return_value=Verdict("deny", "declined")))
         args = cli.build_parser().parse_args(["run", "--continuous", "--voice-file", "fixture.wav", "--no-tap"])
         cfg = Config(provider="fake:demo", decider="local", data_dir=str(tmp_path), runs_dir=str(tmp_path))
+        cfg.risk_fast_path = fast_path
         if outcome == "timeout":
             cfg.max_seconds = 0.1
         rc = await cli._run_async(args, cfg)
         expected = [words[0]] + (words[2:] if outcome == "done" else [])
         assert [text for event, text in calls if event == "start"] == expected
-        if outcome not in ("timeout", "denied"):
+        if outcome not in ("timeout", "denied", "capture loss"):
             assert calls == [event for text in expected for event in (("start", text), ("end", outcome))]
         assert rc == (0 if outcome == "done" else 1)
         assert stt.transcribe.await_count == len(words)

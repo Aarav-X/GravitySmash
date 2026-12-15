@@ -186,6 +186,49 @@ def test_long_utterances_are_checked_only_once_and_eof_finishes_the_last(monkeyp
     assert "voice ignored" in log and words[1] not in " ".join(log)
 
 
+@pytest.mark.parametrize(
+    "scores,code",
+    [([None], 3), ([None, 0.0], 3), ([0.0], 1), ([None, 1.0], 0)],
+)
+def test_file_distinguishes_decision_failure_from_background_speech(monkeypatch, scores, code):
+    async def chunks(*args, **kwargs):
+        for i in range(len(scores)):
+            if i:
+                yield SILENCE, 16000
+            yield SPEECH, 16000  # The last decision happens at EOF.
+
+    answers = [RuntimeError("private detail") if p is None else [SimpleNamespace(probability=p)] for p in scores]
+    monkeypatch.setattr(LocalDecider, "decide", AsyncMock(side_effect=answers))
+    run, log = AsyncMock(return_value=True), []
+    words = ["private transcript", "open notes"][: len(scores)]
+    assert asyncio.run(start(monkeypatch, chunks, words, run, KillSwitch(), log, file=True)) == code
+    assert [call.args[0] for call in run.await_args_list] == (["open notes"] if code == 0 else [])
+    output = " ".join(log)
+    assert ("voice decision failed" in output) == (code == 3)
+    assert ("--decider" in output) == (code == 3)
+    assert ("no utterance addressed" in output) == (code == 1)
+    assert "private" not in output
+
+
+def test_mic_reports_a_failed_decision_and_keeps_listening(monkeypatch):
+    monkeypatch.setattr(session, "desktop_unlocked", lambda: True)
+    decisions = AsyncMock(side_effect=[[], TimeoutError(), [SimpleNamespace(probability=1.0)]])
+    monkeypatch.setattr(LocalDecider, "decide", decisions)
+    run, log = AsyncMock(return_value=False), []
+
+    async def chunks():
+        for _ in range(3):
+            yield SPEECH, 16000
+            yield SILENCE, 16000
+        await asyncio.Future()
+
+    job = start(monkeypatch, chunks, ["private transcript"] * 2 + ["open notes"], run, KillSwitch(), log)
+    assert asyncio.run(asyncio.wait_for(job, 2)) == 1
+    run.assert_awaited_once_with("open notes")
+    assert sum("voice decision failed" in line and "--decider" in line for line in log) == 1
+    assert "private transcript" not in " ".join(log)
+
+
 def test_locked_desktop_never_opens_the_microphone(monkeypatch):
     monkeypatch.setattr(session, "desktop_unlocked", lambda: False)
     run = AsyncMock()
