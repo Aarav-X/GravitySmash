@@ -7,6 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
+from ..config import _is_loopback
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
@@ -50,7 +51,10 @@ class OpenAIResponses:
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
+        # Same rule as the pooled client: a local server is reached directly,
+        # never through HTTP_PROXY.
+        local = _is_loopback(httpx.URL(self.base_url).host)
+        async with httpx.AsyncClient(timeout=60, trust_env=not local) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/responses",

@@ -96,3 +96,43 @@ def test_pooled_client_is_not_reused_across_event_loops():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_openai_responses_on_loopback_skips_proxy(monkeypatch):
+    """A local Responses server (LiteLLM, a dev proxy) must not go through
+    HTTP_PROXY, like every other adapter that uses the pooled client."""
+    from freefall.providers.base import Message
+    from freefall.providers.openai_responses import OpenAIResponses
+
+    class Handler(_Handler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            if self.path.startswith("http://"):
+                self.send_response(502)  # reached as a proxy
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            body = (
+                b'data: {"type":"response.output_text.delta","delta":"done"}\n\n'
+                b'data: {"type":"response.completed","response":{}}\n\n'
+            )
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        local = f"http://127.0.0.1:{server.server_port}"
+        for key in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("http_proxy", local)
+
+        async def check():
+            provider = OpenAIResponses(api_key="test", base_url=local + "/v1")
+            return [text async for text in provider.stream([Message("user", "hi")])]
+
+        try:
+            assert asyncio.run(check()) == ["done"]
+        finally:
+            server.shutdown()
