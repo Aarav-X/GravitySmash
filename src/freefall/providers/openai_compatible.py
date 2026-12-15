@@ -74,6 +74,11 @@ class OpenAICompatibleProvider:
             p.update(OLLAMA_THINK_OFF)
         return p
 
+    def _choice_delta(self, choice: dict) -> dict:
+        if choice.get("finish_reason") == "length":
+            self.timing.truncated = True
+        return choice.get("delta") or {}
+
     async def stream(
         self,
         messages: list[Message],
@@ -97,7 +102,7 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                text = self._choice_delta(choice).get("content")
                 if text:
                     self.timing.mark_token()
                     yield text

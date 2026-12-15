@@ -110,7 +110,7 @@ class VercelProvider(OpenAICompatibleProvider):
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"vercel error: {redact(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                delta = choice.get("delta") or {}
+                delta = self._choice_delta(choice)
                 text = delta.get("content")
                 if text:
                     self.timing.mark_token()
@@ -124,10 +124,12 @@ class VercelProvider(OpenAICompatibleProvider):
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
-        for _, call in sorted(calls.items()):
-            if call["name"]:
-                self.timing.mark_token()
-                yield "\n" + tool_call_line(call["name"], call["arguments"], tools) + "\n"
+        # A tool line's leading newline would also complete any cut-off text.
+        if not self.timing.truncated:
+            for _, call in sorted(calls.items()):
+                if call["name"]:
+                    self.timing.mark_token()
+                    yield "\n" + tool_call_line(call["name"], call["arguments"], tools) + "\n"
         self.timing.mark_done()
 
 

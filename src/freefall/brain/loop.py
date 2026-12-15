@@ -964,8 +964,8 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
-    async def _turn(self, turn: int) -> tuple[int, bool]:
-        """Run one planner turn. Returns (#commands, stopped_early)."""
+    async def _turn(self, turn: int) -> tuple[int, bool, bool]:
+        """Run one planner turn. Returns (#commands, stopped_early, truncated_line)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
@@ -1076,6 +1076,7 @@ class Brain:
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
+        truncated_line = False
         text_parts: list[str] = []
 
         done_queued = False
@@ -1130,7 +1131,12 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
-                handle(parser.flush(), self.clock.now(), line_start)
+                # A cut-off coordinate can still parse. Drain complete lines as usual.
+                pt = getattr(self.provider, "timing", None)
+                if getattr(pt, "truncated", False):
+                    truncated_line = not done_queued and bool(parser.buffer.strip())
+                else:
+                    handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -1173,7 +1179,7 @@ class Brain:
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
-        return n_cmds, stopped or self.killswitch.stopped
+        return n_cmds, stopped or self.killswitch.stopped, truncated_line
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -1420,13 +1426,16 @@ class Brain:
                 self._hold.set()
                 self._hold = None
             try:
-                n, stopped = await turn_task
+                n, stopped, truncated_line = await turn_task
             except Exception as exc:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if truncated_line and not stopped:
+                result.status, result.error = "error", "planner hit the token limit mid-line"
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
