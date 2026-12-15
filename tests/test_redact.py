@@ -18,6 +18,8 @@ from freefall.types import Frame
 OR_KEY = "sk-or-v1-" + "0a" * 16  # synthetic keys, built at runtime
 ODD_KEY = "zz9plural-z-alpha-synthetic-777"  # no known shape: only caught as a configured value
 GOOGLE_KEY = "AIza" + "S" * 35
+LLMTR_KEY = "llmtr-" + "0b" * 24
+LLMTR_NAMED_KEY = "llmtr-acme-co-" + "1c" * 20
 
 
 @pytest.fixture
@@ -89,6 +91,21 @@ def test_error_codes_survive(keys):
         == "rate_limited: quota"
     assert _http._safe_error_text(b'[{"error": {"message": "model not found", "status": "NOT_FOUND"}}]') \
         == "NOT_FOUND: model not found"
+
+
+def test_llmtr_key_shapes_are_scrubbed_but_its_header_names_stay():
+    out = redact(f"invalid key {LLMTR_KEY}; also {LLMTR_NAMED_KEY}")
+    assert LLMTR_KEY not in out and LLMTR_NAMED_KEY not in out and "0b0b" not in out and "1c1c" not in out
+    assert out == f"invalid key {MARK}; also {MARK}"
+    note = "x-llmtr-dropped-parameters: temperature"
+    assert redact(note) == note
+
+
+def test_llmtr_key_echoed_by_the_gateway_is_scrubbed(keys, mock, monkeypatch):
+    monkeypatch.setenv("LLMTR_API_KEY", LLMTR_KEY)
+    mock(lambda r: httpx.Response(401, json={"error": {"message": f"invalid api key {LLMTR_KEY}"}}))
+    msg = fail_with(get_provider("llmtr:google/gemini-3.1-flash-lite", Config()))
+    assert LLMTR_KEY not in msg and "llmtr-0b" not in msg and "invalid api key" in msg
 
 
 def test_redact_shapes_and_custom_key_env(monkeypatch):

@@ -99,6 +99,37 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_llmtr_stream(mock, monkeypatch):
+    seen = mock(lambda r: sse([
+        {"choices": [{"delta": {"content": "click 500 "}}]},
+        {"choices": [{"delta": {"content": "300\n"}}], "usage": {"prompt_tokens": 9, "completion_tokens": 3}},
+    ]))
+    p = get_provider("llmtr:google/gemini-3.1-flash-lite", cfg_with(monkeypatch, LLMTR_API_KEY="l"))
+    assert p.name == "llmtr:google/gemini-3.1-flash-lite"
+    assert "".join(collect(p)) == "click 500 300\n"
+    req = seen[0]
+    assert str(req.url) == "https://llmtr.com/v1/chat/completions"
+    assert req.headers["authorization"] == "Bearer l"
+    body = json.loads(req.content)
+    assert body["model"] == "google/gemini-3.1-flash-lite" and body["stream"] is True
+    assert body["messages"][0] == {"role": "system", "content": "sys"}
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "reasoning" not in body  # OpenRouter's field; LLMTR gets plain Chat Completions
+    assert p.timing.input_tokens == 9 and p.timing.output_tokens == 3
+    # Gemini models point on a 0-1000 grid, the rest in pixels, as on OpenRouter.
+    assert p.coordinate_space == "norm1000"
+    assert get_provider("llmtr:anthropic/claude-haiku-5.5", Config()).coordinate_space == "pixels"
+
+
+def test_llmtr_without_key_fails_before_any_request(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("LLMTR_API_KEY", raising=False)
+    p = get_provider("llmtr:anthropic/claude-haiku-5.5", Config())
+    with pytest.raises(ProviderError, match="LLMTR_API_KEY"):
+        collect(p)
+    assert seen == []
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"}))
     p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))

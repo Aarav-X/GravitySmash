@@ -43,6 +43,8 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
                 r"(?!Bearer\b|Basic\b|" + _AUTH_SCHEMES + r"\b)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
     # OpenAI, OpenRouter, Anthropic, DashScope style: sk-..., sk-or-v1-..., sk-ant-...
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),
+    # LLMTR keys: llmtr-<hex>, or llmtr-<name>-<hex> for named and enterprise keys
+    (re.compile(r"\bllmtr-(?:[A-Za-z0-9]+-)*[0-9a-fA-F]{32,}"), MARK),
     # Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
