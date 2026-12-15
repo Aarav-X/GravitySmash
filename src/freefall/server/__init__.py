@@ -186,5 +186,5 @@ async def serve(host, port, cfg, *, on_ready: Callable[[int], None] | None = Non
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
             if on_ready is not None:
-                on_ready(port or listener.sockets[0].getsockname()[1])
+                on_ready(port or next(iter(listener.sockets)).getsockname()[1])
             await asyncio.Future()

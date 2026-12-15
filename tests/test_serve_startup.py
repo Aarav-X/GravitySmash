@@ -62,7 +62,8 @@ def test_ready_after_both_listeners_start(run_serve, monkeypatch, capsys, port):
     @asynccontextmanager
     async def websocket(*args, **kwargs):
         events.append("websocket")
-        yield SimpleNamespace(sockets=[SimpleNamespace(getsockname=lambda: ("127.0.0.1", 8799))])
+        socket = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 8799))
+        yield SimpleNamespace(sockets=iter([socket]))
 
     @asynccontextmanager
     async def control():
