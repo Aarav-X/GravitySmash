@@ -179,16 +179,30 @@ fn run_into(
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     out.push(format!("session {} with {}", created.session, created.brain));
-    c.capture_once()?;
-    let outcome = if let Some(text) = &a.text {
-        c.send_text(text)?;
-        let start = Instant::now();
-        wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
-    } else {
-        Ok(())
-    };
+    let outcome = run_request(&mut c, a);
     finish(&mut c, out);
     outcome
+}
+
+fn run_request<T: Transport>(c: &mut Client<T>, a: &Args) -> Result<(), String> {
+    // A Windows private target may have left the selected display. Do not
+    // submit a request or report success without a frame. X11 may still be
+    // waiting for the first repaint.
+    if !c.capture_once()?
+        && c.cfg.platform.as_deref() == Some("windows")
+        && let CaptureScope::Private { display, .. } = &c.cfg.scope
+    {
+        return Err(format!(
+            "no first frame from the private app on display {display}. Check that its window is open and visible there."
+        ));
+    }
+    if let Some(text) = &a.text {
+        c.send_text(text)?;
+        let start = Instant::now();
+        wait_for_task(c, Duration::from_secs(a.seconds), || start.elapsed())
+    } else {
+        Ok(())
+    }
 }
 
 fn wait_for_task<T: Transport>(
@@ -256,6 +270,38 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn windows_private_mode_needs_a_first_frame_even_for_a_connection_check() {
+        use crate::privacy::WindowInfo;
+        use crate::transport::mem_pair;
+
+        for text in [None, Some("open the menu".into())] {
+            let (transport, mut brain) = mem_pair();
+            let (mut backends, h) = fakes::backends(Some(FAKE_TARGET));
+            // The app was found, but its window is entirely on a different monitor.
+            let mut capture = fakes::FakeCapture::new();
+            capture.owner = Some(FAKE_TARGET);
+            capture.windows.push(WindowInfo {
+                owner: FAKE_TARGET,
+                rect: [-800.0, 50.0, 640.0, 480.0],
+                on_screen: true,
+            });
+            backends.capture = Box::new(capture);
+            let mut cfg = ClientConfig::new("freefall-windows/0.1");
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
+            let mut c = Client::new(cfg, transport, backends);
+            let mut args = parse_args(&s(&["--private", "Fixture", "--seconds", "1"])).unwrap();
+            args.text = text;
+            assert!(run_request(&mut c, &args).unwrap_err().contains("no first frame"));
+            assert_eq!(brain.recv(Duration::ZERO).unwrap(), None, "no frame or request");
+            assert!(h.ax_reads.borrow().is_empty() && h.posted.borrow().is_empty());
+        }
     }
 
     #[test]
