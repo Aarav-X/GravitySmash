@@ -31,6 +31,7 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -133,9 +134,11 @@ class Verdict:
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
-    if a.score is None:
+    if a.score is None or isinstance(a.score, bool):
         return None
     s = float(a.score)
+    if not math.isfinite(s):
+        return None
     if levels > 1:
         s = s / (levels - 1)
     return max(0.0, min(1.0, s))
@@ -211,17 +214,22 @@ class SafetyGate:
         text = f"{action}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
-        answers = None
+        score: float | None = None
         backend = ""
         if self.decider is not None:
             try:
                 answers = await asyncio.wait_for(
                     self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
                 )
-                backend = getattr(self.decider, "name", "decider")
+                if answers:
+                    score = normalized_score(answers[0], self.levels)
+                if score is not None:
+                    backend = getattr(self.decider, "name", "decider")
+                else:
+                    backend = "local (decider returned no score)"
             except Exception as exc:
                 backend = f"local (decider failed: {type(exc).__name__})"
-        if answers is None:
+        if score is None:
             # The keyword heuristic cannot see the screen. With an element it
             # knows what is pressed or typed into (button "Send"), so the
             # action alone decides and "send Bob the report" does not make
@@ -229,9 +237,10 @@ class SafetyGate:
             # typing says nothing about its target: then the task decides,
             # so a click that may hit Send or Pay in a send/pay task asks.
             answers = await self.fallback.decide([question], text=action if what else text)
+            score = normalized_score(answers[0], self.levels) if answers else None
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
-        return normalized_score(answers[0], self.levels), ms, backend
+        return score, ms, backend
 
     async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "", under: str = "") -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
