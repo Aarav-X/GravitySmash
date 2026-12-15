@@ -389,6 +389,20 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def _print_displays(index: int) -> None:
+    from .capture.displays import cursor_position, list_displays, validate_display_index
+
+    displays = list_displays()
+    unit = "px" if sys.platform == "win32" else "pt"
+    for number, d in enumerate(displays, start=1):
+        main = " main" if d.is_main else ""
+        print(f"  --display {number} (id {d.display_id}{main}): origin ({d.x:.0f},{d.y:.0f}) "
+              f"{d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x")
+    validate_display_index(index, len(displays))
+    cx, cy = cursor_position()
+    print(f"  --display 0 (default): display under the cursor at ({cx:.0f},{cy:.0f})")
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
@@ -396,18 +410,12 @@ def cmd_doctor(args) -> int:
     perms = _perm_checks()
     for name, status, why in perms:
         print(f"  {name:<17} {status:<14} {why}")
+    print("\nDisplays:")
+    display_fix = None
     try:
-        from .capture.displays import cursor_position, list_displays
-
-        print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
-        for d in list_displays():
-            main = " main" if d.is_main else ""
-            print(f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x")
-        cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        _print_displays(cfg.display)
     except Exception as exc:
-        print(f"\nDisplays: error {exc}")
+        display_fix = str(exc) or "Check that a display is available for capture."
     print("\nProvider keys (env var names only, values never printed):")
     for vendor in ("openai", "anthropic", "gemini", "openrouter", "openai-compatible", "typesafe", "deepgram"):
         src = cfg.api_key_source(vendor)
@@ -438,6 +446,8 @@ def cmd_doctor(args) -> int:
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
+    if display_fix:
+        fixes.append(display_fix)
     if point_fix:
         fixes.append(point_fix)
     if plan_fix:
@@ -500,7 +510,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
     )
     unit = "px" if sys.platform == "win32" else "pt"
-    out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
+    out(f"capture: {backend.name} display id {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
     capturer.start()
 
@@ -783,7 +793,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--config", help="TOML config path")
         sp.add_argument("--key-env", action="append", metavar="VENDOR=ENV",
                         help="read VENDOR's key from env var ENV (e.g. anthropic=MY_CLAUDE_KEY)")
-        sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
+        sp.add_argument("--display", type=int,
+                        help="0 = display under cursor (default), N = display number from freefall doctor (main first)")
         sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)")
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
 
