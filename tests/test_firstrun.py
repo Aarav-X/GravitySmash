@@ -47,6 +47,7 @@ def _clear_keys(monkeypatch):
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
+        "ARK_API_KEY",
         "DEEPSEEK_API_KEY",
         "TYPESAFE_API_KEY",
     ):
@@ -349,5 +350,24 @@ def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
     # No DeepSeek key: DeepSeek is not used for anything, voice included.
     monkeypatch.delenv("DEEPSEEK_API_KEY")
     cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
+
+
+def test_ark_push_to_talk_requires_selected_planner_and_unconfigured_default(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("ARK_API_KEY", "test-key")
+    cfg = Config(provider="ark:seed")
+    serve_notes(cfg)
+    assert cfg.stt == "ark:seed"
+    for other in ("whisper-local", "gemini:other", "openai-compatible:custom"):
+        cfg = Config(provider="ark:seed", stt=other)
+        serve_notes(cfg)
+        assert cfg.stt == other
+    cfg = Config(provider="fake:demo")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    cfg = Config(provider="ark:seed")
     serve_notes(cfg)
     assert cfg.stt == Config().stt
