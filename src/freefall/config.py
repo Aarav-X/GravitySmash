@@ -465,6 +465,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
         env = f"FREEFALL_{f.name.upper()}"
+        if env in FREEFALL_ENVS:
+            continue  # applied below, and only when set to a value
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
