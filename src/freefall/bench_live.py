@@ -507,7 +507,10 @@ async def bench_live(args, cfg: Config) -> int:
     out.write_text(json.dumps([asdict(r) for r in results], indent=1), encoding="utf-8")
     print(f"\nraw results: {out}")
     if args.json:
-        shutil.copy(out, args.json)
+        try:
+            shutil.copy(out, args.json)
+        except shutil.SameFileError:
+            pass  # This destination already contains the original report.
     if tripped:
         print(f"\nFRAME GUARD TRIPPED: {tripped}. The bench stopped; nothing after that frame reached a model.")
         return 3
