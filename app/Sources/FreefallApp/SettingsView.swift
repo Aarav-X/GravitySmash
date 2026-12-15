@@ -294,7 +294,7 @@ struct SettingsView: View {
                 Toggle("Review before running", isOn: $state.reviewVoice)
                     .disabled(state.listening || (!state.canReview && !state.reviewVoice))
                 if state.reviewVoice {
-                    Text("Edit the transcript in the menu bar and press Return to run.").font(T.callout)
+                    Text("Edit the command, then choose Run (Return) or Cancel (Esc).").font(T.callout)
                 }
                 if !state.lastTranscript.isEmpty {
                     LabeledContent("Last transcript") { Text(state.lastTranscript).textSelection(.enabled) }

@@ -141,8 +141,8 @@ whisper-cli on release. The selected planner still receives the resulting text.
 
 In Settings → Voice, choose an installed recognizer or **Brain configuration** to
 use the usual server settings. Changing the model reconnects the app-managed
-brain. **Review before running** opens the transcript in the menu bar for edits.
-Press Return to submit it as a typed request. **Speak replies** controls playback independently.
+brain. **Review before running** opens an editable command panel.
+Choose Run (Return) to submit or Cancel (Esc) to discard. **Speak replies** controls playback independently.
 
 For Whisper, put whisper-cli next to the Freefall Python executable. The picker
 looks for ggml-*.bin in Freefall/Models, superwhisper and MacWhisper/models under

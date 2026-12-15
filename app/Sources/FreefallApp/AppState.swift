@@ -170,7 +170,7 @@ final class AppState: ObservableObject {
     }
     @Published var lastTranscript = ""
     @Published var canReview = false
-    var showTranscript: () -> Void = {}
+    var showTranscript: (String) -> Void = { _ in }
 
     func recognitionChanged() {
         defaults.set(recognitionID, forKey: "recognitionID")
@@ -459,8 +459,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.lastTranscript = transcript.text
             if transcript.review {
-                self.draft = transcript.text
-                self.showTranscript()
+                self.showTranscript(transcript.text)
             }
         }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }

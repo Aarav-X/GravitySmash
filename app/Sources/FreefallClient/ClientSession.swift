@@ -496,7 +496,6 @@ public final class ClientSession {
         case EventType.inputTranscript:
             if let t = try? env.payload(AudioTranscript.self) {
                 if t.review { overlay?.model.set(state: .idle) }
-                overlay?.model.transcript(t.text)
                 events.transcript(t)
             }
         case EventType.liveTranscript:
