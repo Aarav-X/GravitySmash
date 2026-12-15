@@ -15,6 +15,15 @@ struct OnboardingView: View {
     @State var keySaved = false
     var finish: () -> Void = {}
 
+    /// `page` and `replied` set the initial values of the matching @State, so the
+    /// screenshot mode (`--shot onboarding*`) can open a specific onboarding page.
+    init(state: AppState, page: Page = .microphone, replied: Bool = false, finish: @escaping () -> Void = {}) {
+        self.state = state
+        _page = State(initialValue: page)
+        _replied = State(initialValue: replied)
+        self.finish = finish
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             art.frame(height: page == .sayHi ? 260 : page == .model ? 160 : 200).clipped()
