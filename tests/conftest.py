@@ -18,7 +18,6 @@ POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Wind
 POSIX_MODES = "checks POSIX file modes (0700 folders, 0600 files); Windows uses ACLs"
 TMP_PATH = "hard-codes /tmp, which Windows does not have"
 MAC_KEYS = "confirms a macOS shortcut (cmd+delete); a Windows brain gates Windows key names"
-MAC_ZOOM = "expects the macOS zoom shortcuts (cmd+= and cmd+-); a Windows brain sends Windows key names"
 LOOPBACK = "the no-network guard trips on the Windows event loop's loopback socket pair"
 
 WINDOWS_KNOWN_FAILURES: dict[str, str] = {
@@ -72,7 +71,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_instant.py::test_again_repeats_the_last_scroll_and_click_uses_the_pointer": LOOPBACK,
     "tests/test_instant.py::test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network": LOOPBACK,
     "tests/test_instant.py::test_instant_runs_through_gate_and_mode": LOOPBACK,
-    "tests/test_instant.py::test_open_is_a_gated_command": MAC_ZOOM,
     "tests/test_instant.py::test_spoken_click_lands_at_the_pointer_from_push_to_talk": LOOPBACK,
     "tests/test_instant.py::test_unmatched_text_still_goes_to_the_model": TMP_PATH,
     # tests/test_safety_tasks_capture.py
