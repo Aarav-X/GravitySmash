@@ -11,6 +11,7 @@
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
+    undo | undo that | take that back -> press the platform's undo shortcut
     another page | one more page -> the same scroll again within 15 s, else one page down
 
 A match becomes ordinary command lines. The session runs them through the
@@ -62,6 +63,7 @@ _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
+_UNDO = re.compile(r"^(undo(?:\s+that)?|take\s+that\s+back)$", re.I)
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -75,7 +77,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
+    kind: str  # open | scroll | press | click | type | repeat | undo
     text: str = ""  # open: the name; type: the text
     keys: tuple[str, ...] = ()
     dx: int = 0
@@ -124,6 +126,10 @@ def match(
     verb, _, rest = s.partition(" ")
     verb = verb.lower()
     rest = rest.strip()
+
+    if _UNDO.match(low):
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
+        return Intent("undo", keys=(shortcut, "z"))
 
     if verb == "type" and rest:
         q = _quoted(rest)
@@ -244,6 +250,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     (the pointer then does not jump), else at the frame centre. A click
     needs the pointer.
     """
+    if intent.kind == "undo":
+        return ["press " + "+".join(intent.keys)]
     if width <= 0 or height <= 0:
         raise InstantError("no screen frame yet")
     if pointer is not None and not (0 <= pointer[0] < width and 0 <= pointer[1] < height):
