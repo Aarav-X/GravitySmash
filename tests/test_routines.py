@@ -104,6 +104,19 @@ async def app(tmp_path, monkeypatch, *, mode="dry-run", enabled=True):
         await client.session.close()
 
 
+@pytest.mark.parametrize("missing", [0, 999])
+def test_missing_task_cannot_start_a_recording(tmp_path, monkeypatch, missing):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+            with pytest.raises(ValueError, match="unknown task"):
+                await client.session.start("search for Jev", key=missing, user=True)
+            assert client.session.job is None and client.session.current is None
+            assert not client.session.tasks.list() and not client.session.user_tasks
+
+    asyncio.run(run())
+
+
 def test_save_then_replay_uses_the_current_elements_and_zero_planner_requests(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch) as first:
