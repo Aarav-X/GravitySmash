@@ -14,6 +14,7 @@ from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import HEADER, Session
 from freefall.tasks.queue import RequestQueue, follow_up
+from brain_host import as_brain_host
 
 
 def event(kind, **data):
@@ -232,6 +233,7 @@ def test_guard_blocks_handoff(monkeypatch):
 
 
 def test_queued_request_requires_its_own_confirmation(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
     # The first task must be verified before the queue can ask about the next one.
     monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"step_done": 1.0}')
 

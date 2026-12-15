@@ -8,7 +8,7 @@ struct PopoverView: View {
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
-    @State private var reviewingID: Int? = nil
+    @ViewState private var reviewingID: Int? = nil
 
     var body: some View {
         VStack(spacing: 0) {
