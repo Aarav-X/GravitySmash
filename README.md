@@ -432,7 +432,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
 
-**Why does Windows say the cursor is outside all active displays?** If the display layout changes, the CLI can lose track of which screen is under the cursor. It stops before capturing a different screen. Move the pointer onto the screen you want and retry.
+**Why does Windows say the cursor is outside all active displays?** If the display layout changes, the CLI can lose track of which screen is under the cursor. It stops before capturing a different screen. Move the pointer onto the screen you want and retry, or use `--display N` to choose a screen by its position in the current `freefall doctor` list. The main screen is `--display 1`.
 
 ## Roadmap
 
