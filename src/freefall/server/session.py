@@ -245,9 +245,13 @@ class Session:
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
-            from ..telemetry import Telemetry
+            from ..telemetry import RunLogError, Telemetry
 
-            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            try:
+                self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            except RunLogError:
+                self.tasks.close()
+                raise
 
     async def emit(self, kind, **data):
         if self.ws is not None:

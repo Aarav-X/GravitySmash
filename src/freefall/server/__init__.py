@@ -20,6 +20,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..telemetry import RunLogError
 from .dispatch import DryRunOnly
 from .session import Session
 
@@ -50,7 +51,13 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws)
+        try:
+            s = Session(self.cfg, ws)
+        except RunLogError as exc:
+            # Keep the local folder and OS error on the server.
+            ws_logger().error("%s", exc)
+            await ws.close(1011, "cannot open run log")
+            return
         try:
             raw = await asyncio.wait_for(ws.recv(), 10)
             if not isinstance(raw, str):

@@ -651,12 +651,16 @@ async def _run_async(args, cfg: Config) -> int:
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
-    from .telemetry import Telemetry
+    from .telemetry import RunLogError, Telemetry
 
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
-    tele = Telemetry(cfg.runs_dir, clock)
+    try:
+        tele = Telemetry(cfg.runs_dir, clock)
+    except RunLogError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
