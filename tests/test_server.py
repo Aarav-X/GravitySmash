@@ -494,3 +494,52 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure, hint", [
+    ("config", "GEMINI_API_KEY"),
+    ("proxy", "python-socks"),
+    ("connect", "connection"),
+])
+def test_live_start_failure_keeps_session(monkeypatch, failure, hint):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from freefall.live.fake import FakeLiveBackend
+
+    async def run():
+        hub = Hub(Config(provider="fake", decider="fake", grounder=""))
+        ws = MagicMock()
+        ws.request.path = "/v1/session"
+        ws.recv = AsyncMock(return_value=json.dumps({"type": "session.create", "data": {}}))
+        ws.send = AsyncMock()
+        ws.close = AsyncMock()
+        provider = "gemini-live" if failure == "config" else "fake:private-model"
+        ws.__aiter__.return_value = [
+            json.dumps({"type": "live.start", "data": {"provider": provider}}),
+            json.dumps({"type": "live.start", "data": {"provider": "fake:retry"}}),
+        ]
+
+        monkeypatch.setattr(Config, "api_key", lambda *_: None)
+        if failure != "config":
+            backend = FakeLiveBackend("private-model")
+            if failure == "proxy":
+                error = ImportError("python-socks is required to use a SOCKS proxy")
+                backend.close = AsyncMock()
+            else:
+                error = OSError("wss://example.invalid/?key=private-value")
+                backend.close = AsyncMock(side_effect=RuntimeError("private cleanup detail"))
+            backend.connect = AsyncMock(side_effect=error)
+            factory = MagicMock(side_effect=[backend, FakeLiveBackend("retry")])
+            monkeypatch.setattr("freefall.live.make_backend", factory)
+
+        await hub.websocket(ws)
+        events = [json.loads(call.args[0]) for call in ws.send.await_args_list]
+        assert not any(e["type"] == "error" for e in events)
+        states = [e["data"] for e in events if e["type"] == "live.state"]
+        assert states[0]["on"] is False and hint in states[0]["error"]
+        assert "private" not in str(events)
+        assert states[1]["on"] is True
+        if failure != "config":
+            backend.close.assert_awaited_once()
+
+    asyncio.run(run())
