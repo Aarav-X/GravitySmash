@@ -103,6 +103,42 @@ Element ids (this turn lists the app's accessibility elements as #N):
 point #N "label"          (point at element #N; exact, use it whenever the element is in the list)
 """
 
+COMPACTION_PROMPT = """Summarize the earlier turns of a computer-use task into a brief, factual status note so the agent can continue without re-reading every step.
+
+Keep:
+- Goal
+- Steps done
+- Open sub-tasks
+- Facts learned
+- Last error (if any)
+
+Rules:
+- Plain text only, concise bullet points (at most 120 words).
+- Preserve any [redacted] placeholders exactly; never invent details or secrets.
+"""
+
+
+def build_compaction_prompt(
+    *,
+    task: str,
+    older_turns: list[str],
+    previous_summary: str | None = None,
+    tasks_summary: str = "",
+    notes: list[str] | None = None,
+    last_error: str | None = None,
+) -> str:
+    parts = [f"Goal: {task}"]
+    if previous_summary:
+        parts.append("Previous summary:\n" + previous_summary)
+    parts.append("Older turns to compact:\n" + "\n".join(older_turns))
+    if tasks_summary and tasks_summary != "none":
+        parts.append("Task list:\n" + tasks_summary)
+    if notes:
+        parts.append("Notes: " + " | ".join(notes))
+    if last_error:
+        parts.append(f"Last error: {last_error}")
+    return "\n\n".join(parts)
+
 
 def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.
@@ -142,6 +178,8 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     background: bool = False,
+    compacted_summary: str | None = None,
+    turn_history: list[str] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -152,6 +190,10 @@ def build_context(
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
         lines.append("Notes: " + " | ".join(notes[-5:]))
+    if compacted_summary:
+        lines.append("Earlier progress (compacted):\n" + compacted_summary)
+    if turn_history:
+        lines.append("Recent turns:\n" + "\n".join(turn_history))
     screen = f"Screenshot: {frame.width}x{frame.height} px"
     if d is not None:
         unit = "px" if sys.platform == "win32" else "pt"

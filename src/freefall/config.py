@@ -126,6 +126,13 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # Context compaction: compact older turns when estimated/reported prompt tokens
+    # reach compaction_threshold of the model's window. 0 = off unless set per provider.
+    context_window: int = 0
+    compaction_threshold: float = 0.7
+    compaction_keep_turns: int = 2
+    context_windows: dict[str, int] = field(default_factory=dict)
+    compaction_thresholds: dict[str, float] = field(default_factory=dict)
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -197,6 +204,22 @@ class Config:
             check_base_url(vendor, url)
         return url
 
+    def context_window_for(self, spec: str) -> int | None:
+        """Context window (tokens) for a provider spec, or None when unconfigured."""
+        vendor, _ = split_spec(spec)
+        for key in (spec, vendor):
+            if key in self.context_windows and self.context_windows[key] > 0:
+                return self.context_windows[key]
+        return self.context_window if self.context_window > 0 else None
+
+    def compaction_threshold_for(self, spec: str) -> float:
+        """Fraction of context_window at which older turns are compacted."""
+        vendor, _ = split_spec(spec)
+        for key in (spec, vendor):
+            if key in self.compaction_thresholds:
+                return self.compaction_thresholds[key]
+        return self.compaction_threshold
+
     def set_key_env(self, vendor: str, env_name: str) -> None:
         from .redact import remember_env
 
@@ -253,8 +276,29 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
                 cfg.set_key_env(vendor, str(env_name))
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        elif key == "context_windows":
+            if not isinstance(value, dict):
+                raise ValueError(f"config {key!r} must be a table, got {value!r}")
+            for k, v in value.items():
+                if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                    raise ValueError(f"config 'context_windows.{k}' must be a positive integer, got {v!r}")
+                cfg.context_windows[str(k)] = v
+        elif key == "compaction_thresholds":
+            if not isinstance(value, dict):
+                raise ValueError(f"config {key!r} must be a table, got {value!r}")
+            for k, v in value.items():
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not (0.0 < float(v) <= 1.0):
+                    raise ValueError(
+                        f"config 'compaction_thresholds.{k}' must be a number in (0, 1], got {v!r}"
+                    )
+                cfg.compaction_thresholds[str(k)] = float(v)
         elif key in names:
-            setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            checked = _checked(key, getattr(cfg, key), value)
+            if key == "compaction_threshold" and not (0.0 < checked <= 1.0):
+                raise ValueError(f"config {key!r} must be in (0, 1], got {value!r}")
+            if key in ("context_window", "compaction_keep_turns") and checked < 0:
+                raise ValueError(f"config {key!r} must be non-negative, got {value!r}")
+            setattr(cfg, key, checked)
 
 
 def _coerce(current: Any, raw: str) -> Any:

@@ -407,8 +407,9 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        spec = provider or cfg.provider
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or get_provider(spec, cfg),
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -429,6 +430,9 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                context_window=cfg.context_window_for(spec),
+                compaction_threshold=cfg.compaction_threshold_for(spec),
+                compaction_keep_turns=cfg.compaction_keep_turns,
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}

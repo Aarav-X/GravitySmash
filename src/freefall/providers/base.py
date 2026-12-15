@@ -17,6 +17,7 @@ Adapter conventions (all providers, including the OpenAI ones):
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
@@ -30,7 +31,23 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "estimate_tokens",
 ]
+
+
+def estimate_tokens(messages: Sequence[Message], images: Sequence[Frame] = ()) -> int:
+    """Rough prompt-token estimate when a provider does not report input_tokens.
+
+    Uses ~4 chars/token for text plus a resolution-scaled budget per attached frame.
+    """
+    text_tokens = sum(math.ceil(len(m.content) / 4) + 4 for m in messages)
+    image_tokens = 0
+    for f in images:
+        if f.width > 0 and f.height > 0:
+            image_tokens += max(256, min(1600, (f.width * f.height) // 750))
+        else:
+            image_tokens += 512
+    return text_tokens + image_tokens
 
 
 class ProviderError(RuntimeError):

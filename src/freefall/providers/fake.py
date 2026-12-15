@@ -31,6 +31,7 @@ class FakeProvider:
         chunk: int = 7,
         delay_s: float = 0.0,
         first_token_s: float = 0.0,
+        context_window: int | None = None,
     ):
         self.model = model or "scripted"
         self.name = f"fake:{self.model}"
@@ -38,6 +39,7 @@ class FakeProvider:
         self.chunk = chunk
         self.delay_s = delay_s
         self.first_token_s = first_token_s  # simulated prefill: request -> headers and first token
+        self.context_window = context_window
         self.calls: list[dict] = []
         self.timing = StreamTiming()
 

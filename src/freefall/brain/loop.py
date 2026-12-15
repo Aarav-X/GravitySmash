@@ -25,13 +25,14 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, estimate_tokens
+from ..redact import redact
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
-from .prompt import build_context, system_prompt
+from .prompt import COMPACTION_PROMPT, build_compaction_prompt, build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
@@ -65,6 +66,12 @@ class BrainConfig:
     # here with feedback to use `open "App"`, and the rest of that turn is
     # skipped: its typing would land in the target app instead.
     background: bool = False
+    # Context compaction: compact older turns when estimated/reported prompt
+    # tokens pass compaction_threshold * context_window. None disables compaction
+    # unless the provider declares its own context_window.
+    context_window: int | None = None
+    compaction_threshold: float = 0.7
+    compaction_keep_turns: int = 2
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -197,6 +204,11 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        # Context compaction state: redacted per-turn summaries and last reported usage.
+        self.compacted_summary: str | None = None
+        self._turn_history: list[tuple[int, str, int]] = []  # (turn, redacted_entry, confirmed_count)
+        self._last_error: str | None = None
+        self._last_input_tokens: int | None = None
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -516,6 +528,56 @@ class Brain:
             timing.app_response_t = f.t
             timing.extra["app_frame_seq"] = f.seq
 
+    # -------------------------------------------------------------- compaction
+    def _context_window(self) -> int | None:
+        window = self.cfg.context_window
+        if window is None:
+            window = getattr(self.provider, "context_window", None)
+        return window if isinstance(window, int) and window > 0 else None
+
+    async def _compact_history(self, turn: int) -> tuple[int, int] | None:
+        """Replace older turns with a concise summary; keep tasks, notes and recent turns."""
+        keep = max(1, self.cfg.compaction_keep_turns)
+        if len(self._turn_history) <= keep:
+            return None
+        older = self._turn_history[:-keep]
+        kept = self._turn_history[-keep:]
+        older_lines = [entry for _, entry, _ in older]
+        a = self.tasks.active()
+        notes = [redact(n) for n in self.tasks.notes(a.id if a else None)]
+        user_prompt = redact(
+            build_compaction_prompt(
+                task=self.task,
+                older_turns=older_lines,
+                previous_summary=self.compacted_summary,
+                tasks_summary=self.tasks.summary(),
+                notes=notes,
+                last_error=self._last_error,
+            )
+        )
+        summary_messages = [Message("system", COMPACTION_PROMPT), Message("user", user_prompt)]
+        chunks: list[str] = []
+        try:
+            async for chunk in self.provider.stream(summary_messages, images=(), max_tokens=256):
+                chunks.append(chunk)
+        except Exception as exc:
+            self.print(f"compaction summary failed ({type(exc).__name__}); using local fallback")
+            self._log("compaction_error", turn=turn, error=redact(str(exc))[:300])
+        summary = redact("".join(chunks).strip())
+        if not summary:
+            # Deterministic fallback so compaction still shrinks the prompt if the summary call fails.
+            tail = older_lines[-3:]
+            parts = [f"- Goal: {redact(self.task)}", "- Earlier steps: " + " | ".join(tail)]
+            if self._last_error:
+                parts.append(f"- Last error: {redact(self._last_error)}")
+            summary = "\n".join(parts)
+        self.compacted_summary = summary[:1200]
+        drop_confirmed = sum(count for _, _, count in older)
+        if drop_confirmed > 0:
+            del self.confirmed[:drop_confirmed]
+        self._turn_history = kept
+        return len(older), len(kept)
+
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
@@ -534,38 +596,72 @@ class Brain:
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
-        context = build_context(
-            task=self.task,
-            frame=frame,
-            turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
-            feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id if a else None),
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            background=self.cfg.background,
-        )
+        turn_feedback = list(self.feedback)
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
                                guide=self.cfg.guide)
-        messages = [Message("system", prompt), Message("user", context)]
+        window = self._context_window()
+
+        def _build() -> tuple[str, list[Message]]:
+            use_history = bool(window or self.compacted_summary)
+            ctx = build_context(
+                task=self.task,
+                frame=frame,
+                turn=turn,
+                max_turns=self.cfg.max_turns,
+                held=self.executor.held.describe(),
+                confirmed=self.confirmed,
+                feedback=turn_feedback,
+                tasks_summary=self.tasks.summary(),
+                notes=self.tasks.notes(a.id if a else None),
+                transcript=self.transcript,
+                cursor_px=cursor_px,
+                hints=self.hints,
+                dry_run=self.cfg.dry_run,
+                space=self.space,
+                elements=table.lines(self.space) if table else None,
+                elements_truncated=bool(table and table.truncated),
+                guide=self.cfg.guide,
+                background=self.cfg.background,
+                compacted_summary=self.compacted_summary,
+                turn_history=[entry for _, entry, _ in self._turn_history] if use_history and self._turn_history else None,
+            )
+            return ctx, [Message("system", prompt), Message("user", ctx)]
+
+        context, messages = _build()
+        prompt_tokens = estimate_tokens(messages, images)
+        effective_tokens = max(prompt_tokens, self._last_input_tokens or 0)
+        if window and effective_tokens >= window * self.cfg.compaction_threshold:
+            compacted = await self._compact_history(turn)
+            if compacted is not None:
+                compacted_turns, kept_turns = compacted
+                context, messages = _build()
+                after_tokens = estimate_tokens(messages, images)
+                self._last_input_tokens = None
+                self.print(
+                    f"compacted {compacted_turns} older turns ({effective_tokens} -> {after_tokens} est. tokens)"
+                )
+                self._log(
+                    "compaction",
+                    turn=turn,
+                    before_tokens=effective_tokens,
+                    after_tokens=after_tokens,
+                    compacted_turns=compacted_turns,
+                    kept_turns=kept_turns,
+                    window=window,
+                    summary=self.compacted_summary,
+                )
+                prompt_tokens = after_tokens
+        confirmed_start = len(self.confirmed)
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
         )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
-                  elements=len(table) if table else 0)
+                  elements=len(table) if table else 0, prompt_tokens=prompt_tokens,
+                  **({"context_window": window} if window else {}))
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
@@ -678,6 +774,9 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        reported_in = getattr(pt, "input_tokens", None)
+        if isinstance(reported_in, int) and reported_in > 0:
+            self._last_input_tokens = reported_in
         self._log(
             "turn_done",
             turn=turn,
@@ -685,13 +784,24 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
-            input_tokens=getattr(pt, "input_tokens", None),
+            prompt_tokens=prompt_tokens,
+            input_tokens=reported_in,
             output_tokens=getattr(pt, "output_tokens", None),
         )
         if n_cmds == 0:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+        turn_confirmed = self.confirmed[confirmed_start:]
+        if turn_confirmed or self.feedback:
+            parts = [f"Turn {turn}:"]
+            if turn_confirmed:
+                parts.append("; ".join(redact(c) for c in turn_confirmed))
+            if self.feedback:
+                redacted_fb = [redact(f) for f in self.feedback]
+                parts.append("feedback: " + " | ".join(redacted_fb))
+                self._last_error = redacted_fb[-1]
+            self._turn_history.append((turn, " ".join(parts), len(turn_confirmed)))
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         return n_cmds, stopped
