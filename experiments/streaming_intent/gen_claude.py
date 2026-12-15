@@ -55,7 +55,7 @@ what did Nora say about the launch <end> {ask "what did Nora say about the launc
 jump to Ingred {goto Ingred} and say {focus message} [I'll be back later] and send {send}
 write {focus message} [can you check the numbers] never mind {cancel}"""
 
-FORBIDDEN_DICTATED = {"send", "post", "cancel", "stop"}
+FORBIDDEN_DICTATED = {"post", "cancel", "stop"}
 TRAILING = {"please", "it", "that", "now", "thanks", "too"}  # actions written after these belong a word earlier
 SEND_WORDS = {"send", "post"}
 
@@ -66,7 +66,7 @@ def system_prompt() -> str:
             "\n\nExamples of correct lines (other screens):\n" + EXAMPLES +
             "\n\nOutput only request lines in this markup, one per line, nothing else. Use only people, channels "
             "and buttons from the screen you are given (button labels exactly, as click @Label). Never use the "
-            "words send, post, cancel or stop inside [ ] text. Make every line different in wording.")
+            "words post, cancel or stop inside [ ] text. Make every line different in wording.")
 
 
 def screen(rng: random.Random) -> list[tuple[int, str, str]]:
@@ -125,8 +125,9 @@ def accept(line: str, elements) -> str | None:
         return None
     if run(gold, elements).invalid or not any(gold) and "<end>" not in line:
         return None
-    for word, actions in zip(words, gold):
-        if "send" in actions and word.lower() not in SEND_WORDS:
+    # The compiler moves a send to the word after "send"; any other send was marked on the wrong word.
+    for prev, actions in zip([""] + words, gold):
+        if "send" in actions and prev.lower() not in SEND_WORDS:
             return None
     return line
 

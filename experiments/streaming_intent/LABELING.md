@@ -29,11 +29,14 @@ makes clear. `[ ... ]` is dictated text: the compiler types it word by word, so 
   ("show me my saved items" → at "items"). A word that could still begin a question or a message does not
   decide ("next" alone is not Forward; "next page" is). When such a word ends the request, click on `<end>`.
   "go back" / "take me back" / "go forward" may still continue ("go back to general"), so they click on the
-  next word, or on `<end>`. Nouns that end a button phrase (threads, drafts, huddles, direct messages) click
+  next word, or on `<end>`; if that word is "to", what follows decides ("go back to Slack" → `open Slack`,
+  "take me back to the previous page" → Back at "page"; "switch back to Slack" → `open Slack`). Nouns that end a button phrase (threads, drafts, huddles, direct messages) click
   at the noun.
 - Questions and tasks for the bigger model ("what's the latest from Ragnar", "summarize…", "when is…"): no
-  action until `<end>`, then `ask "the words as spoken"`. Names and button words inside a question trigger
-  nothing.
+  action until `<end>`, then `ask "the words as spoken"`. Names, app names and button words inside a
+  question trigger nothing. In a chain the question starts at its own first word, after "and"/"then".
+- Text in `ask` and `compose` keeps the transcript's words and casing but drops filler words (um, uh, er,
+  hmm).
 
 ## Writing
 
@@ -41,14 +44,17 @@ makes clear. `[ ... ]` is dictated text: the compiler types it word by word, so 
   verb gets `clear` only (the box is already focused).
 - "message X …", "DM X …", "ping X …": `goto X ; focus message` at the name, then the text.
 - Words that may end the text are held until the next word shows whether they belong to it: and, no, sorry,
-  actually, never, then, but, wait, don't, also, and "I" when it starts the text or follows a held word. The
+  actually, never, then, but, wait, don't, also, send, and "I" when it starts the text or follows a held word. The
   compiler does this; just put them inside `[ ]` when they are message text.
 - Filler words (um, uh, er, hmm) are never typed.
 - Word swap ("at four no five", "actually make that tea"): `erase 1 ; type "new"` on the new word; the swap
   words get nothing.
 - Restart ("no sorry write…", "scratch that, type…"): `clear` on the restarting verb, then new `[ ]`.
-- `send` only on the word send (or post, "hit send"). "but don't send it", "hold off on sending":
-  nothing.
+- Mark `{send}` right after the word send (or post, "hit send"). The compiler moves the send action to the
+  next word (or the pause), because "send" can also be message text ("can you send me the deck"), which
+  goes inside `[ ]` as usual. The executor holds every send until the pause, so this costs nothing.
+  "but don't send it", "hold off on sending": nothing. "send" inside a question or compose request
+  ("did Anna send the deck", "remind him to send the invoice") is never a send.
 - After a send: "no wait don't send", "cancel that" → `cancel` on the word that makes it clear (don't, cancel,
   stop), right away, so the held send never goes out.
 - Before any send, dropping the draft ("never mind", "forget it", "scratch that") at the end of the request

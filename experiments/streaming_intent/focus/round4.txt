@@ -1,0 +1,9 @@
+the word send inside dictated message text (can you send me, I'll send it tomorrow, did you send) where it is text, not the command
+send or sent inside questions and compose requests (did Anna send the deck, remind him to send the invoice) — never a send
+messages with two or three held words in a row (I actually, and I, but I don't, please don't, no I think)
+search phrasings with messages about, hunt for, dig up, and a word swap inside the query
+go back to an app or a channel (go back to Slack, get me back to general) which is not the Back button
+corrections of the form no not X Y, wait not her him
+sidebar buttons described by what is in them (voice calls, people who mentioned me, where I was, all the channels)
+apps beyond Slack: Terminal, Xcode, Messages, Zoom, Music, sometimes with the
+compose requests whose wording is ungrammatical or casual, copied exactly as spoken

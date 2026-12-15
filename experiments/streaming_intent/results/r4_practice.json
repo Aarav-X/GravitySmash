@@ -1,0 +1,38 @@
+{
+ "requests": 80,
+ "step_accuracy": 0.9920529801324504,
+ "action_accuracy": 0.9835616438356164,
+ "request_success": 0.975,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.9333333333333333,
+ "corrections_n": 15,
+ "invalid_actions": 0,
+ "ms_per_word_median": 24.670042097568512,
+ "ms_per_word_p95": 57.49341705814004,
+ "by_tag": {
+  "cancel": "4/4",
+  "correction": "9/10",
+  "negative_send": "1/1",
+  "plain": "48/49",
+  "send": "23/24"
+ },
+ "failures": [
+  {
+   "words": "go to Ragnor and tell him the numbers is updated <end>",
+   "diff": [
+    "<end>: want compose \"tell him the numbers is updated\" | got compose \"tell him the numbers are updated\""
+   ]
+  },
+  {
+   "words": "message sindre restart the api pods on node 4 no 5 send <end>",
+   "diff": [
+    "pods: want type \"pods\" | got type \"pod\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r4",
+ "set": "practice/round4.txt",
+ "fewshot": 0,
+ "seconds": 20
+}

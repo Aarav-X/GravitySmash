@@ -1,0 +1,111 @@
+{
+ "requests": 400,
+ "step_accuracy": 0.9932344897077875,
+ "action_accuracy": 0.9819992340099579,
+ "request_success": 0.9725,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.9653179190751445,
+ "corrections_n": 173,
+ "invalid_actions": 0,
+ "ms_per_word_median": 9.269374888390303,
+ "ms_per_word_p95": 50.02120905555785,
+ "by_tag": {
+  "ask": "57/60",
+  "cancel": "36/37",
+  "compose": "48/49",
+  "correction": "126/131",
+  "direct": "58/60",
+  "multi": "300/311",
+  "negative_send": "34/34",
+  "plain": "23/23",
+  "search": "29/29",
+  "send": "141/146",
+  "write": "208/215"
+ },
+ "failures": [
+  {
+   "words": "DM Byorn Tveit I mean sindre Bakke open up my history switch to my history write to her sorry I I'm heading back <end>",
+   "diff": [
+    "history: want click 18 | got ."
+   ]
+  },
+  {
+   "words": "launch Zoom go back draft the order shipped and hit send no stop <end>",
+   "diff": [
+    "draft: want click 24 ; focus message | got clear"
+   ]
+  },
+  {
+   "words": "open my DM with Lukas then jump to Theae wait not Theae thea write to him the um order shipped and the price went up <end>",
+   "diff": [
+    "thea: want goto Thea | got .",
+    "write: want focus message | got clear",
+    "the: want type \"the\" | got .",
+    "order: want type \"order\" | got .",
+    "shipped: want type \"shipped\" | got .",
+    "the: want type \"and the\" | got .",
+    "price: want type \"price\" | got .",
+    "went: want type \"went\" | got .",
+    "up: want type \"up\" | got .",
+    "<end>: want . | got compose \"the order shipped and the price went up\""
+   ]
+  },
+  {
+   "words": "go to the chat with Mia Sandberg reply with check your inbox then please send me the slides actually type I fixed um the typo and pushed it then send <end>",
+   "diff": [
+    "typo: want type \"typo\" | got type \"typos\""
+   ]
+  },
+  {
+   "words": "open the Notes and also pull up my drafts and then DM Victor I fixed the typo and pushed it and send it <end>",
+   "diff": [
+    "typo: want type \"typo\" | got type \"typos\""
+   ]
+  },
+  {
+   "words": "jump to Aisha and also DM Luks I sent you the draft and send that <end>",
+   "diff": [
+    "sent: want type \"I sent\" | got .",
+    "you: want type \"you\" | got .",
+    "the: want type \"the\" | got .",
+    "draft: want type \"draft\" | got .",
+    "that: want send | got compose \"I sent you the draft\" ; send"
+   ]
+  },
+  {
+   "words": "jump to mobile app go to the partners channel no I meant mobile app what was decided about the pricing <end>",
+   "diff": [
+    "app: want goto #mobile-app | got ."
+   ]
+  },
+  {
+   "words": "go to Photos and also er go to the finance channel I mean Aisha I want to see the people list give me a quick recap <end>",
+   "diff": [
+    "<end>: want ask \"give me a quick recap\" | got ask \"give me a quick recap of the people\""
+   ]
+  },
+  {
+   "words": "switch to Linear go to the infra channel give me a quick recap <end>",
+   "diff": [
+    "<end>: want ask \"give me a quick recap\" | got ask \"give me a quick recap in Linear\""
+   ]
+  },
+  {
+   "words": "I want to see the member list um show me new message then go to Elin Ruud let them know that I'm stuck in traffic and send <end>",
+   "diff": [
+    "message: want click 3 | got click 21"
+   ]
+  },
+  {
+   "words": "get me back to Safari and also scroll up a little then go back and then draft the release is out <end>",
+   "diff": [
+    "and: want click 17 | got ."
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r4",
+ "set": "test_template",
+ "fewshot": 0,
+ "seconds": 134
+}

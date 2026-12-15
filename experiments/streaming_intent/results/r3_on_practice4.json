@@ -1,0 +1,71 @@
+{
+ "requests": 80,
+ "step_accuracy": 0.9642384105960264,
+ "action_accuracy": 0.928,
+ "request_success": 0.925,
+ "unexpected_sends": 2,
+ "corrections_handled": 0.8666666666666667,
+ "corrections_n": 15,
+ "invalid_actions": 0,
+ "ms_per_word_median": 22.280959179624915,
+ "ms_per_word_p95": 57.57020879536867,
+ "by_tag": {
+  "cancel": "3/4",
+  "correction": "10/10",
+  "negative_send": "0/1",
+  "plain": "45/49",
+  "send": "24/24"
+ },
+ "failures": [
+  {
+   "words": "dm priya I'll send the report later today but don't send it yet <end>",
+   "diff": [
+    "send: want type \"send\" | got send",
+    "the: want type \"the\" | got .",
+    "report: want type \"report\" | got .",
+    "later: want type \"later\" | got .",
+    "today: want type \"today\" | got .",
+    "send: want . | got cancel"
+   ]
+  },
+  {
+   "words": "go to Ragnor and tell him the numbers is updated <end>",
+   "diff": [
+    "<end>: want compose \"tell him the numbers is updated\" | got compose \"tell him the numbers are updated\""
+   ]
+  },
+  {
+   "words": "search messages about roadmap q1 <end>",
+   "diff": [
+    "messages: want . | got type \"messages\"",
+    "about: want . | got type \"about\""
+   ]
+  },
+  {
+   "words": "take me back to the previous page <end>",
+   "diff": [
+    "back: want . | got click 8"
+   ]
+  },
+  {
+   "words": "go to Jonas and write hey jonas can you send me the deck um forget it <end>",
+   "diff": [
+    "send: want type \"send\" | got send",
+    "me: want type \"me\" | got .",
+    "the: want type \"the\" | got .",
+    "deck: want type \"deck\" | got ."
+   ]
+  },
+  {
+   "words": "look for the pricing sheet sindre shared <end>",
+   "diff": [
+    "sindre: want type \"sindre\" | got type \"sinde\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r3",
+ "set": "practice/round4.txt",
+ "fewshot": 0,
+ "seconds": 18
+}

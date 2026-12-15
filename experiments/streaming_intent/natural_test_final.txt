@@ -1,0 +1,100 @@
+go to general {goto #general} <end>
+open the dev {goto #dev} channel <end>
+take me to release notes {goto #release-notes} <end>
+go to anna {goto Anna} <end>
+open my chat with priya {goto Priya} nair <end>
+jump to random {goto #random} <end>
+go to tia {goto tia} <end>
+switch to the infra {goto #infra} channel <end>
+go to dev {goto #dev} no sorry design {goto #design} <end>
+pull up jonas {goto Jonas} lie <end>
+go to kari {goto Kari} no wait ragnar {goto Ragnar} <end>
+take me to general {goto #general} actually random {goto #random} <end>
+go back to general {goto #general} <end>
+go to Ragnor {goto Ragnor} hansen <end>
+show me the conversation with sindre {goto Sindre} <end>
+go to the design {goto #design} channel um no the infra {goto #infra} channel <end>
+show me my saved items {click @Later} <end>
+open my threads {click @Threads} <end>
+go back <end> {click @Back}
+take me back to the previous page {click @Back} <end>
+check my notifications {click @Activity} <end>
+show my huddles {click @Huddles} <end>
+go to my drafts {click @Drafts & sent} <end>
+next page {click @Forward} <end>
+open the member directory {click @Directories} <end>
+go home {click @Home} <end>
+start a new message {click @New message} <end>
+show me my direct messages {click @DMs} <end>
+message anna {goto Anna ; focus message} [hey are you free for lunch today] <end>
+dm ragnar {goto Ragnar ; focus message} [the build is green] send {send} <end>
+ping priya {goto Priya ; focus message} [can you send me the slides from yesterday] and send {send} it <end>
+write {focus message} [I'll be there in 5] hit send {send} <end>
+type {focus message} [let's meet at four] no five {erase 1 ; type "five"} and send {send} <end>
+reply {focus message} [sounds good to me] post {send} it <end>
+say {focus message} [thanks everyone great work this week] send {send} <end>
+write {focus message} [hey anna] no sorry write {clear} [hey kari um can you check the logs] send {send} <end>
+message thea {goto Thea ; focus message} [I think we should go to the design review together] <end>
+type {focus message} [can you search for the old contract] and send {send} <end>
+write {focus message} [running late] never mind <end> {cancel}
+message jonas {goto Jonas ; focus message} [are you coming to standup] send {send} no wait don't {cancel} send <end>
+ping kari {goto Kari ; focus message} [the meeting moved to 3 pm] but don't send it yet <end>
+draft {focus message} [we need to talk about the budget] hold off on sending <end>
+dm sindre {goto Sindre ; focus message} [sorry I missed your call] send {send} <end>
+message carrie {goto carrie ; focus message} [can you cover for me on friday] send {send} it <end>
+write {focus message} [no worries take your time] send {send} <end>
+type {focus message} [can you grab me a coffee] actually make that a tea {erase 1 ; type "tea"} send {send} <end>
+reply {focus message} [and also the doc is ready for review] send {send} <end>
+say {focus message} [I'll send the notes after lunch] send {send} it <end>
+message anna {goto Anna ; focus message} [wait for me before you start] send {send} <end>
+write {focus message} [the demo is at 2] scratch that type {clear} [the demo is at 3 30] send {send} <end>
+dm jonas {goto Jonas ; focus message} [happy birthday] send {send} cancel {cancel} that <end>
+type {focus message} [see you tomorrow] forget it <end> {cancel}
+ping anna {goto Anna ; focus message} [quick question about the offsite] <end>
+message Ragnar {goto Ragnar ; focus message} [the release is blocked on infra] and post {send} it <end>
+write {focus message} [don't forget standup is at 9] send {send} <end>
+say {focus message} [let's meet on tuesday] no wednesday {erase 1 ; type "wednesday"} <end>
+tell anna I'll be ten minutes late <end> {compose "tell anna I'll be ten minutes late"}
+let ragnar know the build is green and send {compose "let ragnar know the build is green" ; send} <end>
+ask priya if she can review my pr <end> {compose "ask priya if she can review my pr"}
+remind them to send the invoice by friday <end> {compose "remind them to send the invoice by friday"}
+announce that the deploy is done and post {compose "announce that the deploy is done" ; send} it <end>
+thank kari for covering my shift send {compose "thank kari for covering my shift" ; send} it <end>
+can you tell jonas the meeting moved to 2 <end> {compose "tell jonas the meeting moved to 2"}
+um let sindre know I'm out sick today <end> {compose "let sindre know I'm out sick today"}
+ask them if anyone has the wifi password and send {compose "ask them if anyone has the wifi password" ; send} <end>
+remind thea to update the mockups before friday <end> {compose "remind thea to update the mockups before friday"}
+search {search} for [quarterly report] <end> {key enter}
+find {search} [onboarding checklist] <end> {key enter}
+look up {search} [vpn setup guide] <end> {key enter}
+look for {search} [figma links from thea] <end> {key enter}
+search {search} messages about [server outage] <end> {key enter}
+dig up {search} [invoices from march] no april {erase 1 ; type "april"} <end> {key enter}
+search {search} for [q3 roadmap] <end> {key enter}
+find {search} [holiday schedule] <end> {key enter}
+what's the latest from ragnar <end> {ask "what's the latest from ragnar"}
+summarize the dev channel from today <end> {ask "summarize the dev channel from today"}
+when is the next release <end> {ask "when is the next release"}
+did anna send the deck yet <end> {ask "did anna send the deck yet"}
+who's on call this week <end> {ask "who's on call this week"}
+what did I miss in general <end> {ask "what did I miss in general"}
+any updates on the infra migration <end> {ask "any updates on the infra migration"}
+what time is the design review tomorrow <end> {ask "what time is the design review tomorrow"}
+catch me up on release notes <end> {ask "catch me up on release notes"}
+what did thea say about the new logo <end> {ask "what did thea say about the new logo"}
+open spotify {open Spotify} <end>
+switch to chrome {open Chrome} <end>
+open google calendar {open Google Calendar} <end>
+bring up zoom {open Zoom} <end>
+go to notion {open Notion} <end>
+open vs code {open VS Code} <end>
+open slack {open Slack} and go to dev {goto #dev} and scroll up {scroll up} <end>
+go to anna {goto Anna} and say {focus message} [are we still on for lunch] and send {send} <end>
+go to design {goto #design} then search {search} for [logo files] <end> {key enter}
+switch to slack {open Slack} go to release notes {goto #release-notes} and scroll down {scroll down} <end>
+go to general {goto #general} and write {focus message} [happy friday everyone] send {send} <end>
+go to my threads {click @Threads} and scroll down {scroll down} <end>
+go to jonas {goto Jonas} and tell him the deploy is done and send {compose "tell him the deploy is done" ; send} <end>
+open slack {open Slack} message ragnar {goto Ragnar ; focus message} [can you review my pr] send {send} <end>
+check my mentions {click @Activity} and then go back <end> {click @Back}
+go to thea {goto Thea} search {search} for [brand guidelines] <end> {key enter}

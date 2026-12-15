@@ -1,0 +1,25 @@
+{
+ "requests": 100,
+ "step_accuracy": 0.9910371318822023,
+ "action_accuracy": 0.9801699716713881,
+ "request_success": 0.98,
+ "unexpected_sends": 0,
+ "corrections_handled": 1.0,
+ "corrections_n": 15,
+ "invalid_actions": 0,
+ "ms_per_word_median": 21.017666906118393,
+ "ms_per_word_p95": 59.05183311551809,
+ "by_tag": {
+  "cancel": "4/4",
+  "correction": "10/10",
+  "negative_send": "1/1",
+  "plain": "62/63",
+  "send": "27/28"
+ },
+ "failures": [],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r4",
+ "set": "natural_final",
+ "fewshot": 0,
+ "seconds": 20
+}

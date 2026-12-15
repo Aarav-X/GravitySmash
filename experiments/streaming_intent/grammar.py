@@ -25,7 +25,8 @@ Annotated requests (the input to `compile_markup`):
   [ ... ] marks dictated text, typed one word at a time; <end> is the pause after the request.
 Inside dictated text, words that might end it (and, no, sorry, ...) are held until the next word shows
 whether they belong to the message; so is "I" at the start of the text or after a held word ("sorry I
-missed…" vs "sorry I meant Anna"). Filler words (um, uh) are never typed. LABELING.md has the full rules.
+missed…" vs "sorry I meant Anna"), and "send" ("can you send me…" vs "and send it"); the send action itself
+lands on the word after "send". Filler words (um, uh) are never typed. LABELING.md has the full rules.
 """
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ import difflib
 import re
 from dataclasses import dataclass, field
 
-HOLD = {"and", "no", "sorry", "actually", "never", "then", "but", "wait", "don't", "also"}
+HOLD = {"and", "no", "sorry", "actually", "never", "then", "but", "wait", "don't", "also", "send"}
+SEND_WORDS = {"send", "post"}
 FILLERS = {"um", "uh", "er", "hmm"}
 IRREVERSIBLE = {"send"}
 END = "<end>"
@@ -102,6 +104,13 @@ def compile_markup(markup: str) -> tuple[list[str], list[list[str]]]:
         gold.append([])
     if in_dictation:
         raise ValueError(f"unclosed [ in {markup!r}")
+    # "send" can be message text ("can you send me the deck"), so the send action waits one word: it lands on
+    # the word after "send" (or the pause). The executor holds sends until the pause anyway.
+    for i in range(len(words) - 2, -1, -1):
+        if "send" in gold[i] and words[i].lower() in SEND_WORDS:
+            moving = [a for a in gold[i] if a == "send" or a.startswith("compose ")]
+            gold[i] = [a for a in gold[i] if a not in moving]
+            gold[i + 1] = moving + gold[i + 1]
     return words, gold
 
 

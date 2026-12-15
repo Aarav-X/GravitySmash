@@ -1,0 +1,88 @@
+# speaker 1: morning catch-up
+open slack {open Slack} <end>
+check my activity {click @Activity} <end>
+what did i miss in general overnight <end> {ask "what did i miss in general overnight"}
+go to release notes {goto #release-notes} channel <end>
+scroll up {scroll up} a bit <end>
+show me my saved items {click @Later} <end>
+go to anna {goto Anna} and write {focus message} [morning did you get a chance to look at the deck] <end>
+message ragnar {goto Ragnar ; focus message} [good morning I'll be in at 10] send {send} <end>
+Go to dev {goto #dev} no design {goto #design} <end>
+search {search} for [onboarding flow] <end> {key enter}
+# speaker 2: busy afternoon
+go to design {goto #design} and write {focus message} [new mockups are up in figma] and send {send} <end>
+ping sindre {goto Sindre ; focus message} [can you send me the latest build] <end>
+DM priya {goto Priya ; focus message} [are we still on for 3] no 4 {erase 1 ; type "4"} send {send} <end>
+open figma {open Figma} <end>
+switch back to slack {open Slack} <end>
+go to jonas {goto Jonas} and tell him the review is done <end> {compose "tell him the review is done"}
+write {focus message} [I'll look at it later today] hit send {send} <end>
+take me back <end> {click @Back}
+show me my threads {click @Threads} <end>
+what's the status of the figma handoff <end> {ask "what's the status of the figma handoff"}
+# speaker 3: incident
+go to infra {goto #infra} <end>
+write {focus message} [the api is down again looking into it now] send {send} <end>
+type {focus message} [rolling back the last deploy] post {send} <end>
+message kari {goto Kari ; focus message} [are you on call tonight] <end>
+open terminal {open Terminal} <end>
+search {search} for [database timeout] <end> {key enter}
+write {focus message} [the fix is out] send {send} no wait don't {cancel} send <end>
+when did the last deploy go out <end> {ask "when did the last deploy go out"}
+go to general {goto #general} and announce that the api is back up <end> {compose "announce that the api is back up"}
+ping Thea {goto Thea ; focus message} [can you check the error rate um on the dashboard] send {send} <end>
+# speaker 4: jumping around, misheard names
+go to Ragnor {goto Ragnor} <end>
+open my dms {click @DMs} <end>
+go to tia {goto tia} lindqvist <end>
+message yonas {goto yonas ; focus message} [lunch at 12] <end>
+go to random {goto #random} no wait general {goto #general} <end>
+show me the people directory {click @Directories} <end>
+take me back to the previous page {click @Back} <end>
+next page {click @Forward} <end>
+open the more menu {click @More} <end>
+did carrie post the slides <end> {ask "did carrie post the slides"}
+# speaker 5: dictating replies
+go to anna {goto Anna} and write {focus message} [sorry I missed your call] send {send} <end>
+write {focus message} [no worries take your time] <end>
+reply {focus message} [sounds good see you then] send {send} <end>
+write {focus message} [meet at the front desk] no sorry write {clear} [meet in the lobby] send {send} <end>
+write {focus message} [can we push the demo] actually never mind <end> {cancel}
+type {focus message} [I think the deck is ready] but don't send it <end>
+write {focus message} [the build is green] send {send} cancel {cancel} that <end>
+write {focus message} [let's grab coffee at two] actually make that three {erase 1 ; type "three"} send {send} <end>
+DM sindre {goto Sindre ; focus message} [heading home now back tomorrow] send {send} <end>
+message priya {goto Priya ; focus message} [I'll send it over and then we can talk] <end>
+# speaker 6: compose and questions
+go to kari {goto Kari} and let her know the contract is signed <end> {compose "let her know the contract is signed"}
+go to jonas {goto Jonas} and remind him to send the invoice and send {compose "remind him to send the invoice" ; send} <end>
+thank priya for the notes <end> {compose "thank priya for the notes"}
+summarize the incident thread in infra <end> {ask "summarize the incident thread in infra"}
+did anna send the deck yet <end> {ask "did anna send the deck yet"}
+ask anna if she can cover standup tomorrow <end> {compose "ask anna if she can cover standup tomorrow"}
+can you remind the team to update their status <end> {compose "remind the team to update their status"}
+what's in my drafts <end> {ask "what's in my drafts"}
+has thea replied about the budget <end> {ask "has thea replied about the budget"}
+open calendar {open Calendar} and check when my next meeting is <end> {ask "check when my next meeting is"}
+# speaker 7: searching and other apps
+find {search} messages about [the q3 roadmap] <end> {key enter}
+look up {search} [pricing page copy] <end> {key enter}
+search {search} for [invoices from march] no april {erase 1 ; type "april"} <end> {key enter}
+dig up {search} [the vendor contract] <end> {key enter}
+open spotify {open Spotify} <end>
+take me home {click @Home} <end>
+go back to slack {open Slack} and search {search} for [standup notes] <end> {key enter}
+look for {search} [design review notes] <end> {key enter}
+pull up my saved messages {click @Later} <end>
+go to huddles {click @Huddles} <end>
+# speaker 8: wrapping up the day
+go to general {goto #general} and write {focus message} [heading out for the day see you all tomorrow] send {send} <end>
+check my drafts {click @Drafts & sent} <end>
+show me my history {click @History} <end>
+message anna {goto Anna ; focus message} [thanks for all the help today] send {send} oh wait stop {cancel} <end>
+DM jonas {goto Jonas ; focus message} [can you take the release notes tomorrow] <end>
+go to release notes {goto #release-notes} and write {focus message} [standup moves to 10 tomorrow] scratch that type {clear} [standup moves to 11 tomorrow] send {send} <end>
+write {focus message} [I will send the recap tonight] actually forget it <end> {cancel}
+go to random {goto #random} and scroll down {scroll down} <end>
+tell kari I'll send the report in the morning and send {compose "tell kari I'll send the report in the morning" ; send} <end>
+go back and {click @Back} open my threads {click @Threads} <end>

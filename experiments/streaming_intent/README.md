@@ -98,6 +98,36 @@ What still fails on the fresh test (25 requests):
 Reading: templates written by one author have run out of variety. The next lever is paraphrases written by a
 bigger model (Claude) on top of the templates, plus sound-based name matching in the executor.
 
+## Rounds 3–4: the improvement loop reaches the target
+
+`LOOP.md` holds the loop rules and `LABELING.md` the labeling contract. Each round adds requests written by
+Haiku through the Claude subscription (`gen_claude.py`, at most 300 calls, no paid API). Those requests are
+kept only when they agree with the templates. The round then trains and is scored on three sets, each
+written by a separate agent that never saw the generator: practice (failures read and fixed), scoring (score
+only), and a final check (scored once, at the end). Training ran at `--batch 8 --duty 0.75`, about 820
+tokens/s, roughly two thirds of full speed, and the Mac stayed usable. Results per round are in
+`results/ledger.md`.
+
+| 0.6B | Round 2 | Round 3 | Round 4 | Final check (round 4) | Target |
+|---|---|---|---|---|---|
+| Actions correct | 77% | 93% | 96% | 98% | 95% |
+| Requests fully right | 71% | 95% | 94% | 98% | |
+| Corrections handled | 62% | 97% | 93% | 100% (15) | 90% |
+| Unexpected sends | 0 | 1 | 0 | 0 | 0 |
+| ms per word, median / p95 | 22 / 57 | 22 / 58 | 22 / 58 | 21 / 59 | |
+
+The numbers in the first three columns come from the scoring set (120 requests). The final check has 100
+requests.
+
+What moved it:
+
+- **Round 3:** 3.4k Claude-written requests, misheard names written as heard and matched to the screen by
+  sound (`resolve_person`), and "I" held at the start of dictation.
+- **Round 4:** the round 3 send came from "send" inside dictated text ("I'll send the report…"). Now the send
+  acts one word after "send"/"post", or when the user stops talking, so dictated "send" is just text. The
+  round also added held leads such as "I actually", "go back to X", swaps inside search queries and 3.6k
+  more Claude-written requests.
+
 ## How it works
 
 - `grammar.py`: the action language, the compiler from annotated requests to the gold action at every word,
@@ -117,17 +147,19 @@ Rules the labels follow:
   channel name.
 - Type dictated text word by word, but hold words that may end it (and, no, sorry, actually, never, then, but,
   wait, don't) until the next word shows whether they belong to the message. Never type filler words.
-- `send` only at the word "send" (or post, hit send). The executor still holds every send until the user
-  stops talking, so "no wait, don't send" can take it back.
+- `send` one word after "send" (or post), or when the user stops talking, so "send" inside dictated text stays
+  text. The executor still holds every send until the user stops talking, so "no wait, don't send" can take it
+  back. The full contract is in `LABELING.md`.
 
 ## Run it
 
 ```bash
 cd experiments/streaming_intent
-python3 gen_data.py                                    # data/{train,valid,test_template}.jsonl
-nice -n 19 taskpolicy -b uv run python train.py mlx-community/Qwen3-0.6B-4bit adapters/0.6B-r2 \
-  --epochs 1 --batch 4 --lr 5e-5 --duty 0.5          # echo 0.3 > throttle while it runs to slow it; 0 pauses
-uv run python evaluate.py mlx-community/Qwen3-0.6B-4bit --adapter adapters/0.6B-r2 --set natural_v2
+uv run python gen_claude.py 5 --calls 300 --focus focus/round5.txt   # claude_data/round5.jsonl (subscription)
+./run_round.sh 5 practice/round5.txt                   # data, throttled training, practice/score/template evals
+uv run python ledger.py 5 "what changed"               # appends to results/ledger.md, prints TARGET MET or not
+# echo 0.3 > throttle while training runs to slow it; 0 pauses
+uv run python evaluate.py mlx-community/Qwen3-0.6B-4bit --adapter adapters/0.6B-r4 --set natural_v2
 uv run python evaluate.py mlx-community/Qwen3-0.6B-4bit --fewshot 3 --set natural   # untrained baseline
 ```
 

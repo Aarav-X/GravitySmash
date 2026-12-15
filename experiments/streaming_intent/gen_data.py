@@ -35,7 +35,8 @@ NAV_OBJECTS = {
 NAV_VERBS = ["open", "show", "show me", "go to", "check", "take me to", "pull up", "bring up", "jump to",
              "switch to", "I want to see", "let's see", "let me see", "can you open", "open up"]
 NAV_FIXED = {  # phrases that are not verb + object
-    "Back": ["go back>", "back one", "take me back>", "previous page", "back a page", "the previous screen"],
+    "Back": ["go back>", "back one", "take me back>", "previous page", "back a page", "the previous screen",
+             "take me back to the previous page", "go back to the last page", "go back to where I was"],
     "Forward": ["go forward>", "forward one", "next page"],
     "Home": ["go home", "head home"],
 }
@@ -89,16 +90,19 @@ CLAUSES_TRAIN = [
     "the meeting ran late", "I'll pick up lunch", "keep me posted", "the deploy is done", "I fixed the login bug",
     "I left early", "back in five", "we're down to two bugs", "turn it up a notch", "look at the second slide",
     "I'm working from home today", "the page loads faster now", "we should check the budget",
+    "I'll send the deck tonight", "can you send me the notes", "send me a link when it's ready",
+    "I already sent the invoice", "did you send the contract", "I can send the numbers after lunch",
 ]
 CLAUSES_TEST = [
     "the backup finished", "I'll pick it up later", "the wifi is down again", "show them the new version",
     "I'm back home", "the price went up", "I looked at the draft", "check your inbox", "we'll wrap up at five",
     "the train is late", "I printed the slides", "she is out today", "the order shipped", "I'm heading back",
-    "it's all done",
+    "it's all done", "please send me the slides", "I sent you the draft",
 ]
 JOINS = ["and", "but", "then", "so", "and also", "because", "and then"]
 LEADS = ["and also", "actually", "don't forget", "no", "but", "then", "wait", "sorry", "also", "and",
-         "actually no", "oh and"]
+         "actually no", "oh and", "I actually", "and I", "but I", "please don't", "no I", "actually I",
+         "sorry I", "but don't", "then I"]
 SLOTS = {
     "time": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"],
     "day": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "tomorrow", "today"],
@@ -125,21 +129,27 @@ QUESTIONS_TRAIN += ["summarize the last hour", "summarize what {p} said", "catch
                     "what's the latest from {p}", "when is the next release", "is {p} back from vacation",
                     "what did {p} post in dev", "when is the next standup", "what's new since yesterday",
                     "which threads am I in", "who went home early", "how far back does this channel go",
-                    "did {p} check the numbers", "what should I look at first"]
+                    "did {p} check the numbers", "what should I look at first", "did {p} send the contract",
+                    "who sent the invoice", "has anyone sent the slides", "what did {p} send me today"]
 REMINDERS_TRAIN = ["review the PR", "bring the charger", "book the room", "update the doc", "check the logs",
-                   "invite the client", "pay the invoice", "fill in the timesheet"]
-REMINDERS_TEST = ["sign the contract", "call the client back"]
+                   "invite the client", "pay the invoice", "fill in the timesheet", "send the invoice",
+                   "send me the report"]
+REMINDERS_TEST = ["sign the contract", "call the client back", "send the slides"]
 ASK_IF_TRAIN = ["the design is ready", "she can join the call", "the room is free", "we can move the meeting",
-                "the PR is merged", "the numbers are in", "he has time today", "they got my email"]
+                "the PR is merged", "the numbers are in", "he has time today", "they got my email",
+                "she can send the slides", "they sent the invoice"]
 ASK_IF_TEST = ["the invoice went out", "the demo is still on"]
 QUESTIONS_TEST = ["what was decided about the pricing", "when did {p} last post here", "give me a quick recap",
                   "who asked me something today"]
 APPS = ["Slack"] * 6 + ["Safari", "Finder", "Mail", "Notes", "Calendar", "Spotify", "Chrome", "Figma", "Linear",
-                         "Notion"]
+                         "Notion", "Terminal", "Xcode", "Messages", "Music", "Zoom", "Photos"]
 PRONOUNS = ["him", "her", "them"]
 ALL_FIRST_NAMES = {p.split()[0].lower() for p in PEOPLE_TRAIN + PEOPLE_TEST}
-FORBIDDEN_IN_TEXT = {"send", "post", "hit", "cancel", "stop", "mind", "find", "search", "write", "type", "say",
+FORBIDDEN_IN_TEXT = {"post", "hit", "cancel", "stop", "mind", "find", "search", "write", "type", "say",
                      "reply", "go", "open", "scroll", "tell"}
+
+
+COMPOSE_VERBS = {"let", "tell", "ask", "remind", "announce", "thank"}
 
 
 def mishear(name: str, r: random.Random) -> str:
@@ -196,7 +206,7 @@ class Builder:
             text = f"{r.choice(LEADS)} {r.choice(self.clauses)}"
         else:
             text = r.choice(self.clauses)
-        if plain_start and text.split()[0].lower() in HOLD:
+        if plain_start and (text.split()[0].lower() in HOLD or text.split()[0].lower() in COMPOSE_VERBS):
             return self.message(plain_start)
         return text
 
@@ -226,7 +236,8 @@ class Builder:
     # ---- intents that can be chained: each returns (markup, tags, referenced people, referenced channels)
     def open_app(self):
         app = self.r.choice(APPS)
-        verb = self.r.choice(["open", "switch to", "go to", "bring up", "pull up", "launch"])
+        verb = self.r.choice(["open", "switch to", "go to", "bring up", "pull up", "launch", "go back to",
+                              "get me back to", "switch back to", "can you open", "open the"])
         markup, tags = f"{verb} {app} {{open {app}}}", set()
         if self.r.random() < 0.12:
             other = self.r.choice([a for a in set(APPS) if a != app])
@@ -266,7 +277,8 @@ class Builder:
             while label2 == label:
                 words2, label2, p2, c2 = self.target()
             marker = self.r.choice(["no I meant", "no", "sorry I meant", "actually", "no wait", "I mean", "sorry",
-                                    "no no", "um no I meant", "wait no"])
+                                    "no no", "um no I meant", "wait no", "no not " + " ".join(words),
+                                    "wait not " + words[0]])
             if c2:
                 markup += f" {marker} {' '.join(words2)} {{{label2}}}"
             else:
@@ -388,8 +400,14 @@ class Builder:
                           "the client call", "roadmap", "offsite plans"])
         lead = r.choice(["search {search} for", "search {search}", "look for {search}", "find {search}", "dig up {search}",
                          "search {search} Slack for", "look up {search}", "do a search {search} for",
-                         "search {search} for messages about", "can you search {search} for"])
-        return f"{lead} {self.dictated(query)} <end> {{key enter}}", {"search"}
+                         "search {search} for messages about", "can you search {search} for",
+                         "search {search} messages about", "hunt {search} for"])
+        swap = ""
+        if r.random() < 0.15:
+            new = r.choice(["forecast", "budget", "invoice", "notes", "plan", "deck", "report", "policy"])
+            if new != query.split()[-1]:
+                swap = f" {r.choice(['sorry', 'no', 'I mean', 'actually'])} {new} {{erase 1 ; type \"{new}\"}}"
+        return f"{lead} {self.dictated(query)}{swap} <end> {{key enter}}", {"search"}
 
     def ask(self):
         q = self.r.choice(self.questions).replace("{p}", first(self.r.choice(self.people)))
@@ -421,6 +439,7 @@ class Builder:
                 markup += " " + r.choice(["and", "and then", "then", "", "", "and also"]) + " "
             markup += self.filler() + part
         markup = " ".join(markup.split())
+        markup = re.sub(r"\{defer:[^}]*\} (?=to )", "", markup)  # "go back to X": X decides
         markup = re.sub(r"\{defer:([^}]*)\} (\S+)", r"\2 {\1}", markup)  # act on the word after
         markup = re.sub(r"\{defer:([^}]*)\}$", r"<end> {\1}", markup)
         if r.random() < 0.1:  # some recognizers write everything in lowercase
@@ -514,6 +533,10 @@ def load_claude() -> list[Example]:
         for line in path.read_text().splitlines():
             d = json.loads(line)
             markup = re.sub(r"[,.?!]", "", drop_draft_at_pause(d["markup"]))  # transcripts carry no punctuation
+            markup = re.sub(r'((?:ask|compose) ")([^"]*)"',  # no filler words inside ask / compose text
+                            lambda m: m.group(1) + " ".join(w for w in m.group(2).split()
+                                                            if w.lower() not in {"um", "uh", "er", "hmm"}) + '"',
+                            markup)
             words, gold = compile_markup(markup)
             if compose_navigates(words, gold):
                 continue
