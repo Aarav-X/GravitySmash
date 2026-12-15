@@ -71,6 +71,14 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
+# The read-only Windows client selects a specific HWND. The capture binding
+# imports NumPy and OpenCV at import time, even when encoding with Pillow.
+windows = [
+  "pywin32==312; sys_platform == 'win32'",
+  "windows-capture==2.0.1; sys_platform == 'win32'",
+  "numpy==2.4.6; sys_platform == 'win32'",
+  "opencv-python==5.1.0.95; sys_platform == 'win32'",
+]
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0"]
 
 [project.scripts]
