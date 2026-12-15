@@ -159,9 +159,17 @@ struct PopoverView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// The talk shortcut, in words, right under the field (users asked for a
-    /// shortcut that already existed), plus the instant commands.
-    var talkHint: some View {
+    @ViewBuilder var talkHint: some View {
+        let shortcut = state.companion.talk
+        if let hint = state.screenWatch.cancellationHint(shortcut: shortcut.display) {
+            Text(hint).font(T.caption).foregroundStyle(P.ink2)
+                .accessibilityLabel(Text(state.screenWatch.cancellationHint(shortcut: shortcut.words) ?? hint))
+        } else {
+            ordinaryTalkHint
+        }
+    }
+
+    var ordinaryTalkHint: some View {
         HStack(spacing: 6) {
             Text("Hold").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)

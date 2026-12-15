@@ -231,7 +231,7 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 
 **Watch for a change.** While connected and idle, open **Watch for a change** in the popover. Ask a yes/no question such as “Is the export finished?” and pick a duration. The default is 30 minutes. Freefall checks only changed frames, up to six times per minute, using the existing capture scope. In Private mode it sees only the selected app. Settings → General shows the estimated cost per hour. The Mac controls require an accepted checker with known pricing (OpenAI Decisions or the offline fake for tests).
 
-The menu bar shows what is being watched and who receives the frames. **Cancel** ends the watch. Esc twice stops everything. Watches end on disconnect and never resume automatically. A match shows a banner and stays in the menu bar until dismissed. To request a normal task on a match, turn on **Then start a task** and enter a separate request. The current mode and confirmations still apply, and task costs are separate.
+The menu bar shows what is being watched and who receives the frames. Choose **Cancel** or hold the talk shortcut and say **stop** to end the watch before asking for another task. Esc twice stops everything. Watches end on disconnect and never resume automatically. A match shows a banner and stays in the menu bar until dismissed. To request a normal task on a match, turn on **Then start a task** and enter a separate request. The current mode and confirmations still apply, and task costs are separate.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 

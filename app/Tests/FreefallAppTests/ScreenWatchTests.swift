@@ -31,6 +31,7 @@ private func negotiatedWatch() throws -> ScreenWatch {
     let watch = try negotiatedWatch()
     #expect(watch.offer?.cost.contains("0.068") == true)
     #expect(watch.title == nil)
+    #expect(watch.cancellationHint(shortcut: "⌃Space") == nil)
 }
 
 @Test func aWatchDisclosesItsTargetUntilCancellationIsAcknowledged() throws {
@@ -40,6 +41,8 @@ private func negotiatedWatch() throws -> ScreenWatch {
     #expect(start.follow_up == nil && start.ttl_s == 1800)
     #expect(watch.title == "Watching FixtureApp → OpenAI")
     #expect(watch.indicator?.contains("FixtureApp") == true)
+    #expect(watch.cancellationHint(shortcut: "⌃Space") == "Hold ⌃Space and say “stop” to cancel the watch.")
+    #expect(watch.cancellationHint(shortcut: "Control Space")?.contains("Control Space") == true)
     let cancel = watch.cancel()
     let stop = try #require(cancel)
     #expect(stop.action == "cancel" && stop.id == start.id && stop.question == nil)
@@ -48,6 +51,7 @@ private func negotiatedWatch() throws -> ScreenWatch {
     #expect(watch.title != nil)
     _ = watch.receive(try update("cancelled", id: stop.id))
     #expect(watch.title == nil && !watch.matched)
+    #expect(watch.cancellationHint(shortcut: "⌃Space") == nil)
 }
 
 @Test func theCurrentWatchNotifiesOnlyOnceAndDoesNotKeepTheTask() throws {

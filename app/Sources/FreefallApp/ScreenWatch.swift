@@ -51,6 +51,11 @@ struct ScreenWatch {
         return "\(offer.scope) · Changed frames and your question go to \(offer.checker)"
     }
 
+    func cancellationHint(shortcut: String) -> String? {
+        guard request != nil else { return nil }
+        return "Hold \(shortcut) and say “stop” to cancel the watch."
+    }
+
     static func valid(_ text: String, limit: Int) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= limit
     }
