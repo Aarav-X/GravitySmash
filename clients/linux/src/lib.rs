@@ -40,7 +40,8 @@ pub mod x11;
 //   pub struct XTestInput;      impl Input (Drive mode, XTest); name() = "xtest"
 //   pub struct X11Watch;        impl Watch (XInput2 raw events; XTest device = agent)
 // portal (Wayland: GNOME, KDE, Hyprland, any xdg-desktop-portal with ScreenCast):
-//   pub struct PortalCapture;   impl Capture;  pub fn start(private: bool) -> Result<Self, String>
+//   pub struct PortalCapture;   impl Capture;  pub fn start() / start_private(target, name, check)
+//                               Private mode trusts no portal pick: a WindowCheck must pass first
 //   pub struct PortalInput;     impl Input (Drive mode, RemoteDesktop portal); name() = "portal-remote-desktop"
 // uinput (Drive mode where no RemoteDesktop portal exists, e.g. wlroots/Sway):
 //   pub struct UinputInput;     impl Input; name() = "uinput"

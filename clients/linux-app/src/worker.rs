@@ -60,9 +60,9 @@ pub fn spawn(app: Sender<AppMsg>) -> Sender<Cmd> {
     tx
 }
 
-fn backends(spec: &Spec, target: Option<freefall_client_core::privacy::TargetBinding>) -> Result<(Backends, Option<Box<dyn Watch>>), String> {
+fn backends(spec: &Spec, target: Option<(freefall_client_core::privacy::TargetBinding, &str)>) -> Result<(Backends, Option<Box<dyn Watch>>), String> {
     if spec.fake {
-        return Ok((freefall_client_core::fakes::backends(target).0, None));
+        return Ok((freefall_client_core::fakes::backends(target.map(|t| t.0)).0, None));
     }
     freefall_linux::wiring::backends(spec.mode, target).map_err(|e| format!("Linux backends: {e}"))
 }
@@ -82,7 +82,7 @@ fn connect(spec: &Spec, app: &Sender<AppMsg>) -> Result<Live, String> {
     if !spec.fake && std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let _ = app.send(AppMsg::Note("Starting screen capture: allow it in your desktop's screen sharing dialog.".into()));
     }
-    let (b, watch) = backends(spec, target.as_ref().map(|t| t.0))?;
+    let (b, watch) = backends(spec, target.as_ref().map(|t| (t.0, t.1.as_str())))?;
     let _ = app.send(AppMsg::Note(String::new()));
     // Background and Drive stop on Esc twice, so they need the monitor
     // (same rule as the freefall-linux command line, without its opt-out).

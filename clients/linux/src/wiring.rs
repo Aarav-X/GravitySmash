@@ -17,7 +17,7 @@ use crate::Watch;
 use crate::atspi_bus::AtspiBackend;
 use crate::display::{self, DisplayServer};
 use crate::evdev_watch::EvdevWatch;
-use crate::portal::{PortalCapture, PortalInput};
+use crate::portal::{PortalCapture, PortalInput, atspi_window_check};
 use crate::proc::ProcProbe;
 use crate::uinput::UinputInput;
 use crate::x11_capture::X11Capture;
@@ -77,7 +77,8 @@ fn watch_or_warn<W: Watch + 'static>(w: Result<W, String>) -> Option<Box<dyn Wat
 /// Capture, input and the Esc-twice monitor for one display server.
 type Parts = (Box<dyn Capture>, Box<dyn Input>, Option<Box<dyn Watch>>);
 
-pub fn backends(mode: Mode, target: Option<TargetBinding>) -> Result<(Backends, Option<Box<dyn Watch>>), String> {
+/// `target` is the bound app and its name for Private mode.
+pub fn backends(mode: Mode, target: Option<(TargetBinding, &str)>) -> Result<(Backends, Option<Box<dyn Watch>>), String> {
     let server = display::detect(&|k| std::env::var(k).ok());
     let (ax, bg_input): (Box<dyn Accessibility>, Box<dyn Input>) = match AtspiBackend::connect() {
         Ok(a) => {
@@ -104,10 +105,13 @@ pub fn backends(mode: Mode, target: Option<TargetBinding>) -> Result<(Backends, 
             (Box::new(capture), input, watch_or_warn(X11Watch::connect(None)))
         }
         DisplayServer::Wayland => {
-            let mut capture = PortalCapture::start(target.is_some())?;
-            if let Some(t) = target {
-                capture.bind(t);
-            }
+            let capture = match target {
+                // Private mode: the portal pick is checked against the target's
+                // windows (AT-SPI; a Hyprland pid check can go here first).
+                // Without a possible check, Private mode refuses (fail closed).
+                Some((t, name)) => PortalCapture::start_private(t, name, atspi_window_check(t, name).ok())?,
+                None => PortalCapture::start()?,
+            };
             let input: Box<dyn Input> = match mode {
                 Mode::Drive => match PortalInput::connect() {
                     Ok(p) => Box::new(p),

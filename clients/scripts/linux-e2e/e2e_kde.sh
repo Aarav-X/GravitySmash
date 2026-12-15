@@ -45,7 +45,7 @@ approver() {  # (re)start approve_portal.py with the given extra arguments
   AP=$!; PIDS+=($AP)
 }
 probe() { tail -n 1 $ROOT/probe.out; }
-ctest() { (cd $CL && timeout 90 cargo test -q -p freefall-linux --lib "portal::tests::$1" -- --ignored --nocapture 2>&1) | grep -E "displays|streams|frame|panicked|Err|test result"; }
+ctest() { (cd $CL && timeout 90 cargo test -q -p freefall-linux --lib "portal::tests::$1" -- --ignored --nocapture 2>&1) | grep -E "displays|streams|frame|panicked|Err|Pick the window|test result"; }
 
 # A real Plasma session sets the menu prefix; without it KService finds no
 # desktop files and KWin refuses xdg-desktop-portal-kde the screencast protocol.
@@ -98,8 +98,16 @@ done
 
 echo "== 4 Private mode: window picker, Freefall Fixture"
 approver --pick "Freefall Fixture"
-A=$(approvals); FREEFALL_PORTAL_PRIVATE=1 FREEFALL_PORTAL_JPEG=$OUT/kde-private.jpg ctest live_portal_capture
+A=$(approvals); FREEFALL_PORTAL_PRIVATE=gtk_fixture.py FREEFALL_PORTAL_JPEG=$OUT/kde-private.jpg ctest live_portal_capture
 echo "new approvals: $(( $(approvals) - A ))"
+
+# Fail closed: the user approves another app's window (the probe) for the
+# fixture. The AT-SPI size check must refuse it before any frame is used.
+echo "== 4b Private mode, wrong pick: Freefall Probe approved for the fixture"
+approver --pick "Freefall Probe"
+A=$(approvals); FREEFALL_PORTAL_PRIVATE=gtk_fixture.py FREEFALL_PORTAL_WRONG_PICK=1 ctest live_portal_capture
+echo "new approvals: $(( $(approvals) - A ))"
+approver --pick "Freefall Fixture"
 
 # Element #1 is "Say hello" here: KWin draws the title bar (on GNOME the GTK
 # client-side title bar puts a close button first, so it is #2 there).
@@ -110,4 +118,11 @@ sleep 4
 N=$(wc -l < $ROOT/fx.out)
 timeout 90 $BIN --brain ws://127.0.0.1:8852/v1/session --mode background --private gtk_fixture.py --text "press Say hello" --seconds 20 2>&1 | tail -n 5
 echo "fixture events: $(tail -n +$((N+1)) $ROOT/fx.out | tr '\n' ' ')"
+echo "== 5b Private vs the brain, wrong pick: no frame may reach the brain"
+approver --pick "Freefall Probe"
+(cd $HOME/ff-check && FREEFALL_FAKE_SCRIPT_FILE=$ROOT/script.txt exec $HOME/ff-venv/bin/freefall serve --provider fake:script --decider local --port 8853 >$ROOT/brain3.log 2>&1) & PIDS+=($!)
+sleep 4
+N=$(wc -l < $ROOT/fx.out)
+timeout 90 $BIN --brain ws://127.0.0.1:8853/v1/session --mode background --private gtk_fixture.py --text "press Say hello" --seconds 20 2>&1 | tail -n 3
+echo "exit: ${PIPESTATUS[0]}; fixture events: $(tail -n +$((N+1)) $ROOT/fx.out | tr '\n' ' ')(none expected); brain log lines besides "listening": $(grep -vc listening $ROOT/brain3.log) (0 expected)"
 echo "== approver"; grep -E "pressed|picked|key|turned" $ROOT/approve.log | sort | uniq -c

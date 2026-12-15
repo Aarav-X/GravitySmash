@@ -2,8 +2,10 @@
 //!
 //! Capture: the ScreenCast portal. Full screen asks for monitor sources;
 //! Private mode asks for one window source, so the compositor streams that
-//! window only. Frames come over PipeWire on a thread of their own; `grab`
-//! encodes the latest one with the shared [`crate::frame`] helper.
+//! window only. Frames come over PipeWire on a thread of their own, cut to
+//! the producer's video crop when it sends one (GNOME puts a window stream
+//! inside a monitor-sized buffer, see [`crop_region`]); `grab` encodes the
+//! latest one with the shared [`crate::frame`] helper.
 //!
 //! Input: the RemoteDesktop portal (keyboard and pointer), combined with a
 //! ScreenCast monitor source so absolute pointer motion has a stream to
@@ -16,12 +18,37 @@
 //! `handle_token` we pass, so we subscribe before calling and never miss an
 //! answer that comes back quickly (for example from a restore token).
 //!
-//! Private mode trust anchor: Wayland gives a client no global window list and
-//! no pid for a window stream. The user's pick in the portal dialog is what
-//! binds the stream to the target app. The wiring passes the binding in with
-//! [`PortalCapture::bind`], and every frame of a window stream carries it as
-//! `Frame::owner`. The compositor sends the pixels of the picked window only,
-//! so no other app can appear in such a frame.
+//! Private mode fails closed. Wayland gives a client no global window list and
+//! no pid for a window stream, and the user can pick any window in the portal
+//! dialog. The compositor sends the pixels of the picked window only, but that
+//! window may belong to another app. So the pick is not trusted:
+//!
+//! 1. Before the dialog opens, [`pick_notice`] names the target ("Pick the
+//!    window of Mail ...").
+//! 2. [`PortalCapture::start_private`] takes a [`WindowCheck`] that proves the
+//!    stream shows the target's window. It runs on the first frame, before
+//!    `start_private` returns, and again in `grab` every [`RECHECK_EVERY`] and
+//!    whenever the frame size changes. One failed check stops the stream for
+//!    good: `grab` returns the error and `windows` reports none, so no frame
+//!    ever carries the target as its owner.
+//! 3. With no check for this desktop, `start_private` refuses before the
+//!    dialog opens ([`NO_WINDOW_CHECK`]). The pick alone is never trusted.
+//!
+//! Checks. [`atspi_window_check`] works on any desktop with AT-SPI: the frame
+//! size must match one of the target's showing top-level windows
+//! ([`window_matches`], which allows for client-side shadows and server-side
+//! title bars). It is a size match: it catches a wrong pick of a window of
+//! another size, but not one of exactly the target's size. A compositor that
+//! names the window's pid is stronger: on Hyprland the IPC client list
+//! (`hypr.rs`, PR #207) gives each window its pid and size, and a check that
+//! asks for a window of the target's pid with the stream's size plugs into
+//! the same [`WindowCheck`] slot.
+//!
+//! Full screen on Wayland: a monitor stream shows every window on the
+//! monitor, and this process cannot leave any out. Freefall's own windows
+//! (the tray popover, the marker) belong to the tray app, a separate
+//! process, so they can appear in whole-screen frames unless that app has
+//! hidden them; [`PortalCapture::start`] prints [`OWN_WINDOWS_NOTICE`].
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -35,7 +62,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame, Input};
 use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use freefall_client_core::privacy::{AxNode, CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type as MessageType;
@@ -77,6 +104,30 @@ const MAX_SLEEP_MS: u64 = 10_000;
 pub const INSTALL_HINT: &str = "install the xdg-desktop-portal backend for your desktop and log in again: \
 xdg-desktop-portal-gnome (GNOME), xdg-desktop-portal-kde (KDE Plasma), \
 xdg-desktop-portal-hyprland (Hyprland) or xdg-desktop-portal-wlr (Sway and other wlroots compositors)";
+
+/// Why Private mode does not start where no [`WindowCheck`] is possible.
+pub const NO_WINDOW_CHECK: &str = "Private mode is not available on this Wayland desktop: \
+Freefall cannot check that the window picked in the screen-sharing dialog belongs to the target \
+(it needs accessibility (AT-SPI) turned on). Use full screen, or an X11 session";
+
+/// Printed before a full-screen dialog opens on Wayland.
+pub const OWN_WINDOWS_NOTICE: &str = "on Wayland, Freefall's own windows (the tray popover and the \
+marker) can appear in whole-screen frames: a monitor stream shows every window on the screen";
+
+/// How often `grab` checks again that a Private stream shows the target.
+pub const RECHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// Shown before the Private-mode portal dialog opens.
+pub fn pick_notice(name: &str) -> String {
+    format!("Pick the window of {name} in the screen-sharing dialog")
+}
+
+/// Proves that a Private-mode stream shows the target's window: given the
+/// portal's stream info and the size in points of the picture in its latest
+/// frame ([`frame_points`]), Ok when the window is the target's, else Err
+/// with a plain reason. Runs before the first frame is used and again while
+/// the stream runs.
+pub type WindowCheck = Box<dyn FnMut(&StreamInfo, [f64; 2]) -> Result<(), String>>;
 
 pub const NO_REMOTE_DESKTOP: &str = "this desktop's xdg-desktop-portal has no RemoteDesktop interface \
 (wlroots compositors such as Sway do not offer it): use the uinput input backend for Drive mode";
@@ -444,6 +495,97 @@ pub fn crop_rect(region: [f64; 4], bounds: [f64; 4], px: [u32; 2]) -> Option<[u3
     (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
 }
 
+/// Rounding slack, in points, between a frame and a window size.
+pub const SIZE_SLACK: f64 = 2.0;
+/// Largest width and height a server-side decoration may add to a window
+/// stream: KWin 6 streams a window with its title bar (a 320x200 GTK window
+/// streams as 320x228), which the client's AT-SPI extents leave out.
+pub const MAX_DECORATION: [f64; 2] = [16.0, 48.0];
+
+/// The sizes, in points, a target's showing top-level window may stream as:
+/// its AT-SPI extents, and the union of its children's extents. GTK on
+/// Wayland counts its client-side shadow in the extents (a 320x200 window
+/// reads 372x289). GNOME 50 streams the window with the shadow (its crop is
+/// 372x289); a compositor that cuts the shadow away streams about the
+/// children's union. `roots` are top-levels read at 1 pixel per point.
+pub fn window_sizes(roots: &[AxNode]) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for r in roots {
+        if r.rect[2] > 0 && r.rect[3] > 0 {
+            out.push([r.rect[2] as f64, r.rect[3] as f64]);
+        }
+        let kids: Vec<[i64; 4]> = r.children.iter().map(|c| c.rect).filter(|c| c[2] > 0 && c[3] > 0).collect();
+        if !kids.is_empty() {
+            let x0 = kids.iter().map(|c| c[0]).min().unwrap_or(0);
+            let y0 = kids.iter().map(|c| c[1]).min().unwrap_or(0);
+            let x1 = kids.iter().map(|c| c[0] + c[2]).max().unwrap_or(0);
+            let y1 = kids.iter().map(|c| c[1] + c[3]).max().unwrap_or(0);
+            out.push([(x1 - x0) as f64, (y1 - y0) as f64]);
+        }
+    }
+    out
+}
+
+/// The size in points of a picture `px` pixels large, cut by the producer's
+/// crop from a `buffer`-sized frame. The scale is the buffer's pixels over
+/// the portal's logical stream size (GNOME's size is the whole buffer, not
+/// the cropped window); 1 point per pixel when the portal gives no size.
+pub fn frame_points(stream: &StreamInfo, buffer: [u32; 2], px: [u32; 2]) -> [f64; 2] {
+    match stream.size {
+        Some((w, h)) if w > 0 && h > 0 && buffer[0] > 0 && buffer[1] > 0 => {
+            // One scale for both edges (the larger, so rounding never shrinks it).
+            let scale = (buffer[0] as f64 / w as f64).max(buffer[1] as f64 / h as f64);
+            [px[0] as f64 / scale, px[1] as f64 / scale]
+        }
+        _ => [px[0] as f64, px[1] as f64],
+    }
+}
+
+/// Whether a frame of `frame` points can show a window of `window` points:
+/// the same size within [`SIZE_SLACK`], or larger by at most a server-side
+/// decoration ([`MAX_DECORATION`]).
+pub fn window_matches(frame: [f64; 2], window: [f64; 2]) -> bool {
+    let dw = frame[0] - window[0];
+    let dh = frame[1] - window[1];
+    (-SIZE_SLACK..=MAX_DECORATION[0] + SIZE_SLACK).contains(&dw)
+        && (-SIZE_SLACK..=MAX_DECORATION[1] + SIZE_SLACK).contains(&dh)
+}
+
+/// Ok when one of the target's top-levels (`roots`) matches a picture of
+/// `frame` points.
+pub fn check_window_size(name: &str, frame: [f64; 2], roots: &[AxNode]) -> Result<(), String> {
+    let sizes = window_sizes(roots);
+    if sizes.is_empty() {
+        return Err(format!(
+            "{name} shows no window that accessibility (AT-SPI) can see, so the picked window cannot be checked"
+        ));
+    }
+    if sizes.iter().any(|s| window_matches(frame, *s)) {
+        return Ok(());
+    }
+    let seen: Vec<String> = sizes.iter().map(|s| format!("{}x{}", s[0], s[1])).collect();
+    Err(format!(
+        "the picked window ({}x{}) is not a window of {name} (its windows: {}): pick the window of {name}",
+        frame[0].round(),
+        frame[1].round(),
+        seen.join(", ")
+    ))
+}
+
+/// The AT-SPI [`WindowCheck`]: reads the target's showing top-levels on a
+/// connection of its own and matches their sizes with the frame
+/// ([`check_window_size`]). Err when AT-SPI is not reachable.
+pub fn atspi_window_check(target: TargetBinding, name: &str) -> Result<WindowCheck, String> {
+    use freefall_client_core::backend::Accessibility;
+    let mut ax = crate::atspi_bus::AtspiBackend::connect()?;
+    let name = name.to_string();
+    Ok(Box::new(move |_stream, points| {
+        // 1 pixel per point at origin 0,0: rects come back as AT-SPI extents.
+        let roots = ax.tree(target, [0.0, 0.0, 1.0, 1.0], [1, 1])?;
+        check_window_size(&name, points, &roots)
+    }))
+}
+
 fn token_path(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
@@ -638,8 +780,11 @@ fn restore_token_of(results: &Results) -> Option<String> {
 /// The latest frame of one stream, pixels copied out of the PipeWire buffer.
 #[derive(Debug, Clone)]
 struct RawFrame {
+    /// The picture, after the producer's crop.
     width: u32,
     height: u32,
+    /// The whole buffer the picture was cut from.
+    buffer: [u32; 2],
     stride: usize,
     order: PixelOrder,
     data: Vec<u8>,
@@ -659,6 +804,25 @@ impl Drop for PipeWireThread {
             let _ = h.join();
         }
     }
+}
+
+/// Asks the producer for the video-crop metadata on each buffer.
+fn crop_meta_pod() -> Result<Vec<u8>, String> {
+    use pipewire::spa;
+    use spa::pod::{Object, Property, PropertyFlags, Value as PodValue};
+    use spa::utils::{Id, SpaTypes};
+    let prop = |key: u32, value: PodValue| Property { key, flags: PropertyFlags::empty(), value };
+    let obj = Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: spa::param::ParamType::Meta.as_raw(),
+        properties: vec![
+            prop(spa::sys::SPA_PARAM_META_type, PodValue::Id(Id(spa::sys::SPA_META_VideoCrop))),
+            prop(spa::sys::SPA_PARAM_META_size, PodValue::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32)),
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &PodValue::Object(obj))
+        .map(|(c, _)| c.into_inner())
+        .map_err(|e| format!("PipeWire meta: {e:?}"))
 }
 
 fn format_pod(size: Option<(i32, i32)>) -> Result<Vec<u8>, String> {
@@ -713,6 +877,23 @@ fn format_pod(size: Option<(i32, i32)>) -> Result<Vec<u8>, String> {
     spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &PodValue::Object(obj))
         .map(|(c, _)| c.into_inner())
         .map_err(|e| format!("PipeWire format: {e:?}"))
+}
+
+/// The `[x, y, w, h]` of a `w` x `h` frame that holds the picture: the
+/// producer's video crop when it gives a valid one inside the frame, else
+/// the whole frame. GNOME streams a window inside a larger buffer (on a
+/// headless monitor, the size of the monitor) and marks the window with a
+/// crop; without it the window is a small picture on black.
+pub fn crop_region(w: u32, h: u32, crop: Option<[i32; 4]>) -> [u32; 4] {
+    let full = [0, 0, w, h];
+    let Some([x, y, cw, ch]) = crop else { return full };
+    let (Ok(x), Ok(y), Ok(cw), Ok(ch)) = (u32::try_from(x), u32::try_from(y), u32::try_from(cw), u32::try_from(ch)) else {
+        return full;
+    };
+    if cw == 0 || ch == 0 || x.checked_add(cw).is_none_or(|r| r > w) || y.checked_add(ch).is_none_or(|b| b > h) {
+        return full;
+    }
+    [x, y, cw, ch]
 }
 
 /// Bytes a frame of `w` x `h` 32-bit pixels at `stride` spans.
@@ -804,7 +985,7 @@ fn run_pipewire(
         let state = StreamState { slot, info: Default::default(), order: None };
         let listener = stream
             .add_local_listener_with_user_data(state)
-            .param_changed(|_, st, id, param| {
+            .param_changed(|stream, st, id, param| {
                 let Some(param) = param else { return };
                 if id != spa::param::ParamType::Format.as_raw() {
                     return;
@@ -816,10 +997,22 @@ fn run_pipewire(
                 if st.info.parse(param).is_ok() {
                     st.order = pixel_order(st.info.format());
                 }
+                // Ask for the crop now that the format is fixed (GNOME marks
+                // a window inside a larger buffer with it).
+                if let Ok(meta) = crop_meta_pod()
+                    && let Some(pod) = spa::pod::Pod::from_bytes(&meta)
+                {
+                    let _ = stream.update_params(&mut [pod]);
+                }
             })
             .process(|stream, st| {
                 let Some(mut buffer) = stream.dequeue_buffer() else { return };
                 let Some(order) = st.order else { return };
+                let crop = buffer.find_meta::<spa::buffer::meta::MetaVideoCrop>().and_then(|m| {
+                    let r = m.meta_region();
+                    let (p, s) = (r.position(), r.size());
+                    r.is_valid().then_some([p.x, p.y, s.width as i32, s.height as i32])
+                });
                 let size = st.info.size();
                 let datas = buffer.datas_mut();
                 let Some(d) = datas.first_mut() else { return };
@@ -844,7 +1037,15 @@ fn run_pipewire(
                     None
                 };
                 let Some(pixels) = pixels else { return };
-                let frame = RawFrame { width: size.width, height: size.height, stride, order, data: pixels };
+                let [cx, cy, cw, ch] = crop_region(size.width, size.height, crop);
+                let start = cy as usize * stride + cx as usize * 4;
+                let Some(pixels) = frame_bytes(cw as usize, ch as usize, stride)
+                    .and_then(|n| pixels.get(start..start.checked_add(n)?))
+                    .map(|p| p.to_vec())
+                else {
+                    return;
+                };
+                let frame = RawFrame { width: cw, height: ch, buffer: [size.width, size.height], stride, order, data: pixels };
                 if let Ok(mut slot) = st.slot.lock() {
                     *slot = Some(frame);
                 }
@@ -878,70 +1079,148 @@ fn run_pipewire(
 // PortalCapture
 // ---------------------------------------------------------------------------
 
+/// Private mode: the target, and the check that the stream shows its window.
+struct Private {
+    target: TargetBinding,
+    check: WindowCheck,
+    /// The stream as the portal granted it (KDE gives no size; the size
+    /// `open` fills in from the first frame is not the portal's).
+    granted: Option<StreamInfo>,
+    /// Frame size and time of the last check that passed.
+    checked: Option<([u32; 2], Instant)>,
+    /// Set by the first failed check; the stream is then refused for good.
+    failed: Option<String>,
+}
+
+impl Private {
+    /// Check `stream` against a frame of `px` pixels when the size changed or
+    /// [`RECHECK_EVERY`] passed. The first failure latches.
+    fn verify(&mut self, raw: &RawFrame) -> Result<(), String> {
+        let Some(stream) = &self.granted else { return Err("Private mode: no window stream".into()) };
+        let px = [raw.width, raw.height];
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
+        }
+        if let Some((size, at)) = self.checked
+            && size == px
+            && at.elapsed() < RECHECK_EVERY
+        {
+            return Ok(());
+        }
+        match (self.check)(stream, frame_points(stream, raw.buffer, px)) {
+            Ok(()) => {
+                self.checked = Some((px, Instant::now()));
+                Ok(())
+            }
+            Err(e) => {
+                let why = format!("Private mode stopped, no frame was sent: {e}");
+                self.failed = Some(why.clone());
+                self.checked = None;
+                Err(why)
+            }
+        }
+    }
+
+    fn trusted(&self) -> bool {
+        self.failed.is_none() && self.checked.is_some()
+    }
+}
+
 pub struct PortalCapture {
     portal: Portal,
     session: String,
-    private: bool,
     streams: Vec<StreamInfo>,
     slots: Vec<Slot>,
-    binding: Option<TargetBinding>,
+    private: Option<Private>,
     _pipewire: PipeWireThread,
 }
 
 impl PortalCapture {
-    /// Ask the user for a monitor (full screen) or one window (Private mode)
-    /// in the portal dialog, then start receiving frames.
-    pub fn start(private: bool) -> Result<PortalCapture, String> {
+    /// Full screen: ask the user for one or more monitors in the portal
+    /// dialog (once; a restore token keeps the grant), then start receiving
+    /// frames. Freefall's own windows can appear in these frames
+    /// ([`OWN_WINDOWS_NOTICE`]).
+    pub fn start() -> Result<PortalCapture, String> {
+        eprintln!("note: {OWN_WINDOWS_NOTICE}");
+        Self::open(None)
+    }
+
+    /// Private mode: ask the user for the window of `name`, then prove with
+    /// `check` that the stream shows a window of `target` before the first
+    /// frame is used. `None` (no check possible on this desktop) refuses
+    /// before the dialog opens ([`NO_WINDOW_CHECK`]). A failed check closes
+    /// the session and returns the reason.
+    pub fn start_private(target: TargetBinding, name: &str, check: Option<WindowCheck>) -> Result<PortalCapture, String> {
+        let check = check.ok_or(NO_WINDOW_CHECK)?;
+        let private = Private { target, check, granted: None, checked: None, failed: None };
+        let mut cap = Self::open(Some((name, private)))?;
+        let raw = cap.latest(0)?;
+        cap.private.as_mut().ok_or("Private mode: no state")?.verify(&raw)?;
+        Ok(cap)
+    }
+
+    fn open(private: Option<(&str, Private)>) -> Result<PortalCapture, String> {
+        let is_private = private.is_some();
         let mut portal = Portal::connect()?;
         let caps = portal.screencast_caps()?;
-        let wanted = if private { SOURCE_WINDOW } else { SOURCE_MONITOR };
+        let wanted = if is_private { SOURCE_WINDOW } else { SOURCE_MONITOR };
         if caps.source_types & wanted == 0 {
-            let kind = if private { "window" } else { "monitor" };
+            let kind = if is_private { "window" } else { "monitor" };
             return Err(format!(
                 "this desktop's ScreenCast portal cannot share a {kind} (AvailableSourceTypes {})",
                 caps.source_types
             ));
         }
+        let (name, mut private) = match private {
+            Some((n, p)) => (Some(n), Some(p)),
+            None => (None, None),
+        };
         let session = portal.create_session(SCREENCAST)?;
         let started = (|| {
-            let restore = if private { None } else { load_token(CAPTURE_TOKEN) };
-            portal.select_sources(&session, |token| select_sources_options(token, private, caps, restore.as_deref()))?;
+            if let Some(name) = name {
+                // Name the target before any dialog can open.
+                eprintln!("{}", pick_notice(name));
+            }
+            let restore = if is_private { None } else { load_token(CAPTURE_TOKEN) };
+            portal.select_sources(&session, |token| select_sources_options(token, is_private, caps, restore.as_deref()))?;
             let results = portal.start(SCREENCAST, &session)?;
-            if !private && let Some(t) = restore_token_of(&results) {
+            if !is_private && let Some(t) = restore_token_of(&results) {
                 save_token(CAPTURE_TOKEN, &t);
             }
             let mut streams = streams_of(&results)?;
+            if let Some(p) = private.as_mut() {
+                let [only] = &streams[..] else {
+                    return Err(format!("Private mode wants one window; the portal granted {} streams", streams.len()));
+                };
+                p.granted = Some(only.clone());
+            }
             let fd = portal.open_pipewire_remote(&session)?;
             let slots: Vec<Slot> = streams.iter().map(|_| Arc::new(Mutex::new(None))).collect();
             let pw = spawn_pipewire(fd, streams.iter().cloned().zip(slots.iter().cloned()).collect())?;
             // KDE gives a window stream no size: without one the display is
-            // 0 x 0 and every capture region is empty. Use the first frame's
-            // size, 1 point per pixel (as `grab` assumes for such a stream).
+            // 0 x 0 and every capture region is empty. GNOME gives the size of
+            // the whole buffer, from which the first frame's crop cuts the
+            // window. Either way the display is the picture: use the first
+            // frame's size in points.
             for (s, slot) in streams.iter_mut().zip(&slots) {
-                if s.size.is_none_or(|(w, h)| w <= 0 || h <= 0)
+                let no_size = s.size.is_none_or(|(w, h)| w <= 0 || h <= 0);
+                if (no_size || is_private)
                     && let Ok(f) = first_frame(slot)
+                    && (no_size || [f.width, f.height] != f.buffer)
                 {
-                    s.size = Some((f.width as i32, f.height as i32));
+                    let [w, h] = frame_points(s, f.buffer, [f.width, f.height]);
+                    s.size = Some((w.round() as i32, h.round() as i32));
                 }
             }
             Ok::<_, String>((streams, slots, pw))
         })();
         match started {
-            Ok((streams, slots, pw)) => {
-                Ok(PortalCapture { portal, session, private, streams, slots, binding: None, _pipewire: pw })
-            }
+            Ok((streams, slots, pw)) => Ok(PortalCapture { portal, session, streams, slots, private, _pipewire: pw }),
             Err(e) => {
                 portal.close_session(&session);
                 Err(e)
             }
         }
-    }
-
-    /// Private mode: the target the user picked the window for. Frames of a
-    /// window stream carry it as their owner; without it they carry none and
-    /// the session's FrameGuard refuses them.
-    pub fn bind(&mut self, target: TargetBinding) {
-        self.binding = Some(target);
     }
 
     pub fn streams(&self) -> &[StreamInfo] {
@@ -997,15 +1276,17 @@ impl Capture for PortalCapture {
         self.streams.get(stream_index(display)?).map(StreamInfo::bounds)
     }
 
-    /// Wayland gives no global window list. A bound window stream reports the
-    /// one window the user picked, owned by the binding, so Private-mode
-    /// planning has a window to keep. Full screen, or a window stream not yet
-    /// bound, reports none.
+    /// Wayland gives no global window list. A Private window stream whose
+    /// last check passed reports its one window, owned by the target, so
+    /// Private-mode planning has a window to keep. Full screen, or a stream
+    /// whose check failed, reports none (and Private planning then refuses).
     fn windows(&self) -> Vec<WindowInfo> {
-        match (self.private, self.binding) {
-            (true, Some(owner)) => {
-                self.streams.iter().map(|s| WindowInfo { owner, rect: s.bounds(), on_screen: true }).collect()
-            }
+        match &self.private {
+            Some(p) if p.trusted() => self
+                .streams
+                .iter()
+                .map(|s| WindowInfo { owner: p.target, rect: s.bounds(), on_screen: true })
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1015,6 +1296,15 @@ impl Capture for PortalCapture {
         let stream = self.streams.get(index).ok_or_else(|| format!("no display {display}"))?;
         let bounds = stream.bounds();
         let raw = self.latest(index)?;
+        // Private mode: the frame about to be encoded is the target's window,
+        // or nothing is sent.
+        let owner = match self.private.as_mut() {
+            Some(p) => {
+                p.verify(&raw)?;
+                Some(p.target)
+            }
+            None => None,
+        };
         // A stream without a size property shows its frame at 1 point per pixel.
         let bounds = if bounds[2] > 0.0 && bounds[3] > 0.0 {
             bounds
@@ -1033,7 +1323,6 @@ impl Capture for PortalCapture {
             img.mask(&to_pixels(keep, plan.region, [w, h]));
         }
         let img = img.fit(MAX_EDGE);
-        let owner = if self.private { self.binding } else { None };
         Ok(Frame { jpeg: img.jpeg(JPEG_QUALITY)?, width: img.width, height: img.height, owner })
     }
 }
@@ -1290,6 +1579,82 @@ mod tests {
         assert_eq!(crop_rect([-5.0, -5.0, 2000.0, 2000.0], [0.0, 0.0, 100.0, 50.0], [100, 50]).unwrap(), [0, 0, 100, 50]);
     }
 
+    fn node(rect: [i64; 4], children: Vec<AxNode>) -> AxNode {
+        AxNode { role: "window".into(), rect, children, ..Default::default() }
+    }
+
+    #[test]
+    fn matches_window_streams_with_target_windows() {
+        // GTK 3 on GNOME: extents include the client-side shadow; the
+        // children (header bar and body) cover the window without it.
+        let gtk = node([0, 0, 372, 289], vec![node([26, 23, 320, 37], vec![]), node([26, 60, 320, 200], vec![])]);
+        assert_eq!(window_sizes(std::slice::from_ref(&gtk)), vec![[372.0, 289.0], [320.0, 237.0]]);
+        let s = |size| StreamInfo { node: 1, position: None, size, source_type: Some(SOURCE_WINDOW) };
+        let gtk = std::slice::from_ref(&gtk);
+        // GNOME: the window cropped out of a monitor-sized buffer, without its shadow.
+        let points = frame_points(&s(Some((1280, 800))), [1280, 800], [320, 237]);
+        assert_eq!(points, [320.0, 237.0]);
+        assert!(check_window_size("Mail", points, gtk).is_ok());
+        // KDE: no portal size, the stream adds KWin's 28-point title bar.
+        let kde = node([0, 0, 320, 200], vec![node([0, 0, 320, 200], vec![])]);
+        assert!(check_window_size("Mail", frame_points(&s(None), [320, 228], [320, 228]), std::slice::from_ref(&kde)).is_ok());
+        // HiDPI: a 2x buffer of a 1280x800 logical stream.
+        let points = frame_points(&s(Some((1280, 800))), [2560, 1600], [640, 474]);
+        assert_eq!(points, [320.0, 237.0]);
+        assert!(check_window_size("Mail", points, gtk).is_ok());
+        // A wrong pick: the fullscreen probe window, or one a bit smaller.
+        let e = check_window_size("Mail", [1280.0, 800.0], gtk).unwrap_err();
+        assert!(e.contains("1280x800") && e.contains("not a window of Mail") && e.contains("320x237"), "{e}");
+        assert!(check_window_size("Mail", [300.0, 237.0], gtk).is_err());
+        assert!(check_window_size("Mail", [320.0, 300.0], &[kde]).is_err());
+        // No visible window: nothing to check against, refused.
+        assert!(check_window_size("Mail", [320.0, 200.0], &[]).unwrap_err().contains("no window"));
+        assert!(window_matches([321.0, 199.0], [320.0, 200.0]));
+        assert!(!window_matches([310.0, 200.0], [320.0, 200.0]));
+        assert!(!window_matches([320.0, 260.0], [320.0, 200.0]));
+    }
+
+    #[test]
+    fn private_checks_latch_and_recheck() {
+        let calls = Arc::new(Mutex::new(Vec::<[f64; 2]>::new()));
+        let seen = calls.clone();
+        let check: WindowCheck = Box::new(move |_, points| {
+            seen.lock().unwrap().push(points);
+            if points == [320.0, 228.0] { Ok(()) } else { Err("not a window of Mail".into()) }
+        });
+        let raw = |w, h| RawFrame { width: w, height: h, buffer: [w, h], stride: w as usize * 4, order: PixelOrder::Bgrx, data: vec![] };
+        let granted = StreamInfo { node: 1, position: None, size: None, source_type: None };
+        let target = TargetBinding { pid: 5, start_time: 6 };
+        let mut p = Private { target, check, granted: Some(granted), checked: None, failed: None };
+        assert!(!p.trusted());
+        p.verify(&raw(320, 228)).unwrap();
+        p.verify(&raw(320, 228)).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1, "same size within RECHECK_EVERY: no new check");
+        assert!(p.trusted());
+        // The size changed: checked again, refused, and refused for good.
+        assert!(p.verify(&raw(640, 480)).unwrap_err().contains("no frame was sent"));
+        assert!(p.verify(&raw(320, 228)).is_err());
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(!p.trusted());
+        // A pass older than RECHECK_EVERY is checked again.
+        let old = Instant::now().checked_sub(RECHECK_EVERY).unwrap();
+        let mut q = Private { failed: None, checked: Some(([320, 228], old)), ..p };
+        q.verify(&raw(320, 228)).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert!(pick_notice("Mail").contains("window of Mail"));
+    }
+
+    #[test]
+    fn crops_to_the_producers_region() {
+        assert_eq!(crop_region(1280, 800, Some([26, 23, 320, 237])), [26, 23, 320, 237]);
+        assert_eq!(crop_region(1280, 800, None), [0, 0, 1280, 800]);
+        // Outside the frame, empty or negative: the whole frame.
+        assert_eq!(crop_region(1280, 800, Some([1000, 0, 320, 237])), [0, 0, 1280, 800]);
+        assert_eq!(crop_region(1280, 800, Some([0, 0, 0, 10])), [0, 0, 1280, 800]);
+        assert_eq!(crop_region(1280, 800, Some([-1, 0, 10, 10])), [0, 0, 1280, 800]);
+        assert!(crop_meta_pod().unwrap().len() > 16);
+    }
+
     #[test]
     fn copies_fd_buffers_without_faulting() {
         assert_eq!(frame_bytes(1280, 720, 5120), Some(3_686_400));
@@ -1310,22 +1675,37 @@ mod tests {
     }
 
     /// Needs a logged-in Wayland desktop with xdg-desktop-portal and a person
-    /// to approve the dialog. Set FREEFALL_PORTAL_PRIVATE=1 for a window
-    /// source and FREEFALL_PORTAL_JPEG=/path.jpg to keep the frame.
+    /// to approve the dialog. FREEFALL_PORTAL_PRIVATE=NAME asks for a window
+    /// of the running app NAME (found as `--private NAME` finds it) and checks
+    /// the pick over AT-SPI; with FREEFALL_PORTAL_WRONG_PICK=1 the pick is
+    /// expected to be another app's window and must be refused.
+    /// FREEFALL_PORTAL_JPEG=/path.jpg keeps the frame.
     #[test]
     #[ignore]
     fn live_portal_capture() {
-        let private = std::env::var("FREEFALL_PORTAL_PRIVATE").is_ok();
-        let mut cap = PortalCapture::start(private).expect("portal capture");
-        if private {
-            cap.bind(TargetBinding { pid: 1, start_time: 1 });
+        let private = std::env::var("FREEFALL_PORTAL_PRIVATE").ok().filter(|n| !n.is_empty());
+        let wrong_pick = std::env::var("FREEFALL_PORTAL_WRONG_PICK").is_ok();
+        let started = match &private {
+            Some(name) => {
+                let target = crate::atspi_bus::find_app(name).expect("target app");
+                PortalCapture::start_private(target, name, atspi_window_check(target, name).ok())
+            }
+            None => PortalCapture::start(),
+        };
+        if wrong_pick {
+            let e = started.err().expect("a wrong pick must be refused");
+            eprintln!("refused as expected: Err({e})");
+            assert!(e.contains("not a window of"), "{e}");
+            return;
         }
+        let mut cap = started.expect("portal capture");
         eprintln!("displays: {:?} windows: {:?}", cap.displays(), cap.windows());
         let bounds = cap.display_bounds(1).unwrap();
         let plan = CapturePlan { region: bounds, keep: None, windows: None };
         let f = cap.grab(1, &plan).expect("frame");
         eprintln!("frame {}x{} {} bytes owner {:?}", f.width, f.height, f.jpeg.len(), f.owner);
         assert!(f.jpeg.starts_with(&[0xFF, 0xD8]));
+        assert_eq!(f.owner.is_some(), private.is_some());
         if let Ok(path) = std::env::var("FREEFALL_PORTAL_JPEG") {
             std::fs::write(path, &f.jpeg).unwrap();
         }

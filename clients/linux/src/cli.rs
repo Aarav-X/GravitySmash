@@ -147,7 +147,7 @@ fn real(a: &Args) -> Result<Vec<String>, String> {
     if a.mode == Mode::Drive {
         drive_consent()?;
     }
-    let (backends, watch) = crate::wiring::backends(a.mode, target.as_ref().map(|t| t.0))?;
+    let (backends, watch) = crate::wiring::backends(a.mode, target.as_ref().map(|t| (t.0, t.1.as_str())))?;
     check_monitor(a.mode, watch.is_some(), a.without_esc_monitor)?;
     run(a, target, backends, watch)
 }
