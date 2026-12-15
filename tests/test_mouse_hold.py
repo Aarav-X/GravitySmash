@@ -50,7 +50,8 @@ def test_conflicting_gesture_cannot_lose_a_held_button(gesture):
         assert executor.held.button == "right"
         executor.release_all()
         assert [(e.kind, e.button) for e in backend.posted] == [
-            ("mouse_down", "right"), ("mouse_up", "right"),
+            ("mouse_down", "right"),
+            ("mouse_up", "right"),
         ]
 
     asyncio.run(run())
@@ -60,9 +61,9 @@ def test_held_button_still_drags_until_release_then_clicks_normally():
     held = HeldState()
     plan_events(parse_line("hold mouse middle"), M, held)
     assert not plan_events(parse_line("hold mouse middle"), M, held)
-    move, = plan_events(parse_line("move 5 5"), M, held)
+    (move,) = plan_events(parse_line("move 5 5"), M, held)
     assert (move.kind, move.button) == ("mouse_drag", "middle")
-    up, = plan_events(parse_line("release mouse"), M, held)
+    (up,) = plan_events(parse_line("release mouse"), M, held)
     assert (up.kind, up.button) == ("mouse_up", "middle")
     click = plan_events(parse_line("click 5 5"), M, held)
     assert [e.kind for e in click] == ["mouse_move", "mouse_down", "mouse_up"]
