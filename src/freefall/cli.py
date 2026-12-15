@@ -499,7 +499,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def run_pipe():
-        await pipe.run(source)
+        # A failing source (e.g. no sounddevice, no mic) must not leave
+        # `first` pending forever: that hangs the run with no message.
+        try:
+            await pipe.run(source)
+        except Exception as exc:  # noqa: BLE001 - report any source/STT failure
+            out(f"voice error: {exc}")
         if not first.done():
             first.set_result(None)
 

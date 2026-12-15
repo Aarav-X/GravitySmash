@@ -87,3 +87,31 @@ def test_cli_parser_and_replay(tmp_path, capsys):
     assert main(["replay", str(run)]) == 0
     out = capsys.readouterr().out
     assert "click 1 1" in out and "done: ok" in out and "400" in out
+
+
+def test_voice_source_failure_is_reported_not_hung(monkeypatch):
+    """A mic source that fails (e.g. sounddevice missing) must end the wait
+    with a message instead of hanging the run silently."""
+    import types
+
+    from freefall import audio, cli
+    from freefall.config import Config
+
+    async def broken_mic(*_a, **_k):
+        raise RuntimeError("live mic needs the voice extra")
+        yield  # pragma: no cover - makes this an async generator
+
+    monkeypatch.setattr(audio, "mic_chunks", broken_mic)
+    cfg = Config()
+    cfg.stt = "fake:hi"
+    lines = []
+    args = types.SimpleNamespace(voice_file=None)
+    brain = types.SimpleNamespace()
+
+    async def go():
+        return await asyncio.wait_for(
+            cli._voice_start(args, cfg, FakeDecider(), brain, lines.append), 2
+        )
+
+    assert asyncio.run(go()) is None
+    assert any("voice error: live mic needs the voice extra" in l for l in lines)
