@@ -563,3 +563,24 @@ fn client_state_never_names_another_app() {
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
+
+#[test]
+fn audio_chunks_have_their_own_sequence_and_end_with_input_audio_end() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    c.capture_once().unwrap();
+    assert_eq!(brain.expect("media"), json!({"kind": 1, "seq": 1}));
+    brain.expect("media.frame.meta");
+    let chunk = vec![0u8; 1920];
+    assert!(c.send_audio(&chunk).unwrap() && c.send_audio(&chunk).unwrap());
+    assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 1}));
+    assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 2}));
+    // Screen frames keep counting on their own: the brain refuses a frame
+    // whose seq does not grow.
+    c.capture_once().unwrap();
+    assert_eq!(brain.expect("media"), json!({"kind": 1, "seq": 2}));
+    brain.expect("media.frame.meta");
+    assert!(c.end_audio().unwrap());
+    assert_eq!(brain.expect("input.audio.end"), json!({}));
+    assert!(c.send_audio(&[0]).is_err(), "half a sample");
+    assert!(brain.idle());
+}

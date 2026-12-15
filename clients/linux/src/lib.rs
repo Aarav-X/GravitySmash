@@ -18,6 +18,10 @@
 //!   Action, EditableText and Component.GrabFocus, never the pointer. Password
 //!   text is never read. Full-screen sessions do not touch AT-SPI at all.
 //!
+//! - Voice ([`mic`], `--voice`): the default input through `pw-record`
+//!   (PipeWire) or `parecord` (PulseAudio), 24 kHz mono PCM16 from the sound
+//!   server, until the user presses Enter; Esc twice drops the recording.
+//!
 //! `platform: "linux"` in session.create comes from the client name (core
 //! `platform_of`). User input reaches the session through the core runner's
 //! `RunHooks.user_events`; acting modes are refused without a working stop
@@ -32,6 +36,8 @@ pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+#[cfg(unix)]
+pub mod mic;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
@@ -65,8 +71,13 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let voice = if a.voice {
+        " and what your microphone hears while it records your request"
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what}{voice} with the brain at {} until this run ends. \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -94,14 +105,29 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    // The tool is found before anything is shared; it records only once the
+    // runner starts it, after the session is up.
+    let voice = if a.voice { Some(real_voice()?) } else { None };
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        voice,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// The microphone for `--voice`.
+#[cfg(unix)]
+fn real_voice() -> Result<runner::Voice, String> {
+    mic::voice()
+}
+
+#[cfg(not(unix))]
+fn real_voice() -> Result<runner::Voice, String> {
+    Err("--voice records on Linux only; use --fake here".into())
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -285,6 +311,9 @@ mod tests {
         assert!(disclosure(&full).contains("full screen") && disclosure(&full).contains("Esc twice"));
         let private = runner::parse_args(&["--private".to_string(), "gedit".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of gedit"));
+        assert!(!disclosure(&full).contains("microphone"));
+        let voice = runner::parse_args(&["--voice".to_string()]).unwrap();
+        assert!(disclosure(&voice).contains("(display 1) and what your microphone hears"));
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
         assert!(require_monitor(Mode::Guide, None).is_ok());
