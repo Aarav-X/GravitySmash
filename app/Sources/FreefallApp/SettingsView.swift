@@ -165,13 +165,16 @@ struct SettingsView: View {
     }
 
     @State var keyDraft = KeychainDraft()
-    @State var keyAccount = "OPENAI_API_KEY"
+    /// The key shown: the one the user picked, else the selected model's key.
+    var keyAccount: String {
+        BrainLaunch.keyAccountToShow(picked: state.settingsKeyAccount, provider: state.provider)
+    }
 
     var models: some View {
         Form {
             brainSection
             Section(header: FormHeader("API keys")) {
-                Picker("Key", selection: $keyAccount) {
+                Picker("Key", selection: Binding(get: { keyAccount }, set: { state.settingsKeyAccount = $0 })) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
                 .onChange(of: keyAccount) { _, _ in

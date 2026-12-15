@@ -114,7 +114,16 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
-    @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
+    @Published var provider: String {
+        didSet {
+            defaults.set(provider, forKey: "provider")
+            if provider != oldValue { settingsKeyAccount = nil }  // re-selecting the same model keeps the pick
+        }
+    }
+    /// The key the user picked in Settings > Models > API keys, nil until they pick one. While nil the
+    /// picker follows the selected model's key. Choosing another model clears it, so the picker
+    /// never stays on a key the user chose for a model they no longer use.
+    @Published var settingsKeyAccount: String?
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
