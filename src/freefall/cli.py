@@ -683,6 +683,17 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"capture unavailable: {exc}")
         tele.close()
         return 2
+    killswitch = KillSwitch()
+    exec_backend = make_input_backend(live)
+    executor = Executor(exec_backend, clock, killswitch, live=live)
+    call_soon = asyncio.get_running_loop().call_soon_threadsafe
+
+    def capture_lost() -> None:
+        # Block new input immediately. Release held input on the planner
+        # thread even if the model never sends another token.
+        killswitch.trigger("screen capture failed")
+        call_soon(executor.release_all)
+
     ring = FrameRing(cfg.ring_size)
     capturer = Capturer(
         backend,
@@ -693,6 +704,7 @@ async def _run_async(args, cfg: Config) -> int:
         max_edge=cfg.max_edge,
         jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+        on_capture_lost=capture_lost,
     )
     unit = "px" if sys.platform == "win32" else "pt"
     out(
@@ -701,9 +713,6 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
-    killswitch = KillSwitch()
-    exec_backend = make_input_backend(live)
-    executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
@@ -712,6 +721,7 @@ async def _run_async(args, cfg: Config) -> int:
         confirm=terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+        fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
@@ -773,13 +783,19 @@ async def _run_async(args, cfg: Config) -> int:
     voice_task = None
     try:
         if args.voice or args.voice_file:
-            from .audio.voice import TranscriptionFailed
+            from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
             except TranscriptionFailed as exc:
                 out(
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
+                )
+                return 3
+            except VoiceDecisionFailed:
+                out(
+                    "voice decision failed. Speech was transcribed, but the model could not tell "
+                    "whether you were addressing Freefall. Check --decider and try again."
                 )
                 return 3
             except Exception as exc:
@@ -839,7 +855,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
-    from .audio.voice import TranscriptionFailed
+    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -884,6 +900,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                             f"{stt.name} could not transcribe {n} utterance{'s' if n > 1 else ''} ({reasons})"
                         )
                     )
+                elif pipe.had_final_decision_failure:
+                    first.set_exception(VoiceDecisionFailed())
                 else:
                     first.set_result(None)
 
@@ -915,6 +933,11 @@ def cmd_run(args) -> int:
         if sys.platform == "win32" and args.no_tap:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
+    # Before the live confirmation and before capture starts.
+    if not (args.voice or args.voice_file or (args.text or "").strip()):
+        print("nothing to do: pass --text or --voice/--voice-file")
+        return 2
+    if args.live:
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
@@ -1200,7 +1223,120 @@ def build_parser() -> argparse.ArgumentParser:
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
+
+    notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
+    notes.add_argument("--config", help="TOML config path")
+    notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    nsub = notes.add_subparsers(dest="notes_cmd")
+    nsub.add_parser("list", help="show every app's notes (the default)")
+    na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
+    na.add_argument("app")
+    na.add_argument("text")
+    nr = nsub.add_parser("remove", help="forget every note for an app")
+    nr.add_argument("app")
+    nsub.add_parser("clear", help="forget all notes for all apps")
+    notes.set_defaults(func=cmd_notes)
     return p
+
+
+def _running_apps() -> list[tuple[str, str]]:
+    """(bundle file name, name macOS shows) for each running app; empty off
+    macOS or without AppKit."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        from AppKit import NSWorkspace
+    except Exception:
+        return []
+    out = []
+    for running in NSWorkspace.sharedWorkspace().runningApplications():
+        shown, url = running.localizedName(), running.bundleURL()
+        if shown and url is not None:
+            out.append((str(url.lastPathComponent()), str(shown)))
+    return out
+
+
+def cmd_notes(args) -> int:
+    from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
+
+    try:
+        cfg = _config_from_args(args)
+    except ConfigError as exc:
+        if not getattr(args, "json", False):
+            raise
+        # Freefall.app shows this line in Settings instead of a silent failure.
+        message = f"The brain's config file has an error, so notes cannot be read or changed until it is fixed: {exc}"
+        print(json.dumps({"ok": False, "error": message, "app": None, "apps": {}, "enabled": True}))
+        return 2
+    store = AppNotes.in_data_dir(cfg.data_dir)
+    if getattr(args, "json", False):
+        return _notes_json(args, cfg, store)
+    try:
+        match args.notes_cmd or "list":
+            case "add":
+                app, lines = store.add(args.app, args.text)
+                print(f"{app}: {len(lines)} of {MAX_LINES} notes")
+                if shown := shown_name_hint(app, _running_apps()):
+                    print(
+                        f'note: macOS shows this app as "{shown}" here, and notes are matched by that name, '
+                        f'so these will not be used. Add them under it: freefall notes add "{shown}" "..."',
+                        file=sys.stderr,
+                    )
+            case "remove":
+                app = store.remove(args.app)
+                if app is None:
+                    print(f"no notes for {args.app.strip()}")
+                    return 1
+                print(f"removed the notes for {app}")
+            case "clear":
+                store.clear()
+                print("removed all app notes")
+            case _:
+                notes = store.all()
+                if not notes:
+                    print('no app notes yet: freefall notes add <App> "<note>"')
+                for app, lines in notes.items():
+                    print(f"{app}:")
+                    for line in lines:
+                        print(f"  - {line}")
+                print(
+                    f"(up to {MAX_APPS} apps, {MAX_LINES} notes each, {MAX_CHARS} characters per note; "
+                    f"stored in {store.path})"
+                )
+                if not cfg.app_notes:
+                    print("note: app_notes is off in the config, so these are not sent to the model")
+    except AppNotesError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _notes_json(args, cfg, store) -> int:
+    """One JSON object for Freefall.app (Settings > Privacy): the outcome, the
+    app name the notes are stored under, every app's notes, and whether notes
+    are sent at all. Exit 0 when the action worked. ASCII only (\\u escapes,
+    which Swift decodes): the output survives any locale's stdout encoding."""
+    from .app_notes import AppNotesError
+
+    out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
+    try:
+        match args.notes_cmd or "list":
+            case "add":
+                out["app"], _ = store.add(args.app, args.text)
+            case "remove":
+                out["app"] = store.remove(args.app)
+                if out["app"] is None:
+                    out.update(ok=False, error=f"no notes for {args.app.strip()}")
+            case "clear":
+                store.clear()
+    except AppNotesError as exc:
+        out.update(ok=False, error=str(exc))
+    try:
+        out["apps"] = store.all()  # what is stored now, also after a refused change
+    except AppNotesError as exc:
+        out.update(ok=False, error=out["error"] or str(exc))
+    print(json.dumps(out, ensure_ascii=True))
+    return 0 if out["ok"] else 1
 
 
 def serve_notes(cfg: Config) -> list[str]:
