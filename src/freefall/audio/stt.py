@@ -20,6 +20,15 @@ from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
 
 
+class STTKeyMissing(RuntimeError):
+    """The speech-to-text provider has no API key. The text and `env_vars` (names only, never
+    values) are safe to show the user, who is told which variable to set for *their* provider."""
+
+    def __init__(self, name: str, env_vars: list[str]):
+        super().__init__(f"no API key for STT {name}")
+        self.env_vars = env_vars
+
+
 class STT(Protocol):
     name: str
 
@@ -42,9 +51,11 @@ KEYLESS_VENDORS = {"openai-compatible"}
 
 
 class OpenAITranscription:
-    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai"):
+    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai",
+                 key_envs: list[str] | None = None):
         self.model = model
         self.vendor = vendor
+        self.key_envs = key_envs or []  # names only, to tell the user which variable to set
         self.name = f"{vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
@@ -52,7 +63,7 @@ class OpenAITranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key and self.vendor not in KEYLESS_VENDORS:
-            raise RuntimeError(f"no API key for STT {self.name}")
+            raise STTKeyMissing(self.name, self.key_envs)
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
             f"{self.base_url}/audio/transcriptions",
@@ -73,7 +84,8 @@ class GeminiTranscription:
         "or an empty string if there is no speech."
     )
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(self, model: str, api_key: str | None, base_url: str, key_envs: list[str] | None = None):
+        self.key_envs = key_envs or []
         self.model = (model or "gemini-3.5-flash-lite").removeprefix("models/")
         self.name = f"gemini:{self.model}"
         self._key = api_key
@@ -82,7 +94,7 @@ class GeminiTranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if not self._key:
-            raise RuntimeError(f"no API key for STT {self.name}")
+            raise STTKeyMissing(self.name, self.key_envs)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
         payload = {
             "contents": [
@@ -135,7 +147,9 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "fake":
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
+        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor,
+                                   config.key_envs.get(vendor))
     if vendor == "gemini":
-        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"))
+        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"),
+                                   config.key_envs.get("gemini"))
     raise ValueError(f"unknown STT {spec!r}")
