@@ -23,7 +23,7 @@ public struct SpeechSettings: Equatable, Sendable {
         case openai  // cloud, optional
     }
 
-    public var enabled = true
+    public var enabled: Bool
     public var engine: Engine = .system
     /// On-device: an AVSpeechSynthesisVoice identifier (nil = the system
     /// voice for the user's language). Cloud: an OpenAI voice name.
@@ -31,7 +31,7 @@ public struct SpeechSettings: Equatable, Sendable {
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
 
-    public init(enabled: Bool = true, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
