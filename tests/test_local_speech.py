@@ -152,7 +152,11 @@ def test_no_brain_code_runs_an_installer():
     # The brain ships its extras; no code path may install packages at
     # runtime, whatever it would call (subprocess, os.system, asyncio).
     src = Path(__file__).parents[1] / "src"
-    hits = [f"{p.relative_to(src)}: {u}" for p in sorted(src.rglob("*.py")) for u in installer_uses(p.read_text())]
+    hits = [
+        f"{p.relative_to(src)}: {u}"
+        for p in sorted(src.rglob("*.py"))
+        for u in installer_uses(p.read_text(encoding="utf-8"))
+    ]
     assert hits == []
 
 
