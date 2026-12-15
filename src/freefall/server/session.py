@@ -106,6 +106,8 @@ def insert_text(text):
     words = text.split()
     clean = ("".join(ch for ch in w if unicodedata.category(ch) not in ("Cc", "Cf")) for w in words)
     return " ".join(w for w in clean if w)
+
+
 SELECTION_MAX_CHARS = 4000
 SELECTION_APP_MAX_CHARS = 256
 
@@ -157,6 +159,8 @@ def failure_message(result) -> str:
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+
+
 def _selection(data):
     """Validated optional selection from event data, or None when absent."""
     if "selection" not in data:
@@ -170,9 +174,7 @@ def _selection(data):
     if not isinstance(text, str) or not 1 <= len(text) <= SELECTION_MAX_CHARS:
         raise ValueError("invalid selection text")
     app = value.get("app")
-    if app is not None and (
-        not isinstance(app, str) or len(app) > SELECTION_APP_MAX_CHARS or not app.isprintable()
-    ):
+    if app is not None and (not isinstance(app, str) or len(app) > SELECTION_APP_MAX_CHARS or not app.isprintable()):
         raise ValueError("invalid selection app")
     trimmed = value.get("trimmed")
     if trimmed is not None and type(trimmed) is not bool:

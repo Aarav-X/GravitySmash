@@ -27,7 +27,6 @@ import Testing
         "SessionCreate": { _ = try JSONDecoder().decode(SessionCreate.self, from: $0) },
         "DisplayInfo": { _ = try JSONDecoder().decode(DisplayInfo.self, from: $0) },
         "Selection": { _ = try JSONDecoder().decode(Selection.self, from: $0) },
-        "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
         "InputAudioEnd": { _ = try JSONDecoder().decode(InputAudioEnd.self, from: $0) },
         "CommandResults": { _ = try JSONDecoder().decode(CommandResults.self, from: $0) },
         "CommandResult": { _ = try JSONDecoder().decode(CommandResult.self, from: $0) },

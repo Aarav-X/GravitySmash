@@ -1,6 +1,7 @@
 """Issue #128: selected text travels with one request, is labelled untrusted
 screen content in the prompt, never sticks to the next request, and never
 lands raw in telemetry. No network, real model, mic or app is used."""
+
 import asyncio
 import json
 from io import BytesIO
@@ -51,11 +52,7 @@ async def drive(s, ws):
                     for c in d["cmds"]
                 ]
                 await say(s, "computer.command.results", results=results)
-            if (
-                ev["type"] == "task.updated"
-                and d.get("task_id") == target
-                and d.get("state") in ("done", "stopped")
-            ):
+            if ev["type"] == "task.updated" and d.get("task_id") == target and d.get("state") in ("done", "stopped"):
                 return ev
 
 

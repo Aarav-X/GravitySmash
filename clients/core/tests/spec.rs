@@ -120,17 +120,29 @@ fn client_payloads_fit_the_spec() {
             windows: Some(1),
         },
     );
-    let selection = Selection { text: "selected words".into(), app: Some("Safari".into()), trimmed: Some(true) };
+    let selection = Selection {
+        text: "selected words".into(),
+        app: Some("Safari".into()),
+        trimmed: Some(true),
+    };
     keys_fit(&s, "Selection", &selection);
-    keys_fit(&s, "InputTextAppend", &InputTextAppend {
-        text: "summarize".into(),
-        pointer: Some(Point { x: 10.0, y: 20.0 }),
-        selection: Some(selection.clone()),
-    });
-    keys_fit(&s, "InputAudioEnd", &InputAudioEnd {
-        pointer: Some(Point { x: 10.0, y: 20.0 }),
-        selection: Some(selection),
-    });
+    keys_fit(
+        &s,
+        "InputTextAppend",
+        &InputTextAppend {
+            text: "summarize".into(),
+            pointer: Some(Point { x: 10.0, y: 20.0 }),
+            selection: Some(selection.clone()),
+        },
+    );
+    keys_fit(
+        &s,
+        "InputAudioEnd",
+        &InputAudioEnd {
+            pointer: Some(Point { x: 10.0, y: 20.0 }),
+            selection: Some(selection),
+        },
+    );
     keys_fit(&s, "Point", &Point { x: 10.0, y: 20.0 });
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });
     keys_fit(
