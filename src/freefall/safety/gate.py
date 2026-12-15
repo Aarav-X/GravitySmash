@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from ..commands import Command, describe_command, element_text
+from ..commands import MUTATING, Command, describe_command, element_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider, risky
@@ -170,6 +170,16 @@ class SafetyGate:
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.safe_combos = WINDOWS_SAFE_COMBOS if pc else SAFE_COMBOS
+        # Commands are assessed concurrently but finalized in execution order.
+        # This is deliberately one append-only segment, not an editor model.
+        # Any command whose effect depends on focus, selection, modifiers or
+        # keyboard layout invalidates it. The next type starts a fresh segment.
+        self.pending_text: str | None = None
+        self.pending_target: tuple | None = None
+        self.text_segments: dict[tuple, str] = {}
+        self.text_state_unknown = False
+        self._proposed_state: tuple[str | None, tuple | None] | None = None
+        self._proposed_unknown = False
 
     def rule_check(self, cmd: Command) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
@@ -259,7 +269,10 @@ class SafetyGate:
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
-        return await self.finalize(cmd, await self.assess(cmd, frame, context))
+        v = await self.finalize(cmd, await self.assess(cmd, frame, context))
+        if v.action != "deny":
+            self.execution_finished(cmd, True)
+        return v
 
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         # Assessments run concurrently; this runs in command order. Held keys
@@ -270,8 +283,110 @@ class SafetyGate:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
+    def cumulative_text_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        """Deny dangerous text split across adjacent append-only type lines.
+
+        ``pending_text`` contains only text that was successfully injected.
+        Commands that cannot affect text or focus preserve it. Editing/focus
+        input makes it unknown, which blocks further typing and submission
+        until a session lifecycle reset. This catches fragment assembly without
+        pretending to emulate an arbitrary editor.
+        """
+        self._proposed_state = None
+        self._proposed_unknown = False
+        if v.action == "deny":
+            return v
+        if cmd.verb not in TEXT_VERBS:
+            keys = set(cmd.args.get("keys", [])) if cmd.verb == "press" else set()
+            submits = "return" in keys
+            if self.text_state_unknown:
+                if submits:
+                    return Verdict("deny", "text state unknown before submission", v.risk, v.decision_ms, v.backend)
+                return v
+            if submits and self.pending_text is not None:
+                # A POSIX shell removes backslash-newline, so clearing here
+                # would let `r\\`, Return, `m -rf ...` reconstruct `rm -rf`.
+                escaped = len(self.pending_text) - len(self.pending_text.rstrip("\\"))
+                if escaped % 2:
+                    return Verdict("deny", "shell line continuation may assemble dangerous text", v.risk, v.decision_ms, v.backend)
+                self._proposed_state = (None, self.pending_target)
+                return v
+            # Waiting, speaking, notes, pointer movement and overlay drawing do
+            # not edit or retarget the focused field. Scroll/copy also preserve
+            # it. Other mutating input is not modeled: fail closed afterward.
+            if cmd.verb not in MUTATING or cmd.verb in {"scroll", "copy"}:
+                return v
+            if self.pending_text is not None:
+                self._proposed_unknown = True
+            return v
+        if self.text_state_unknown:
+            return Verdict("deny", "text state unknown after failed input", v.risk, v.decision_ms, v.backend)
+        if cmd.verb == "el_type":
+            element = cmd.args.get("element") or {}
+            # Table ids are refreshed with the accessibility snapshot. Use the
+            # stable, non-value attributes and frame instead, so fragments in
+            # the same field still join across tables while distinct fields do
+            # not. The value is omitted because typing itself changes it.
+            target = (
+                "element",
+                *(element.get(k) for k in ("role", "id", "title", "label", "placeholder", "x", "y", "w", "h")),
+            )
+        else:
+            target = ("plain",)
+        if self.pending_target is not None and self.pending_target != target:
+            # Different explicit accessibility fields are independent. A
+            # plain/element transition may still append to the same focused
+            # field, so do not silently discard its acknowledged prefix.
+            if self.pending_target[0] != "element" or target[0] != "element":
+                return Verdict("deny", "text target transition is ambiguous", v.risk, v.decision_ms, v.backend)
+        prefix = self.text_segments.get(target)
+        candidate = (prefix or "") + cmd.args["text"]
+        if DENY_TEXT.search(normalize_for_deny(candidate)) or (
+            self.platform == "windows" and WINDOWS_DENY_TEXT.search(candidate)
+        ):
+            return Verdict("deny", "dangerous cumulative shell text", v.risk, v.decision_ms, v.backend)
+        # No truncation: an unbounded deny pattern must not become bypassable
+        # merely because its first token fell out of a bounded raw-text suffix.
+        self._proposed_state = (candidate, target)
+        return v
+
+    def execution_finished(self, cmd: Command, ok: bool) -> None:
+        """Commit only text that the executor/client acknowledged as injected."""
+        proposed, proposed_unknown = self._proposed_state, self._proposed_unknown
+        self._proposed_state = None
+        self._proposed_unknown = False
+        if ok:
+            if proposed is not None:
+                text, target = proposed
+                if text is None:
+                    if target is not None:
+                        self.text_segments.pop(target, None)
+                    self.pending_text = self.pending_target = None
+                else:
+                    assert target is not None
+                    self.text_segments[target] = text
+                    self.pending_text, self.pending_target = text, target
+                self.text_state_unknown = False
+            elif proposed_unknown:
+                self.text_state_unknown = True
+            return
+        if cmd.verb in TEXT_VERBS or proposed_unknown:
+            # An error/no acknowledgement may follow partial injection. Do not
+            # assume the field is empty and let a later fragment through.
+            self.text_state_unknown = True
+
+    def reset_text_state(self) -> None:
+        """Forget text when user/session lifecycle breaks target continuity."""
+        self.pending_text = None
+        self.pending_target = None
+        self.text_segments.clear()
+        self.text_state_unknown = False
+        self._proposed_state = None
+        self._proposed_unknown = False
+
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
+        v = self.cumulative_text_verdict(cmd, v)
         v = self.ordered_verdict(cmd, v)
         if v.action == "confirm" and self.live:
             ok = False

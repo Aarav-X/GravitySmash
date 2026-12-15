@@ -148,6 +148,45 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks():
     asyncio.run(run())
 
 
+def test_adjacent_type_fragments_are_gated_across_live_act_calls():
+    """Live sends one line per live_act call; the session gate must persist."""
+
+    async def run():
+        async with client("background") as (ws, s):
+            first = asyncio.create_task(s.live_act(['type "r"']))
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'type "r"'
+            await ack(ws, command)
+            assert all("denied" not in result for result in await first)
+
+            second = await s.live_act(['type "m -rf /tmp/freefall-proof-marker"'])
+            assert "denied" in second[-1]
+
+    asyncio.run(run())
+
+
+def test_failed_type_ack_fails_closed_until_session_state_resets():
+    async def run():
+        async with client("background") as (ws, s):
+            first = asyncio.create_task(s.live_act(['type "r"']))
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, command, ok=False)
+            assert "error" in (await first)[-1]
+
+            second = await s.live_act(['type "m -rf /tmp/freefall-proof-marker"'])
+            assert "denied" in second[-1] and "unknown" in second[-1]
+
+            await s.stop(False)
+            await asyncio.sleep(0.02)
+            await ws.send(frame(18))
+            third = asyncio.create_task(s.live_act(['type "m -rf /tmp/freefall-proof-marker"']))
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, command)
+            assert all("denied" not in result for result in await third)
+
+    asyncio.run(run())
+
+
 def test_confirmations_off_never_asks():
     async def run():
         async with client("background", confirmations=False) as (ws, s):
