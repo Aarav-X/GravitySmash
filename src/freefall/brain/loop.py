@@ -203,6 +203,11 @@ class CommandSink(Protocol):
 
 
 class Brain:
+    # A line a `point` returns that is denied or fails stops the run: the
+    # lines after the point were planned on it having run. The server's
+    # brain stops or recovers on each line in its own _dispatch.
+    stops_on_refused_point_line = True
+
     def __init__(
         self,
         *,
@@ -222,8 +227,11 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        app_notes=None,
     ):
         self.provider = provider
+        # The user's per-app notes (app_notes.AppNotes); None = none sent.
+        self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -705,6 +713,9 @@ class Brain:
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
 
+        # The CLI queues its own lines with an assessment. Lines returned by
+        # a pointer arrive without one: _point stops those with the full context.
+        stop_on_failure = assessment is not None and cmd.verb in MUTATING and not self.cfg.app_client
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **self._plan(cmd)))
@@ -728,7 +739,7 @@ class Brain:
         if verdict.action == "deny":
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
-            if cmd.verb in MUTATING and not self.cfg.app_client:
+            if stop_on_failure:
                 self.killswitch.trigger(f"{cmd.verb} denied")
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
@@ -766,8 +777,7 @@ class Brain:
             timing.extra["error"] = res.error
             self._not_run(cmd)
             # A failed open leaves queued typing aimed at the previous app.
-            # App clients handle failures and recoverable refusals themselves.
-            if cmd.verb in MUTATING and not self.cfg.app_client:
+            if stop_on_failure:
                 self.killswitch.trigger(f"{cmd.verb} failed: {res.error}")
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
@@ -803,7 +813,10 @@ class Brain:
             self.print(f"  point -> {line}")
             await self._dispatch(sub, t, f)
             last = self.timings[-1] if self.timings else None
-            return last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
+            ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
+            if not ok and self.stops_on_refused_point_line:
+                self.killswitch.trigger(f"{line} inside {cmd.raw} was denied or failed")
+            return ok
 
         instruction = cmd.args["text"]
         self.print(f"point: {instruction!r} -> {self.pointer.name}")
@@ -954,10 +967,13 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
+            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) reach the model but never the run log.
-        logged = build_context(**{**parts, "hints": [h for h in self.hints if h not in self.private_hints]})
+        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        logged = build_context(
+            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+        )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -1115,8 +1131,7 @@ class Brain:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
-        # The dispatcher may have stopped after the provider's last chunk.
-        return n_cmds, stopped or self.killswitch.stopped
+        return n_cmds, stopped
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -1222,6 +1237,10 @@ class Brain:
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
+
+    def notes_app(self) -> str | None:
+        """The app whose notes this turn may see (None: no notes)."""
+        return self.frontmost_app()
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
@@ -1367,7 +1386,7 @@ class Brain:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
             result.commands += n
-            if stopped and self.killswitch.stopped:
+            if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
