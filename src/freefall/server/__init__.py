@@ -20,6 +20,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..pairing import PairingService
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -41,16 +42,76 @@ def socket_path(port):
     return directory / f"control-{port}.sock"
 
 
+class _HubLink:
+    """What a paired phone can reach on the active brain session."""
+
+    def __init__(self, hub):
+        self.hub = hub
+
+    def _session(self):
+        return next(iter(self.hub.sessions), None)
+
+    def snapshot(self):
+        s = self._session()
+        if s is None:
+            return {"label": "Not connected", "tasks": [], "confirmations": []}
+        return s.pairing_snapshot()
+
+    async def submit(self, text):
+        s = self._session()
+        if s is None:
+            raise ValueError("offline")
+        await s.start(text, user=True)
+
+    async def answer(self, confirm_id, approved):
+        s = self._session()
+        return bool(s and s.answer_confirm(confirm_id, approved))
+
+
 class Hub:
     def __init__(self, cfg):
         self.cfg = cfg
         self.sessions = set()
+        self.pairing: PairingService | None = None
+
+    def pairing_state(self):
+        p = self.pairing
+        if p is None or not p.running or p.info is None:
+            return {"on": False, "address": None, "pair_url": None, "expires_in": None, "devices": []}
+        info = p.info
+        return {
+            "on": True,
+            "address": info.get("address"),
+            "pair_url": info.get("pair_url"),
+            "expires_in": info.get("expires_in"),
+            "devices": p.devices(),
+        }
+
+    async def start_pairing(self):
+        if self.pairing is None:
+            self.pairing = PairingService(_HubLink(self), on_change=self.broadcast_pairing)
+        await self.pairing.start()  # a fresh one-time pair token on every start
+        return self.pairing_state()
+
+    async def stop_pairing(self):
+        pairing, self.pairing = self.pairing, None
+        if pairing is not None:
+            await pairing.stop()
+
+    def revoke_pairing(self, device_id):
+        if self.pairing is not None:
+            self.pairing.revoke(device_id)
+
+    async def broadcast_pairing(self):
+        state = self.pairing_state()
+        for s in list(self.sessions):
+            await s.emit_pairing(state)
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws)
+        s = Session(self.cfg, ws, pairing=self)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
@@ -63,6 +124,7 @@ class Hub:
                 raise ValueError
             await s.create(first["data"])
             self.sessions.add(s)
+            await s.emit_pairing(self.pairing_state())
             async for msg in ws:
                 try:
                     await s.receive(msg)
@@ -93,6 +155,10 @@ class Hub:
         finally:
             self.sessions.discard(s)
             await s.close()
+            # Mac-controlled: phone access ends when the Mac app disconnects,
+            # so a closed app or crashed brain never leaves a phone paired.
+            if not self.sessions:
+                await self.stop_pairing()
 
     async def control(self, reader, writer, *, token=None):
         try:
