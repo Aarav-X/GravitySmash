@@ -90,6 +90,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # another company than the one the user chose.
         "provider",
         "stt",
+        "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -217,11 +218,20 @@ class Config:
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
     partial_every_s: float = 1.0
+    # Start transcribing in the pause before push to talk is released (or the
+    # VAD closes an utterance), so the transcript is ready sooner
+    # (audio/early.py). "auto": only when speech-to-text stays on this
+    # computer; "on": any vendor (a cloud service may be called twice); "off".
+    stt_early: str = "auto"
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # Find a named control by the text on the frame, on this computer (ocr.py),
+    # before asking a model: "click Export", Live `find`. Needs the `ocr`
+    # extra on macOS; without it this tier is skipped.
+    ocr: bool = True
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

@@ -64,10 +64,15 @@ echo "    $("$VENV/bin/python" --version) at $VENV"
 # On-device speech (the local-stt extra, pinned in pyproject.toml) is installed
 # here when this Python has its wheels (3.12 or 3.13). Nothing installs Python
 # packages later: Settings > Voice only downloads the model files.
-TARGET="$ROOT"
-if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
-  TARGET="$ROOT[local-stt]"
+# Text recognition for "click <name>" (the ocr extra, Apple Vision) on macOS.
+EXTRAS=""
+if [ "$(uname -s)" = Darwin ]; then
+  EXTRAS="ocr"
 fi
+if "$VENV/bin/python" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
+  EXTRAS="${EXTRAS:+$EXTRAS,}local-stt"
+fi
+TARGET="$ROOT${EXTRAS:+[$EXTRAS]}"
 if [ -n "$UV" ]; then
   "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"
 else
