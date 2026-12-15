@@ -48,6 +48,8 @@ class VoicePipeline:
     act_threshold: float = 0.7
     min_words_for_intent: int = 4
     events: list[VoiceEvent] = field(default_factory=list)
+    stt_finals: int = 0  # final transcription attempts that returned
+    stt_failures: int = 0  # final transcription attempts that raised
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
@@ -147,8 +149,10 @@ class VoicePipeline:
         try:
             text = await self.stt.transcribe(pcm, rate)
         except Exception as exc:
+            self.stt_failures += 1
             self.events.append(VoiceEvent("ignored", f"stt failed: {exc}", time.monotonic() - start))
             return
+        self.stt_finals += 1
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
             return

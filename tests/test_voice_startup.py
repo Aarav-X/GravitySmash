@@ -50,3 +50,31 @@ def test_cancelling_voice_startup_stops_the_audio_worker(monkeypatch):
             await asyncio.gather(brain._voice_task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+def test_voice_file_with_failed_transcription_reports_an_error(tmp_path, monkeypatch):
+    """Every final STT attempt failing is an outage to report, not silence."""
+
+    async def scenario():
+        path = tmp_path / "voiced.wav"
+        # 0.5 s of voiced PCM16 at 16 kHz, then 1 s of silence to close the utterance.
+        audio.write_wav(path, b"\x00\x20" * 8000 + b"\x00\x00" * 16000, 16_000)
+
+        class BrokenSTT:
+            name = "broken"
+
+            async def transcribe(self, pcm, rate):
+                raise RuntimeError("STT HTTP 503: upstream unavailable")
+
+        monkeypatch.setattr(audio, "make_stt", lambda spec, cfg: BrokenSTT())
+        brain = SimpleNamespace()
+        args = SimpleNamespace(voice_file=str(path))
+        cfg = SimpleNamespace(stt="openai:whisper-1", partial_every_s=10.0)
+        try:
+            with pytest.raises(RuntimeError, match="speech recognition failed") as err:
+                await asyncio.wait_for(_voice_start(args, cfg, None, brain, lambda _: None), 10)
+            assert "503" not in str(err.value)  # the provider raw error is not shown
+        finally:
+            await asyncio.gather(brain._voice_task, return_exceptions=True)
+
+    asyncio.run(scenario())

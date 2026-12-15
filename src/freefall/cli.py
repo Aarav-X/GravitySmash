@@ -638,11 +638,19 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     worker = asyncio.create_task(run_pipe())
     brain._voice_task = worker  # type: ignore[attr-defined]
     try:
-        return await first
+        text = await first
     except asyncio.CancelledError:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         raise
+    if text is None and pipe.stt_failures and not pipe.stt_finals:
+        # Speech was detected but every final transcription failed: that is an
+        # outage to report, not the same thing as a silent file.
+        raise RuntimeError(
+            "speech recognition failed: the STT provider returned no transcript for the speech "
+            "in this audio; check the STT provider, key and network"
+        )
+    return text
 
 
 def cmd_run(args) -> int:
