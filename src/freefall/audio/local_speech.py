@@ -231,7 +231,10 @@ def install(
     its hash matched, so a stopped download never looks installed."""
     model = MODELS[spec]
     folder = model_dir(spec)
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
     client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
@@ -273,13 +276,13 @@ def install(
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
-            except OSError as exc:
-                raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
             finally:
                 part.unlink(missing_ok=True)
             if not ok:
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size
+    except OSError as exc:
+        raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
     finally:
         if http is None:
             client.close()
@@ -287,7 +290,13 @@ def install(
 
 
 def remove(spec: str) -> None:
-    shutil.rmtree(model_dir(spec), ignore_errors=True)
+    folder = model_dir(spec)
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and not folder.exists():
+            return
+        raise LocalSpeechError(f"Cannot remove the speech model: {exc.strerror or exc}") from exc
 
 
 def language(supported: tuple[str, ...]) -> str:
