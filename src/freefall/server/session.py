@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import struct
+import sys
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
@@ -19,6 +20,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -48,6 +50,30 @@ def _point(value):
     if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
         return None
     return {"x": float(x), "y": float(y)}
+
+
+def log(line: str) -> None:
+    """One line on stderr: the app keeps the brain's stderr as brain.log."""
+    print(line, file=sys.stderr, flush=True)
+
+
+def failure_message(result) -> str:
+    """What the user sees when a planned task ends without `done`: the
+    status in plain words, plus the error when there is one (keys scrubbed)."""
+    reason = redact(result.error or "").strip()
+    if result.status == "error":
+        text = "Task failed" + (f": {reason}" if reason else "")
+    elif result.status == "max_turns":
+        text = f"Stopped after {result.turns} turns without finishing"
+    elif result.status == "timeout":
+        text = "Task exceeded its time limit"
+    elif result.status == "stuck":
+        text = "Stopped: " + (reason or "the same actions kept repeating")
+    elif result.status == "stopped":
+        text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
+    else:
+        text = "Task ended without verification" + (f": {reason}" if reason else "")
+    return text[:300]
 
 
 class Session:
@@ -492,28 +518,35 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
-            if result.status not in ("done", "asked"):
+            if result.status in ("done", "asked"):
+                self.tasks.note(result.summary or result.status, t.id)
+            else:
+                message = failure_message(result)
+                self.tasks.note(result.summary if result.status == "unverified" and result.summary else message, t.id)
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                log(f"task {t.id} {result.status}: {message}")
+                await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
-            self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+        except Exception as exc:
+            await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    async def task_crashed(self, t, exc: Exception) -> None:
+        """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
+        message = f"Task failed: {redact(f'{type(exc).__name__}: {exc}')}"[:300]
+        self.stopped.add(t.id)
+        self.tasks.note(message, t.id)
+        log(f"task {t.id} failed: {message}")
+        await self.emit("error", code="task", message=message)
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
@@ -572,9 +605,8 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
-            self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+        except Exception as exc:
+            await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
