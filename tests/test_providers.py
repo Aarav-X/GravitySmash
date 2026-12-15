@@ -99,6 +99,32 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_deepseek_stream(mock, monkeypatch):
+    seen = mock(lambda r: sse([
+        {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
+        {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+        {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+    ]))
+    p = get_provider("deepseek:deepseek-flash", cfg_with(monkeypatch, DEEPSEEK_API_KEY="d"))
+    assert p.name == "deepseek:deepseek-flash"
+    assert collect(p) == ["click 1 2\n"]  # reasoning never reaches the command parser
+    assert str(seen[0].url) == "https://api.deepseek.com/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer d"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "deepseek-flash" and body["stream"] is True
+    assert body["thinking"] == {"type": "disabled"}
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+
+
+def test_deepseek_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="DEEPSEEK_API_KEY"):
+        collect(get_provider("deepseek:deepseek-flash", Config()))
+    assert seen == []
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"}))
     p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
