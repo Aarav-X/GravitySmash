@@ -281,18 +281,31 @@ struct SettingsView: View {
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    Text("Local / OpenAI-compatible").tag(SpeechSettings.Engine.custom)
                 }
                 .disabled(!state.voiceOn)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
-                Picker("Voice", selection: $state.voiceName) {
-                    Text("Default").tag("")
-                    if state.voiceEngine == .system {
-                        ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
-                    } else {
-                        ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                if state.voiceEngine == .custom {
+                    TextField("Endpoint", text: $state.voiceEndpoint, prompt: Text(SpeechSettings.defaultCustomEndpoint))
+                        .font(T.mono)
+                        .disabled(!state.voiceOn)
+                    TextField("Model", text: $state.voiceModel, prompt: Text(SpeechSettings.defaultCustomModel))
+                        .font(T.mono)
+                        .disabled(!state.voiceOn)
+                    TextField("Voice", text: $state.voiceName, prompt: Text("alloy"))
+                        .font(T.mono)
+                        .disabled(!state.voiceOn)
+                } else {
+                    Picker("Voice", selection: $state.voiceName) {
+                        Text("Default").tag("")
+                        if state.voiceEngine == .system {
+                            ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                        } else {
+                            ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                        }
                     }
+                    .disabled(!state.voiceOn)
                 }
-                .disabled(!state.voiceOn)
                 HStack {
                     Text("Rate")
                     Spacer()
@@ -301,13 +314,25 @@ struct SettingsView: View {
                     Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
-                     ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                Text(voiceNote)
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+        }
+    }
+
+    var voiceNote: String {
+        switch state.voiceEngine {
+        case .system:
+            return "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
+        case .openai:
+            return KeychainStore.has(account: "OPENAI_API_KEY")
+                ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+                : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."
+        case .custom:
+            if OpenAISpeech.resolveEndpoint(state.voiceEndpoint) == nil {
+                return "Enter a local http://localhost URL or an https:// OpenAI-compatible /v1/audio/speech endpoint (e.g. Kokoro, CosyVoice, vLLM). Until then replies are spoken on this Mac."
+            }
+            return "Streams 24 kHz PCM from your OpenAI-compatible /v1/audio/speech server (no key needed on localhost; optional OpenAI-compatible key otherwise). Falls back to on-device voice on error."
         }
     }
 

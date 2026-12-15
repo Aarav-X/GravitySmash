@@ -21,35 +21,59 @@ public struct SpeechSettings: Equatable, Sendable {
     public enum Engine: String, CaseIterable, Sendable {
         case system  // on-device, default
         case openai  // cloud, optional
+        case custom  // local / self-hosted OpenAI-compatible /v1/audio/speech (Kokoro, CosyVoice, vLLM, etc.)
     }
 
     public var enabled = true
     public var engine: Engine = .system
     /// On-device: an AVSpeechSynthesisVoice identifier (nil = the system
     /// voice for the user's language). Cloud: an OpenAI voice name.
+    /// Custom: any voice id understood by the configured server.
     public var voice: String?
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
+    /// Base URL or full /v1/audio/speech URL for `.custom` OpenAI-compatible TTS servers.
+    public var endpoint: String?
+    /// Model name sent in the JSON payload for `.custom` servers (defaults to "tts-1").
+    public var model: String?
 
-    public init(enabled: Bool = true, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(enabled: Bool = true, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5,
+                endpoint: String? = nil, model: String? = nil) {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
         self.rate = rate
+        self.endpoint = endpoint
+        self.model = model
     }
 
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
+    public static let defaultCustomEndpoint = "http://localhost:8880/v1"
+    public static let defaultCustomModel = "kokoro"
 }
 
 public enum Speech {
-    /// The engine for these settings, or nil when voice is off. The cloud
-    /// voice needs an OpenAI key; without one the on-device voice speaks.
+    /// The engine for these settings, or nil when voice is off.
+    /// - `.openai` needs an OpenAI key; without one the on-device voice speaks.
+    /// - `.custom` speaks via an OpenAI-compatible `/v1/audio/speech` server
+    ///   (loopback `http://` or remote `https://`, API key optional); invalid or
+    ///   unsafe URLs fall back to the on-device voice.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
+        }
+        if s.engine == .custom, let url = OpenAISpeech.resolveEndpoint(s.endpoint) {
+            let trimmedKey = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = (trimmedKey?.isEmpty == false) ? trimmedKey : nil
+            let trimmedVoice = s.voice?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let voice = (trimmedVoice?.isEmpty == false) ? trimmedVoice! : "alloy"
+            let trimmedModel = s.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = (trimmedModel?.isEmpty == false) ? trimmedModel! : "tts-1"
+            return OpenAISpeech(key: key, voice: voice, rate: s.rate, endpoint: url, model: model,
+                                engineName: "custom", fallback: local)
         }
         return local
     }
@@ -100,7 +124,7 @@ public protocol PCMSink: AnyObject {
 extension VoicePlayer: PCMSink {}
 
 public final class OpenAISpeech: SpeechEngine {
-    public let name = "openai"
+    public let name: String
     public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
     public static let model = "gpt-4o-mini-tts"
     /// 100 ms of PCM16 at 24 kHz: the first chunk played, and each after it.
@@ -109,7 +133,9 @@ public final class OpenAISpeech: SpeechEngine {
     /// Bytes of the response body as they arrive; throws on a non-2xx status.
     public typealias Fetch = (URLRequest) -> AsyncThrowingStream<Data, Error>
 
-    let key: String
+    let key: String?
+    let endpointURL: URL
+    let modelName: String
     let voice: String
     let speed: Double
     let sink: PCMSink
@@ -123,9 +149,44 @@ public final class OpenAISpeech: SpeechEngine {
     private var worker: Task<Void, Never>?
     private var generation = 0
 
-    public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
+    /// Normalize and safety-check a custom OpenAI-compatible TTS endpoint.
+    /// Accepts `https://` to any host or cleartext `http://` only to loopback,
+    /// rejects embedded credentials, and appends `/v1/audio/speech` or
+    /// `/audio/speech` when only a base URL is provided.
+    public static func resolveEndpoint(_ raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        if comps.user != nil || comps.password != nil { return nil }
+        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        guard scheme == "https" || (scheme == "http" && isLoopback) else { return nil }
+
+        let path = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty {
+            comps.path = "/v1/audio/speech"
+        } else if path.hasSuffix("/audio/speech") || path == "audio/speech" {
+            comps.path = "/" + path
+        } else if path.hasSuffix("/v1") || path == "v1" {
+            comps.path = "/" + path + "/audio/speech"
+        } else {
+            comps.path = "/" + path + "/audio/speech"
+        }
+        return comps.url
+    }
+
+    public init(key: String?, voice: String = "alloy", rate: Double = 0.5,
+                endpoint: URL = OpenAISpeech.endpoint, model: String = OpenAISpeech.model,
+                engineName: String = "openai", sink: PCMSink = VoicePlayer(),
                 fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
-        self.key = key
+        let trimmedKey = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.key = (trimmedKey?.isEmpty == false) ? trimmedKey : nil
+        self.endpointURL = endpoint
+        self.modelName = model
+        self.name = engineName
         self.voice = voice
         // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x (the API takes 0.25...4).
         self.speed = pow(2, (min(1, max(0, rate)) - 0.5) * 2)
@@ -135,12 +196,12 @@ public final class OpenAISpeech: SpeechEngine {
     }
 
     public func request(for text: String) -> URLRequest {
-        var r = URLRequest(url: Self.endpoint)
+        var r = URLRequest(url: endpointURL)
         r.httpMethod = "POST"
         r.timeoutInterval = 20
-        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if let key { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["model": Self.model, "input": text, "voice": voice, "response_format": "pcm",
+        let body: [String: Any] = ["model": modelName, "input": text, "voice": voice, "response_format": "pcm",
                                    "speed": (speed * 100).rounded() / 100]
         r.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return r
@@ -205,7 +266,8 @@ public final class OpenAISpeech: SpeechEngine {
                 if even > 0 { sink.play(pending.prefix(even)); played = true }
             } catch {
                 guard current(gen) else { return }
-                onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")
+                let label = name == "custom" ? "custom voice" : "cloud voice"
+                onError?("\(label) failed: \(Self.describe(error)); using the on-device voice")
                 if !played { fallback?.speak(text) }
             }
         }
