@@ -11,6 +11,7 @@ from freefall.audio.dictation import clean_dictation
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.server import session
+from brain_host import as_brain_host
 from test_protocol_spec import FakeWS, client_says, errors
 from test_server import frame
 from test_voice_e2e import pcm24
@@ -77,6 +78,8 @@ class Client(FakeWS):
 
 @asynccontextmanager
 async def connected(monkeypatch, text="hello", mode="background", language="", **options):
+    as_brain_host(monkeypatch, "macos")
+
     def unexpected(*args, **kwargs):
         pytest.fail("dictation must not use the planner or a remote decider")
 
