@@ -229,6 +229,8 @@ stt_language = "fr"
 
 Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
+**Links.** Other apps and launchers can open Freefall with a request already typed in. Opening `freefall://ask?text=open%20my%20calendar` fills the popover's ask field, opens the popover and focuses the field. It only fills the field: nothing runs by itself, and you still press Return to send the request. If onboarding or the disclosure has not been completed yet, Freefall asks for that first and never sends or starts a task from the link alone. The text is percent-decoded (spaces as `%20`), trimmed, and capped at 4,000 characters; longer text is cut to that length. Unknown hosts or paths ignore the link, unknown query parameters are dropped, and both are logged. Links with missing or empty text do nothing.
+
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
 | Permission | Why |

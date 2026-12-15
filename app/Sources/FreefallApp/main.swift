@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// "Check for Updates…" or turns on the daily check.
     var updates: UpdateController?
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
+    private var pendingAsk: AppLink.Ask?
+    private var ready = false
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -106,6 +108,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         if state.modelOffer != nil { state.checkChatGPTPlan() }
         if !state.onboarded { show("onboarding") } else { state.connect() }
+        ready = true
+        if let request = pendingAsk {
+            pendingAsk = nil
+            fillAsk(request)
+        }
+    }
+
+    /// `freefall://ask?text=...` only fills and focuses the ask field. It never
+    /// calls state.ask, so nothing runs until the user presses Return.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            switch AppLink.parse(url) {
+            case .ask(let request):
+                for note in request.notes { NSLog("Freefall: %@", note) }
+                if ready {
+                    fillAsk(request)
+                } else {
+                    pendingAsk = request  // keep the latest link until launch setup finishes
+                }
+            case .ignored(let reason):
+                NSLog("Freefall: ignored link: %@", reason)
+            }
+        }
+    }
+
+    private func fillAsk(_ request: AppLink.Ask) {
+        state.draft = request.text
+        state.askFocusTicket &+= 1
+        guard let b = statusItem?.button else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if !popover.isShown {
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        }
     }
 
     /// Settings > General > Run onboarding again: a fresh flow from the welcome.

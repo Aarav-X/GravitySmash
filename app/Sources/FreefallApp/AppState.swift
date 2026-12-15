@@ -288,6 +288,8 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    /// Bumped after a `freefall://` link fills `draft` so the popover focuses the ask field.
+    @Published var askFocusTicket = 0
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
