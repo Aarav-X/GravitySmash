@@ -410,13 +410,17 @@ class SessionBrain(Brain):
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+        self.table = table
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()
+            before = len(self.timings)
             await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+            if len(self.timings) == before:
+                break
             last = self.timings[-1].extra
             if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                 break

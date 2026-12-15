@@ -195,6 +195,7 @@ class Session:
         self.transcription = None
         self.display = 0
         self.live = None
+        self._live_starting = False
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -908,7 +909,7 @@ class Session:
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
-        if self.live is not None or self.guard_tripped():
+        if self.live is not None or self._live_starting or self.guard_tripped():
             return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
@@ -925,6 +926,7 @@ class Session:
             )
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
+        self._live_starting = True  # a second live.start while this one connects does nothing
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
             grounder = None
@@ -953,6 +955,8 @@ class Session:
             name = backend.name if backend is not None else spec
             await self.emit("live.state", on=False, provider=redact(name), error=reason)
             raise LiveStartError(reason) from None
+        finally:
+            self._live_starting = False
         self.live = agent
         self.audio.clear()
         self.audio_overflow = False
@@ -1137,6 +1141,13 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
+                dec = args.get("decider")
+                if (
+                    dec
+                    and split_spec(dec)[0] in ("fake", "local")
+                    and split_spec(self.cfg.decider)[0] not in ("fake", "local")
+                ):
+                    raise ValueError("cannot weaken the safety decider over MCP")
                 return await self.start(**args, user=False)  # an MCP client, not the user
             case "act":
                 self.idle()
