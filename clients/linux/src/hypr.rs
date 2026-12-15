@@ -158,10 +158,26 @@ struct RawClient {
     title: String,
     initial_class: String,
     pid: i64,
-    /// 0 none, 1 maximized, 2 fullscreen, 3 both (Hyprland's fullscreen mode bits).
+    /// 0 none, 1 maximized, 2 fullscreen, 3 both (Hyprland's fullscreen mode
+    /// bits). Hyprland before about 0.42 sends a bool.
+    #[serde(deserialize_with = "int_or_bool")]
     fullscreen: i64,
     #[serde(rename = "focusHistoryID")]
     focus_history_id: i64,
+}
+
+/// Read a number that older Hyprland releases sent as a bool (true is 1).
+fn int_or_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum IntOrBool {
+        Int(i64),
+        Bool(bool),
+    }
+    Ok(match IntOrBool::deserialize(d)? {
+        IntOrBool::Int(n) => n,
+        IntOrBool::Bool(b) => i64::from(b),
+    })
 }
 
 impl Default for RawClient {
@@ -322,8 +338,9 @@ pub fn frontmost(active: Option<&HyprWindow>, probe: &dyn ProcessProbe) -> Optio
 
 /// How well a window matches an app name; lower is better, None is no match.
 /// Exact matches only, like the macOS client (bundle id, then name): a loose
-/// substring could bind Private mode to the wrong app. The title tier also
-/// takes the "Page — App" suffix that browsers and editors use.
+/// substring could bind Private mode to the wrong app. Never the title: page
+/// content sets it, so a browser tab titled "Chat - Signal" must not bind the
+/// whole browser when the user asked for Signal.
 fn match_rank(w: &HyprWindow, q: &str) -> Option<u8> {
     let eq = |s: &str| !s.is_empty() && s.to_lowercase() == q;
     let last = |s: &str| s.rsplit('.').next().unwrap_or(s).to_string();
@@ -333,16 +350,12 @@ fn match_rank(w: &HyprWindow, q: &str) -> Option<u8> {
     if eq(&last(&w.class)) || eq(&last(&w.initial_class)) {
         return Some(1);
     }
-    let title = w.title.to_lowercase();
-    if title == q || [" — ", " - ", " – "].iter().any(|sep| title.ends_with(&format!("{sep}{q}"))) {
-        return Some(2);
-    }
     None
 }
 
 /// Find the Private-mode target named `name`: class or initialClass
 /// (case-insensitive, whole or its last dotted part, so "firefox" and
-/// "Terminal" both work for reverse-DNS classes), then title. Among equal
+/// "Terminal" both work for reverse-DNS classes); never the title. Among equal
 /// matches the most recently focused wins, so the focused instance is
 /// preferred. The binding is that window's process; `addresses` lists every
 /// window of it.
@@ -382,10 +395,10 @@ pub fn socket_paths(env: &dyn Fn(&str) -> Option<String>) -> Vec<std::path::Path
     out
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub use socket::Hypr;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod socket {
     use super::*;
     use std::io::{Read, Write};
@@ -558,6 +571,15 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_is_read_as_a_number_or_an_older_bool() {
+        let one = |v: &str| format!(r#"[{{"address": "0xa", "mapped": true, "pid": 1, "fullscreen": {v}}}]"#);
+        let full = |v: &str| parse_clients(&one(v)).unwrap()[0].fullscreen;
+        assert!(full("2") && full("true"));
+        assert!(!full("0") && !full("false"));
+        assert!(parse_clients(&one(r#""yes""#)).is_err(), "anything else still fails closed");
+    }
+
+    #[test]
     fn clients_parse_with_addresses_and_logical_rects() {
         let w = parse_clients(CLIENTS).unwrap();
         assert_eq!(w.len(), 2);
@@ -639,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_a_target_by_class_or_title_preferring_the_focused_one() {
+    fn resolves_a_target_by_class_preferring_the_focused_one() {
         let w = parse_clients(CLIENTS).unwrap();
         let t = resolve_target(&w, "Firefox", &Probe).unwrap();
         assert_eq!(
@@ -649,8 +671,8 @@ mod tests {
         // Last dotted part of a reverse-DNS class.
         assert_eq!(resolve_target(&w, "terminal", &Probe).unwrap().binding, TERMINAL);
         assert_eq!(resolve_target(&w, "org.example.terminal", &Probe).unwrap().binding, TERMINAL);
-        // Title suffix, but never a loose substring.
-        assert_eq!(resolve_target(&w, "mozilla firefox", &Probe).unwrap().binding, FIREFOX);
+        // Never the title (page content sets it), never a loose substring.
+        assert_eq!(resolve_target(&w, "mozilla firefox", &Probe), None);
         assert_eq!(resolve_target(&w, "example", &Probe), None);
         assert_eq!(resolve_target(&w, "  ", &Probe), None);
 
@@ -671,22 +693,24 @@ mod tests {
         never.focus_history_id = -1;
         assert_eq!(resolve_target(&[never, a.clone()], "Terminal", &Probe).unwrap().binding, TERMINAL);
 
-        // initialClass match when class is empty; exact title match.
+        // initialClass match when class is empty; an exact title is no match.
         let mut init_only = win(0x11, 4242, 0, 1);
         init_only.class = String::new();
         init_only.initial_class = "org.example.Editor".into();
         init_only.title = "Scratchpad".into();
         let t = resolve_target(std::slice::from_ref(&init_only), "editor", &Probe).unwrap();
         assert_eq!((t.binding, t.class.as_str()), (TERMINAL, "org.example.Editor"));
-        assert_eq!(resolve_target(&[init_only], "scratchpad", &Probe).unwrap().binding, TERMINAL);
+        assert_eq!(resolve_target(&[init_only], "scratchpad", &Probe), None);
 
-        // An exact class match beats a title match even when less recent.
-        let mut titled = win(0xd, 1717, 0, 1);
-        titled.class = "other".into();
-        titled.initial_class = "other".into();
-        titled.title = "Notes - Terminal".into();
-        titled.focus_history_id = 0;
-        assert_eq!(resolve_target(&[a, titled], "terminal", &Probe).unwrap().binding, TERMINAL);
+        // A browser tab titled "Chat - Signal" does not bind the browser, even
+        // when it is the most recent window.
+        let mut tab = win(0xd, 1717, 0, 1);
+        tab.class = "firefox".into();
+        tab.initial_class = "firefox".into();
+        tab.title = "Chat - Signal".into();
+        tab.focus_history_id = 0;
+        assert_eq!(resolve_target(&[a.clone(), tab.clone()], "signal", &Probe), None);
+        assert_eq!(resolve_target(&[a, tab], "terminal", &Probe).unwrap().binding, TERMINAL);
         // A process that cannot be bound is never the target.
         assert_eq!(resolve_target(&[win(0xe, 0, 0, 1)], "terminal", &Probe), None);
     }
@@ -740,10 +764,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     struct TempDir(std::path::PathBuf);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     impl TempDir {
         fn new(label: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("freefall-hypr-test-{label}-{}", std::process::id()));
@@ -753,7 +777,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -762,7 +786,7 @@ mod tests {
 
     /// A fake Hyprland on a temporary socket: the real request/reply framing
     /// without a compositor.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn hypr_reads_each_reply_to_eof() {
         use std::io::{Read, Write};
@@ -794,7 +818,7 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn hypr_enforces_timeout_and_reports_missing_socket() {
         use std::os::unix::net::UnixListener;

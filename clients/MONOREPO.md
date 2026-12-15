@@ -100,9 +100,15 @@ Linux, in order:
 2. Accessibility over AT-SPI, only the application whose pid is the target,
    then `atspi::to_ax`.
 3. Act without the pointer: Action, EditableText, Component.GrabFocus.
-4. Wayland: the ScreenCast portal (monitor or window source) with PipeWire,
-   and the RemoteDesktop portal for drive mode.
-5. Esc twice: XInput2 on X11, the GlobalShortcuts portal on Wayland.
+4. Wayland on GNOME and KDE: the ScreenCast portal (monitor or window
+   source) with PipeWire, and the RemoteDesktop portal for drive mode.
+   Wayland on Hyprland (proposed, see #63): its portal has no RemoteDesktop,
+   so the client uses Hyprland IPC for displays, windows and the Private-mode
+   target; `hyprland-toplevel-export-v1` for Private mode (the window's own
+   buffer, never a crop of the screen), `wlr-screencopy` for full screen, and
+   `wlr-virtual-pointer` with `zwp-virtual-keyboard` for drive mode.
+5. Esc twice: XInput2 on X11, the GlobalShortcuts portal on Wayland
+   (Hyprland: read-only `/dev/input` for users in the `input` group).
 6. An end-to-end test with Xvfb, at-spi2-core and a GTK fixture app, then an
    AppImage with the brain.
 
