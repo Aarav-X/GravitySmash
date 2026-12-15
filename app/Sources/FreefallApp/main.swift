@@ -105,24 +105,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         state.brain.stop()  // only stops a brain this app started
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// Bare droplet icon in the menu bar (keeps the bar clean on notched Macs),
+    /// with the full sharing status in the tooltip and accessibility label.
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
+        item.length = NSStatusItem.squareLength
+        b.title = ""
+        b.imagePosition = .imageOnly
         if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
             b.toolTip = "\(state.sendingText). Hold \(Freefall.talkShortcut) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
             b.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk. Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }

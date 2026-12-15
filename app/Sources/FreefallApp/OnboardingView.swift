@@ -100,6 +100,15 @@ struct OnboardingView: View {
                 }
             }
             Text("Step \(page.rawValue + 1) of \(Page.allCases.count)").font(T.caption).foregroundStyle(P.ink3)
+            Spacer()
+            if page != .sayHi {
+                Button("Finish setup") {
+                    state.acceptDisclosure()
+                    state.onboarded = true
+                    finish()
+                }
+                .buttonStyle(LinkButton())
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Step \(page.rawValue + 1) of \(Page.allCases.count)")
