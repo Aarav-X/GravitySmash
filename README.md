@@ -331,7 +331,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later.
+**Windows or Linux?** The full app requires macOS 14 or later. Windows contributors can try the [read-only client preview](windows/README.md) with a single window and the offline fake provider. Linux is not supported yet.
 
 ## Roadmap
 
