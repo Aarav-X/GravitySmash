@@ -41,12 +41,16 @@ class Task:
 
 class TaskStore:
     def __init__(self, path: str | Path = ":memory:", session: str = ""):
-        if str(path) != ":memory:":
+        in_memory = str(path) == ":memory:"
+        if not in_memory:
             # Private like the brain's control socket, which shares this folder.
             Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
         self.session = session
+        if in_memory:
+            # Sessions publish notes for every task. The rowid already orders each task's notes by id.
+            self.db.execute("CREATE INDEX notes_by_task ON notes(task_id)")
 
     def close(self) -> None:
         self.db.close()
@@ -130,8 +134,5 @@ class TaskStore:
         self.db.commit()
 
     def summary(self) -> str:
-        lines = []
-        for t in self.list():
-            if t.status != "done":
-                lines.append(f"#{t.id} [{t.status}] {t.title}")
-        return "\n".join(lines) if lines else "none"
+        rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
+        return "\n".join(f"#{task_id} [{status}] {title}" for task_id, title, status in rows) or "none"
