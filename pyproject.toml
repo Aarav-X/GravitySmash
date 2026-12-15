@@ -19,7 +19,7 @@ classifiers = [
 # dependency set is fixed and reviewed. Bump deliberately.
 dependencies = [
   # MCP SDK and its additional runtime dependencies
-  "mcp==1.26.0",
+  "mcp==2.3.0",
   "annotated-types==0.8.0",
   "attrs==26.1.0",
   "cffi==2.1.1",

@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from websockets.asyncio.server import unix_serve
 from websockets.asyncio.client import unix_connect
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp import Client
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -265,16 +265,16 @@ def test_sdk_tools():
     async def run():
         async with (
             client() as (ws, s),
-            create_connected_server_and_client_session(build(s)) as c,
+            Client(build(s)) as c,
         ):
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(
-                t.description and t.inputSchema for t in tools
+                t.description and t.input_schema for t in tools
             )
             assert (await c.call_tool("freefall_observe", {})).content[
                 1
-            ].mimeType == "image/jpeg"
-            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).isError
+            ].mime_type == "image/jpeg"
+            assert (await c.call_tool("freefall_set_mode", {"mode": "drive"})).is_error
             q = dict(name="ok", kind="predicate", instructions="Ready?")
             assert (
                 "probability"
@@ -286,11 +286,11 @@ def test_sdk_tools():
                 .content[0]
                 .text
             )
-            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).isError
+            assert (await c.call_tool("freefall_act", {"lines": ["click 500 500"]})).is_error
             result = await c.call_tool("freefall_run_task", {"text": "hello"})
             key = json.loads(result.content[0].text)["task_id"]
             await until(ws, "computer.commands")
-            assert not (await c.call_tool("freefall_stop", {})).isError
+            assert not (await c.call_tool("freefall_stop", {})).is_error
             assert (
                 "stopped"
                 in (await c.call_tool("freefall_task_status", {"id": key})).content[0].text

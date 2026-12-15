@@ -7,8 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.server import Settings
+from mcp.server import MCPServer
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
@@ -19,13 +18,29 @@ from ..server import Session, socket_path
 Mode = Literal["dry-run", "background", "drive"]
 
 
-class LocalHTTP(FastMCP):
-    def streamable_http_app(self):
+class LocalHTTP(MCPServer):
+    # In mcp 2.x host/port/stateless_http moved from the server constructor to
+    # the streamable-HTTP app/run calls. Remember them here so build()'s
+    # host/port keep their meaning and this server stays stateless over HTTP.
+    def __init__(self, *args, host="127.0.0.1", port=8766, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._host = host
+        self._port = port
+
+    async def run_streamable_http_async(self, **kwargs):
+        kwargs.setdefault("host", self._host)
+        kwargs.setdefault("port", self._port)
+        kwargs.setdefault("stateless_http", True)
+        await super().run_streamable_http_async(**kwargs)
+
+    def streamable_http_app(self, **kwargs):
         token = os.environ.get("FREEFALL_MCP_TOKEN", "")
         if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
             raise ValueError("Set FREEFALL_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
         expected = ("Bearer " + token).encode()
-        app = super().streamable_http_app()
+        kwargs.setdefault("host", self._host)
+        kwargs.setdefault("stateless_http", True)
+        app = super().streamable_http_app(**kwargs)
 
         def authenticate(next_app):
             async def handle(scope, receive, send):
@@ -90,16 +105,10 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         finally:
             await bridge.close()
 
-    # Resolve the SDK lifespan forward reference before settings validation.
-    Settings.model_rebuild()
-    server = LocalHTTP if http else FastMCP
-    m = server(
-        "freefall",
-        host=host,
-        port=port,
-        stateless_http=http,
-        lifespan=None if http else lifespan,
-    )
+    if http:
+        m = LocalHTTP("freefall", host=host, port=port, lifespan=None)
+    else:
+        m = MCPServer("freefall", lifespan=lifespan)
 
     @m.tool()
     async def freefall_observe():
