@@ -19,6 +19,7 @@
 
 pub mod atspi;
 pub mod display;
+pub mod hypr;
 pub mod proc;
 
 use freefall_client_core::backend::Backends;
