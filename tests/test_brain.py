@@ -423,3 +423,17 @@ def test_scrolling_that_changes_nothing_is_stuck():
     brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
     result = asyncio.run(brain.run("find the pricing table"))
     assert result.status == "stuck" and result.turns == 3
+
+
+def test_press_return_with_no_screen_change_gives_actionable_feedback():
+    brain, provider, _, _ = make(
+        ["press return\n", 'done "clicked submit"\n'],
+        dry_run=False,
+        app_response_timeout_s=0.01,
+        early_done_threshold=None,
+    )
+    brain.gate.confirmations = False
+    result = asyncio.run(brain.run("submit the search form"))
+    assert result.status == "done" and len(provider.calls) == 2
+    assert "No visible screen change after press return" in provider.calls[1]["messages"][1].content
+    assert "Submit button" in provider.calls[1]["messages"][1].content
