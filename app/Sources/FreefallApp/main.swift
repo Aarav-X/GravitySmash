@@ -252,7 +252,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        DispatchQueue.main.async { [weak self] in
+            guard let pw = self?.popover.contentViewController?.view.window,
+                  let screen = pw.screen ?? NSScreen.main else { return }
+            let vf = screen.visibleFrame
+            var f = pw.frame
+            if f.maxY > vf.maxY { f.origin.y = vf.maxY - f.height - 8 }
+            if f.minY < vf.minY { f.origin.y = vf.minY + 8 }
+            if f.maxX > vf.maxX { f.origin.x = vf.maxX - f.width - 8 }
+            if f.minX < vf.minX { f.origin.x = vf.minX + 8 }
+            if f != pw.frame { pw.setFrame(f, display: true) }
+        }
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.
@@ -301,6 +316,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         w.isReleasedWhenClosed = false
         w.center()
+        if let vf = (w.screen ?? NSScreen.main)?.visibleFrame {
+            var f = w.frame
+            f.origin.x = vf.midX - f.width / 2
+            f.origin.y = min(vf.maxY - f.height - 20, max(vf.minY + 20, vf.midY - f.height / 2))
+            w.setFrame(f, display: false)
+        }
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

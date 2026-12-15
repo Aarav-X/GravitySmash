@@ -165,8 +165,13 @@ public final class BuddyModel: ObservableObject {
     public func answerConfirm(_ approved: Bool) {
         guard let c = confirm else { return }
         confirm = nil
-        onConfirm?(c.id, approved)
         set(state: approved ? .working : .idle)
+        if approved {
+            NSApp?.deactivate()
+            onConfirm?(c.id, true)
+        } else {
+            onConfirm?(c.id, false)
+        }
     }
 
     public func hoverConfirm(_ inside: Bool) {
