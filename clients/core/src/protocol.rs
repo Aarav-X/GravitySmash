@@ -352,6 +352,8 @@ pub struct WireCommand {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Commands {
     pub cmds: Vec<WireCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_seq: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -411,7 +413,17 @@ impl BrainEvent {
         Ok(match env.kind.as_str() {
             ev::SESSION_CREATED => BrainEvent::SessionCreated(data(&env)?),
             ev::LABEL_UPDATED => BrainEvent::Label(data(&env)?),
-            ev::COMMANDS => BrainEvent::Commands(data(&env)?),
+            ev::COMMANDS => {
+                let mut batch: Commands = data(&env)?;
+                // As on Swift, the batch supplies only missing frame references.
+                // The session still handles legacy seq and validates the mapping.
+                if let Some(seq) = batch.frame_seq {
+                    for cmd in &mut batch.cmds {
+                        cmd.frame_seq.get_or_insert(seq);
+                    }
+                }
+                BrainEvent::Commands(batch)
+            }
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
