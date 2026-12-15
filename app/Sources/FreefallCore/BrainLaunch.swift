@@ -16,9 +16,10 @@ public enum BrainLaunch {
     }
 
     /// The mode a session really gets. The Demo model is always a dry run (its
-    /// script would click and type blindly), and Drive needs consent.
+    /// script would click and type blindly) or Guide (which never acts), and
+    /// Drive needs consent.
     public static func effectiveMode(requested: InputMode, provider name: String, driveConsent: Bool) -> InputMode {
-        if provider(named: name).scripted { return .dryRun }
+        if provider(named: name).scripted { return requested == .guide ? .guide : .dryRun }
         if requested == .drive && !driveConsent { return .background }
         return requested
     }
@@ -34,6 +35,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
+        Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
+                 defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]

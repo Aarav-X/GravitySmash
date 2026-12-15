@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -29,14 +30,14 @@ from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = """You are Freefall, a voice and screen assistant on the user's Mac. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press cmd+a       wait 300
+    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
     open "Google Chrome"   open "Downloads"
   open starts an app or folder by its name in Applications, or brings it forward when it runs. Apple's own apps go by their English names, whatever language the user speaks ("Rechner" is "Calculator", "Systemeinstellungen" is "System Settings"). If it is not found, try the full name ("Microsoft Word", not "Word"). It also works when you cannot see the screen. It is the only way to open or switch apps: cmd+space (Spotlight) and cmd+tab do not work here.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.

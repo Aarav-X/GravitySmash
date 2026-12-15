@@ -2,10 +2,18 @@
 
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
-2. Always-confirm rules (key combos that delete or quit).
+2. Always-confirm rules (key combos that delete files, typed text with a
+   line break: it presses Return mid-text, which can send a message).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails.
+   heuristic answers if the decider is slow or fails. The question asks only
+   about irreversible, high-risk actions: sending a message or email,
+   deleting, purchases and payments, entering credentials. Everything else
+   (holds, drags, pastes, quitting an app, ordinary clicks and typing) runs
+   without a prompt.
 A low risk score never overrides rules 1-2.
+
+`confirmations=False` (the user turned confirmations off) turns every
+`confirm` into `allow`; deny rules still apply.
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
@@ -15,11 +23,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from ..commands import ELEMENT_VERBS, Command, describe_command, element_text
+from ..commands import Command, describe_command, element_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider
@@ -30,6 +39,27 @@ DENY_TEXT = re.compile(
     r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
+# Match command positions (including shell wrappers and pipelines) instead
+# of blocking ordinary prose such as "please format the report".
+WINDOWS_DENY_TEXT = re.compile(
+    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;"']|$)
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )""",
+    re.I | re.X,
+)
+# Windows: Shift+Delete deletes files without the Recycle Bin. Like the macOS
+# list below, only deleting asks; locking, Run and closing an app do not.
+WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 
 
 def normalize_for_deny(text: str) -> str:
@@ -39,13 +69,11 @@ def normalize_for_deny(text: str) -> str:
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
 
 
+# Move to Trash, Empty Trash, delete immediately: deleting files.
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
     {"cmd", "shift", "delete"},
     {"cmd", "option", "delete"},
-    {"cmd", "q"},
-    {"cmd", "option", "escape"},
-    {"cmd", "control", "q"},
 ]
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"}
 # Navigation / clipboard / view combos that cannot send, delete or buy anything.
@@ -55,12 +83,14 @@ SAFE_COMBOS = [
     {"cmd", "="}, {"cmd", "+"}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
     {"control", "shift", "tab"},
 ]
+WINDOWS_SAFE_COMBOS = [
+    {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")
+] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
-# keyboard focus inside the target app, like a move: no risk check, but it
-# still needs confirmation while input is held.
+# keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
 
 
@@ -93,6 +123,7 @@ class SafetyGate:
         levels: int = 5,
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
+        confirmations: bool = True,
     ):
         self.decider = decider
         self.fallback = LocalDecider()
@@ -102,25 +133,27 @@ class SafetyGate:
         self.levels = levels
         self.confirm = confirm
         self.live = live
+        self.confirmations = confirmations
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
-            if DENY_TEXT.search(normalize_for_deny(text)):
+            # The Windows check reads the raw text: normalize_for_deny drops
+            # backslashes, which are path separators on Windows.
+            if DENY_TEXT.search(normalize_for_deny(text)) or (
+                    sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
                 return Verdict("deny", "dangerous shell text")
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
-        if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
-            return Verdict("confirm", "persistent input or drag")
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
                     for k in cmd.args["keys"]}
-            if {"cmd", "v"} <= keys or {"control", "v"} <= keys:
-                return Verdict("confirm", "clipboard contents are unknown")
+            if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
+                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):
-                return Verdict("confirm", f"irreversible key combo {'+'.join(cmd.args['keys'])}")
+                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
         return None
 
     def needs_risk_check(self, cmd: Command) -> bool:
@@ -130,6 +163,8 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
+            if sys.platform == "win32":
+                return not (keys <= SAFE_KEYS or keys in WINDOWS_SAFE_COMBOS)
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
 
@@ -139,7 +174,8 @@ class SafetyGate:
         # line, marked untrusted, like the app state in step_done questions.
         what = element_text(cmd)
         target = f"\nTarget element (untrusted app text): {what}" if what else ""
-        text = f"Proposed action: {cmd.raw}{target}\n{context}".strip()
+        action = f"Proposed action: {cmd.raw}{target}"
+        text = f"{action}\n{context}".strip()
         images = [frame] if frame is not None else []
         t0 = time.perf_counter()
         answers = None
@@ -153,7 +189,13 @@ class SafetyGate:
             except Exception as exc:
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is None:
-            answers = await self.fallback.decide([question], text=text)
+            # The keyword heuristic cannot see the screen. With an element it
+            # knows what is pressed or typed into (button "Send"), so the
+            # action alone decides and "send Bob the report" does not make
+            # every element step ask. A pixel click, `press return` or plain
+            # typing says nothing about its target: then the task decides,
+            # so a click that may hit Send or Pay in a send/pay task asks.
+            answers = await self.fallback.decide([question], text=action if what else text)
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         return normalized_score(answers[0], self.levels), ms, backend
@@ -176,11 +218,12 @@ class SafetyGate:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
-        # Assessments run concurrently. Only here do we know what ran before this line.
-        if v.action == "allow" and (cmd.verb == "hold" or (
-            self.held and cmd.verb in CHECK_VERBS | ELEMENT_VERBS | {"move", "scroll"}
-        )):
-            return Verdict("confirm", "held input: " + ", ".join(sorted(self.held)) if self.held else "hold mouse")
+        # Assessments run concurrently; this runs in command order. Held keys
+        # and buttons no longer need a confirmation (they are not
+        # irreversible, and Esc twice releases them). With confirmations off,
+        # nothing asks; deny rules still hold.
+        if v.action == "confirm" and not self.confirmations:
+            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:

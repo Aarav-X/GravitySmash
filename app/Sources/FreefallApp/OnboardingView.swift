@@ -2,13 +2,15 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// One page per permission, then pick a model, a dry run, and "Say hi".
+/// One page per permission, then pick a model, what Freefall sends (accepted
+/// once, before any frame leaves), a dry run, and "Say hi".
 /// 540 x 470, hidden title bar.
 struct OnboardingView: View {
-    enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, tryIt, sayHi }
+    enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, share, tryIt, sayHi }
 
     @ObservedObject var state: AppState
     @StateObject var perms = PermissionsModel()
+    @StateObject var mic = MicrophonePermission()
     @State var page: Page = .microphone
     @State var replied = false
     @State var keyDraft = KeychainDraft()
@@ -25,7 +27,7 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            art.frame(height: page == .sayHi ? 260 : page == .model ? 160 : 200).clipped()
+            art.frame(height: page == .sayHi ? 260 : page == .model ? 160 : page == .share ? 120 : 200).clipped()
             VStack(alignment: .leading, spacing: 0) {
                 progress.padding(.bottom, 14)
                 content
@@ -42,6 +44,10 @@ struct OnboardingView: View {
         .animation(Theme.Motion.soft, value: page)
         .onAppear { perms.poll() }
         .onDisappear { perms.stopPolling() }
+        // Back from System Settings: pick up a microphone switch turned on there.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            mic.refresh()
+        }
         .task(id: grantedPage) {
             guard let page = grantedPage else { return }
             let shouldAdvance = await PermissionAdvance.afterDelay(from: page, delay: {
@@ -53,10 +59,10 @@ struct OnboardingView: View {
 
     var granted: Bool {
         switch page {
-        case .microphone: return perms.microphone
+        case .microphone: return mic.status == .authorized
         case .screen: return perms.screen
         case .accessibility: return perms.accessibility
-        case .model, .tryIt, .sayHi: return false
+        case .model, .share, .tryIt, .sayHi: return false
         }
     }
 
@@ -85,10 +91,10 @@ struct OnboardingView: View {
     var copy: Copy {
         switch page {
         case .microphone:
-            return Copy(title: "Let Freefall hear you", body: "Freefall listens only while you hold the talk keys. Audio goes to the model you pick and nowhere else.",
+            return Copy(title: "Let Freefall hear you", body: "Freefall hears you while you hold the talk keys, and all the time in Live mode. Your voice goes to the model you pick.",
                         pane: "Privacy_Microphone", waiting: "Waiting for Microphone")
         case .screen:
-            return Copy(title: "Let Freefall see your screen", body: "Freefall looks at your screen only while a task runs, so it knows where to click. Frames go to the model you pick and nowhere else.",
+            return Copy(title: "Let Freefall see your screen", body: "While it is running, Freefall streams your whole screen to the model you pick, so it can see what you see and where to click.",
                         pane: "Privacy_ScreenCapture", waiting: "Waiting for Screen Recording")
         case .accessibility:
             return Copy(title: "Let Freefall use your apps", body: "Accessibility lets Freefall press buttons and type for you, and stop the moment you touch the mouse or keyboard.",
@@ -96,6 +102,8 @@ struct OnboardingView: View {
         case .model:
             return Copy(title: "Pick a model", body: "Any provider works. Your key goes to the login Keychain and is handed only to the brain Freefall starts on this Mac.",
                         pane: "", waiting: "")
+        case .share:
+            return Copy(title: "What Freefall sends", body: "", pane: "", waiting: "")
         case .tryIt:
             return Copy(title: "Try a dry run", body: "Freefall looks at your screen and plans its steps. Dry run: it draws where it would act and clicks nothing.",
                         pane: "", waiting: "")
@@ -107,10 +115,14 @@ struct OnboardingView: View {
     @ViewBuilder var content: some View {
         let c = copy
         Text(c.title).font(T.display).tracking(-0.4).foregroundStyle(P.ink).padding(.bottom, 8)
-        Text(c.body).font(T.body).foregroundStyle(P.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            .padding(.bottom, page == .model ? 12 : 18)
+        if !c.body.isEmpty {
+            Text(c.body).font(T.body).foregroundStyle(P.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, page == .model ? 12 : 18)
+        }
         if page == .model {
             modelPicker
+        } else if page == .share {
+            ShareConsent(state: state) { next() }
         } else if page == .tryIt {
             tryIt
         } else if page == .sayHi {
@@ -138,14 +150,32 @@ struct OnboardingView: View {
             }
         } else {
             HStack(spacing: 10) {
-                Button("Open System Settings") { PermissionsModel.open(c.pane) }.buttonStyle(PrimaryButton())
-                Button("Not now") { next() }.buttonStyle(SecondaryButton())
+                if granted {
+                    Button("Next") { next() }.buttonStyle(PrimaryButton())
+                } else {
+                    // Microphone: ask macOS first (an app appears under Privacy >
+                    // Microphone only after it asked); after a decision, open Settings.
+                    let ask = page == .microphone && mic.status == .notDetermined
+                    Button(ask ? "Allow Microphone" : "Open System Settings") {
+                        if page == .microphone {
+                            Task { await mic.resolve { PermissionsModel.open(c.pane) } }
+                        } else {
+                            PermissionsModel.open(c.pane)
+                        }
+                    }
+                    .buttonStyle(PrimaryButton()).disabled(mic.requesting)
+                    Button("Not now") { next() }.buttonStyle(SecondaryButton()).disabled(mic.requesting)
+                }
             }
             .padding(.bottom, 14)
             HStack(spacing: 6) {
                 if granted {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
                     Text("Done").font(T.callout).foregroundStyle(P.ink2)
+                } else if page == .microphone && mic.status == .denied {
+                    Text("Turn on Freefall in Privacy & Security > Microphone.").font(T.callout).foregroundStyle(P.ink2)
+                } else if page == .microphone && mic.status == .restricted {
+                    Text("Your Mac restricts microphone access.").font(T.callout).foregroundStyle(P.ink2)
                 } else {
                     ProgressView().controlSize(.mini)
                     Text(c.waiting).font(T.callout).foregroundStyle(P.ink2)
@@ -192,7 +222,8 @@ struct OnboardingView: View {
         if keyDraft.saveFailed {
             Text("Could not save to Keychain. Try again.").font(T.caption).foregroundStyle(P.cutaway)
         }
-        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 12)
+        Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 10)
+        ChatGPTPlanRow(state: state).padding(.bottom, 12)
         HStack(spacing: 10) {
             Button("Continue") { next() }.buttonStyle(PrimaryButton())
             if !hasKey {
@@ -326,6 +357,11 @@ struct OnboardingView: View {
                 ZStack {
                     ForEach(Self.chips, id: \.name) { chip in providerChip(chip.name, x: chip.x, y: chip.y) }
                     BuddyView(state: .thinking).scaleEffect(1.8).offset(y: 50)
+                }
+            case .share:
+                ZStack {
+                    CornerBrackets().stroke(P.canopy, lineWidth: 2).frame(width: 220, height: 84)
+                    BuddyView(state: .idle).scaleEffect(1.5).offset(x: 102, y: 34)
                 }
             case .tryIt:
                 ZStack {

@@ -14,6 +14,12 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${FREEFALL_CONFIG:-release}"
 SIGN_ID="${FREEFALL_SIGN_ID:-}"
+# An ad-hoc signature changes with every build, and macOS then drops the app's
+# permissions. A self-signed "Freefall Local Signing" certificate in the login
+# keychain keeps them: it is used when it exists and no other identity is set.
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="$(security find-identity -p codesigning 2>/dev/null | sed -n 's/.*) \([0-9A-F]\{40\}\) "Freefall Local Signing".*/\1/p' | head -1)"
+fi
 OUT="build"
 
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"

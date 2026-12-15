@@ -10,6 +10,18 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/python -m pytest
 ```
 
+### Windows development
+
+From the checkout in PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
+
 ## Rules
 
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
@@ -29,6 +41,14 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ## Adding a decider
 
 Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `create(spec_rest, config)`, register it in `decide/__init__.py`, and test it with a mocked transport.
+
+## Windows and Linux clients
+
+The Windows and Linux clients are Rust, in `clients/` (shared core plus one
+crate per OS); every test runs on any OS with fake backends:
+`make test-clients`. The wire protocol is `protocol/freefall-protocol.v1.json`;
+change it first, then the brain and the clients (`make test-protocol`). Layout,
+technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 
 ## Style
 
