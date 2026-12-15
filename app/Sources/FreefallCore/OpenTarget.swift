@@ -63,13 +63,15 @@ public enum OpenTarget: Equatable, Sendable {
     /// (after exact names and running apps): the spoken words are the last
     /// words of exactly one app's name ("chrome" is Google Chrome, "word" is
     /// Microsoft Word, "studio code" is Visual Studio Code), or the part
-    /// before the dot of a dotted name ("zoom" is zoom.us). Short or numeric
-    /// words never match ("4", "vs"), and when two apps fit it opens nothing.
+    /// before the dot of a dotted name ("zoom" is zoom.us). Short, numeric or
+    /// generic words never match alone ("4", "vs", "player" for QuickTime
+    /// Player), and when two apps fit it opens nothing.
     public static func resolveByLastWords(_ name: String, home: String, list: (String) -> [String]) -> OpenTarget? {
         let query = words(stem(name))
         guard !query.isEmpty, !query.contains(where: { $0.contains("/") }),
               query.joined().filter({ $0.isLetter }).count >= 3,
-              !query.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return nil }
+              !query.allSatisfy({ $0.allSatisfy(\.isNumber) }),
+              !(query.count == 1 && generic.contains(query[0])) else { return nil }
         var found: [String] = []
         for dir in appDirectories(home: home) {
             for entry in list(dir) where entry.lowercased().hasSuffix(".app") {
@@ -82,6 +84,13 @@ public enum OpenTarget: Equatable, Sendable {
         }
         return found.count == 1 ? .app(path: found[0]) : nil
     }
+
+    /// Words that end many app names but say nothing about which app.
+    static let generic: Set<String> = [
+        "app", "apps", "assistant", "browser", "center", "centre", "client", "control", "editor", "expert",
+        "handler", "helper", "launcher", "manager", "player", "pro", "reader", "settings", "store", "studio",
+        "tool", "tools", "uninstaller", "updater", "utility", "viewer", "vpn",
+    ]
 
     /// Lowercased, without ".app" and surrounding punctuation.
     static func stem(_ s: String) -> String {

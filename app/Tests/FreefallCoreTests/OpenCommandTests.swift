@@ -58,7 +58,9 @@ import Testing
         "/Applications": ["Google Chrome.app", "Visual Studio Code.app", "Microsoft Word.app", "Microsoft Excel.app",
                           "Code URL Handler.app", "pgAdmin 4.app", "CyberGhost VPN.app", "PDF Expert.app",
                           "zoom.us.app", "Adobe Reader.app", "Foxit Reader.app"],
-        "/System/Applications": ["VoiceMemos.app", "FindMy.app"],
+        "/System/Applications": ["VoiceMemos.app", "FindMy.app", "Mission Control.app", "QuickTime Player.app",
+                                 "App Store.app"],
+        "/System/Applications/Utilities": ["Script Editor.app", "Print Center.app"],
         "/Homes/me/Applications": ["Chrome Remote Desktop.app"],
     ]
 
@@ -90,6 +92,9 @@ import Testing
     @Test func shortNumericFirstAndAmbiguousWordsOpenNothing() {
         #expect(guess("code url") == nil)  // first words, not the end
         #expect(guess("url") == nil)
+        for word in ["control", "center", "player", "editor", "store", "vpn"] {
+            #expect(guess(word) == nil, "\(word)")  // generic: the end of an app's name, but no name
+        }
         #expect(guess("4") == nil)
         #expect(guess("pdf") == nil)
         #expect(guess("microsoft") == nil)
