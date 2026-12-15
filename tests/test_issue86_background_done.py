@@ -3,10 +3,17 @@
 side, open "Name" for the macOS app client, is in test_background_recovery.)"""
 
 import asyncio
+import json
+
+import pytest
 
 from freefall.brain.loop import global_shortcut, same_app
 from freefall.commands import parse_line
+from freefall.config import Config
 from freefall.decide.fake import FakeDecider
+from freefall.providers.fake import FakeProvider
+from freefall.server.session import Session
+from freefall.types import Frame
 
 from test_brain import make
 
@@ -84,8 +91,52 @@ def test_spotlight_still_runs_outside_background_mode():
 def test_same_app_matching():
     assert same_app("Google Chrome", "Google Chrome")
     assert same_app("Chrome", "Google Chrome")
+    assert same_app("Chrome", "Google Chrome", confirmed_app=True)
     assert same_app("Downloads", "Finder")  # a folder opens in Finder
     assert not same_app("Google Chrome", "Safari")
+
+
+@pytest.mark.parametrize(
+    "target, observed, expected",
+    [
+        ("Safari", {"open": "app"}, ("unverified", 0.0, 2)),
+        ("Path Finder", {"open": "app"}, ("unverified", 0.0, 2)),
+        ("Finder.app", {"open": "app"}, ("done", 0.95, 1)),
+        ("com.apple.finder", {"open": "app"}, ("done", 0.95, 1)),
+        ("com.apple.finder.app", {"open": "app"}, ("unverified", 0.0, 2)),
+        ("Downloads", {"open": "folder"}, ("done", 0.95, 1)),
+        ("Safari", None, ("done", 0.95, 1)),
+        ("Safari", {"open": "unknown"}, ("done", 0.95, 1)),
+        ("Safari", "app", ("done", 0.95, 1)),
+    ],
+)
+def test_open_ack_with_finder_in_front(target, observed, expected):
+    class Client:
+        async def send(self, msg):
+            event = json.loads(msg)
+            if event["type"] == "computer.commands":
+                cmd = event["data"]["cmds"][0]
+                ack = dict(cmd_id=cmd["cmd_id"], ok=True, at=1)
+                if cmd["line"].startswith("open ") and observed is not None:
+                    ack["observed"] = observed
+                await s.receive(json.dumps(dict(type="computer.command.results", data=dict(results=[ack]))))
+
+    s = Session(Config(decider="fake", max_turns=2, app_response_timeout_s=0.05, app_notes=False), ws=Client())
+
+    async def run():
+        try:
+            await s.create(dict(mode="drive", modes=["drive"], drive_consent=True, platform="macos"))
+            s.state["frontmost_app"] = "Finder"
+            s.ring.push(Frame(b"jpeg", 128, 96, s.clock.now()))
+            # Early verification runs after open. Only a refusal lets the explicit done run.
+            brain = s.brain(model=FakeProvider(script=[f'open "{target}"\n', 'done "opened"\n']))
+            brain.decider.answers.update(risk=0, step_done=0.95)
+            return await brain.run(f"Open {target} and bring it to the front")
+        finally:
+            await s.close()
+
+    result = asyncio.run(run())
+    assert (result.status, result.verified_p, result.turns) == expected
 
 
 def test_done_after_open_is_refused_while_another_app_is_in_front():
@@ -145,9 +196,6 @@ def test_done_check_is_skipped_when_the_front_app_is_unknown_or_dry_run():
 
 
 def test_session_brain_knows_background_mode_and_the_reported_front_app():
-    from freefall.config import Config
-    from freefall.server.session import Session
-
     s = Session(Config(provider="fake:demo", decider="fake"))
     try:
         s.mode = "background"

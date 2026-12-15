@@ -246,7 +246,9 @@ class WireSink(Executor):
             await s.emit("say", text=CLIPBOARD_NOTICE)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        observed = reply.get("observed")
+        opened_app = cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") == "app"
+        return ExecResult(cmd, posted_t=s.clock.now(), opened_app=opened_app)
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
