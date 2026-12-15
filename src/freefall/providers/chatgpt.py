@@ -582,12 +582,21 @@ class CodexClient:
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.t.send({"method": method, "id": rid, "params": params})
         try:
-            msg = await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError as exc:
-            self._pending.pop(rid, None)
+            # A stalled child can block stdin.drain() before we start waiting
+            # for its reply. Give both phases one deadline, without retrying.
+            async with asyncio.timeout(timeout):
+                await self.t.send({"method": method, "id": rid, "params": params})
+                msg = await fut
+        except TimeoutError as exc:
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+        finally:
+            self._pending.pop(rid, None)
+            if not fut.done():
+                fut.cancel()
+            elif not fut.cancelled():
+                # The reader may report disconnection while send() itself fails.
+                fut.exception()
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(f"Codex {method} failed: {str(err.get('message') or 'error')[:200]}")
