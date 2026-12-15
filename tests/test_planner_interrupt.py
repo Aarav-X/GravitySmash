@@ -50,7 +50,73 @@ def test_takeover_discards_the_pending_action_and_replans(action, risk):
     asyncio.run(run())
 
 
-def test_typing_yes_at_the_prompt_still_confirms_the_action():
+@pytest.mark.parametrize(
+    ("when", "expected"),
+    [
+        ("focus", ["focus"]),
+        ("recheck", ["focus", "recheck"]),
+        ("confirm", ["focus", "recheck", "confirm"]),
+    ],
+)
+@pytest.mark.parametrize("stop", [False, True])
+def test_interruption_during_field_retry_discards_the_original_line(when, expected, stop):
+    from freefall.act.executor import ExecResult
+    from freefall.elements import ElementStore
+
+    from test_elements import FIELD, table
+
+    brain, _, _, decider = make(
+        ['type #1 "sample"\n', 'done "fresh"\n'], platform="macos", app_client=True, dry_run=False
+    )
+    brain.elements = ElementStore()
+    brain.elements.put(table(FIELD, size=(1280, 831)))
+    decider.answers["risk"] = 4
+    assess = brain.gate.assess
+    calls = []
+
+    def stage(name):
+        calls.append(name)
+        if when == name:
+            if stop:
+                brain.killswitch.trigger("stopped")
+            else:
+                brain.interrupt("user input")
+            frame = brain.ring.newest()
+            brain.ring.push(Frame(b"new", frame.width, frame.height, brain.clock.now(), display=frame.display))
+
+    async def execute(cmd, frame):
+        if cmd.args.get("ax_only"):
+            stage("focus")
+            return ExecResult(cmd, error="ax_focus_failed")
+        if cmd.verb == "el_type":
+            calls.append("type")
+        return ExecResult(cmd)
+
+    async def check(*args, **kwargs):
+        verdict = await assess(*args, **kwargs)
+        if not kwargs.get("allow_fast", True):
+            stage("recheck")
+        return verdict
+
+    async def confirm(cmd, verdict):
+        stage("confirm")
+        return True
+
+    brain.executor.execute = execute
+    brain.gate.assess = check
+    brain.gate.live = True
+    brain.gate.confirm = confirm
+    result = asyncio.run(brain.run("fill the search field"))
+    assert calls == expected
+    if stop:
+        assert result.status == "stopped" and not result.timings
+    else:
+        assert result.status == "done" and result.summary == "fresh"
+        assert [t.command for t in result.timings] == ['done "fresh"']
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_typing_yes_at_the_prompt_confirms_unless_the_user_also_stopped(stop):
     brain, _, backend, _ = make(
         'type "sample"\n', decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
     )
@@ -58,12 +124,17 @@ def test_typing_yes_at_the_prompt_still_confirms_the_action():
     async def confirm(cmd, verdict):
         # The terminal monitor observes the user's own confirmation keystrokes.
         brain.interrupt("user key_down")
+        if stop:
+            brain.killswitch.trigger("stopped")
         return True
 
     brain.gate.live = True
     brain.gate.confirm = confirm
-    asyncio.run(brain.run("fill the field"))
-    assert [e.text for e in backend.posted] == ["sample"]
+    result = asyncio.run(brain.run("fill the field"))
+    if stop:
+        assert result.status == "stopped" and not result.timings and not backend.posted
+    else:
+        assert [e.text for e in backend.posted] == ["sample"]
 
 
 @pytest.mark.parametrize("when", ["before", "started", "assessment", "finished", "finished hold"])
