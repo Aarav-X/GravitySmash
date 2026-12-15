@@ -17,6 +17,7 @@ public final class BrainProcess {
     }
 
     public private(set) var process: Process?
+    private var endpoint: (host: String, port: Int)?
     public private(set) var spec: String?
     public private(set) var args: [String] = []
     /// The command of the brain this object started last (nil before the first start).
@@ -63,6 +64,15 @@ public final class BrainProcess {
     public init() {}
 
     public var running: Bool { process?.isRunning == true }
+
+    /// A different local port can belong to an unrelated, already running brain.
+    public func owns(_ url: URL) -> Bool { running && Self.matches(url, endpoint) }
+
+    static func matches(_ url: URL, _ endpoint: (host: String, port: Int)?) -> Bool {
+        guard let endpoint, let requested = BrainLaunch.localEndpoint(url.absoluteString),
+              let port = url.port else { return false }
+        return endpoint.host == requested.host && endpoint.port == port
+    }
 
     /// True when something accepts TCP connections on host:port.
     public static func listening(host: String, port: Int) -> Bool {
@@ -139,6 +149,7 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        endpoint = (host, port)
         spec = providerSpec
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
@@ -177,6 +188,7 @@ public final class BrainProcess {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
+        endpoint = nil
         spec = nil
         args = []
         keysPrint = nil

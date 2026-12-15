@@ -300,7 +300,10 @@ struct PopoverView: View {
 
     var recent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SectionHeader(text: "Recent", trailing: AnyView(Button("See all", action: openHistory).buttonStyle(LinkButton())))
+            SectionHeader(text: "Recent", trailing: AnyView(HStack(spacing: 10) {
+                RoutineMenu(state: state)
+                Button("See all", action: openHistory).buttonStyle(LinkButton())
+            }))
             if state.recent.isEmpty {
                 Text("Nothing yet. Ask for something above.").font(T.callout).foregroundStyle(P.ink2).frame(height: 26)
             }

@@ -33,6 +33,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var mode: String
     var notes: [String] = []
     var steps: [Step] = []
+    var routine: RoutinePlan?
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
 }
@@ -56,7 +57,11 @@ enum TaskBook {
     /// UUID, start time and mode) even when an older run had the same task id.
     static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
         let key = run(session: session, task: t.task_id)
+        let eligible = t.state == "done" && t.startedByUser
+        let candidate = eligible && t.routine?.request == t.title ? t.routine : nil
         if let i = tasks.firstIndex(where: { $0.run == key }) {
+            // The final event carries the candidate once. List refreshes omit it.
+            if !eligible || tasks[i].title != t.title || t.routine != nil { tasks[i].routine = candidate }
             tasks[i].state = t.state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
@@ -64,7 +69,7 @@ enum TaskBook {
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
-                                    mode: mode, notes: t.notes ?? []), at: 0)
+                                    mode: mode, notes: t.notes ?? [], routine: candidate), at: 0)
         }
     }
 
@@ -280,6 +285,9 @@ final class AppState: ObservableObject {
     @Published var answer: String?
     @Published var answerNote: String?
     let memory: MemoryStore
+    let routineStore: RoutineStore
+    @Published var savedRoutines: [SavedRoutine] = []
+    @Published var routineError: String?
     let loginItem: LaunchAtLogin
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
@@ -337,6 +345,7 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs()) {
         self.defaults = store
         self.memory = memory
+        self.routineStore = RoutineStore(root: memory.directory)
         self.loginItem = loginItem
         self.microphones = microphones
         let d = store
@@ -398,6 +407,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        if HistoryStore.enabled { reloadRoutines() }
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -650,6 +660,7 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        cfg.routinesEnabled = HistoryStore.enabled && forcedMode == nil && !quietSessions && brain.owns(url)
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
@@ -676,6 +687,7 @@ final class AppState: ObservableObject {
             self.brainReportsVoiceLocal = created.voice_local
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
+            self.syncRoutines()
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
@@ -703,7 +715,14 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            var update = t
+            if !s.supportsRoutines || update.routine?.target != s.config.routineTarget {
+                update.routine = nil
+            }
+            self.taskUpdated(update)
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -1018,7 +1037,7 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord]) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
+        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? RoutineStore.writePrivate(d, to: url) }
     }
 }
 

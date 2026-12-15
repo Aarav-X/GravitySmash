@@ -21,6 +21,14 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// Only the app opts in, and only for its own local brain.
+    public var routinesEnabled = false
+    public var routineTarget: String? {
+        guard routinesEnabled, isPrivate, captureEnabled, !blankFrames, mode != .guide, let targetApp,
+              !targetApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              BrainLaunch.localEndpoint(brainURL.absoluteString) != nil else { return nil }
+        return targetApp
+    }
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -113,6 +121,7 @@ public final class ClientSession {
     public let connection: BrainConnection
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
+    public private(set) var supportsRoutines = false
     public private(set) var busy = false
     public private(set) var stopped = false
     var capturer: ScreenCapturer?
@@ -201,6 +210,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.routineTarget != nil { c.append("routines") }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -370,6 +380,19 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+    }
+
+    public func setRoutines(_ rows: [NamedRoutine]) {
+        guard supportsRoutines, let target = config.routineTarget else { return }
+        send(EventType.routinesSet, ["routines": rows.filter { $0.plan.target == target }])
+    }
+
+    public func runRoutine(_ name: String) {
+        guard supportsRoutines, !busy else { return }
+        var request = InputTextAppend(text: "run " + name)
+        request.routine_only = true
+        resumeInput()
+        send(EventType.inputTextAppend, request)
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -618,6 +641,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                supportsRoutines = c.routines == true && config.routineTarget != nil
                 events.connected(c)
             }
         case EventType.labelUpdated:
