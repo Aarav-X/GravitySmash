@@ -108,6 +108,9 @@ public final class ClientSession {
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
     public var confirmCountdown: Double
+    /// Live voice playback, copied from `config` so turning spoken replies off
+    /// in Settings silences the session that is already open.
+    public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -148,6 +151,10 @@ public final class ClientSession {
     public private(set) var live: LiveState?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
+    var lastFocus: (role: String, title: String, context: String)?
+    var lastFocusAfter: String?  // the last command run when `lastFocus` was read
+    var lastRanCmd: String?  // cmd_id of the last command this client finished
+    var readingFocus = false
     var stateTimer: Timer?
     var gazeReader: GazeReader?
     var gazeTimer: Timer?
@@ -175,6 +182,7 @@ public final class ClientSession {
         confirmCountdown = config.confirmCountdown
         gazeRadius = GazeRing.clamp(config.gazeRadius)
         showGazeCircle = config.showGazeCircle
+        speakLive = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
@@ -222,7 +230,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, m.kind == .voice, self.config.speakLive, !self.stopped else { return }
+            guard let self, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -450,7 +458,7 @@ public final class ClientSession {
     public func startLive(provider: String? = nil) {
         stopped = false
         tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider))
+        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
 
     public func stopLive() {
@@ -603,7 +611,30 @@ public final class ClientSession {
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
-        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
+        // What Space or Return would press, for the brain's safety gate: read
+        // only from the app AX may read (the target, else the frontmost app),
+        // off the main thread so an app that hangs cannot stall the client;
+        // the next report carries it.
+        // Each read carries the last command that had run when it started
+        // (`after_cmd`): the brain discards a read that a later focus-moving
+        // command may have made stale, however late the read arrives.
+        if AXPermission.trusted, !readingFocus {
+            readingFocus = true
+            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let after = lastRanCmd
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let f = AXSearch.focus(of: app)
+                DispatchQueue.main.async {
+                    self?.lastFocus = f
+                    self?.lastFocusAfter = after
+                    self?.readingFocus = false
+                }
+            }
+        }
+        let focus = lastFocus
+        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
+                            axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
+                            focusAfterCmd: lastFocusAfter)
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -1009,6 +1040,7 @@ public final class ClientSession {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
         inFlight = nil
         busy = !queue.isEmpty
+        lastRanCmd = cmd.cmd_id
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
