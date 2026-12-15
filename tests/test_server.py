@@ -580,7 +580,7 @@ def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label)
             # Not silence: the brain never transcribes a silent recording.
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
             await send(ws, "input.audio.end")
-            message = (await until(ws, "error", code="audio"))["message"]
+            message = (await until(ws, "error", code="audio_setup"))["message"]
             assert message == f"Voice needs an API key for {label}. You can still type."
 
     asyncio.run(run())
@@ -615,3 +615,35 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
 
     asyncio.run(run())
     assert sent == []
+
+
+def test_push_to_talk_recovers_from_empty_and_overlapping_recordings(monkeypatch):
+    from freefall.audio.stt import FakeSTT
+
+    async def run():
+        release = asyncio.Event()
+        received = []
+
+        async def transcribe(self, pcm, rate):
+            received.append(pcm)
+            await release.wait()
+            return ""
+
+        monkeypatch.setattr(FakeSTT, "transcribe", transcribe)
+        async with client() as (ws, s):
+            await send(ws, "input.audio.end")
+            await until(ws, "error", code="audio_empty")
+            speech = b"\x00\x10\x00\xf0" * 40
+            for seq in (1, 2):
+                await ws.send(HEADER.pack(2, 0, seq) + speech * seq)
+                await send(ws, "input.audio.end")
+            await until(ws, "error", code="audio_busy")
+            release.set()
+            await s.transcription
+            await until(ws, "error", message="No speech heard")
+            await ws.send(HEADER.pack(2, 0, 3) + speech * 3)
+            await send(ws, "input.audio.end")
+            await until(ws, "error", message="No speech heard")
+            assert received == [speech, speech * 3]
+
+    asyncio.run(run())

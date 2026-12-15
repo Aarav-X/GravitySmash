@@ -413,7 +413,7 @@ class Session:
             self.last_error = str(exc)
             await self.emit(
                 "error",
-                code="audio",
+                code="audio_setup",
                 message=f"Voice needs an API key for {exc.vendor_label}. You can still type.",
             )
         except AudioTooLong as exc:
@@ -459,8 +459,14 @@ class Session:
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
                     )
                     return
-                if not self.audio or self.transcription and not self.transcription.done():
-                    raise ValueError("missing audio or busy")
+                if self.transcription and not self.transcription.done():
+                    # Discard this utterance so it cannot prefix the next request.
+                    self.audio.clear()
+                    await self.emit("error", code="audio_busy", message="Still transcribing. Wait and try again.")
+                    return
+                if not self.audio:
+                    await self.emit("error", code="audio_empty", message="Hold the talk key while speaking.")
+                    return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
