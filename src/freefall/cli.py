@@ -866,6 +866,11 @@ def serve_notes(cfg: Config) -> list[str]:
         if from_app is not None:
             notes.append(f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
                          "until you paste it in Settings > Models or pick another model")
+        elif sys.platform == "win32":
+            names = cfg.key_envs.get(key_vendor or "", [])
+            key = f"$env:{names[0]} in PowerShell" if names else env
+            notes.append(f"model {cfg.provider} has no key. Tasks will fail until you set {key} "
+                         "and restart freefall serve in the same terminal, or pick another model")
         else:
             notes.append(f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you export "
                          f"{env}=... before starting this brain, or pick another model. Keys saved in "
