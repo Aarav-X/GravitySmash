@@ -43,9 +43,21 @@ from ..decide.local import LocalDecider, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 
+# Running a script straight from the network, however it is spelled: piped
+# into a shell later in the text (`curl x | sh`, `| /bin/bash`, `| tee f | sh`),
+# or handed to a shell, eval or source through $(...), `...` or <(...)
+# (`sh -c "$(curl x)"`, `bash <(curl x)`, `eval "$(wget -qO- x)"`). The shell
+# name ends at a word boundary, so checking a download (`curl x | shasum`) is
+# not denied.
+_SHELL = r"(?:ba|z|da|k)?sh\b"
+_FETCH = r"\b(?:curl|wget)\b"
+_REMOTE_SCRIPT = (
+    rf"{_FETCH}[\s\S]*?(?<!\|)\|(?!\|)&?\s*(?:[\w./-]*/)?(?:env\s+)?{_SHELL}"
+    rf"|(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|[\s;&|(])\.(?=\s))[^;&|\r\n]*?(?:\$\(|<\(|`)\s*{_FETCH}"
+)
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
+    rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
 # Match command positions (including shell wrappers and pipelines) instead
