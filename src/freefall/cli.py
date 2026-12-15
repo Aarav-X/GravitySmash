@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import aclosing
 from pathlib import Path
+from typing import TextIO
 
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
@@ -679,6 +680,14 @@ def cmd_replay(args) -> int:
     from .clock import ActionTiming
     from .telemetry import RunRecordError, iter_run
 
+    def emit(text: str, *, file: TextIO = sys.stdout) -> None:
+        # Redirected Windows streams may use a code page that can't represent the log.
+        try:
+            print(text, file=file)
+        except UnicodeEncodeError:
+            safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
+            print(safe, file=file)
+
     path = Path(args.run)
     if path.is_dir():
         latest = max(
@@ -687,7 +696,7 @@ def cmd_replay(args) -> int:
             default=None,
         )
         if latest is None:
-            print(f"no runs in {path}")
+            emit(f"no runs in {path}")
             return 1
         path = latest
     events = []
@@ -697,36 +706,35 @@ def cmd_replay(args) -> int:
             events.append(event)
     except RunRecordError as exc:
         if not exc.unterminated or not events:
-            print(f"cannot replay {path}: {exc}", file=sys.stderr)
+            emit(f"cannot replay {path}: {exc}", file=sys.stderr)
             return 1
         incomplete = True
-        print(
+        emit(
             f"warning: {path}: {exc} at the end of the log; showing complete records only",
             file=sys.stderr,
         )
     except OSError as exc:
-        print(f"cannot replay {path}: {exc.strerror}", file=sys.stderr)
+        emit(f"cannot replay {path}: {exc.strerror}", file=sys.stderr)
         return 1
     timings = []
-    print(f"replay {path}")
+    emit(f"replay {path}")
     for ev in events:
         kind = ev["type"]
         if kind == "session":
-            print(f"session: provider={ev.get('provider')} decider={ev.get('decider')} live={ev.get('live')}")
+            emit(f"session: provider={ev.get('provider')} decider={ev.get('decider')} live={ev.get('live')}")
         elif kind == "turn":
-            print(f"[{ev['t']:7.3f}] turn {ev['turn']} frame #{ev['frame_seq']}")
+            emit(f"[{ev['t']:7.3f}] turn {ev['turn']} frame #{ev['frame_seq']}")
         elif kind == "turn_done":
             for line in (ev.get("text") or "").splitlines():
                 if line.strip():
-                    print(f"           | {line}")
+                    emit(f"           | {line}")
         elif kind == "timing":
             fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
             timings.append(ActionTiming(**fields))
         elif kind == "run_done":
-            print(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
     if timings:
-        print()
-        print(timing_table(timings))
+        emit("\n" + timing_table(timings))
     return 1 if incomplete else 0
 
 
