@@ -35,6 +35,7 @@ from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
+from . import watch
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
@@ -208,6 +209,7 @@ class Session:
         self.display = 0
         self.live = None
         self.frame_activity: FrameActivity | None = None
+        self.watch_checks: deque[float] = deque()
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -358,6 +360,7 @@ class Session:
             brain="freefall/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
+            **watch.options(self),
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
@@ -572,6 +575,8 @@ class Session:
                     await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
+            case "watch.control":
+                await watch.control(self, d)
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -633,6 +638,10 @@ class Session:
     async def publish_tasks(self):
         for t in self.tasks.list():
             await self.emit("task.updated", **self.describe(t))
+
+    @property
+    def watch(self):
+        return self.frame_activity if isinstance(self.frame_activity, watch.ScreenWatch) else None
 
     @property
     def private_capture(self):

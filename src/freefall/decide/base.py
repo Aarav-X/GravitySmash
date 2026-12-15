@@ -27,7 +27,14 @@ __all__ = [
     "step_done",
     "risk",
     "needs_replan",
+    "decision_cost",
 ]
+
+
+def decision_cost(counter: dict) -> float:
+    """Benchmark estimate for the Decisions API, in USD. Assumes ~300 text
+    tokens per call and ~1,600 per 1280 px screenshot at $0.10 per 1M input."""
+    return (counter["calls"] * 300 + counter["images"] * 1600) * 0.10 / 1e6
 
 
 @dataclass

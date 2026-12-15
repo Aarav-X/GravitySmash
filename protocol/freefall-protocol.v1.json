@@ -27,6 +27,7 @@
     "ax.query",
     "ax.elements",
     "live",
+    "watch",
     "voice.out",
     "draw",
     "draw.visible"
@@ -83,7 +84,8 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query",
+          "watch.control", "watch.state"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -102,6 +104,7 @@
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "watch.control"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/WatchControl"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
@@ -118,6 +121,7 @@
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
+        {"if": {"properties": {"type": {"const": "watch.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WatchState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
@@ -339,11 +343,38 @@
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
+        "watch_checks_per_minute": {"type": "integer", "minimum": 1, "description": "Only for clients advertising watch with an available visual decider. Per-session rolling limit."},
+        "watch_usd_per_hour": {"type": "number", "minimum": 0, "description": "Estimated hourly USD at that rate for a typical screen. Absent when pricing is unknown. Excludes follow-up tasks."},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
       },
       "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}]
+    },
+    "WatchControl": {
+      "x-events": ["watch.control"], "x-direction": "client-to-brain", "x-swift": "WatchControl",
+      "description": "Only after negotiating watch. The user supplies a unique id, a question about future changed frames and optionally a separate ordinary task. Cancel addresses only that watch.",
+      "type": "object", "required": ["id", "action"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "action": {"enum": ["start", "cancel"]},
+        "question": {"type": "string", "minLength": 1, "maxLength": 512},
+        "follow_up": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "ttl_s": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 1800}
+      },
+      "if": {"properties": {"action": {"const": "start"}}},
+      "then": {"required": ["question"]}, "else": {"maxProperties": 2},
+      "examples": [{"action": "start", "id": "w1", "question": "Is the export done?"}, {"action": "cancel", "id": "w1"}]
+    },
+    "WatchState": {
+      "x-events": ["watch.state"], "x-direction": "brain-to-client", "x-swift": "WatchState",
+      "type": "object", "required": ["id", "state", "message"], "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 64},
+        "state": {"enum": ["active", "matched", "cancelled", "expired", "error"]},
+        "message": {"type": "string", "minLength": 1, "maxLength": 240}
+      },
+      "examples": [{"id": "w1", "state": "matched", "message": "Watch matched."}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
