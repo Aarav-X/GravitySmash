@@ -151,6 +151,15 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
+    /// Push-to-talk shortcut (see Freefall.talkShortcuts). Changes re-register
+    /// the Carbon hotkey through `onTalkShortcutChanged`.
+    @Published var talkShortcutID: String {
+        didSet {
+            defaults.set(talkShortcutID, forKey: "talkShortcut")
+            if oldValue != talkShortcutID { onTalkShortcutChanged?(Freefall.talkShortcutDefinition) }
+        }
+    }
+    var onTalkShortcutChanged: ((Freefall.TalkShortcut) -> Void)?
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
     @Published var pointerTolerance: PointerTolerance {
         didSet {
@@ -222,6 +231,7 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
+        talkShortcutID = d.string(forKey: "talkShortcut") ?? Freefall.talkShortcuts[0].id
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""

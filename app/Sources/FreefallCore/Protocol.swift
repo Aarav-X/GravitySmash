@@ -494,11 +494,51 @@ public enum Freefall {
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
     public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
-    /// The push-to-talk shortcut (hold to talk, let go to send), as shown in
-    /// the menu-bar popover, onboarding and Settings. Registered in
-    /// FreefallApp/main.swift as Control + Space.
-    public static let talkShortcut = "⌃Space"
-    public static let talkShortcutWords = "hold Control and Space"
+    /// A global push-to-talk shortcut: hold to talk, let go to send.
+    public struct TalkShortcut: Equatable, Sendable {
+        public let id: String
+        public let display: String
+        public let words: String
+        public let keyCode: UInt32
+        public let modifiers: UInt32
+        public init(id: String, display: String, words: String, keyCode: UInt32, modifiers: UInt32) {
+            self.id = id
+            self.display = display
+            self.words = words
+            self.keyCode = keyCode
+            self.modifiers = modifiers
+        }
+    }
+
+    /// Carbon virtual key codes (space = 49) and modifier masks (shift 0x0200,
+    /// option 0x0800, control 0x1000, command 0x0100).
+    public static let talkShortcuts: [TalkShortcut] = [
+        TalkShortcut(id: "control-space", display: "⌃Space", words: "hold Control and Space",
+                     keyCode: 49, modifiers: 0x1000),
+        TalkShortcut(id: "option-space", display: "⌥Space", words: "hold Option and Space",
+                     keyCode: 49, modifiers: 0x0800),
+        TalkShortcut(id: "control-option-space", display: "⌃⌥Space", words: "hold Control, Option and Space",
+                     keyCode: 49, modifiers: 0x1000 | 0x0800),
+        TalkShortcut(id: "control-shift-space", display: "⌃⇧Space", words: "hold Control, Shift and Space",
+                     keyCode: 49, modifiers: 0x1000 | 0x0200),
+        TalkShortcut(id: "option-shift-space", display: "⌥⇧Space", words: "hold Option, Shift and Space",
+                     keyCode: 49, modifiers: 0x0800 | 0x0200),
+    ]
+
+    /// The push-to-talk shortcut chosen in Settings > Shortcuts (UserDefaults
+    /// key "talkShortcut"), defaulting to Control + Space. Shown in the
+    /// menu-bar popover, onboarding and Settings; registered in
+    /// FreefallApp/main.swift.
+    public static var talkShortcutID: String {
+        UserDefaults.standard.string(forKey: "talkShortcut") ?? talkShortcuts[0].id
+    }
+
+    public static var talkShortcutDefinition: TalkShortcut {
+        talkShortcuts.first { $0.id == talkShortcutID } ?? talkShortcuts[0]
+    }
+
+    public static var talkShortcut: String { talkShortcutDefinition.display }
+    public static var talkShortcutWords: String { talkShortcutDefinition.words }
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

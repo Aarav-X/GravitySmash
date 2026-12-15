@@ -74,9 +74,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.show("disclosure")
         }
 
-        hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
+        let shortcut = Freefall.talkShortcutDefinition
+        hotkey = Hotkey(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers,
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
+        state.onTalkShortcutChanged = { [weak self] shortcut in
+            self?.hotkey?.update(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers)
+        }
         if !state.onboarded { show("onboarding") } else { state.connect() }
     }
 
@@ -218,7 +222,16 @@ final class Hotkey {
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
+        register(keyCode: keyCode, modifiers: modifiers)
+    }
+
+    private func register(keyCode: UInt32, modifiers: UInt32) {
+        if let ref { UnregisterEventHotKey(ref); self.ref = nil }
         RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+    }
+
+    func update(keyCode: UInt32, modifiers: UInt32) {
+        register(keyCode: keyCode, modifiers: modifiers)
     }
 
     deinit {
