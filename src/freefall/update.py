@@ -40,6 +40,8 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
+from .private_dir import make_private_dir
+
 # The public repo the releases come from. scripts/export_public.py rewrites
 # it to the repo named by --repo-url.
 FEED_REPO = "walidboulanouar/freefall"
@@ -481,7 +483,7 @@ def download(
         raise UpdateError(found["message"])
     a = found.asset
     out_dir = Path(to_dir)
-    out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_private_dir(out_dir)
     final = out_dir / a.name
     fd, part = tempfile.mkstemp(prefix=".download-", suffix=".part", dir=out_dir)
     ok = False
