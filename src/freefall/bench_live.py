@@ -5,7 +5,9 @@ headless `freefall` client in background mode limited to FixtureApp, an
 in-process brain, and a scripted spoken request from a WAV generated with
 macOS `say` (no microphone). The WAV goes through the same binary audio path a
 client mic uses. Completion is verified independently by reading FixtureApp's
-labels over AX with `freefall read`.
+labels over AX in-process (the same logic as `freefall read`, with the
+subprocess form kept as a fallback where the in-process AX path is
+unavailable).
 
 Clocks (all on the brain's session clock):
   speech start / end   first and last voiced 20 ms frame of the WAV as sent
@@ -140,6 +142,154 @@ def decision_cost(counter: dict) -> float:
     return (counter["calls"] * 300 + counter["images"] * 1600) * 0.10 / 1e6
 
 
+# ------------------------------------------------------- in-process AX
+# Mirror of the Swift client's Probe.read / Probe.locate
+# (app/Sources/freefall-client/Probe.swift), using the Python AX helpers in
+# act/ax.py (ApplicationServices via PyObjC). These are the patchable seams:
+# Bench.read_label / calibrate's locate call them via asyncio.to_thread, and
+# fall back to spawning `freefall read/locate` on any exception (e.g. the
+# ImportError/OSError raised where ApplicationServices/AppKit are absent on
+# non-macOS). A missing app/element returns "" here, matching the Swift
+# client's fail() path (exit 1, empty stdout, stderr discarded by the old
+# subprocess code), so polling callers see the same string without a spawn.
+@dataclass
+class _AXFound:
+    value: str | None  # AXValue if present as a string/number, else None
+    title: str
+    x: float = 0
+    y: float = 0
+    w: float = 0
+    h: float = 0
+    has_frame: bool = False
+
+
+def _ax_string(AS, elem, name) -> str | None:
+    """Swift AXNode.string: an NSString, or an NSNumber's string value."""
+    from .act.ax import _attr
+
+    v = _attr(AS, elem, name)
+    if isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return None
+
+
+def _ax_app_pid(app_name: str) -> int | None:
+    """Pid of a running app by name/bundle/executable, mirroring Swift
+    Apps.find. Raises (ImportError/OSError/...) when AppKit is unavailable;
+    returns None when the app simply is not running."""
+    from AppKit import NSWorkspace
+
+    q = app_name.lower()
+    for app in NSWorkspace.sharedWorkspace().runningApplications():
+        exe_url = app.executableURL()
+        candidates = (app.bundleIdentifier(), app.localizedName(),
+                      exe_url.lastPathComponent() if exe_url is not None else None)
+        if q in {str(c).lower() for c in candidates if c}:
+            return int(app.processIdentifier())
+    return None
+
+
+def _ax_windows(AS, root) -> list:
+    """AXNode.allWindows: AXWindows, plus main/focused/window children."""
+    from .act.ax import _attr
+
+    wins: list = []
+
+    def add(elem) -> None:
+        if elem is not None and all(elem is not w for w in wins):
+            wins.append(elem)
+
+    raw = _attr(AS, root, "AXWindows")
+    if isinstance(raw, (list, tuple)):
+        for w in raw:
+            add(w)
+    for name in ("AXMainWindow", "AXFocusedWindow"):
+        add(_attr(AS, root, name))
+    focused = _attr(AS, root, "AXFocusedUIElement")
+    if focused is not None:
+        add(_attr(AS, focused, "AXWindow"))
+        if _ax_string(AS, focused, "AXRole") == "AXWindow":
+            add(focused)
+    children = _attr(AS, root, "AXChildren")
+    if isinstance(children, (list, tuple)):
+        for c in children:
+            if _ax_string(AS, c, "AXRole") == "AXWindow":
+                add(c)
+    return wins
+
+
+def _ax_find_element(app_name: str, ident: str) -> _AXFound | None:
+    """First element (DFS over the app's windows, Swift AXNode.first bounds)
+    whose AXIdentifier equals `ident`, or whose non-empty AXTitle does --
+    Probe.node's match."""
+    import ApplicationServices as AS
+
+    from .act.ax import _attr, _describe, _set_timeout
+
+    pid = _ax_app_pid(app_name)
+    if pid is None:
+        return None
+    root = AS.AXUIElementCreateApplication(pid)
+    _set_timeout(AS, root)
+    deadline = time.monotonic() + 2
+    seen = 0
+    for win in _ax_windows(AS, root):
+        stack = [win]
+        while stack and seen < 4000:
+            elem = stack.pop()
+            seen += 1
+            if seen % 256 == 0 and time.monotonic() > deadline:
+                return None
+            title = _ax_string(AS, elem, "AXTitle") or ""
+            if (_ax_string(AS, elem, "AXIdentifier") or "") == ident or (title and title == ident):
+                desc = _describe(AS, elem)
+                raw_value = _attr(AS, elem, "AXValue")
+                value = str(raw_value) if isinstance(raw_value, (str, int, float)) \
+                    and not isinstance(raw_value, bool) else None
+                has_frame = _attr(AS, elem, "AXPosition") is not None \
+                    and _attr(AS, elem, "AXSize") is not None
+                return _AXFound(value, desc.title, desc.x, desc.y, desc.w, desc.h, has_frame)
+            children = _attr(AS, elem, "AXChildren")
+            if isinstance(children, (list, tuple)):
+                stack.extend(reversed(children))
+    return None
+
+
+def _ax_read_label(app_name: str, ident: str) -> str:
+    """Swift Probe.read: the element's value, or its title when it has none."""
+    found = _ax_find_element(app_name, ident)
+    if found is None:
+        return ""
+    return found.value if found.value is not None else found.title
+
+
+def _ax_locate(app_name: str, ident: str) -> str:
+    """Swift Probe.locate (no --in-app-frame): the element center as
+    shot-pixel coords of the display holding it, with the Swift client's
+    default long-edge mapping. "" when the element has no frame or is off
+    that display (the old subprocess fail path)."""
+    from .act.mapping import Mapping
+    from .capture.displays import display_at, list_displays
+
+    found = _ax_find_element(app_name, ident)
+    if found is None or not found.has_frame:
+        return ""
+    cx, cy = found.x + found.w / 2, found.y + found.h / 2
+    displays = list_displays()
+    if not displays:
+        return ""
+    d = display_at(cx, cy, displays) or next((x for x in displays if x.is_main), displays[0])
+    # Swift Mapping.frameSize: cap the long pixel edge, rounding half up.
+    pw, ph = d.width_pt * d.scale, d.height_pt * d.scale
+    k = 1280 / max(pw, ph) if max(pw, ph) > 1280 else 1
+    mapping = Mapping(max(1, int(pw * k + 1 / 2)), max(1, int(ph * k + 1 / 2)),
+                      d.x, d.y, d.width_pt, d.height_pt, d.display_id)
+    shot = mapping.to_shot(cx, cy)
+    return f"{shot[0]} {shot[1]}" if shot is not None else ""
+
+
 # ------------------------------------------------------------------ bench
 class Bench:
     def __init__(self, cfg: Config, *, freefall: Path, fixture: Path, out_dir: Path, log=print):
@@ -154,12 +304,19 @@ class Bench:
         self.planner_scripts: list[str] = []  # set by bench_live() from calibrate()
 
     async def read_label(self, ident: str) -> str:
-        p = await asyncio.create_subprocess_exec(
-            str(self.freefall), "read", "--app", "FixtureApp", "--id", ident,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
-        out, _ = await p.communicate()
-        return out.decode().strip()
+        # In-process AX (Probe.read logic); the subprocess spawn used to
+        # pollute every verification poll in run_one/fixture_up. Fall back
+        # to the subprocess form only when the in-process path is
+        # unavailable (e.g. no ApplicationServices/AppKit off macOS).
+        try:
+            return (await asyncio.to_thread(_ax_read_label, "FixtureApp", ident)).strip()
+        except Exception:
+            p = await asyncio.create_subprocess_exec(
+                str(self.freefall), "read", "--app", "FixtureApp", "--id", ident,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await p.communicate()
+            return out.decode().strip()
 
     async def calibrate(self) -> list[str]:
         """Scripts for the offline planner (`fake:fixture`): the fake model
@@ -167,11 +324,16 @@ class Bench:
         measured once by searching locally (freefall act, background mode)."""
 
         async def locate(ident):
-            p = await asyncio.create_subprocess_exec(
-                str(self.freefall), "locate", "--app", "FixtureApp", "--id", ident,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await p.communicate()
-            return out.decode().strip()
+            # In-process AX (Probe.locate logic, "x y" shot-pixel string);
+            # fall back to spawning `freefall locate` only when unavailable.
+            try:
+                return (await asyncio.to_thread(_ax_locate, "FixtureApp", ident)).strip()
+            except Exception:
+                p = await asyncio.create_subprocess_exec(
+                    str(self.freefall), "locate", "--app", "FixtureApp", "--id", ident,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                out, _ = await p.communicate()
+                return out.decode().strip()
 
         await self.fixture_up()
         field = await locate("search-field")

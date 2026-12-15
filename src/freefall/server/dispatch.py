@@ -142,6 +142,9 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        if s.current is not None:
+            # Task ids are ints in the store; the client keys tasks by string.
+            item["task_id"] = str(s.current)
         await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:

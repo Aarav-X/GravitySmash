@@ -311,6 +311,8 @@ Freefall can see your screen and, in live mode, use your mouse and keyboard. It 
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it.
 - **Confirmation before irreversible actions.** Sending, deleting, buying and similar actions need your confirmation in live mode.
+- **Fail-closed checks and budgets.** If the decision model is unavailable, risky actions wait for your confirmation instead of silently proceeding. Set `FREEFALL_MAX_TOTAL_TOKENS` / `FREEFALL_LIVE_TOKEN_BUDGET` to cap token spend per run or live session.
+- **Authenticated brain link.** The macOS app and the brain prove a shared secret to each other before any frame or command flows. `freefall serve` on a non-loopback address refuses to start without `FREEFALL_BRAIN_TOKEN` (32+ characters); the app generates its own token into the Keychain for the brain it starts.
 - **No telemetry.** Timing logs stay on your machine under `runs/`. Screenshots go only to the model providers you choose; use a local model if that is not acceptable.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
