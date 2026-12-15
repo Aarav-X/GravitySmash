@@ -33,6 +33,7 @@ from freefall.commands import GUIDE_VERBS, MUTATING, Command, grid_to_frame, par
 
 def planner(monkeypatch, turns, seen):
     """A planner that writes turns[i] on its i-th turn and records what it was sent."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture")
 
     class Planner(FakeProvider):
         async def stream(self, messages, *a, **kw):

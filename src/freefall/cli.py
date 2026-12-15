@@ -91,6 +91,7 @@ def _key_vendor(spec: str) -> str | None:
         "google": "gemini",
         "gemini-live": "gemini",
         "gemini-computer-use": "gemini",
+        "openai-responses": "openai",
         "openai-realtime": "openai",
         "realtime": "openai",
     }.get(vendor, vendor)

@@ -438,6 +438,7 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
 def test_confirmation_approval_and_task_events(monkeypatch):
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
     # so stand one in under a real-looking spec.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fixture")
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
 
     async def run():
