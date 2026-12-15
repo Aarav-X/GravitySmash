@@ -89,6 +89,16 @@ public final class BuddyModel: ObservableObject {
     /// How long Guide ink and points stay up (seconds), fading at the end.
     public static let guideInkSeconds = 6.0
 
+    /// Guide ink draws even before a formal task active state.
+    public var isActiveVisual: Bool {
+        state != .idle || flight != nil || bubble != nil || confirm != nil
+            || ripple != nil || burstStart != nil || !ink.isEmpty || holdUntil != nil
+    }
+
+    public var shouldShowBuddy: Bool {
+        visible && (!hideWhenIdle || isActiveVisual)
+    }
+
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
@@ -97,12 +107,14 @@ public final class BuddyModel: ObservableObject {
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
     @Published public var visible = true
+    @Published public var hideWhenIdle = true
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
         didSet {}
     }
 
-    public var followPointer = true
+    public var followPointer = false
+    public var flySpeed: Double = 0
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -132,6 +144,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
+        let wasHidden = !shouldShowBuddy
         let changed = s != state
         state = s
         labelText = text ?? s.word
@@ -147,6 +160,11 @@ public final class BuddyModel: ObservableObject {
             // on the reply. Leaving the waiting state answers no.
             confirm = nil
             onConfirm?(c.id, false)
+        }
+        if wasHidden && shouldShowBuddy && flight == nil {
+            let p = Displays.pointer
+            pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
+            velocity = .zero
         }
     }
 
@@ -202,6 +220,11 @@ public final class BuddyModel: ObservableObject {
 
     /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
+        if !shouldShowBuddy {
+            let p = Displays.pointer
+            pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
+            velocity = .zero
+        }
         let t = Self.now
         holdUntil = nil
         if Theme.Motion.reduce {
@@ -210,7 +233,7 @@ public final class BuddyModel: ObservableObject {
             if let then { landing.append((t + 0.15, then)) }
             return
         }
-        flight = Flight.plan(from: pose.tip, to: target, at: t)
+        flight = Flight.plan(from: pose.tip, to: target, at: t, speed: flySpeed)
         if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
     }
 
@@ -226,6 +249,10 @@ public final class BuddyModel: ObservableObject {
     // MARK: - Frame step
 
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
+        if !shouldShowBuddy && ink.isEmpty && ripple == nil && landing.isEmpty && stateReset == nil && burstStart == nil && holdUntil == nil {
+            lastAdvance = t
+            return
+        }
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
         var p = pose
@@ -249,13 +276,19 @@ public final class BuddyModel: ObservableObject {
                 clickRipple(at: f.end)
             }
         } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
-            // Critically-damped-ish spring toward pointer + rest offset.
+            // Crisp critically-damped spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
-            let k = 120.0, damp = 2 * sqrt(k) * 0.72
-            let ax = k * (target.x - p.tip.x) - damp * velocity.x
-            let ay = k * (target.y - p.tip.y) - damp * velocity.y
-            velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
-            p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            let dx = target.x - p.tip.x, dy = target.y - p.tip.y
+            if hypot(dx, dy) < 0.4 && hypot(velocity.x, velocity.y) < 2.0 {
+                p.tip = target
+                velocity = .zero
+            } else {
+                let k = 420.0, damp = 2 * sqrt(k)
+                let ax = k * dx - damp * velocity.x
+                let ay = k * dy - damp * velocity.y
+                velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
+                p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
+            }
             p.trail = []
         }
         // landing callbacks

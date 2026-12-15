@@ -76,7 +76,7 @@ struct OverlayRootView: View {
                     .position(local(r.point))
                     .allowsHitTesting(false)
             }
-            if model.visible && onThisScreen {
+            if model.shouldShowBuddy && onThisScreen {
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
                           burst: model.burstStart.map { pose.time - $0 })
                     .scaleEffect(pose.scale, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
@@ -132,7 +132,8 @@ struct InkLayer: View {
                 }
                 switch ink.shape {
                 case "circle":
-                    c.stroke(Path(ellipseIn: r), with: .color(ink.color), lineWidth: 3)
+                    c.fill(Path(ellipseIn: r), with: .color(ink.color.opacity(0.10)))
+                    c.stroke(Path(ellipseIn: r), with: .color(ink.color), lineWidth: 2.5)
                 case "highlight":
                     let p = Path(roundedRect: r.insetBy(dx: -3, dy: -3), cornerRadius: 6)
                     c.fill(p, with: .color(ink.color.opacity(0.14)))
@@ -140,21 +141,58 @@ struct InkLayer: View {
                 case "arrow":
                     guard let e = ink.end else { continue }
                     Self.arrow(&c, from: r.origin, to: CGPoint(x: e.x - origin.x, y: e.y - origin.y), color: ink.color)
+                case "line":
+                    guard let e = ink.end else { continue }
+                    Self.line(&c, from: r.origin, to: CGPoint(x: e.x - origin.x, y: e.y - origin.y), color: ink.color)
                 case "label":
                     Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color)
                 case "text":
-                    c.draw(c.resolve(Text(ink.text ?? "").font(Theme.Typography.headline).foregroundColor(ink.color)),
-                           at: CGPoint(x: r.midX, y: r.midY))
+                    Self.label(&c, ink.text ?? "", near: CGRect(origin: CGPoint(x: r.midX, y: r.midY), size: .zero), size: size, color: ink.color)
                 default:  // rect (inspect)
+                    let solid = !(ink.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    if solid {
+                        c.fill(Path(roundedRect: r, cornerRadius: 6), with: .color(ink.color.opacity(0.08)))
+                    }
                     c.stroke(Path(roundedRect: r, cornerRadius: 6), with: .color(ink.color),
-                             style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                             style: solid ? StrokeStyle(lineWidth: 2.5) : StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                }
+                if ink.shape != "label" && ink.shape != "text",
+                   let text = ink.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    var lc = ctx
+                    lc.opacity = ink.opacity(at: time)
+                    let anchor: CGRect
+                    if let e = ink.end {
+                        anchor = CGRect(x: r.origin.x, y: r.origin.y, width: 0, height: 0).union(
+                            CGRect(x: e.x - origin.x, y: e.y - origin.y, width: 0, height: 0)
+                        )
+                    } else {
+                        anchor = r
+                    }
+                    Self.label(&lc, text, near: anchor, size: size, color: ink.color)
                 }
             }
         }
         .allowsHitTesting(false)
     }
 
+    static func arrowWings(from a: CGPoint, to b: CGPoint, head: CGFloat = 14, spread: CGFloat = .pi / 7) -> (left: CGPoint, right: CGPoint)? {
+        let dx = b.x - a.x, dy = b.y - a.y
+        guard hypot(dx, dy) >= 1 else { return nil }
+        let angle = atan2(dy, dx)
+        let left = CGPoint(x: b.x - cos(angle - spread) * head, y: b.y - sin(angle - spread) * head)
+        let right = CGPoint(x: b.x - cos(angle + spread) * head, y: b.y - sin(angle + spread) * head)
+        return (left, right)
+    }
+
+    static func line(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
+        var path = Path()
+        path.move(to: a)
+        path.addLine(to: b)
+        c.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+    }
+
     static func arrow(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
+        guard let wings = arrowWings(from: a, to: b) else { return }
         let angle = atan2(b.y - a.y, b.x - a.x), head: CGFloat = 14
         var line = Path()
         line.move(to: a)
@@ -162,8 +200,8 @@ struct InkLayer: View {
         c.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 3, lineCap: .round))
         var tip = Path()
         tip.move(to: b)
-        tip.addLine(to: CGPoint(x: b.x - cos(angle - .pi / 7) * head, y: b.y - sin(angle - .pi / 7) * head))
-        tip.addLine(to: CGPoint(x: b.x - cos(angle + .pi / 7) * head, y: b.y - sin(angle + .pi / 7) * head))
+        tip.addLine(to: wings.left)
+        tip.addLine(to: wings.right)
         tip.closeSubpath()
         c.fill(tip, with: .color(color))
     }
@@ -266,7 +304,7 @@ public final class OverlayController {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
         // Clicks pass through except over a pill.
-        let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
+        let pill = model.shouldShowBuddy ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])

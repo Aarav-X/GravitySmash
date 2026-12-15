@@ -13,13 +13,15 @@ import SwiftUI
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
+    var dockBar: DockBarController?
+    var dockObservers: [AnyCancellable] = []
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
@@ -61,8 +63,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
 
         state.overlay.model.visible = state.showBuddy
+        state.overlay.model.hideWhenIdle = !state.keepBuddyWhenIdle
         state.overlay.model.followPointer = state.followCursor
+        state.overlay.model.flySpeed = state.speed
         state.overlay.show()
+        if !state.onboarded { state.onboardingVisible = true }
+        let bar = DockBarController(state: state) { [weak self] in self?.togglePopover() }
+        dockBar = bar
+        state.$showDockBar.combineLatest(state.$onboardingVisible)
+            .receive(on: RunLoop.main)
+            .sink { show, onboardingOpen in
+                if show && !onboardingOpen { bar.show() } else { bar.hide() }
+            }
+            .store(in: &dockObservers)
+        state.$letModelSeeFreefall
+            .receive(on: RunLoop.main)
+            .sink { on in bar.setVisibleToCapture(on) }
+            .store(in: &dockObservers)
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
@@ -116,19 +133,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func show(_ name: String) {
         popover.performClose(nil)
         if let w = windows[name] {
+            if name == "onboarding" {
+                state.onboardingVisible = true
+                w.delegate = self
+            }
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
+            if name == "onboarding" { self?.state.onboardingVisible = false }
             self?.windows[name]?.close()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
+        if name == "onboarding" {
+            state.onboardingVisible = true
+            w.delegate = self
+        }
         w.center()
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === windows["onboarding"] {
+            state.onboardingVisible = false
+            if state.status == .off && state.disclosureAccepted { state.connect() }
+        }
     }
 }
 

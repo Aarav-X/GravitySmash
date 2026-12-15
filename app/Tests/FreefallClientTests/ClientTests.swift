@@ -832,4 +832,131 @@ import Testing
         mic.stop()
         #expect(!mic.running)
     }
+
+    // MARK: Live annotations, speed scaling, idle buddy, and Dock bar layout
+
+    @Test func themeParsesHexAndNamedColors() {
+        #expect(Theme.Palette.parseHex("#4285ff") == 0x4285FF)
+        #expect(Theme.Palette.parseHex("f0a") == 0xFF00AA)
+        #expect(Theme.Palette.parseHex("not-a-hex") == nil)
+        #expect(Theme.Palette.parseHex("") == nil)
+        _ = Theme.Palette.color(from: "blue")
+        _ = Theme.Palette.color(from: "#1FA971")
+        _ = Theme.Palette.color(from: "unknown")
+    }
+
+    @Test func makeInkMapsShapesArrowsDirectionAndText() throws {
+        let region = DisplayGeometry(id: 1, x: 100, y: 200, widthPt: 500, heightPt: 400, scale: 2)
+        let m = Mapping(shotW: 1000, shotH: 800, display: region)
+
+        let circle = try #require(ClientSession.makeInk(
+            InkDraw(shape: "circle", params: ["x": 100, "y": 80, "w": 40, "h": 20, "text": "Here"], color: "blue", ttlMs: 50),
+            mapping: m,
+            now: 10
+        ))
+        #expect(circle.shape == "circle")
+        #expect(abs(circle.rect.minX - m.toGlobal(100, 80).x) < 0.01 && abs(circle.rect.minY - m.toGlobal(100, 80).y) < 0.01)
+        #expect(abs(circle.rect.width - 20) < 0.01 && abs(circle.rect.height - 10) < 0.01)
+        #expect(circle.text == "Here")
+        #expect(abs(circle.until - 10.2) < 0.001)  // ttl clamped to 200 ms minimum
+
+        // Bottom-right to top-left arrow must preserve origin->end direction
+        let arrow = try #require(ClientSession.makeInk(
+            InkDraw(shape: "arrow", params: ["x1": 400, "y1": 300, "x2": 100, "y2": 100], color: "#FF6233", ttlMs: 60_000),
+            mapping: m,
+            now: 20
+        ))
+        #expect(arrow.shape == "arrow")
+        #expect(abs(arrow.rect.origin.x - m.toGlobal(400, 300).x) < 0.01 && abs(arrow.rect.origin.y - m.toGlobal(400, 300).y) < 0.01)
+        #expect(abs((arrow.end?.x ?? 0) - m.toGlobal(100, 100).x) < 0.01 && abs((arrow.end?.y ?? 0) - m.toGlobal(100, 100).y) < 0.01)
+        #expect(abs(arrow.until - 50) < 0.001)  // ttl clamped to 30,000 ms maximum
+
+        let line = try #require(ClientSession.makeInk(
+            InkDraw(shape: "line", params: ["x1": 100, "y1": 100, "x2": 300, "y2": 100]),
+            mapping: m,
+            now: 1
+        ))
+        #expect(line.shape == "line" && line.end != nil)
+
+        let text = try #require(ClientSession.makeInk(
+            InkDraw(shape: "text", params: ["x": 200, "y": 100, "text": "Step 1"]),
+            mapping: m,
+            now: 1
+        ))
+        #expect(text.shape == "text" && text.text == "Step 1")
+        #expect(ClientSession.makeInk(InkDraw(shape: "text", params: ["x": 10, "y": 10, "text": "   "]), mapping: m, now: 1) == nil)
+        #expect(ClientSession.makeInk(InkDraw(shape: "clear", params: [:]), mapping: m, now: 1) == nil)
+    }
+
+    @MainActor @Test func clearInkWorksEvenBeforeFirstFrame() {
+        let model = BuddyModel()
+        for i in 0..<30 {
+            model.draw(BuddyModel.Ink(shape: "circle", rect: CGRect(x: i, y: 0, width: 10, height: 10), color: Theme.Palette.canopy, until: 10))
+        }
+        #expect(model.ink.count == 24)
+
+        let session = ClientSession(config: SessionConfig(), overlay: OverlayController(model: model))
+        #expect(session.latest == nil)
+        session.ink(InkDraw(shape: "clear", params: [:]))
+        #expect(model.ink.isEmpty)
+    }
+
+    @Test func arrowWingsComputeSymmetricEndpointsAndRejectTinySegments() {
+        #expect(InkLayer.arrowWings(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 10.2, y: 10.2)) == nil)
+        let wings = InkLayer.arrowWings(from: .zero, to: CGPoint(x: 100, y: 0), head: 10, spread: .pi / 6)
+        #expect(wings != nil)
+        #expect((wings?.left.x ?? 100) < 100 && (wings?.right.x ?? 100) < 100)
+        #expect(abs((wings?.left.y ?? 0) + (wings?.right.y ?? 0)) < 0.01)
+    }
+
+    @Test func flightSpeedScalesDurationAndConcurrentFastMode() {
+        let s = CGPoint(x: 100, y: 500), t = CGPoint(x: 700, y: 500)
+        let careful = Flight.plan(from: s, to: t, at: 0, speed: 0.0)
+        let normal = Flight.plan(from: s, to: t, at: 0, speed: 0.5)
+        let fast = Flight.plan(from: s, to: t, at: 0, speed: 1.0)
+        #expect(careful.duration >= 0.55 && careful.duration <= 1.2)
+        #expect(normal.duration < careful.duration)
+        #expect(fast.duration < normal.duration && fast.duration <= 0.26)
+
+        var cfg = SessionConfig()
+        cfg.speed = 0.5
+        #expect(cfg.waitsForFlight)
+        cfg.speed = 1.0
+        #expect(!cfg.waitsForFlight)
+    }
+
+    @Test func dockBarLayoutCentersAboveDockAndClampsOnNarrowScreens() {
+        let normal = DockBarLayout.frame(visibleFrame: CGRect(x: 0, y: 74, width: 1512, height: 876), barSize: CGSize(width: 520, height: 46))
+        #expect(normal.minY == 86)  // 74 + 12 pt above Dock
+        #expect(abs(normal.midX - 756) <= 1)
+        #expect(normal.width == 520 && normal.height == 46)
+
+        let narrow = DockBarLayout.frame(visibleFrame: CGRect(x: 100, y: 50, width: 400, height: 300), barSize: CGSize(width: 520, height: 46))
+        #expect(narrow.minX >= 112 && narrow.maxX <= 488)
+        #expect(narrow.width == 376)
+
+        let tall = DockBarLayout.frame(visibleFrame: CGRect(x: 0, y: 74, width: 1512, height: 876), barSize: CGSize(width: 620, height: 96))
+        #expect(tall.minY == 86)  // expands upward without shifting bottom edge
+        #expect(tall.width == 620 && tall.height == 96)
+    }
+
+    @Test func buddyHidesWhenIdleByDefaultAndSkipsIdleRepublish() {
+        let m = BuddyModel()
+        #expect(m.hideWhenIdle)
+        #expect(!m.followPointer)
+        #expect(!m.shouldShowBuddy)
+
+        let beforeTime = m.pose.time
+        m.advance(pointer: CGPoint(x: 420, y: 240), now: 99)
+        #expect(m.pose.time == beforeTime)  // idle frame did not republish pose
+
+        m.set(state: .working, text: "Acting")
+        #expect(m.shouldShowBuddy)
+        m.advance(pointer: CGPoint(x: 420, y: 240), now: 100)
+        #expect(m.pose.time == 100)
+
+        let guideBuddy = BuddyModel()
+        guideBuddy.point(to: CGPoint(x: 300, y: 300), hold: 3)
+        #expect(guideBuddy.shouldShowBuddy)
+    }
 }

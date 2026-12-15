@@ -21,6 +21,8 @@ public struct SessionConfig {
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
     public var flyBeforeActing = true
+    public var speed: Double = 0.5
+    public var waitsForFlight: Bool { flyBeforeActing && speed < 0.85 }
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -81,7 +83,7 @@ public struct SessionEvents {
 /// The client half of PROTOCOL.md: streams frames up, runs commands down,
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
-    public let config: SessionConfig
+    public var config: SessionConfig
     public var events = SessionEvents()
     public let clock = SessionClock()
     public let executor: Executor
@@ -126,6 +128,7 @@ public final class ClientSession {
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        overlay?.model.flySpeed = config.speed
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
 
@@ -209,7 +212,7 @@ public final class ClientSession {
     func opened() {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
-                                   capture: config.captureMode, confirmations: config.confirmations)
+                                   capture: config.captureMode, confirmations: config.confirmations, speed: config.speed)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -428,7 +431,7 @@ public final class ClientSession {
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
-        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
+        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(), speed: config.speed)
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -440,6 +443,26 @@ public final class ClientSession {
             data = .object(o)
         }
         connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
+    }
+
+    public func setSpeed(_ value: Double) {
+        let clamped = min(max(value, 0), 1)
+        config.speed = clamped
+        overlay?.model.flySpeed = clamped
+        if connection.isOpen {
+            let front = Apps.frontmost
+            let p = Displays.pointer
+            let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
+            let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
+                                                   hasTarget: config.isPrivate, targetPID: targetPID)
+            let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(), speed: clamped)
+            var data = (try? JSONValue.from(s)) ?? [:]
+            if case .object(var o) = data {
+                o["drive_consent"] = .bool(config.driveConsent)
+                data = .object(o)
+            }
+            connection.send(Envelope(type: EventType.clientState, session: sessionID, ts: clock.now(), data: data))
+        }
     }
 
     // MARK: - Incoming
@@ -522,15 +545,80 @@ public final class ClientSession {
     }
 
     func ink(_ i: InkDraw) {
-        guard let o = overlay, let m = latest else { return }
+        guard let o = overlay else { return }
+        if i.shape == "clear" {
+            o.model.clearInk()
+            return
+        }
+        guard let m = latest, let item = Self.makeInk(i, mapping: m, clip: inkClip(m)) else { return }
+        o.model.draw(item)
+    }
+
+    /// Map an `ink.draw` wire payload to overlay geometry in global points.
+    public static func makeInk(
+        _ i: InkDraw,
+        mapping m: Mapping,
+        now: Double = BuddyModel.now,
+        clip: [CGRect]? = nil
+    ) -> BuddyModel.Ink? {
+        if i.shape == "clear" { return nil }
+        let color = Theme.Palette.color(from: i.color)
+        let ttlMs = Double(max(200, min(30_000, i.ttl_ms ?? 1200)))
+        let ttl = ttlMs / 1000.0
+        let until = now + ttl
+        let fade = min(0.8, max(0.05, ttl * 0.25))
+        let text = i.params["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = (text?.isEmpty == false) ? text : nil
+
+        if i.shape == "arrow" || i.shape == "line" {
+            let x1 = i.params["x1"]?.double ?? i.params["x"]?.double ?? 0
+            let y1 = i.params["y1"]?.double ?? i.params["y"]?.double ?? 0
+            let x2 = i.params["x2"]?.double ?? (x1 + (i.params["dx"]?.double ?? 60))
+            let y2 = i.params["y2"]?.double ?? (y1 + (i.params["dy"]?.double ?? 0))
+            let p1 = m.toGlobal(x1, y1), p2 = m.toGlobal(x2, y2)
+            let start = CGPoint(x: p1.x, y: p1.y)
+            let end = CGPoint(x: p2.x, y: p2.y)
+            return BuddyModel.Ink(
+                shape: i.shape,
+                rect: CGRect(origin: start, size: .zero),
+                color: color,
+                until: until,
+                text: label,
+                end: end,
+                clip: clip,
+                fade: fade
+            )
+        }
+
+        if i.shape == "text" {
+            guard let label else { return nil }
+            let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
+            let p = m.toGlobal(x, y)
+            return BuddyModel.Ink(
+                shape: "text",
+                rect: CGRect(x: p.x, y: p.y, width: 0, height: 0),
+                color: color,
+                until: until,
+                text: label,
+                clip: clip,
+                fade: fade
+            )
+        }
+
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
-        let color = Theme.Palette.canopy
-        o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
-                           until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string,
-                           clip: inkClip(m)))
+        let rect = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+        return BuddyModel.Ink(
+            shape: i.shape,
+            rect: rect,
+            color: color,
+            until: until,
+            text: label,
+            clip: clip,
+            fade: fade
+        )
     }
 
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
@@ -670,7 +758,12 @@ public final class ClientSession {
             }
         }
         if let o = overlay, let t = target, config.flyBeforeActing {
-            o.model.fly(to: t) { run() }
+            if config.waitsForFlight {
+                o.model.fly(to: t) { run() }
+            } else {
+                o.model.fly(to: t)
+                run()
+            }
         } else {
             run()
         }
@@ -699,7 +792,12 @@ public final class ClientSession {
             }
         }
         if let o = overlay, let c = entry.snapshot.center, config.flyBeforeActing, !command.isShow {
-            o.model.fly(to: CGPoint(x: c.x, y: c.y)) { run() }
+            if config.waitsForFlight {
+                o.model.fly(to: CGPoint(x: c.x, y: c.y)) { run() }
+            } else {
+                o.model.fly(to: CGPoint(x: c.x, y: c.y))
+                run()
+            }
         } else {
             run()
         }

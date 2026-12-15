@@ -31,6 +31,36 @@ public enum Theme {
         public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
         public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
         public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
+
+        /// Parse `#RGB` or `#RRGGBB` (leading `#` optional) into a 24-bit sRGB value.
+        public static func parseHex(_ raw: String?) -> UInt32? {
+            guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+            if s.hasPrefix("#") { s.removeFirst() }
+            if s.count == 3 {
+                s = s.map { "\($0)\($0)" }.joined()
+            }
+            guard s.count == 6 else { return nil }
+            return UInt32(s, radix: 16)
+        }
+
+        /// Resolve a semantic token name or hex string, defaulting to `canopy`.
+        public static func color(from raw: String?) -> Color {
+            let key = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            switch key {
+            case "", "canopy", "orange": return canopy
+            case "sky", "blue": return sky
+            case "hold", "amber", "yellow": return hold
+            case "cutaway", "red": return cutaway
+            case "landed", "green": return landed
+            case "ink": return ink
+            case "white": return .white
+            default:
+                if let hex = parseHex(key) {
+                    return Color(nsColor: NSColor(hex: hex))
+                }
+                return canopy
+            }
+        }
     }
 
     public enum Gradient {
@@ -96,6 +126,22 @@ public enum Theme {
         public static let restOffset = CGSize(width: 24, height: 20)
         public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat) -> Double { min(max(Double(d) / 900, 0.55), 1.2) }
+        public static func flightDuration(_ d: CGFloat, speed: Double) -> Double {
+            let s = min(max(speed, 0), 1)
+            let lo: Double, hi: Double, rate: Double
+            if s <= 0.5 {
+                let k = s / 0.5
+                lo = 0.55 + (0.24 - 0.55) * k
+                hi = 1.20 + (0.52 - 1.20) * k
+                rate = 900 + (1800 - 900) * k
+            } else {
+                let k = (s - 0.5) / 0.5
+                lo = 0.24 + (0.12 - 0.24) * k
+                hi = 0.52 + (0.26 - 0.52) * k
+                rate = 1800 + (3200 - 1800) * k
+            }
+            return min(max(Double(d) / rate, lo), hi)
+        }
         public static func arcLift(_ d: CGFloat) -> CGFloat { min(d * 0.22, 110) }
         public static let trailSamples = 12
         public static let trailStep: Double = 0.022

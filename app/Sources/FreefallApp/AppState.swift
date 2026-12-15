@@ -107,6 +107,7 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
+                cancelReconnect()
                 active.close()
                 session = nil
                 status = .off
@@ -122,10 +123,24 @@ final class AppState: ObservableObject {
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
+    @Published var keepBuddyWhenIdle: Bool {
+        didSet {
+            defaults.set(keepBuddyWhenIdle, forKey: "keepBuddyWhenIdle")
+            overlay.model.hideWhenIdle = !keepBuddyWhenIdle
+        }
+    }
+    @Published var showDockBar: Bool { didSet { defaults.set(showDockBar, forKey: "showDockBar") } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    @Published var speed: Double {
+        didSet {
+            defaults.set(speed, forKey: "speed")
+            overlay.model.flySpeed = speed
+            session?.setSpeed(speed)
+        }
+    }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
+    @Published var onboardingVisible = false
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
@@ -202,6 +217,9 @@ final class AppState: ObservableObject {
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
+    private var reconnectAttempt = 0
+    private var reconnectWork: DispatchWorkItem?
+    private var wakeObserver: NSObjectProtocol?
 
     init() {
         let d = UserDefaults.standard
@@ -213,8 +231,10 @@ final class AppState: ObservableObject {
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         countdown = d.object(forKey: "countdown") as? Int ?? 3
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
-        followCursor = d.object(forKey: "followCursor") as? Bool ?? true
-        speed = d.object(forKey: "speed") as? Double ?? 0.5
+        keepBuddyWhenIdle = d.bool(forKey: "keepBuddyWhenIdle")
+        showDockBar = d.object(forKey: "showDockBar") as? Bool ?? true
+        followCursor = d.bool(forKey: "followCursor")
+        speed = d.object(forKey: "speed") as? Double ?? 1.0
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
@@ -237,6 +257,24 @@ final class AppState: ObservableObject {
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                guard let self, self.status != .connected, self.onboarded, self.disclosureAccepted else { return }
+                self.reconnectAttempt = 0
+                self.connect()
+            }
+        }
+    }
+
+    deinit {
+        cancelReconnect()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
     }
 
@@ -346,8 +384,28 @@ final class AppState: ObservableObject {
 
     private var connectionAttempt = UUID()
 
+    private func cancelReconnect() {
+        reconnectWork?.cancel()
+        reconnectWork = nil
+    }
+
+    private func scheduleReconnect() {
+        guard autoStartBrain, reconnectAttempt < 3, disclosureAccepted,
+              BrainLaunch.localEndpoint(brainURL) != nil else { return }
+        cancelReconnect()
+        reconnectAttempt += 1
+        let delay = pow(2.0, Double(reconnectAttempt - 1))
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, case .unreachable = self.status else { return }
+            self.connect()
+        }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        cancelReconnect()
         let attempt = UUID()
         connectionAttempt = attempt
         session?.close()
@@ -418,6 +476,7 @@ final class AppState: ObservableObject {
         cfg.brainURL = url
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
+        cfg.speed = speed
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
@@ -425,6 +484,7 @@ final class AppState: ObservableObject {
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
+        overlay.model.flySpeed = speed
         cfg.speakLive = true
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
@@ -432,6 +492,8 @@ final class AppState: ObservableObject {
         let s = ClientSession(config: cfg, overlay: overlay)
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }
+            self.reconnectAttempt = 0
+            self.cancelReconnect()
             self.status = .connected
             self.brainSession = c.session
             let queued = self.pendingText
@@ -445,11 +507,27 @@ final class AppState: ObservableObject {
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
+            if !why.contains("Input Monitoring"), !why.contains("invalid session.create") {
+                self.scheduleReconnect()
+            }
+        }
+        s.events.error = { [weak self, weak s] err in
+            guard let self, let s, self.session === s else { return }
+            self.overlay.model.showError(err.message)
+            if self.current == nil && !self.live { self.label = .idle }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if l.on {
+                self.liveDetail = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            } else {
+                if self.live {
+                    self.endLive(notify: false, keepDetail: l.error)
+                } else if let err = l.error {
+                    self.liveDetail = err
+                }
+                if let err = l.error { self.overlay.model.showError(err) }
+            }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
@@ -473,6 +551,15 @@ final class AppState: ObservableObject {
             if status != .connecting { connect() }
         }
         draft = ""
+    }
+
+    func cycleMode() {
+        switch mode {
+        case .dryRun: mode = .background
+        case .background: mode = driveConsent ? .drive : .guide
+        case .drive: mode = .guide
+        case .guide: mode = .dryRun
+        }
     }
 
     // MARK: - First-run dry run
@@ -562,10 +649,10 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .listening)
     }
 
-    func endLive(notify: Bool) {
+    func endLive(notify: Bool, keepDetail: String? = nil) {
         guard live else { return }
         live = false
-        liveDetail = nil
+        liveDetail = keepDetail
         mic.stop()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
@@ -659,6 +746,8 @@ extension Step {
 }
 
 enum HistoryStore {
+    private static let ioQueue = DispatchQueue(label: "freefall.history", qos: .utility)
+
     static var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -669,7 +758,10 @@ enum HistoryStore {
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
     static func save(_ t: [TaskRecord]) {
-        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
+        let snapshot = Array(t.prefix(200))
+        ioQueue.async {
+            if let d = try? JSONEncoder().encode(snapshot) { try? d.write(to: url, options: .atomic) }
+        }
     }
 }
 
@@ -689,6 +781,7 @@ final class PermissionsModel: ObservableObject {
         timer?.invalidate()
         timer = nil
     }
+    deinit { timer?.invalidate() }
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
