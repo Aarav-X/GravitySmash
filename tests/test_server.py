@@ -14,10 +14,11 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from freefall.config import Config
 from freefall.mcp import build
+from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 from freefall.server.session import HEADER, Session
-from freefall.server.dispatch import stale
+from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
 
 
@@ -183,6 +184,19 @@ def test_stale_replans(monkeypatch):
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
+
+
+def test_wire_gate_honors_risk_check_off():
+    decider = FakeDecider({"risk": 4})
+    s = Session(Config(decider="fake", risk_check="off"))
+    try:
+        s.cmd_id = "c_test"
+        gate = WireGate(s, decider)
+        assert gate.mode == "off"
+        verdict = asyncio.run(gate.check(parse_line('type "hello"')))
+        assert verdict.action == "allow" and decider.calls == []
+    finally:
+        s.tasks.close()
 
 
 def test_region_freshness():

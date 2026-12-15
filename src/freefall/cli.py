@@ -633,7 +633,7 @@ def cmd_serve(args):
         cfg.log_sessions = True
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
-    if cfg.pointer:
+    if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 
         try:

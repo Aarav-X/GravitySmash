@@ -56,6 +56,7 @@ class WireGate(SafetyGate):
             confirm=self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
+            mode=cfg.risk_check,
         )
 
         self.held = session.held
