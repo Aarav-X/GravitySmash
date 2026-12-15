@@ -297,6 +297,9 @@ final class AppState: ObservableObject {
     /// The latest answer Freefall gave in words (Copy / Insert).
     @Published var answer: String?
     @Published var answerNote: String?
+    /// Data Freefall read off the screen (csv, json or markdown): Copy / Save.
+    @Published var data: DataResultEvent?
+    @Published var dataNote: String?
     let memory: MemoryStore
     let loginItem: LaunchAtLogin
     let microphones: AudioInputListing
@@ -750,6 +753,10 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
+        s.events.data = { [weak self] d in
+            self?.data = d
+            self?.dataNote = nil
+        }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
@@ -942,6 +949,27 @@ final class AppState: ObservableObject {
     func copyAnswer() {
         guard let answer else { return }
         answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
+    }
+
+    func copyData() {
+        guard let data else { return }
+        dataNote = DataActions.copy(data, to: pasteboard) ? "Copied" : "Could not copy"
+    }
+
+    /// Save the data to a file the user picks.
+    func saveData() {
+        guard let data else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = DataActions.suggestedName(data)
+        panel.canCreateDirectories = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try DataActions.save(data, to: url)
+            dataNote = "Saved"
+        } catch {
+            dataNote = "Could not save"
+        }
     }
 
     /// Type the answer into the focused field of the app the user was in.
