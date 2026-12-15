@@ -1208,6 +1208,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
+    test = sub.add_parser("test-connection", help="check one custom model using synthetic input")
+    test.add_argument("service", choices=("llm", "stt"))
+    test.add_argument("--model", required=True)
+    test.set_defaults(func=cmd_test_connection)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -1475,6 +1479,12 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_test_connection(args):
+    from .connection_test import probe
+
+    print(asyncio.run(probe(args.service, args.model)))
 
 
 def cmd_speech_model(args):

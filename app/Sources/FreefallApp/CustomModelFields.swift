@@ -10,7 +10,12 @@ struct CustomModelFields: View {
     @ViewState private var key = ""
     @ViewState private var remove = false
     @ViewState private var failed = false
-    @ViewState private var confirmHTTP = false
+    @StateObject private var test = ModelConnectionTest()
+    private enum Action: String, Identifiable {
+        case save, test
+        var id: String { rawValue }
+    }
+    @ViewState private var confirmHTTP: Action?
 
     init(state: AppState, service: CustomServer.Service) {
         self.state = state
@@ -59,10 +64,20 @@ struct CustomModelFields: View {
                     }
                 }
             }
-            Button("Save \(service.rawValue)") {
-                if server?.insecure == true { confirmHTTP = true } else { save() }
+            HStack(spacing: 10) {
+                testStatus
+                Spacer(minLength: 0)
+                if test.status == .running {
+                    Button("Cancel") { test.reset() }
+                } else {
+                    Button("Test connection") { request(.test) }
+                        .accessibilityLabel("Test \(service.rawValue) connection")
+                        .help(service == .llm ? "Send a short text prompt without a screenshot." : "Send one second of generated silence without using the microphone.")
+                        .disabled(server == nil)
+                }
+                Button("Save \(service.rawValue)") { request(.save) }
+                    .disabled(server == nil || !dirty || test.status == .running)
             }
-            .disabled(server == nil || !dirty)
             if !endpoint.isEmpty && CustomServer.address(endpoint, for: service) == nil {
                 Text("Enter an HTTP or HTTPS URL without login details, a query or a fragment.")
                     .font(T.callout).foregroundStyle(.red)
@@ -74,11 +89,45 @@ struct CustomModelFields: View {
         } header: {
             FormHeader(title)
         }
-        .alert("Use unencrypted HTTP?", isPresented: $confirmHTTP) {
-            Button("Cancel", role: .cancel) {}
-            Button("Use HTTP") { save() }
-        } message: {
-            Text("Traffic to \(server?.recipient ?? "") can be read in transit, including your API key.")
+        .onChange(of: endpoint) { _, _ in test.reset() }
+        .onChange(of: model) { _, _ in test.reset() }
+        .onChange(of: key) { _, _ in test.reset() }
+        .onChange(of: remove) { _, _ in test.reset() }
+        .onDisappear { test.reset() }
+        .alert(item: $confirmHTTP) { action in
+            let sent = action == .test ? "test data" : (service == .llm ? "screen and text" : "audio")
+            return Alert(title: Text("Use unencrypted HTTP?"),
+                         message: Text("Traffic to \(server?.recipient ?? "") can be read in transit, including your API key and \(sent)."),
+                         primaryButton: .default(Text("Use HTTP")) { perform(action) },
+                         secondaryButton: .cancel())
+        }
+    }
+
+    @ViewBuilder private var testStatus: some View {
+        switch test.status {
+        case .idle: EmptyView()
+        case .running:
+            ProgressView().controlSize(.small)
+            Text("Testing…").font(T.callout).foregroundStyle(.secondary)
+        case .success(let ms):
+            Label("Connected · \(ms) ms", systemImage: "checkmark.circle.fill")
+                .font(T.callout).foregroundStyle(P.landed)
+        case .failure(let reason):
+            Label(reason, systemImage: "exclamationmark.triangle.fill")
+                .font(T.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func request(_ action: Action) {
+        if server?.insecure == true { confirmHTTP = action } else { perform(action) }
+    }
+
+    private func perform(_ action: Action) {
+        guard let server else { return }
+        switch action {
+        case .save: save()
+        case .test:
+            test.start(server, draft: remove ? "" : key, useSavedKey: !remove && savedKey)
         }
     }
 

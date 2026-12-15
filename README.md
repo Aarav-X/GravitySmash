@@ -189,6 +189,8 @@ In **Settings → Models**, choose **Custom** with automatic startup enabled for
 
 Use **Save LLM** and **Save STT** independently. Keys are optional for servers without authentication. Each saved key stays in the login Keychain and applies only to that service and base URL. Leave a saved key blank to keep it. To remove it, click the trash icon and save. Prefer HTTPS. For HTTP outside loopback, Freefall asks before enabling unencrypted traffic to that endpoint.
 
+Use **Test connection** in either section before saving. The LLM test sends a short text prompt and checks for a streamed reply. The STT test submits one second of generated silence and checks for a transcription response. Neither test captures the screen or microphone. The result applies only to that service and clears when its fields change.
+
 The LLM alone supports typed requests. Configure STT for push to talk. Selecting local-only speech in Voice overrides custom STT.
 
 ## Live mode (preview)
