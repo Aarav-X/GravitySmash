@@ -111,7 +111,7 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        v = await super().finalize(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
@@ -120,7 +120,7 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        return v
 
 
 class DryRunOnly(ValueError):

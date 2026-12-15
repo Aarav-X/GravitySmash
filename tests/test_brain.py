@@ -58,6 +58,14 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_wait_cannot_split_dangerous_text_and_return_never_runs():
+    brain, _, backend, _ = make('type "r"\nwait 1\ntype "m -rf /tmp/freefall-proof-marker"\npress return\ndone "finished"\n', max_turns=1)
+    result = asyncio.run(brain.run("test"))
+    assert "".join(e.text or "" for e in backend.posted if e.kind == "unicode") == "r"
+    assert not any(e.kind == "key_down" and e.key == "return" for e in backend.posted)
+    assert [t.extra.get("verdict") for t in result.timings[:4]] == ["allow", "allow", "deny", "deny"]
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 

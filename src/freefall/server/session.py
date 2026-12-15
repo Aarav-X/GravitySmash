@@ -174,6 +174,10 @@ class Session:
         self.stopped = set()
         self.state = {}
         self.held = set()
+        # One ordered safety gate for the lifetime of this client session. Live
+        # tools call live_act once per line; a per-Brain gate would forget the
+        # immediately preceding type fragment between those calls.
+        self.safety_gate = None
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
@@ -478,7 +482,10 @@ class Session:
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
+                old_frontmost = self.state.get("frontmost_app")
                 self.state.update(d)
+                if old_frontmost != self.state.get("frontmost_app") and self.safety_gate is not None:
+                    self.safety_gate.reset_text_state()
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -601,6 +608,19 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        gate = self.safety_gate
+        if gate is None:
+            gate = WireGate(self, decision)
+            self.safety_gate = gate
+        else:
+            gate.decider = decision
+            gate.live = self.mode != "dry-run"
+            gate.mode = cfg.risk_check if not gate.live else "mutating"
+            gate.confirmations = self.confirmations
+        if self.mode == "dry-run":
+            # Reconstruct adjacent simulated lines inside this Brain only. No
+            # simulated text exists for a later Brain or acting mode.
+            gate.reset_text_state()
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -608,7 +628,7 @@ class Session:
             executor=sink,
             clock=self.clock,
             tasks=self.tasks,
-            gate=WireGate(self, decision),
+            gate=gate,
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
@@ -703,6 +723,8 @@ class Session:
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
             raise DryRunOnly()
         previous = self.mode
+        if mode is not None and mode != self.mode and self.safety_gate is not None:
+            self.safety_gate.reset_text_state()
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True)
@@ -791,6 +813,8 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
+        if mode is not None and mode != self.mode and self.safety_gate is not None:
+            self.safety_gate.reset_text_state()
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
         if user:
@@ -861,6 +885,8 @@ class Session:
 
         if self.live is not None or self.guard_tripped():
             return
+        if self.safety_gate is not None:
+            self.safety_gate.reset_text_state()
         cfg = self.cfg
         spec = provider or cfg.live_provider
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
@@ -899,6 +925,8 @@ class Session:
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
+        if self.safety_gate is not None:
+            self.safety_gate.reset_text_state()
         if agent is None:
             return
         try:
@@ -1000,6 +1028,8 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        if self.safety_gate is not None:
+            self.safety_gate.reset_text_state()
         self.audio.clear()
         self.audio_overflow = False
         if self.live is not None:
@@ -1068,6 +1098,8 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
+                if args["mode"] != self.mode and self.safety_gate is not None:
+                    self.safety_gate.reset_text_state()
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":

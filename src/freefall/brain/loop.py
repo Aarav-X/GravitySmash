@@ -529,12 +529,14 @@ class Brain:
         if verdict.action == "deny":
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
+            timing.extra["hard_deny"] = True
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
             return
         res = await self.executor.execute(cmd, frame)
+        self.gate.execution_finished(cmd, res.error is None)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
@@ -769,14 +771,25 @@ class Brain:
         watchers: list[asyncio.Task] = []
 
         async def dispatcher() -> None:
+            hard_denied = False
             while True:
                 item = await queue.get()
                 if item is None:
                     return
                 cmd, timing, assessment = item
+                if hard_denied:
+                    assessment.cancel()
+                    timing.dispatched_t = self.clock.now()
+                    timing.extra["verdict"] = "deny"
+                    timing.extra["skipped"] = "earlier command denied"
+                    self.confirmed.append(f"{cmd.as_written} (skipped: an earlier command was denied)")
+                    self._finish_timing(timing)
+                    continue
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
+                if timing.extra.get("hard_deny"):
+                    hard_denied = True
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
