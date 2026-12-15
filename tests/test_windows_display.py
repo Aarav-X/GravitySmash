@@ -21,27 +21,31 @@ def test_windows_displays_and_cursor_are_physical_pixels():
     import ctypes
     from unittest.mock import patch
 
-    from freefall.capture import displays_win
-    from freefall.capture.displays import cursor_position, list_displays, pick_display
+    from freefall.capture import displays, displays_win
+    from freefall.types import DisplayGeometry
 
-    displays = list_displays()
-    assert displays, "expected at least one Windows display"
-    assert displays[0].is_main
-    assert all(d.width_pt > 0 and d.height_pt > 0 and d.scale == 1.0 for d in displays)
-    # The runner can enumerate displays without access to the input desktop.
-    # Supply the cursor at the Win32 boundary and check the exact display.
-    target = displays[-1]
-    x = int(target.x + target.width_pt / 2)
-    y = int(target.y + target.height_pt / 2)
+    detected = displays.list_displays()
+    assert detected, "expected at least one Windows display"
+    assert detected[0].is_main
+    assert all(d.width_pt > 0 and d.height_pt > 0 and d.scale == 1.0 for d in detected)
+
+    # Exercise both monitors even on a runner with one display and no access
+    # to the input desktop. Windows reports signed physical pixels.
+    main = DisplayGeometry(3, 0, 0, 1920, 1080, 1)
+    left = DisplayGeometry(7, -1280, 0, 1280, 960, 1, is_main=False)
 
     def get_cursor_pos(ptr):
         point = ctypes.cast(ptr, ctypes.POINTER(displays_win.wintypes.POINT)).contents
         point.x, point.y = x, y
         return True
 
-    with patch.object(displays_win.user32, "GetCursorPos", get_cursor_pos):
-        assert cursor_position() == (x, y)
-        assert pick_display(0) == target
+    with (
+        patch.object(displays, "list_displays", return_value=[main, left]),
+        patch.object(displays_win.user32, "GetCursorPos", get_cursor_pos),
+    ):
+        for x, y, expected in ((350, 240, main), (-400, 90, left)):
+            assert displays.cursor_position() == (x, y)
+            assert displays.pick_display(0) is expected
 
 
 def test_cursor_access_denied_does_not_select_a_fallback_display(monkeypatch):
@@ -50,14 +54,21 @@ def test_cursor_access_denied_does_not_select_a_fallback_display(monkeypatch):
     from freefall.capture import displays, displays_win
     from freefall.types import DisplayGeometry
 
+    def denied(ptr):
+        ctypes.set_last_error(5)
+        return False
+
     main = DisplayGeometry(1, 0, 0, 1280, 720, 1)
     monkeypatch.setattr(displays, "list_displays", lambda: [main])
-    monkeypatch.setattr(displays_win.user32, "GetCursorPos", lambda ptr: False)
-    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)
-    with pytest.raises(OSError, match="GetCursorPos") as error:
-        displays.pick_display(0)
-    assert error.value.errno == 5
-    assert displays.pick_display(1) is main
+    monkeypatch.setattr(displays_win.user32, "GetCursorPos", denied)
+    previous = ctypes.get_last_error()
+    try:
+        with pytest.raises(OSError, match="GetCursorPos") as error:
+            displays.pick_display(0)
+        assert error.value.errno == 5
+        assert displays.pick_display(1) is main
+    finally:
+        ctypes.set_last_error(previous)
 
 
 def test_windows_capture_backend_selection():
