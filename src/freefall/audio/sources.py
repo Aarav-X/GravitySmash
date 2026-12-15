@@ -58,11 +58,14 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
 
 async def wav_chunks(path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
     pcm, rate = read_wav(path)
-    step = rate * chunk_ms // 1000 * 2
+    if chunk_ms <= 0:
+        raise ValueError("WAV chunk duration must be positive")
+    step = max(1, rate * chunk_ms // 1000) * 2
     for i in range(0, len(pcm), step):
+        chunk = pcm[i : i + step]
         if realtime:
-            await asyncio.sleep(chunk_ms / 1000)
-        yield pcm[i : i + step], rate
+            await asyncio.sleep(len(chunk) / (2 * rate))
+        yield chunk, rate
 
 
 async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
