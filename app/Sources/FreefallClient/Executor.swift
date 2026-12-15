@@ -455,7 +455,8 @@ public final class Executor {
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
-    /// name or bundle id. Replaceable in tests.
+    /// name or bundle id, else (a guess, so last) an app whose name ends with
+    /// the words. Replaceable in tests.
     public var resolveOpen: (String) -> OpenTarget? = { name in
         let fm = FileManager.default
         let isFolder: (String) -> Bool = { p in
@@ -467,7 +468,8 @@ public final class Executor {
             return t
         }
         if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return nil
+        return OpenTarget.resolveByLastWords(name, home: fm.homeDirectoryForCurrentUser.path,
+                                             list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] })
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:

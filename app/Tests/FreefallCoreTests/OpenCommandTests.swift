@@ -52,20 +52,50 @@ import Testing
         #expect(resolve("~someone") == nil)
     }
 
-    @Test func resolvesASpokenWordOfOneAppName() {
-        let apps: [String: [String]] = [
-            "/Applications": ["Google Chrome.app", "Visual Studio Code.app", "Microsoft Word.app", "Microsoft Excel.app"],
-            "/Homes/me/Applications": ["Chrome Remote Desktop.app"],
-        ]
-        func resolve(_ name: String) -> OpenTarget? {
-            OpenTarget.resolve(name, home: home, isFolder: { _ in false }, list: { apps[$0] ?? [] })
-        }
-        #expect(resolve("word") == .app(path: "/Applications/Microsoft Word.app"))
-        #expect(resolve("Excel") == .app(path: "/Applications/Microsoft Excel.app"))
-        #expect(resolve("studio code") == .app(path: "/Applications/Visual Studio Code.app"))
-        #expect(resolve("chrome") == nil)  // two apps say Chrome: never guess
-        #expect(resolve("microsoft") == nil)
-        #expect(resolve("wor") == nil)  // whole words only
-        #expect(resolve("google chrome") == .app(path: "/Applications/Google Chrome.app"))
+    /// Names from a real Mac (review of this change): only the last words of
+    /// one app's name, never a short, numeric or generic first word.
+    let installed: [String: [String]] = [
+        "/Applications": ["Google Chrome.app", "Visual Studio Code.app", "Microsoft Word.app", "Microsoft Excel.app",
+                          "Code URL Handler.app", "pgAdmin 4.app", "CyberGhost VPN.app", "PDF Expert.app",
+                          "zoom.us.app", "Adobe Reader.app", "Foxit Reader.app"],
+        "/System/Applications": ["VoiceMemos.app", "FindMy.app"],
+        "/Homes/me/Applications": ["Chrome Remote Desktop.app"],
+    ]
+
+    func exact(_ name: String) -> OpenTarget? {
+        OpenTarget.resolve(name, home: home, isFolder: { _ in false }, list: { installed[$0] ?? [] })
+    }
+
+    func guess(_ name: String) -> OpenTarget? {
+        OpenTarget.resolveByLastWords(name, home: home, list: { installed[$0] ?? [] })
+    }
+
+    @Test func namesWithoutSpacesOrWithPunctuationAreExact() {
+        #expect(exact("voice memos") == .app(path: "/System/Applications/VoiceMemos.app"))
+        #expect(exact("Find My") == .app(path: "/System/Applications/FindMy.app"))
+        #expect(exact("google chrome.") == .app(path: "/Applications/Google Chrome.app"))
+        #expect(exact("chrome") == nil)  // not exact: only resolveByLastWords may guess
+    }
+
+    @Test func resolvesTheLastWordsOfOneAppName() {
+        #expect(guess("chrome") == .app(path: "/Applications/Google Chrome.app"))  // Chrome Remote Desktop starts with it
+        #expect(guess("chrome.") == .app(path: "/Applications/Google Chrome.app"))
+        #expect(guess("word") == .app(path: "/Applications/Microsoft Word.app"))
+        #expect(guess("Excel") == .app(path: "/Applications/Microsoft Excel.app"))
+        #expect(guess("studio code") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(guess("code") == .app(path: "/Applications/Visual Studio Code.app"))  // never Code URL Handler: "code" is not its end
+        #expect(guess("zoom") == .app(path: "/Applications/zoom.us.app"))
+    }
+
+    @Test func shortNumericFirstAndAmbiguousWordsOpenNothing() {
+        #expect(guess("code url") == nil)  // first words, not the end
+        #expect(guess("url") == nil)
+        #expect(guess("4") == nil)
+        #expect(guess("pdf") == nil)
+        #expect(guess("microsoft") == nil)
+        #expect(guess("reader") == nil)  // Adobe Reader and Foxit Reader: no guess between two
+        #expect(guess("wor") == nil)  // whole words only
+        #expect(guess("vs") == nil)  // fewer than 3 letters
+        #expect(guess("Visual Studio Code") == nil)  // the whole name is resolve's job
     }
 }
