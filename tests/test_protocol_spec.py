@@ -13,6 +13,7 @@ import ast
 import asyncio
 import json
 import re
+import sys
 from io import BytesIO
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def repo_root() -> Path:
 
 
 ROOT = repo_root()
-SPEC = json.loads((ROOT / SPEC_NAME).read_text())
+SPEC = json.loads((ROOT / SPEC_NAME).read_text(encoding="utf-8"))
 DEFS = SPEC["$defs"]
 VALIDATOR = Draft202012Validator(SPEC)
 PKG = Path(freefall.__file__).resolve().parent
@@ -119,14 +120,14 @@ def _const(node):
 
 
 def received_by_brain() -> set[str]:
-    tree = ast.parse(Path(session_mod.__file__).read_text())
+    tree = ast.parse(Path(session_mod.__file__).read_text(encoding="utf-8"))
     got: set[str] = set()
     for fn in ast.walk(tree):
         if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "receive":
             for node in ast.walk(fn):
                 if isinstance(node, ast.MatchValue) and _const(node.value):
                     got.add(node.value.value)
-    hub = ast.parse((PKG / "server" / "__init__.py").read_text())
+    hub = ast.parse((PKG / "server" / "__init__.py").read_text(encoding="utf-8"))
     for node in ast.walk(hub):
         if isinstance(node, ast.Compare) and any(_const(c) == "session.create" for c in node.comparators):
             got.add("session.create")
@@ -137,7 +138,7 @@ def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
     """event -> [(where, keyword names or None when **kwargs hide them)]."""
     out: dict[str, list] = {}
     for path in sorted(PKG.rglob("*.py")):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
@@ -234,7 +235,8 @@ def test_every_frame_of_a_fake_dry_run_session_validates():
         # A gated action in background mode for a target-bound client: confirm.request, then denial.
         # (Deleting asks; holding keys no longer does.)
         s.mode, s.modes, s.target_app = "background", {"dry-run", "background"}, "FixtureApp"
-        work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+        delete = "press shift+delete" if sys.platform == "win32" else "press cmd+delete"
+        work = asyncio.create_task(s.call("act", lines=[delete]))
         await drive(s, ws, sent, lambda ev: ev["type"] == "confirm.request")
         await asyncio.wait_for(work, 15)
         await client_says(s, "ax.elements", sent, table="t1", frame_seq=17, frame=[128, 96],
@@ -255,7 +257,7 @@ def test_every_frame_of_a_fake_dry_run_session_validates():
 def swift_source() -> str:
     for rel in ("app/Sources/FreefallCore/Protocol.swift", "clients/macos/Sources/FreefallCore/Protocol.swift"):
         if (ROOT / rel).is_file():
-            return (ROOT / rel).read_text()
+            return (ROOT / rel).read_text(encoding="utf-8")
     pytest.skip("Swift client not in this checkout")
 
 

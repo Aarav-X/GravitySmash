@@ -7,7 +7,7 @@ from typing import AsyncIterator, Sequence
 
 from .base import Frame, Message, StreamTiming, ToolSpec
 
-DEFAULT_SCRIPT = 'press cmd+space\ntype "Safari"\npress return\nwait 500\ndone "opened Safari (scripted)"\n'
+DEFAULT_SCRIPT = 'open "Safari"\nwait 500\ndone "opened Safari (scripted)"\n'
 # `fake:demo`: the app's first-run dry run. No key, no network, and in dry-run
 # mode the client only plans these events and draws the Drop.
 DEMO_SCRIPT = (
@@ -78,7 +78,7 @@ def create(model: str, config) -> FakeProvider:
     raw = ""
     if path:
         try:
-            raw = Path(path).read_text()
+            raw = Path(path).read_text(encoding="utf-8")
         except OSError as exc:
             raise ValueError(f"FREEFALL_FAKE_SCRIPT_FILE: cannot read {path} ({exc.strerror or exc})") from exc
         except UnicodeDecodeError as exc:
