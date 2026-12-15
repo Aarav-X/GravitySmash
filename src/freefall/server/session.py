@@ -355,6 +355,14 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        # A Live packet can arrive after timeout or stop. Never buffer it
+        # as the start of the next push-to-talk request.
+        if kind == 4:
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            if self.live is not None and self.live.name == "speech-planner":
+                self.live.feed_audio(payload)
+            return
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -551,7 +559,9 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(
+                        d.get("provider"), speak=d.get("speak") is True, speech_url=d.get("speech_url")
+                    )
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -904,8 +914,9 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None, speak=False):
+    async def live_start(self, provider=None, speak=False, *, speech_url=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.speech_planner import SpeechPlanner
 
         if self.live is not None or self.guard_tripped():
             return
@@ -925,19 +936,29 @@ class Session:
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
         try:
-            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
-            grounder = None
-            if cfg.grounder:
-                try:
-                    grounder = ProviderGrounder(cfg.grounder, cfg)
-                except Exception:
-                    grounder = None
-            ax = self.ax_query if "ax.query" in self.capabilities else None
-            decider = get_decider(cfg.decider, cfg)
-            elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-            agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-            await agent.start()
+            # Sending every detected utterance to STT requires an explicit client opt-in.
+            if spec == SpeechPlanner.name:
+                if provider != SpeechPlanner.name:
+                    raise ValueError("Select speech-planner explicitly in live.start")
+                # Bind the consent to the same destination the app displayed.
+                if not speech_url or speech_url != cfg.base_url("remote-stt"):
+                    raise ValueError("Confirm the current speech server before starting Live")
+                agent = SpeechPlanner(self)
+                backend = agent
+            else:
+                backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+                grounder = None
+                if cfg.grounder:
+                    try:
+                        grounder = ProviderGrounder(cfg.grounder, cfg)
+                    except Exception:
+                        grounder = None
+                ax = self.ax_query if "ax.query" in self.capabilities else None
+                decider = get_decider(cfg.decider, cfg)
+                elements = self.elements if self.target_app and not self.local else None
+                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                await agent.start()
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.
@@ -955,7 +976,7 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self, notify=True, *, disconnected=False):
+    async def live_stop(self, notify=True, *, disconnected=False, reason=None):
         agent, self.live = self.live, None
         if agent is None:
             return
@@ -964,8 +985,10 @@ class Session:
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
-                detail = {"error": "live session closed"} if disconnected else {}
-                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                if disconnected:
+                    reason = "live session closed"
+                detail = {"error": reason} if reason else {}
+                await self.emit("live.state", on=False, provider=agent.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1009,7 +1032,7 @@ class Session:
         self.acting = True
         try:
             self.validate_mode(self.mode)
-            if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            if self.live is not None and scripted(self.live.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:

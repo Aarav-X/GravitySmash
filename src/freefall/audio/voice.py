@@ -85,20 +85,34 @@ class VoicePipeline:
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
-    async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
-        """P(addressed to agent). For partials, batch `intent_complete` in the
-        same call and return the smaller of the two probabilities, so we only
-        act early once the request itself is already clear."""
+    async def addressed_probability(
+        self, text: str, *, require_complete: bool = False, ended: bool = False
+    ) -> tuple[float | None, float]:
+        """Score speech without recording events. When completeness is required,
+        both predicates must return a valid score. Only an ended utterance can
+        use the offline completeness heuristic."""
         if self.decider is None:
-            return 1.0, 0.0
+            return (None if ended else 1.0), 0.0
         questions = [dq.addressed_to_agent()]
-        if partial:
+        if require_complete:
             questions.append(INTENT_COMPLETE)
         t0 = time.perf_counter()
         try:
-            answers = await asyncio.wait_for(self.decider.decide(questions, text=text), 5.0)
-            probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
+            decision = (
+                self.decider.decide(questions, text=text, state={"utterance_ended": True})
+                if ended
+                else self.decider.decide(questions, text=text)
+            )
+            answers = await asyncio.wait_for(decision, 5.0)
+            scores = {
+                a.name: a.probability
+                for a in answers
+                if a.kind == "predicate" and a.probability is not None and 0 <= a.probability <= 1
+            }
+            # A single positive answer cannot stand in for both checks.
+            if len(answers) != len(questions) or any(q.name not in scores for q in questions):
+                return None, (time.perf_counter() - t0) * 1000
+            return min(scores.values()), (time.perf_counter() - t0) * 1000
         except Exception:
             return None, (time.perf_counter() - t0) * 1000
 
@@ -133,7 +147,7 @@ class VoicePipeline:
             self.events.append(ev)
             if self._fired or len(text.split()) < self.min_words_for_intent:
                 return
-            p, dms = await self._addressed(text, partial=True)
+            p, dms = await self.addressed_probability(text, require_complete=True)
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
@@ -199,7 +213,7 @@ class VoicePipeline:
         if not text:
             return
         fired = self._fired
-        p, dms = (1.0, 0.0) if fired else await self._addressed(text)
+        p, dms = (1.0, 0.0) if fired else await self.addressed_probability(text)
         # p is None only when a configured decider failed or gave no answer:
         # fail closed, so speech nobody judged as addressed never starts a task.
         if p is None:
