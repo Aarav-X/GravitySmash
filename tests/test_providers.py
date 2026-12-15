@@ -99,6 +99,30 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_trustedrouter(mock, monkeypatch):
+    seen = mock(lambda r: sse([
+        {"choices": [{"delta": {"content": "wait 5"}}]},
+        {"choices": [{"delta": {"content": "\n"}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+    ]))
+    cfg = cfg_with(monkeypatch, TRUSTEDROUTER_API_KEY="t")
+    p = get_provider("trustedrouter:google/gemini-3.1-flash-lite", cfg)
+    assert p.model == "google/gemini-3.1-flash-lite" and p.coordinate_space == "norm1000"
+    assert "".join(collect(p)) == "wait 5\n"
+    req = seen[0]
+    assert req.url.host == "api.trustedrouter.com" and req.url.path == "/v1/chat/completions"
+    assert req.headers["authorization"] == "Bearer t"
+    body = json.loads(req.content)
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_trustedrouter_missing_key_errors_without_network(monkeypatch):
+    monkeypatch.delenv("TRUSTEDROUTER_API_KEY", raising=False)
+    p = get_provider("trustedrouter:x/y", Config())
+    with pytest.raises(ProviderError) as e:
+        collect(p)
+    assert "TRUSTEDROUTER_API_KEY" in str(e.value)
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"}))
     p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
