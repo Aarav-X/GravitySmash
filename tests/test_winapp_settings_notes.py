@@ -132,8 +132,40 @@ def test_switching_theme_recolours_a_live_window(tmp_path, monkeypatch):
     try:
         dark_bg = str(app.root.cget("bg")).lower()
         app.set_theme(mode="light", accent="indigo")
-        assert str(app.root.cget("bg")).lower() == ui.BG.lower() != dark_bg
+        assert str(app.root.cget("bg")).lower() == ui.SURFACE.lower() != dark_bg
         assert app.cfg.theme == "light" and app.cfg.accent == "indigo"
         assert ws.load()["theme"] == "light"
+    finally:
+        app.quit()
+
+
+def test_humanize_step_reads_like_a_sentence():
+    from freefall.winapp.ui import humanize_step
+
+    assert humanize_step("click 120 340") == "Click at 120, 340"
+    assert humanize_step('type "Jev"') == 'Type "Jev"'
+    assert humanize_step("key ctrl+s") == "Press ctrl+s"
+    assert humanize_step("") == "Working"
+
+
+def test_step_list_follows_a_task(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    tk = pytest.importorskip("tkinter")
+    try:
+        from freefall.winapp import ui
+
+        app = ui.FreefallDesktopApp(WinAppConfig(auto_serve=False), minimized=True)
+    except tk.TclError as exc:
+        pytest.skip(f"no display: {exc}")
+    try:
+        app._on_task({"state": "running", "title": "Search for Jev"})
+        app._on_step("click 10 20", "now", 0.0)
+        app._on_step("click 10 20", "done", 1.1)
+        app._on_step('type "Jev"', "now", 0.0)
+        assert [s["state"] for s in app._steps] == ["done", "now"]
+        assert len(app._steps_box.winfo_children()) == 2
+        app._on_task({"state": "running", "title": "Another task"})  # a new task starts a fresh list
+        assert app._steps == []
     finally:
         app.quit()

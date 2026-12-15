@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import time
 import queue
 import sys
@@ -92,6 +93,24 @@ QUICK_CHIPS = [
     ("Summarize screen", "Summarize what is on my screen in a few short bullet points."),
     ("Draft reply", "Read the message on my screen and draft a short, polite reply I can send. Do not send it."),
 ]
+
+
+def humanize_step(line: str) -> str:
+    """A command line ("click 120 340", 'type "Jev"') as a short sentence for the step list."""
+    parts = line.strip().split(None, 1)
+    if not parts:
+        return "Working"
+    verb, rest = parts[0].lower(), (parts[1] if len(parts) > 1 else "").strip()
+    nums = re.findall(r"-?\d+", rest)
+    where = f" at {nums[0]}, {nums[1]}" if len(nums) >= 2 else ""
+    quoted = re.search(r'"(.*)"', rest)
+    table = {
+        "click": f"Click{where}", "double": f"Double-click{where}", "rclick": f"Right-click{where}",
+        "move": f"Move the pointer{where}", "drag": "Drag", "scroll": f"Scroll {rest.split()[0]}" if rest else "Scroll",
+        "type": f'Type "{quoted.group(1)}"' if quoted else "Type", "key": f"Press {rest}" if rest else "Press a key",
+        "open": f"Open {rest}" if rest else "Open an app", "wait": "Wait", "copy": "Copy",
+    }
+    return table.get(verb, line.strip()[:40])
 
 
 def _style_win11(win: tk.Misc, bg_hex: str | None = None) -> None:
@@ -460,6 +479,7 @@ class FreefallDesktopApp:
         self.root.configure(bg=BG)
         self._style_ttk()
         self.root.after(4000, self._poll_theme)
+        self.root.after(1000, self._tick)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self._hide)
 
@@ -478,6 +498,9 @@ class FreefallDesktopApp:
         self._active_task = ""
         self._active_state = "idle"
         self._last_reply = ""
+        self._steps: list[dict[str, Any]] = []  # the current task, one dict per action
+        self._task_t0 = 0.0
+        self._run_title = ""
 
         self.mic = MicRecorder()
         self.speaker = SpeechSpeaker()
@@ -533,6 +556,7 @@ class FreefallDesktopApp:
                 lambda r=role, t=text, f=final: self._on_transcript(r, t, f)
             ),
             on_task=lambda d: self._post(lambda d=d: self._on_task(d)),
+            on_step=lambda line, st, secs: self._post(lambda: self._on_step(line, st, secs)),
             on_error=lambda code, msg: self._post(lambda c=code, m=msg: self._on_error(c, m)),
         )
         return BrainSessionClient(self.cfg, cbs, keys=self.keys)
@@ -541,354 +565,151 @@ class FreefallDesktopApp:
         self._ui_q.put(fn)
 
     def _build_ui(self) -> None:
-        outer = tk.Frame(self.root, bg=BG, padx=16, pady=14)
+        P, C = SURFACE, SURFACE_2  # window panel and the cards on it
+        self.root.configure(bg=P)
+        outer = tk.Frame(self.root, bg=P, padx=18, pady=16)
         outer.pack(fill="both", expand=True)
+        icon = ("Segoe MDL2 Assets", 11)
 
-        # Header
-        hdr = tk.Frame(outer, bg=BG)
-        hdr.pack(fill="x", pady=(0, 12))
+        def flat(parent, text, cmd, *, bg=C, fg=FG_DIM, font=FONT_XS, padx=10, pady=4, hover=BORDER):
+            b = tk.Button(parent, text=text, command=cmd, bg=bg, fg=fg, activebackground=hover, activeforeground=FG,
+                          relief="flat", bd=0, padx=padx, pady=pady, font=font, cursor="hand2")
+            _bind_hover(b, bg, hover)
+            return b
 
-        left = tk.Frame(hdr, bg=BG)
-        left.pack(side="left", fill="x", expand=True)
-
-        title_row = tk.Frame(left, bg=BG)
-        title_row.pack(fill="x")
-        self._dot_cv = tk.Canvas(title_row, width=10, height=10, bg=BG, highlightthickness=0, bd=0)
+        # Header: drop logo, name, then status, Live, settings, hide
+        hdr = tk.Frame(outer, bg=P)
+        hdr.pack(fill="x", pady=(0, 14))
+        logo = tk.Canvas(hdr, width=24, height=24, bg=P, highlightthickness=0, bd=0)
+        logo.create_oval(5, 6, 21, 22, fill=ACCENT, outline="")
+        logo.create_polygon(2, 2, 9, 9, 11, 7, fill=ACCENT, outline="")
+        logo.create_oval(9, 11, 14, 15, fill=ON_ACCENT, outline="")
+        logo.pack(side="left", padx=(0, 8))
+        tk.Label(hdr, text="Freefall", bg=P, fg=FG, font=FONT_TITLE).pack(side="left")
+        flat(hdr, "\uE921", self._hide, bg=P, font=icon, padx=6, hover=C).pack(side="right")
+        flat(hdr, "\uE713", self._open_settings, bg=P, font=icon, padx=6, hover=C).pack(side="right")
+        self._live_btn = flat(hdr, "\u25cf Live", self._toggle_live, bg=C, padx=9, pady=3)
+        self._live_btn.pack(side="right", padx=(8, 4))
+        self._status_lbl = tk.Label(hdr, text="Starting brain...", bg=P, fg=FG_DIM, font=FONT_SM)
+        self._status_lbl.pack(side="right")
+        self._dot_cv = tk.Canvas(hdr, width=10, height=10, bg=P, highlightthickness=0, bd=0)
         self._dot_id = self._dot_cv.create_oval(1, 1, 9, 9, fill=AMBER, outline="")
-        self._dot_cv.pack(side="left", padx=(0, 8))
-        tk.Label(title_row, text="Freefall", bg=BG, fg=FG, font=FONT_TITLE).pack(side="left")
+        self._dot_cv.pack(side="right", padx=(0, 6))
 
-        self._status_lbl = tk.Label(left, text="Starting brain...", bg=BG, fg=FG_DIM, font=FONT_XS, anchor="w")
-        self._status_lbl.pack(fill="x", pady=(2, 0))
-
-        right = tk.Frame(hdr, bg=BG)
-        right.pack(side="right")
-
-        self._live_btn = tk.Button(
-            right,
-            text="● Live",
-            command=self._toggle_live,
-            bg=SURFACE_2,
-            fg=FG_DIM,
-            activebackground=BORDER,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=10,
-            pady=4,
-            font=FONT_XS,
-            cursor="hand2",
-        )
-        self._live_btn.pack(side="left", padx=(0, 6))
-
-        gear_btn = tk.Button(
-            right,
-            text="Settings",
-            command=self._open_settings,
-            bg=SURFACE_2,
-            fg=FG,
-            activebackground=BORDER,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=10,
-            pady=4,
-            font=FONT_XS,
-            cursor="hand2",
-        )
-        gear_btn.pack(side="left", padx=(0, 6))
-        _bind_hover(gear_btn, SURFACE_2, BORDER)
-
-        hide_btn = tk.Button(
-            right,
-            text="Hide",
-            command=self._hide,
-            bg=SURFACE_2,
-            fg=FG_DIM,
-            activebackground=BORDER,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=8,
-            pady=4,
-            font=FONT_XS,
-            cursor="hand2",
-        )
-        hide_btn.pack(side="left")
-        _bind_hover(hide_btn, SURFACE_2, BORDER)
-
-        # Actionable alert banner (hidden by default)
+        # Alert banner (hidden until needed)
         self._banner = tk.Frame(outer, bg=BANNER_BG, highlightbackground=AMBER, highlightthickness=1, padx=10, pady=8)
-        self._banner_lbl = tk.Label(
-            self._banner, text="", bg=BANNER_BG, fg=BANNER_FG, font=FONT_SM, wraplength=275, justify="left", anchor="w"
-        )
+        self._banner_lbl = tk.Label(self._banner, text="", bg=BANNER_BG, fg=BANNER_FG, font=FONT_SM, wraplength=300,
+                                    justify="left", anchor="w")
         self._banner_lbl.pack(side="left", fill="x", expand=True)
         self._banner_fix_btn = tk.Button(
-            self._banner,
-            text="Fix in Settings",
-            command=self._open_settings,
-            bg=AMBER,
-            fg="#111827",
-            activebackground="#D97706",
-            activeforeground="#111827",
-            relief="flat",
-            bd=0,
-            padx=9,
-            pady=3,
-            font=FONT_XS,
-            cursor="hand2",
-        )
+            self._banner, text="Fix in Settings", command=self._open_settings, bg=AMBER, fg="#111827",
+            activebackground="#D97706", activeforeground="#111827", relief="flat", bd=0, padx=9, pady=3,
+            font=FONT_XS, cursor="hand2")
         self._banner_fix_btn.pack(side="left", padx=(8, 4))
-        tk.Button(
-            self._banner,
-            text="✕",
-            command=self._dismiss_banner,
-            bg=BANNER_BG,
-            fg=BANNER_FG,
-            activebackground=WARN_BG,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=4,
-            pady=2,
-            font=FONT_XS,
-            cursor="hand2",
-        ).pack(side="right")
+        tk.Button(self._banner, text="\u2715", command=self._dismiss_banner, bg=BANNER_BG, fg=BANNER_FG,
+                  activebackground=WARN_BG, activeforeground=FG, relief="flat", bd=0, padx=4, pady=2,
+                  font=FONT_XS, cursor="hand2").pack(side="right")
 
-        # First-run privacy note (one line, dismissed for good once accepted)
-        self._privacy = tk.Frame(outer, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=6)
-        tk.Label(
-            self._privacy,
-            text="Privacy: screenshots and your voice go only to the AI provider you pick. Keys stay encrypted on this PC.",
-            bg=SURFACE, fg=FG_DIM, font=FONT_XS, wraplength=330, justify="left",
-        ).pack(side="left")
-        tk.Button(
-            self._privacy, text="Got it", command=self._accept_privacy, bg=SURFACE_2, fg=FG, relief="flat",
-            bd=0, padx=8, pady=2, font=FONT_XS, cursor="hand2",
-        ).pack(side="right")
+        # First-run privacy note
+        self._privacy = tk.Frame(outer, bg=C, padx=12, pady=8)
+        tk.Label(self._privacy, text="Your screen and voice go only to the AI provider you pick. Keys stay encrypted on this PC.",
+                 bg=C, fg=FG_DIM, font=FONT_XS, wraplength=320, justify="left").pack(side="left")
+        flat(self._privacy, "Got it", self._accept_privacy, bg=P, fg=FG, padx=8, pady=2, hover=BORDER).pack(side="right")
         if not self.cfg.privacy_ack:
-            self._privacy.pack(fill="x", pady=(0, 8))
+            self._privacy.pack(fill="x", pady=(0, 10))
 
-        # Segmented Mode Control
-        self._seg_track = tk.Frame(outer, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=3, pady=3)
-        self._seg_track.pack(fill="x", pady=(0, 4))
-        for key, title, _desc in MODE_META:
-            btn = tk.Button(
-                self._seg_track,
-                text=title,
-                command=lambda k=key: self._set_mode(k),
-                bg=SURFACE,
-                fg=FG_DIM,
-                activebackground=SURFACE_2,
-                activeforeground=FG,
-                relief="flat",
-                bd=0,
-                padx=8,
-                pady=5,
-                font=FONT_SM,
-                cursor="hand2",
-            )
-            btn.pack(side="left", fill="x", expand=True, padx=1)
-            self._mode_btns[key] = btn
-
-        self._mode_hint_lbl = tk.Label(outer, text="", bg=BG, fg=FG_MUTED, font=FONT_XS, anchor="w")
-        self._mode_hint_lbl.pack(fill="x", pady=(0, 10))
-        self._refresh_mode_buttons()
-
-        # Hero Ask Card
-        ask_card = tk.Frame(outer, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=10)
-        ask_card.pack(fill="x", pady=(0, 10))
-
-        self._ask_text = tk.Text(
-            ask_card,
-            bg=SURFACE,
-            fg=FG_MUTED,
-            insertbackground=FG,
-            font=FONT_UI,
-            height=2,
-            width=46,
-            wrap="word",
-            bd=0,
-            highlightthickness=0,
-            padx=2,
-            pady=2,
-        )
-        self._ask_text.insert("1.0", "Ask Freefall to guide, explain, or automate...")
-        self._ask_text.pack(fill="x")
+        # Ask box: mic, text, hotkey, send
+        ask = tk.Frame(outer, bg=C, highlightbackground=BORDER, highlightthickness=1, padx=8, pady=8)
+        ask.pack(fill="x")
+        self._ptt_btn = tk.Button(ask, text="\uE720", bg=ACCENT_SOFT, fg=ACCENT, activebackground=ERR_STRONG,
+                                  activeforeground=FG, relief="flat", bd=0, width=3, pady=6, font=("Segoe MDL2 Assets", 13),
+                                  cursor="hand2")
+        self._ptt_btn.pack(side="left", padx=(0, 8))
+        self._ptt_btn.bind("<ButtonPress-1>", lambda _e: self._start_talk(from_mouse=True))
+        self._ptt_btn.bind("<ButtonRelease-1>", lambda _e: self._end_talk(from_mouse=True))
+        send_btn = tk.Button(ask, text="\u21B5", command=self._submit_text, bg=ACCENT, fg=ON_ACCENT,
+                             activebackground=ACCENT_HOVER, activeforeground=ON_ACCENT, relief="flat", bd=0,
+                             padx=10, pady=4, font=FONT_BOLD, cursor="hand2")
+        send_btn.pack(side="right", padx=(8, 0))
+        _bind_hover(send_btn, ACCENT, ACCENT_HOVER)
+        self._hotkey_lbl = tk.Label(ask, text=self._hotkey_label(), bg=P, fg=FG_DIM, font=FONT_MONO, padx=6, pady=2,
+                                    highlightbackground=BORDER, highlightthickness=1)
+        self._hotkey_lbl.pack(side="right")
+        self._ask_text = tk.Text(ask, bg=C, fg=FG_MUTED, insertbackground=FG, font=FONT_UI, height=2, width=24,
+                                 wrap="word", bd=0, highlightthickness=0, padx=2, pady=4)
+        self._ask_text.insert("1.0", "Ask Freefall to do something")
+        self._ask_text.pack(side="left", fill="x", expand=True)
         self._ask_text.bind("<FocusIn>", self._on_ask_focus_in)
         self._ask_text.bind("<FocusOut>", self._on_ask_focus_out)
         self._ask_text.bind("<Return>", self._on_ask_return)
 
-        bar = tk.Frame(ask_card, bg=SURFACE)
-        bar.pack(fill="x", pady=(8, 0))
+        # Mode: one segmented control and one line of help
+        self._seg_track = tk.Frame(outer, bg=C, padx=3, pady=3)
+        self._seg_track.pack(fill="x", pady=(12, 0))
+        for key, title, _desc in MODE_META:
+            btn = tk.Button(self._seg_track, text=title, command=lambda k=key: self._set_mode(k), bg=C, fg=FG_DIM,
+                            activebackground=P, activeforeground=FG, relief="flat", bd=0, padx=6, pady=6,
+                            font=FONT_SM, cursor="hand2")
+            btn.pack(side="left", fill="x", expand=True, padx=1)
+            self._mode_btns[key] = btn
+        self._mode_hint_lbl = tk.Label(outer, text="", bg=P, fg=FG_DIM, font=FONT_SM, anchor="w")
+        self._mode_hint_lbl.pack(fill="x", pady=(8, 0))
+        self._refresh_mode_buttons()
 
-        self._ptt_btn = tk.Button(
-            bar,
-            text=f"Hold Mic ({self._hotkey_label()})",
-            bg=SURFACE_2,
-            fg=FG,
-            activebackground=ERR_STRONG,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=10,
-            pady=5,
-            font=FONT_XS,
-            cursor="hand2",
-        )
-        self._ptt_btn.pack(side="left")
-        self._ptt_btn.bind("<ButtonPress-1>", lambda _e: self._start_talk(from_mouse=True))
-        self._ptt_btn.bind("<ButtonRelease-1>", lambda _e: self._end_talk(from_mouse=True))
+        # Quick actions
+        chips = tk.Frame(outer, bg=P)
+        chips.pack(fill="x", pady=(12, 0))
 
-        self._clear_btn = tk.Button(
-            bar,
-            text="Clear Draw",
-            command=self._clear_drawings,
-            bg=SURFACE_2,
-            fg=FG_DIM,
-            activebackground=BORDER,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=9,
-            pady=5,
-            font=FONT_XS,
-            cursor="hand2",
-        )
-        self._clear_btn.pack(side="left", padx=(6, 0))
+        def chip(text, cmd):
+            b = tk.Button(chips, text=text, command=cmd, bg=P, fg=FG_DIM, activebackground=C, activeforeground=FG,
+                          relief="flat", bd=0, padx=11, pady=4, font=FONT_SM, cursor="hand2",
+                          highlightbackground=BORDER, highlightthickness=1)
+            _bind_hover(b, P, C)
+            b.pack(side="left", padx=(0, 6))
+            return b
 
-        send_btn = tk.Button(
-            bar,
-            text="Send ↵",
-            command=self._submit_text,
-            bg=ACCENT,
-            fg=ON_ACCENT,
-            activebackground=ACCENT_HOVER,
-            activeforeground=ON_ACCENT,
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=5,
-            font=FONT_BOLD,
-            cursor="hand2",
-        )
-        send_btn.pack(side="right")
-        _bind_hover(send_btn, ACCENT, ACCENT_HOVER)
-
-        stop_btn = tk.Button(
-            bar,
-            text="Stop",
-            command=self._stop_active,
-            bg=SURFACE_2,
-            fg=RED,
-            activebackground=ERR_BG,
-            activeforeground=ERR_FG,
-            relief="flat",
-            bd=0,
-            padx=9,
-            pady=5,
-            font=FONT_XS,
-            cursor="hand2",
-        )
-        stop_btn.pack(side="right", padx=(0, 6))
-        _bind_hover(stop_btn, SURFACE_2, ERR_BG)
-
-        # Quick actions + notes
-        chips = tk.Frame(outer, bg=BG)
-        chips.pack(fill="x", pady=(0, 8))
         for label, prompt in QUICK_CHIPS:
-            tk.Button(
-                chips, text=label, command=lambda t=prompt: self._quick(t), bg=SURFACE_2, fg=FG,
-                activebackground=BORDER, activeforeground=FG, relief="flat", bd=0, padx=9, pady=4,
-                font=FONT_XS, cursor="hand2",
-            ).pack(side="left", padx=(0, 6))
-        self._note_btn = tk.Button(
-            chips, text="\u25cf Capture note", command=self._toggle_note, bg=SURFACE_2, fg=FG,
-            activebackground=BORDER, activeforeground=FG, relief="flat", bd=0, padx=9, pady=4,
-            font=FONT_XS, cursor="hand2",
-        )
-        self._note_btn.pack(side="left", padx=(0, 6))
-        tk.Button(
-            chips, text="Memory & Notes", command=lambda: open_memory_notes(self), bg=SURFACE_2, fg=FG_DIM,
-            activebackground=BORDER, activeforeground=FG, relief="flat", bd=0, padx=9, pady=4,
-            font=FONT_XS, cursor="hand2",
-        ).pack(side="right")
+            chip(label, lambda t=prompt: self._quick(t))
+        self._note_btn = chip("\u25cf Capture note", self._toggle_note)
 
-        # Activity Card (Current / Last Reply + Recent list)
-        self._activity_card = tk.Frame(
-            outer, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=10
-        )
-        self._activity_card.pack(fill="x", pady=(0, 10))
+        # Current task: steps with ticks and times, Stop
+        tk.Label(outer, text="Current task", bg=P, fg=FG_MUTED, font=FONT_XS, anchor="w").pack(fill="x", pady=(16, 6))
+        self._activity_card = tk.Frame(outer, bg=C, padx=14, pady=12)
+        self._activity_card.pack(fill="x")
+        top = tk.Frame(self._activity_card, bg=C)
+        top.pack(fill="x")
+        self._task_title_lbl = tk.Label(top, text="Ready when you are.", bg=C, fg=FG, font=FONT_BOLD, anchor="w",
+                                        wraplength=250, justify="left")
+        self._task_title_lbl.pack(side="left", fill="x", expand=True)
+        self._stop_btn = tk.Button(top, text="\u25a0 Stop", command=self._stop_active, bg=P, fg=FG, activebackground=ERR_BG,
+                                   activeforeground=ERR_FG, relief="flat", bd=0, padx=10, pady=3, font=FONT_XS,
+                                   cursor="hand2", highlightbackground=BORDER, highlightthickness=1)
+        _bind_hover(self._stop_btn, P, ERR_BG)
+        self._elapsed_lbl = tk.Label(top, text="", bg=C, fg=FG_MUTED, font=FONT_MONO)
+        self._task_badge = tk.Label(top, text="", bg=C, fg=FG_DIM, font=FONT_XS, padx=7, pady=1)
+        self._steps_box = tk.Frame(self._activity_card, bg=C)
+        self._steps_box.pack(fill="x", pady=(6, 0))
+        self._reply_lbl = tk.Label(self._activity_card, text="Type above, or hold the mic key to speak.", bg=C,
+                                   fg=FG_DIM, font=FONT_SM, wraplength=370, justify="left", anchor="w")
+        self._reply_lbl.pack(fill="x", pady=(4, 0))
 
-        act_hdr = tk.Frame(self._activity_card, bg=SURFACE)
-        act_hdr.pack(fill="x")
-        tk.Label(act_hdr, text="ACTIVITY", bg=SURFACE, fg=FG_MUTED, font=FONT_XS).pack(side="left")
-        self._task_badge = tk.Label(act_hdr, text="Idle", bg=SURFACE_2, fg=FG_DIM, font=FONT_XS, padx=7, pady=1)
-        self._task_badge.pack(side="right")
+        self._recent_title = tk.Label(outer, text="Recent", bg=P, fg=FG_MUTED, font=FONT_XS, anchor="w")
+        self._recent_box = tk.Frame(outer, bg=P)
 
-        self._task_title_lbl = tk.Label(
-            self._activity_card,
-            text="Ready when you are.",
-            bg=SURFACE,
-            fg=FG,
-            font=FONT_BOLD,
-            wraplength=390,
-            justify="left",
-            anchor="w",
-        )
-        self._task_title_lbl.pack(fill="x", pady=(6, 2))
-
-        self._reply_lbl = tk.Label(
-            self._activity_card,
-            text="Type an instruction above, or hold Ctrl+Alt+Space to speak.",
-            bg=SURFACE,
-            fg=FG_DIM,
-            font=FONT_SM,
-            wraplength=390,
-            justify="left",
-            anchor="w",
-        )
-        self._reply_lbl.pack(fill="x")
-
-        self._recent_box = tk.Frame(self._activity_card, bg=SURFACE)
-        self._recent_box.pack(fill="x", pady=(6, 0))
-
-        # Collapsible Logs Drawer Footer
-        footer = tk.Frame(outer, bg=BG)
-        footer.pack(fill="x")
-        self._logs_btn = tk.Button(
-            footer,
-            text="▸ Logs (0)",
-            command=self._toggle_logs,
-            bg=BG,
-            fg=FG_DIM,
-            activebackground=SURFACE,
-            activeforeground=FG,
-            relief="flat",
-            bd=0,
-            padx=2,
-            pady=2,
-            font=FONT_XS,
-            cursor="hand2",
-        )
+        # Footer: logs and shortcuts
+        footer = tk.Frame(outer, bg=P)
+        footer.pack(fill="x", pady=(12, 0))
+        self._logs_btn = tk.Button(footer, text="\u25b8 Logs (0)", command=self._toggle_logs, bg=P, fg=FG_MUTED,
+                                   activebackground=P, activeforeground=FG, relief="flat", bd=0, padx=2, pady=2,
+                                   font=FONT_XS, cursor="hand2")
         self._logs_btn.pack(side="left")
-        tk.Label(footer, text="Esc×2 Stop · Minimizes to Tray", bg=BG, fg=FG_MUTED, font=FONT_XS).pack(side="right")
+        flat(footer, "Memory & Notes", lambda: open_memory_notes(self), bg=P, fg=FG_MUTED, padx=6, pady=2, hover=C).pack(side="right")
+        self._clear_btn = flat(footer, "Clear drawings", self._clear_drawings, bg=P, fg=FG_MUTED, padx=6, pady=2, hover=C)
+        self._clear_btn.pack(side="right")
 
         self._log_drawer = tk.Frame(outer, bg=LOG_BG, highlightbackground=BORDER, highlightthickness=1)
-        self._log_box = tk.Text(
-            self._log_drawer,
-            bg=LOG_BG,
-            fg=FG_DIM,
-            font=FONT_MONO,
-            height=7,
-            width=52,
-            wrap="word",
-            bd=0,
-            highlightthickness=0,
-            padx=8,
-            pady=6,
-            state="disabled",
-        )
+        self._log_box = tk.Text(self._log_drawer, bg=LOG_BG, fg=FG_DIM, font=FONT_MONO, height=7, width=52, wrap="word",
+                                bd=0, highlightthickness=0, padx=8, pady=6, state="disabled")
         self._log_box.pack(fill="both", expand=True)
 
     def _position_window(self) -> None:
@@ -906,11 +727,10 @@ class FreefallDesktopApp:
             if btn is None:
                 continue
             if key == cur:
-                fill = ACCENT if key in ("guide", "drive") else SURFACE_2
-                btn.configure(bg=fill, fg=FG, font=FONT_BOLD)
+                btn.configure(bg=SURFACE, fg=FG, font=FONT_BOLD)
                 self._mode_hint_lbl.configure(text=desc)
             else:
-                btn.configure(bg=SURFACE, fg=FG_DIM, font=FONT_SM)
+                btn.configure(bg=SURFACE_2, fg=FG_DIM, font=FONT_SM)
 
     def _on_ask_focus_in(self, _evt=None) -> None:
         if self._placeholder_on:
@@ -921,7 +741,7 @@ class FreefallDesktopApp:
     def _on_ask_focus_out(self, _evt=None) -> None:
         if not self._ask_text.get("1.0", "end").strip():
             self._placeholder_on = True
-            self._ask_text.insert("1.0", "Ask Freefall to guide, explain, or automate...")
+            self._ask_text.insert("1.0", "Ask Freefall to do something")
             self._ask_text.configure(fg=FG_MUTED)
 
     def _on_ask_return(self, evt) -> str | None:
@@ -937,6 +757,7 @@ class FreefallDesktopApp:
         if not text:
             return
         self._ask_text.delete("1.0", "end")
+        self._new_run(text)
         self._active_task = text
         self._active_state = "running"
         self._render_activity()
@@ -988,7 +809,7 @@ class FreefallDesktopApp:
         self._ptt_active = True
         self._ptt_mouse = from_mouse
         if self.mic.start():
-            self._ptt_btn.configure(text="● Listening... (Release to send)", bg=RED, fg="#FFFFFF")
+            self._ptt_btn.configure(bg=RED, fg="#FFFFFF")  # red while the keys are held
         else:
             self._ptt_active = False
             self._ptt_mouse = False
@@ -1004,7 +825,7 @@ class FreefallDesktopApp:
         for chunk in self.mic.drain():
             self.client.send_audio_chunk(chunk)
         self.mic.stop()
-        self._ptt_btn.configure(text=f"Hold Mic ({self._hotkey_label()})", bg=SURFACE_2, fg=FG)
+        self._ptt_btn.configure(bg=ACCENT_SOFT, fg=ACCENT)
         if not self.client.end_audio():
             self._append_log("[voice] No audio captured (mic quiet or device idle)")
 
@@ -1050,6 +871,8 @@ class FreefallDesktopApp:
     def _on_task(self, data: dict[str, Any]) -> None:
         state = str(data.get("state", "running"))
         title = str(data.get("title") or self._active_task or "Task")
+        if state == "running" and title != self._run_title:
+            self._new_run(title)
         self._active_task = title
         self._active_state = state
         if state in ("done", "error", "cancelled"):
@@ -1090,28 +913,82 @@ class FreefallDesktopApp:
         self._banner.pack_forget()
         self._position_window()
 
+    def _new_run(self, title: str) -> None:
+        self._run_title, self._steps, self._task_t0 = title, [], time.time()
+
+    def _on_step(self, line: str, state: str, secs: float) -> None:
+        """One action started ("now") or finished ("done" / "error") in the current task."""
+        text = humanize_step(line)
+        for st in reversed(self._steps):
+            if st["line"] == line and st["state"] == "now":
+                st.update(state=state, secs=secs)
+                break
+        else:
+            self._steps.append({"line": line, "text": text, "state": state, "secs": secs})
+        self._render_activity()
+
+    def _tick(self) -> None:
+        """Once a second: the elapsed time of a running task."""
+        try:
+            if self._active_state == "running" and self._task_t0:
+                n = int(time.time() - self._task_t0)
+                self._elapsed_lbl.configure(text=f"{n // 60}:{n % 60:02d}")
+            self.root.after(1000, self._tick)
+        except tk.TclError:
+            pass  # the window is gone
+
     def _render_activity(self) -> None:
-        state_colors = {
-            "running": (ACCENT_SOFT, ACCENT_TEXT, "Running"),
-            "done": (OK_BG, OK_FG, "Done"),
-            "stopped": (WARN_BG, WARN_FG, "Stopped"),
-            "cancelled": (WARN_BG, WARN_FG, "Cancelled"),
-            "error": (ERR_BG, ERR_FG, "Error"),
-        }
-        bg, fg, label = state_colors.get(self._active_state, (SURFACE_2, FG_DIM, "Idle"))
-        self._task_badge.configure(bg=bg, fg=fg, text=label)
+        running = self._active_state == "running"
+        badge = {"done": (OK_BG, OK_FG, "Done"), "stopped": (WARN_BG, WARN_FG, "Stopped"),
+                 "cancelled": (WARN_BG, WARN_FG, "Cancelled"), "error": (ERR_BG, ERR_FG, "Error")}.get(self._active_state)
+        for w in (self._stop_btn, self._elapsed_lbl, self._task_badge):
+            w.pack_forget()
+        if running:
+            self._stop_btn.pack(side="right")
+            self._elapsed_lbl.pack(side="right", padx=(0, 8))
+        elif badge:
+            self._task_badge.configure(bg=badge[0], fg=badge[1], text=badge[2])
+            self._task_badge.pack(side="right")
         self._task_title_lbl.configure(text=self._active_task or "Ready when you are.")
-        self._reply_lbl.configure(
-            text=self._last_reply or "Type an instruction above, or hold Ctrl+Alt+Space to speak."
-        )
+        for child in self._steps_box.winfo_children():
+            child.destroy()
+        for st in self._steps[-6:]:
+            row = tk.Frame(self._steps_box, bg=SURFACE_2)
+            row.pack(fill="x", pady=2)
+            cv = tk.Canvas(row, width=20, height=20, bg=SURFACE_2, highlightthickness=0, bd=0)
+            if st["state"] == "done":
+                cv.create_oval(1, 1, 19, 19, fill=ACCENT_SOFT, outline="")
+                cv.create_text(10, 10, text="\u2713", fill=ACCENT, font=FONT_XS)
+            elif st["state"] == "error":
+                cv.create_oval(2, 2, 18, 18, outline=RED, width=2)
+                cv.create_text(10, 10, text="!", fill=RED, font=FONT_XS)
+            else:
+                cv.create_oval(2, 2, 18, 18, outline=AMBER, width=2)
+            cv.pack(side="left", padx=(0, 9))
+            now = st["state"] == "now"
+            tk.Label(row, text=st["text"], bg=SURFACE_2, fg=FG if now or st["state"] != "done" else FG_DIM,
+                     font=FONT_BOLD if now else FONT_SM, anchor="w").pack(side="left")
+            if st["state"] != "now" and st["secs"]:
+                tk.Label(row, text=f"{st['secs']:.1f} s", bg=SURFACE_2, fg=FG_MUTED, font=FONT_MONO).pack(side="right")
+        self._reply_lbl.configure(text=self._last_reply or ("" if self._steps else "Type above, or hold the mic key to speak."))
         for child in self._recent_box.winfo_children():
             child.destroy()
-        for st, title, _rep in list(self._history)[:3]:
-            row = tk.Frame(self._recent_box, bg=SURFACE)
-            row.pack(fill="x", pady=1)
-            dot_c = GREEN if st == "done" else (RED if st == "error" else AMBER)
-            tk.Label(row, text="●", bg=SURFACE, fg=dot_c, font=FONT_XS).pack(side="left", padx=(0, 6))
-            tk.Label(row, text=title[:54], bg=SURFACE, fg=FG_DIM, font=FONT_XS, anchor="w").pack(side="left")
+        recent = list(self._history)[:3]
+        if recent:
+            self._recent_title.pack(fill="x", pady=(14, 6), before=self._footer_anchor())
+            self._recent_box.pack(fill="x", before=self._footer_anchor())
+        else:
+            self._recent_title.pack_forget()
+            self._recent_box.pack_forget()
+        for st, title, _rep in recent:
+            row = tk.Frame(self._recent_box, bg=SURFACE_2, padx=12, pady=7)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=title[:44], bg=SURFACE_2, fg=FG, font=FONT_SM, anchor="w").pack(side="left")
+            bg, fg, text = {"done": (OK_BG, OK_FG, "Done"), "error": (ERR_BG, ERR_FG, "Error")}.get(st, (WARN_BG, WARN_FG, "Stopped"))
+            tk.Label(row, text=text, bg=bg, fg=fg, font=FONT_XS, padx=7).pack(side="right")
+
+    def _footer_anchor(self) -> tk.Misc:
+        return self._logs_btn.master
 
     def _append_log(self, msg: str) -> None:
         self._logs.append(msg)
@@ -1323,7 +1200,7 @@ class FreefallDesktopApp:
             self.cfg.speak_replies = bool(speak_var.get())
             self.cfg.confirmations = bool(conf_var.get())
             app_settings.save(app_settings.collect(self.cfg))
-            self._ptt_btn.configure(text=f"Hold Mic ({self._hotkey_label()})")
+            self._hotkey_lbl.configure(text=self._hotkey_label())
             dlg.destroy()
             self._dismiss_banner()
             self._append_log("Saved settings; restarting the brain...")
@@ -1446,6 +1323,7 @@ class FreefallDesktopApp:
         self._position_window()
 
     def _quick(self, prompt: str) -> None:
+        self._new_run(prompt[:60])
         self._active_task, self._active_state, self._last_reply = prompt[:60], "running", ""
         self._render_activity()
         self.client.send_text(prompt)

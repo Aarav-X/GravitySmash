@@ -72,6 +72,7 @@ class AppCallbacks:
     on_live_state: Callable[[dict[str, Any]], None] = lambda _d: None
     on_live_transcript: Callable[[str, str, bool], None] = lambda _r, _t, _f: None
     on_task: Callable[[dict[str, Any]], None] = lambda _d: None
+    on_step: Callable[[str, str, float], None] = lambda _line, _state, _secs: None  # state: now | done | error
     on_error: Callable[[str, str], None] = lambda _c, _m: None
 
 
@@ -546,10 +547,14 @@ class BrainSessionClient:
                 continue
             if mode == "dry-run":
                 self.callbacks.on_log(f"[dry-run] {line}")
+                self.callbacks.on_step(line, "done", 0.0)
                 results.append({"cmd_id": cid, "ok": True, "at": self._clock.now(), "observed": {"via": "dry-run"}})
                 continue
             if self._executor is not None:
+                self.callbacks.on_step(line, "now", 0.0)
+                t0 = time.monotonic()
                 res = await self._executor.execute(parsed, self._last_frame)
+                self.callbacks.on_step(line, "error" if res.error is not None else "done", time.monotonic() - t0)
                 results.append(
                     {
                         "cmd_id": cid,
