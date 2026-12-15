@@ -47,6 +47,8 @@ class EnergyVAD:
 
     def feed(self, pcm: bytes) -> list[VADEvent]:
         # Count PCM16 samples so fractional milliseconds survive across chunks.
+        if not pcm:
+            return []
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
