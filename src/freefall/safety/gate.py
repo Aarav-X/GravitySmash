@@ -285,11 +285,17 @@ _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 
 def windows_deny(text: str) -> bool:
-    """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
-    escapes, as the Unix check drops a backslash before a letter."""
+    """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe ^,
+    PowerShell backtick, continuation, and inline quote obfuscation."""
     if WINDOWS_DENY_TEXT.search(text):
         return True
-    return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+    if not any(ch in text for ch in ("^", "`", "'", '"')):
+        return False
+    out = re.sub(r"[\^`]\r?\n", " ", text)
+    out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
+    out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
+    out = re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
+    return bool(WINDOWS_DENY_TEXT.search(out))
 
 
 # Characters that type as Return: line feed and carriage return, Enter
