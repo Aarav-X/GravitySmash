@@ -194,8 +194,11 @@ class LiveAgent:
         await self.backend.close()
 
     def cancel_tools(self) -> None:
+        # task(op="stop") is itself a tool. Let it finish Session.stop and reply.
+        caller = asyncio.current_task()
         for t in list(self.tasks):
-            t.cancel()
+            if t is not caller:
+                t.cancel()
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
