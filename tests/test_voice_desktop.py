@@ -21,6 +21,12 @@ def user32(monkeypatch):
     return api
 
 
+def test_missing_windows_api_cannot_authorize_listening(user32, monkeypatch):
+    monkeypatch.delattr(ctypes, "WinDLL")
+    assert desktop.desktop_unlocked() is False
+    user32.OpenInputDesktop.assert_not_called()
+
+
 def test_input_desktop_checked_each_time(user32):
     names = iter(["Default", "Winlogon", "other", "default"])
 

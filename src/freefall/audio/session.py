@@ -118,11 +118,13 @@ async def run_continuous(
 
     # Only a completed request may pass the address check. An actionable
     # partial could otherwise cause an unrelated final to skip that check.
-    filters = {}
+    pipe = VoicePipeline(SessionSTT(), decider, partial_every_s=float("inf"), on_final=enqueue)
     if getattr(args, "require_wake_word", False):
-        filters["require_wake_word"] = True
+        if not hasattr(pipe, "require_wake_word"):
+            out("Voice input cannot start because the wake word filter is unavailable.")
+            return 2
+        pipe.require_wake_word = True
         out('Start each request with "Freefall". The check happens after transcription.')
-    pipe = VoicePipeline(SessionSTT(), decider, partial_every_s=float("inf"), on_final=enqueue, **filters)
     source_name = "WAV file" if args.voice_file else "microphone"
     out(
         f'LISTENING continuously ({source_name} -> {stt.name}).{_cloud_notice(stt)} Say "stop" or press Ctrl+C to stop.'

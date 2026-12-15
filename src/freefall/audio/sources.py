@@ -7,7 +7,7 @@ import array
 import asyncio
 import wave
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncGenerator
 
 CHUNK_MS = 30
 
@@ -59,7 +59,7 @@ def resample(pcm: bytes, src: int, dst: int) -> bytes:
 
 async def wav_chunks(
     path: str | Path, realtime: bool = True, chunk_ms: int = CHUNK_MS
-) -> AsyncIterator[tuple[bytes, int]]:
+) -> AsyncGenerator[tuple[bytes, int], None]:
     pcm, rate = read_wav(path)
     step = rate * chunk_ms // 1000 * 2
     for i in range(0, len(pcm), step):
@@ -68,7 +68,7 @@ async def wav_chunks(
         yield pcm[i : i + step], rate
 
 
-async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
+async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncGenerator[tuple[bytes, int], None]:
     """Live microphone via sounddevice (pip install 'freefall[voice]')."""
     try:
         import sounddevice as sd

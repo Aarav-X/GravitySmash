@@ -28,6 +28,33 @@ def start(monkeypatch, chunks, words, run, switch, log, *, file=False, release=N
     )
 
 
+@pytest.mark.parametrize("available", [False, True])
+def test_required_wake_word_checked_before_input(monkeypatch, available):
+    args = SimpleNamespace(voice_file="test.wav", live=False, require_wake_word=True)
+    pipe = SimpleNamespace(had_final_decision_failure=False, run=AsyncMock())
+    if available:
+        pipe.require_wake_word = False
+    monkeypatch.setattr(audio, "VoicePipeline", lambda *a, **kw: pipe)
+    monkeypatch.setattr(audio, "make_stt", lambda *_: SimpleNamespace(name="fixture"))
+
+    async def chunks():
+        yield SILENCE, 16000
+
+    def open_source(*args, **kwargs):
+        assert available and pipe.require_wake_word
+        return chunks()
+
+    monkeypatch.setattr(audio, "wav_chunks", open_source)
+    log = []
+    result = asyncio.run(session.run_continuous(args, Config(), LocalDecider(), KillSwitch(), AsyncMock(), log.append))
+    if available:
+        pipe.run.assert_awaited_once()
+        assert result == 1  # no addressed utterance
+    else:
+        pipe.run.assert_not_awaited()
+        assert result == 2 and any("wake word filter is unavailable" in line for line in log)
+
+
 @pytest.mark.parametrize(
     "ending",
     [

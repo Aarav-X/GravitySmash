@@ -11,10 +11,13 @@ UOI_NAME = 2
 
 
 @cache
-def _user32() -> ctypes.WinDLL:
+def _user32() -> ctypes.CDLL:
     from ctypes import wintypes as w
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if win_dll is None:
+        raise OSError("Windows desktop API unavailable")
+    user32 = win_dll("user32", use_last_error=True)
     user32.OpenInputDesktop.argtypes = [w.DWORD, w.BOOL, w.DWORD]
     user32.OpenInputDesktop.restype = w.HANDLE
     user32.GetUserObjectInformationW.argtypes = [w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD, w.LPDWORD]
