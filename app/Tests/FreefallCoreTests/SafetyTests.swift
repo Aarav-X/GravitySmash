@@ -41,6 +41,41 @@ import Testing
         #expect(a.idleFor(now: 6) == 1)
     }
 
+    /// #371: Karabiner-Elements re-posts modifier state (untagged) when the
+    /// front app changes; only a modifier the user newly holds is a takeover.
+    @Test func modifierEventsInterruptOnlyWhenAModifierIsAdded() {
+        let cmd: UInt64 = 0x0010_0000, shift: UInt64 = 0x0002_0000
+        func flags(_ m: UInt64?, _ t: Double, ours: Bool = false) -> ObservedInput {
+            ObservedInput(kind: .flagsChanged, userData: ours ? Freefall.eventTag : 0, time: t, modifiers: m)
+        }
+        var a = InputArbiter()
+        let d = run(&a, [
+            (flags(0, 1), true),            // same state as before (nothing held): a re-post
+            (flags(0, 1.1), true),          // again
+            (flags(cmd, 2, ours: true), true),  // Freefall presses Command for cmd+l
+            (flags(cmd, 2.1), true),        // an untagged echo of that state
+            (flags(0, 2.2, ours: true), true),  // Freefall lets go
+            (flags(0, 2.3), true),          // echo of the release
+            (flags(shift, 3), true),        // the user holds Shift: takeover
+            (flags(shift, 3.1), true),      // repeat of that state
+            (flags(shift | cmd, 3.2), true), // the user adds Command: takeover
+            (flags(shift, 3.3), true),      // releases Command
+            (flags(0, 3.4), true),          // releases Shift
+            (flags(cmd, 4), false),         // idle: never interrupts
+        ])
+        #expect(d == [.ignore, .ignore, .ignore, .ignore, .ignore, .ignore,
+                      .interrupt, .ignore, .interrupt, .ignore, .ignore, .ignore])
+        // Without a known modifier state (older callers) a modifier event still interrupts, as before.
+        var b = InputArbiter()
+        #expect(b.observe(flags(nil, 1), agentBusy: true) == .interrupt)
+        // Bits outside the modifier keys (device-specific, non-coalesced) do not count.
+        var c = InputArbiter()
+        #expect(c.observe(flags(0x0000_0100, 1), agentBusy: true) == .ignore)
+        // Everything else is unchanged: a key press or click still interrupts.
+        #expect(c.observe(ObservedInput(kind: .keyDown, keyCode: 0, time: 2), agentBusy: true) == .interrupt)
+        #expect(c.observe(ObservedInput(kind: .mouseDown, time: 3), agentBusy: true) == .interrupt)
+    }
+
     @Test func smallMouseJitterDoesNotInterrupt() {
         var a = InputArbiter()
         let d = run(&a, [
