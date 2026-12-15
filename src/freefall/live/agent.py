@@ -553,7 +553,9 @@ class LiveAgent:
             ready.append(p.raw)
         async with self.act_lock:
             out = await self.s.live_act(ready)
-        return {"ok": not any("denied" in o or "error" in o or "not drawn" in o for o in out), "done": out}
+        # Labels can contain status words. A capped or interrupted batch is incomplete.
+        ok = len(out) == len(lines) and not any(act_failed(status) for status in out)
+        return {"ok": ok, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:

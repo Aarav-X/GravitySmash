@@ -419,6 +419,39 @@ def test_draw_tool_draws_at_found_targets_and_never_acts():
     assert acted == []
 
 
+@pytest.mark.parametrize(
+    "lines, busy, sent, ok",
+    [
+        (['answer "Read the error log"'], False, 1, True),
+        (['label 10 10 "Access denied"', 'card 10 30 "Map not drawn to scale"'], False, 2, True),
+        (["clear"], True, 0, False),
+        (["circle 20 20 5"] * 12, False, 12, True),
+        (["circle 20 20 5"] * 13, False, 12, False),
+    ],
+    ids=["answer", "label-and-card", "busy", "at-limit", "over-limit"],
+)
+def test_live_draw_reports_the_outcomes_of_all_requested_lines(lines, busy, sent, ok):
+    async def run():
+        s, _ = local_session()
+        s.local = False
+        s.capabilities.add("draw")
+        s.request = AsyncMock(return_value={"ok": True})
+        s.acting = busy
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        try:
+            result = await agent.tool_draw(lines)
+            assert [call.kwargs["cmds"][0]["line"] for call in s.request.await_args_list] == lines[:sent]
+            if busy:
+                assert result["done"][0].startswith("busy:")
+            else:
+                assert result["done"] == [f"{line} (ok)" for line in lines[:sent]]
+            assert result["ok"] is ok
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_frame_pacing_fast_when_speaking_slow_when_idle():
     async def run():
         s, _ = local_session()
