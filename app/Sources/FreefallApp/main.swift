@@ -89,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
+            .combineLatest(state.$screenWatch)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
@@ -227,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
+        b.image = StatusIcon.image(running: activity.isActive || state.screenWatch.request != nil)
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         if state.status == .connected {

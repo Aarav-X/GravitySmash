@@ -284,7 +284,10 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off
+    @Published var status: ConnectionStatus = .off {
+        didSet { if status != .connected { screenWatch = ScreenWatch() } }
+    }
+    @Published var screenWatch = ScreenWatch()
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
@@ -470,8 +473,9 @@ final class AppState: ObservableObject {
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+        if let text = screenWatch.indicator { return text }
+        return Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+                                    active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -509,8 +513,10 @@ final class AppState: ObservableObject {
     }
 
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+        if let title = screenWatch.title { return title }
+        let sharing = Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+                                              active: menuBarActivity.isActive)
+        return screenWatch.matched ? "Watch matched · " + sharing : sharing
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -650,6 +656,7 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        cfg.watchUI = !quietSessions && forcedMode == nil && (captureMode == .screen || sharedApp != nil)
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
@@ -674,6 +681,9 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            if s.config.watchUI && s.config.captureEnabled {
+                self.screenWatch = ScreenWatch(created, consent: self.consent, target: s.config.targetApp)
+            }
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -692,6 +702,10 @@ final class AppState: ObservableObject {
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
+        }
+        s.events.watchState = { [weak self, weak s] update in
+            guard let self, let s, self.session === s else { return }
+            if self.screenWatch.receive(update) { self.overlay.model.say("Watch matched.") }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -722,6 +736,7 @@ final class AppState: ObservableObject {
     /// by the model or the Live model, so the brain starts it as a model task
     /// (origin "model") and it never becomes a remembered task or preference.
     func ask(_ text: String, replay: Bool = false) {
+        guard screenWatch.request == nil else { overlay.model.showError("Cancel the watch first."); return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if let session, status == .connected, disclosureAccepted {
@@ -801,6 +816,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        if on && screenWatch.request != nil { overlay.model.showError("Cancel the watch first."); return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
