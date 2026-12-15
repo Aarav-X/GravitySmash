@@ -38,6 +38,11 @@ Xvfb ":$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp +extension COMPOSITE +e
   >"$SCRATCH/xvfb.log" 2>&1 &
 PIDS+=($!)
 export DISPLAY=":$DISPLAY_NUM"
+# Run from a Wayland desktop, the inherited session would win: GTK would open
+# the fixtures on the real screen, and the client would pick the Wayland
+# portal. Make the virtual X server the only display.
+unset WAYLAND_DISPLAY
+export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
 for _ in $(seq 100); do
   [ -S "/tmp/.X11-unix/X$DISPLAY_NUM" ] && break
   sleep 0.05
