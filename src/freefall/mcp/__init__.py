@@ -4,7 +4,9 @@ import asyncio
 import hmac
 import json
 import os
+import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -60,12 +62,21 @@ class Bridge:
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         try:
-            reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
-        except (FileNotFoundError, ConnectionRefusedError):
+            if sys.platform == "win32":
+                endpoint = json.loads(Path(path).read_text())
+                reader, writer = await asyncio.open_connection("127.0.0.1", int(endpoint["port"]), limit=16 << 20)
+                token = str(endpoint["token"])
+            else:
+                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+                token = None
+        except (FileNotFoundError, ConnectionRefusedError, OSError, ValueError, KeyError, TypeError):
             pass
         else:
             try:
-                writer.write(json.dumps(dict(op=op, **args)).encode() + b"\n")
+                request = dict(op=op, **args)
+                if token is not None:
+                    request["token"] = token
+                writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
                 response = json.loads(await reader.readline())
             finally:

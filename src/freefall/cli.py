@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import os
 import sys
 import time
@@ -647,9 +648,10 @@ def cmd_serve(args):
     try:
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
-        if exc.errno == 48:  # EADDRINUSE on macOS
+        if exc.errno == errno.EADDRINUSE:
+            check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
             print(f"error: port {args.port} is already in use. Another brain may be running "
-                  f"(check with: lsof -i :{args.port}), or pass --port.", file=sys.stderr)
+                  f"(check with: {check}), or pass --port.", file=sys.stderr)
             return 2
         raise
     except KeyboardInterrupt:
