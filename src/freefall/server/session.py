@@ -295,12 +295,11 @@ class Session:
                             }
                         )
             case "input.audio.end":
-                if (
-                    not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
-                ):
-                    raise ValueError("missing audio or busy")
+                if not self.audio:
+                    await self.label("Idle")
+                    return
+                if self.transcription and not self.transcription.done():
+                    self.transcription.cancel()
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
