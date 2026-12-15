@@ -279,12 +279,34 @@ public final class ClientSession {
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
-        if config.captureEnabled {
-            startCapture()
-        } else if config.blankFrames {
+        // On-demand capture: start ScreenCaptureKit only when a task or voice input runs
+        // so macOS's "Currently Sharing" menu-bar pill stays hidden while idle.
+        if !config.captureEnabled && config.blankFrames {
             startBlankFrames()
         }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+    }
+
+    var idleCaptureWork: DispatchWorkItem?
+
+    func ensureCapture() {
+        idleCaptureWork?.cancel()
+        idleCaptureWork = nil
+        if config.captureEnabled && !capturing {
+            startCapture()
+        }
+    }
+
+    func scheduleIdleCaptureStop() {
+        idleCaptureWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.capturing else { return }
+            self.capturer?.stop()
+            self.capturer = nil
+            self.capturing = false
+        }
+        idleCaptureWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
     }
 
     func startCapture() {
@@ -361,10 +383,12 @@ public final class ClientSession {
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
+        ensureCapture()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
+        ensureCapture()
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
@@ -372,6 +396,7 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
+        ensureCapture()
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -421,6 +446,7 @@ public final class ClientSession {
     public func startLive(provider: String? = nil) {
         stopped = false
         tap?.resetKillSwitch()
+        ensureCapture()
         send(EventType.liveStart, LiveStart(provider: provider))
     }
 
@@ -592,6 +618,12 @@ public final class ClientSession {
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
+                if l.label == "Idle" || l.label == "Paused" {
+                    scheduleIdleCaptureStop()
+                } else {
+                    idleCaptureWork?.cancel()
+                    idleCaptureWork = nil
+                }
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
             }
