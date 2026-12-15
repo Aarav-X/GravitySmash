@@ -6,6 +6,8 @@ from time import perf_counter
 import httpx
 
 from ..providers._http import client
+from ..providers.base import ProviderError
+from ..redact import redact
 from ..providers.openai_responses import image_part
 from .structured import answers, levels, validate
 
@@ -40,17 +42,27 @@ class OpenAIDecisions:
             "input": [{"role": "user", "content": parts}],
             "questions": [question(q) for q in questions],
         }
-        key = self.api_key or os.environ["OPENAI_API_KEY"]
+        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        if not key:
+            raise ProviderError("OpenAI Decisions: no API key configured")
         # Pooled per base URL: risk, step_done and replan questions reuse one
         # warm TLS connection instead of a fresh handshake per call.
-        response = await client(self.base_url).post(
-            f"{self.base_url}/decisions",
-            json=body,
-            headers={"Authorization": f"Bearer {key}"},
-            timeout=httpx.Timeout(30.0, connect=10.0),
-        )
-        response.raise_for_status()
-        return answers(questions, response.json()["answers"], self.name, start)
+        try:
+            response = await client(self.base_url).post(
+                f"{self.base_url}/decisions",
+                json=body,
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=httpx.Timeout(30.0, connect=10.0),
+            )
+            response.raise_for_status()
+            rows = response.json()["answers"]
+        except httpx.HTTPStatusError as exc:
+            raise ProviderError(f"OpenAI Decisions HTTP {exc.response.status_code}") from None
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"OpenAI Decisions request failed: {redact(type(exc).__name__)}") from None
+        except (ValueError, KeyError, TypeError):
+            raise ProviderError("OpenAI Decisions returned a malformed response") from None
+        return answers(questions, rows, self.name, start)  # ValueError on bad rows (callers rely on it)
 
 
 def create(model, config):
