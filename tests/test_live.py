@@ -254,6 +254,52 @@ def test_act_rejects_raw_coordinates_and_unknown_refs():
     assert by_ref["ok"] and near["ok"]
 
 
+
+def test_live_act_holds_the_session_until_it_finishes():
+    """While a Live act waits (gate, confirmation pill, app ack), nothing else may act."""
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        release, entered = asyncio.Event(), asyncio.Event()
+
+        class SlowBrain:
+            async def raw(self, lines):
+                entered.set()
+                await release.wait()  # e.g. a confirmation pill is up
+                return [f"{lines[0]} (ok)"]
+
+        real_brain = s.brain
+        s.brain = lambda *a, **k: SlowBrain()
+        first = asyncio.create_task(s.live_act(["press enter"]))
+        await asyncio.wait_for(entered.wait(), 2)
+        out = {}
+        for name, text in (("task", "open the notes app"), ("instant", "scroll down")):
+            try:
+                await s.start(text)
+                out[name] = "started"
+            except ValueError as e:
+                out[name] = str(e)
+        try:
+            await s.call("act", lines=["press enter"])
+            out["mcp_act"] = "ran"
+        except ValueError as e:
+            out["mcp_act"] = str(e)
+        out["second"] = await s.live_act(["press enter"])
+        release.set()
+        out["first"] = await first
+        s.brain = real_brain
+        s.idle()  # the slot is free again
+        out["after"] = await s.live_act(["press enter"])
+        await s.live_stop()
+        return out
+
+    out = asyncio.run(run())
+    assert out["task"].startswith("busy") and out["instant"].startswith("busy"), out
+    assert out["mcp_act"].startswith("busy"), out
+    assert out["second"][0].startswith("busy: another Live action"), out
+    assert out["first"] == ["press enter (ok)"]
+    assert out["after"][-1].startswith("press enter (ok")
+
 def test_frame_pacing_fast_when_speaking_slow_when_idle():
     async def run():
         s, _ = local_session()
