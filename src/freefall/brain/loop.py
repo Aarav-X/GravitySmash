@@ -691,7 +691,7 @@ class Brain:
     async def run(self, task: str) -> RunResult:
         """Run a task; watcher/turn cleanup and release_all run even on cancellation."""
         self._run_cleaned = False
-        self._active_turn_task = None
+        self._active_turn_task: asyncio.Task | None = None
         try:
             return await self._run_inner(task)
         finally:

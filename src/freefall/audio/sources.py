@@ -62,6 +62,12 @@ async def wav_chunks(path: str | Path, realtime: bool = True, chunk_ms: int = CH
         yield pcm[i : i + step], rate
 
 
+class _MicQueue(asyncio.Queue[bytes]):
+    """Bounded mic queue carrying its drop count (oldest-first drops)."""
+
+    dropped_chunks: int = 0
+
+
 async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
     """Live microphone via sounddevice (pip install 'freefall[voice]')."""
     try:
@@ -69,8 +75,7 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
     loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
-    q.dropped_chunks = 0  # oldest-first drops when the consumer stalls
+    q = _MicQueue(maxsize=100)  # drops oldest when the consumer stalls
 
     def _put(data: bytes) -> None:  # runs on the loop thread
         if q.full():

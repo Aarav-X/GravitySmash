@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import Any
 
 from PIL import Image
 
@@ -119,7 +120,7 @@ class MSSBackend:
     def __init__(self) -> None:
         import mss
 
-        self._mss = mss.mss()
+        self._mss: Any = mss.mss()
 
     def close(self) -> None:
         mss = getattr(self, "_mss", None)

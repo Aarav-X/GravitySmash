@@ -141,6 +141,7 @@ class VoicePipeline:
         if not text:
             return
         fired = self._fired
+        p: float | None
         if fired or self.decider is None:
             p, dms, failed = 1.0, 0.0, False
         else:

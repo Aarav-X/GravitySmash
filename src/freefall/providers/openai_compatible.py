@@ -90,11 +90,13 @@ class OpenAICompatibleProvider:
             if "error" in ev and ev.get("error") is not None:
                 msg = error_detail(ev.get("error"), "message", "type", "code", default="")
                 raise ProviderError(f"{self.vendor} error: {msg[:200]}")
-            choices = ev.get("choices") if isinstance(ev.get("choices"), list) else []
+            raw_choices = ev.get("choices")
+            choices = raw_choices if isinstance(raw_choices, list) else []
             for choice in choices:
                 if not isinstance(choice, dict):
                     continue
-                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                raw_delta = choice.get("delta")
+                delta = raw_delta if isinstance(raw_delta, dict) else {}
                 text = delta.get("content")
                 if text:
                     self.timing.mark_token()

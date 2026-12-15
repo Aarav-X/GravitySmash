@@ -100,12 +100,15 @@ class GeminiProvider:
                     if "error" in ev and ev.get("error") is not None:
                         detail = error_detail(ev.get("error"), "status", "message", "code")
                         raise ProviderError(f"Gemini error: {detail[:200]}")
-                    cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
+                    raw_cands = ev.get("candidates")
+                    cands = raw_cands if isinstance(raw_cands, list) else []
                     for cand in cands:
                         if not isinstance(cand, dict):
                             continue
-                        content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
-                        parts = content.get("parts") if isinstance(content.get("parts"), list) else []
+                        raw_content = cand.get("content")
+                        content = raw_content if isinstance(raw_content, dict) else {}
+                        raw_parts = content.get("parts")
+                        parts = raw_parts if isinstance(raw_parts, list) else []
                         for part in parts:
                             if not isinstance(part, dict):
                                 continue

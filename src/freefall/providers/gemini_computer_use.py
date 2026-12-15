@@ -503,12 +503,15 @@ class GeminiComputerUseProvider:
                 if usage.get("candidatesTokenCount") is not None:
                     self.timing.output_tokens = usage.get("candidatesTokenCount")
 
-            cands = event.get("candidates") if isinstance(event.get("candidates"), (list, tuple)) else ()
+            raw_cands = event.get("candidates")
+            cands = raw_cands if isinstance(raw_cands, (list, tuple)) else ()
             for cand in cands:
                 if not isinstance(cand, dict):
                     continue
-                content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
-                parts = content.get("parts") if isinstance(content.get("parts"), (list, tuple)) else ()
+                raw_content = cand.get("content")
+                content = raw_content if isinstance(raw_content, dict) else {}
+                raw_parts = content.get("parts")
+                parts = raw_parts if isinstance(raw_parts, (list, tuple)) else ()
                 for part in parts:
                     if not isinstance(part, dict):
                         continue
