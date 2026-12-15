@@ -63,6 +63,16 @@ make check-windows     # the real backends type-check for x86_64-pc-windows-msvc
 make test-clients      # plus the real brain: tests/brain_platform.rs checks ctrl is planned for this client
 ```
 
+If every build script fails on Windows with `LNK1104: cannot open file
+...build_script_build-*.exe`, the checkout path is too long: files under
+`clients\target` add about 130 characters, and the linker cannot open paths
+over 260. Clone to a shorter path, or point Cargo at a short folder for the
+session:
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\ft"
+```
+
 `tests/e2e_windows.rs` runs on a real Windows desktop only (the
 `windows-latest` CI job sets `FREEFALL_WINDOWS_E2E=1`): it starts the brain
 with a scripted fake model and the fixture app (`src/bin/fixture.rs`: a Name
