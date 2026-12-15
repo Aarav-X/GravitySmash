@@ -280,6 +280,8 @@ def test_spoken_type_preserves_the_area_code(offline, whisper, monkeypatch):  # 
     whisper.text = 'Type "Call (212) 555-0147" [BLANK_AUDIO]'
 
     async def body(c, created, planner):
+        # Typing spaces with unknown focus would need confirmation.
+        await c.send("client.state", held=[], pointer=dict(x=1, y=1), ax_focus=dict(role="AXTextField", title="Notes"))
         await c.speak("en_open_type")
         await c.wait(finished)
         assert planner.calls == []
