@@ -581,6 +581,17 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
+                # Later lines depend on the action succeeding. A failed open,
+                # for example, leaves typing aimed at the previous app. Keep
+                # mode refusals and the session's stale-target replan separate.
+                if cmd.verb in MUTATING and not self.refuses(cmd):
+                    error = timing.extra.get("error")
+                    if timing.extra.get("verdict") == "deny":
+                        self.killswitch.trigger(f"{cmd.verb} denied")
+                    elif error and error != "stale_target":
+                        self.killswitch.trigger(f"{cmd.verb} failed: {error}")
+                if self.killswitch.stopped:
+                    continue
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
@@ -694,7 +705,8 @@ class Brain:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
-        return n_cmds, stopped
+        # The dispatcher may have stopped after the provider's last chunk.
+        return n_cmds, stopped or self.killswitch.stopped
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,

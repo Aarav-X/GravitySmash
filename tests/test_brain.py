@@ -296,3 +296,50 @@ def test_a_question_after_some_work_still_hands_over():
                                  dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+
+def test_failed_cli_open_cannot_type_in_the_previous_app():
+    script = 'open "Example"\ntype "sample"\npress return\ndone "filled"\n'
+    brain, provider, backend, _ = make(script, dry_run=False, max_turns=1, app_response_timeout_s=0.01)
+    # Use the CLI's real open refusal, still with the recording DryRunBackend.
+    brain.executor.live = True
+    provider.chunk = len(script)  # all the lines are already queued when open fails
+    result = asyncio.run(brain.run("fill the form"))
+    assert backend.posted == []
+    assert result.status == "stopped" and "open" in result.summary
+    assert [t.command for t in result.timings] == ['open "Example"']
+    assert "needs the Freefall app client" in result.timings[0].extra["error"]
+
+
+def test_declined_step_does_not_run_following_keys_or_retry():
+    asked = []
+
+    async def decline(cmd, verdict):
+        asked.append(cmd.verb)
+        return False
+
+    script = 'type "sample"\npress tab\ndone "filled"\n'
+    brain, provider, backend, _ = make(script, decider=FakeDecider({"risk": 4}), dry_run=False,
+                                       app_response_timeout_s=0.01)
+    brain.gate.live = True
+    brain.gate.confirm = decline
+    result = asyncio.run(brain.run("fill the form"))
+    assert asked == ["type"] and backend.posted == []
+    assert result.status == "stopped" and len(provider.calls) == 1
+    assert [t.extra["verdict"] for t in result.timings] == ["deny"]
+
+
+def test_typing_no_at_the_prompt_does_not_trigger_another_attempt():
+    brain, provider, backend, _ = make('type "sample"\n', decider=FakeDecider({"risk": 4}),
+                                       dry_run=False, app_response_timeout_s=0.01)
+
+    async def decline(cmd, verdict):
+        # The input monitor also sees the user's response in the terminal.
+        brain.interrupt("user key_down")
+        return False
+
+    brain.gate.live = True
+    brain.gate.confirm = decline
+    result = asyncio.run(brain.run("fill the form"))
+    assert result.status == "stopped" and len(provider.calls) == 1
+    assert backend.posted == []
