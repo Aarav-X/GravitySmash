@@ -437,10 +437,14 @@ def test_ollama_is_detected_by_spec_or_its_loopback_port():
     assert not is_ollama("openai-compatible", "http://127.0.0.1:8000/v1")
     assert not is_ollama("lmstudio", "http://localhost:1234/v1")
     assert not is_ollama("openai-compatible", "https://example.com:11434/v1")
-    # Other compatible servers get no Ollama fields.
+    # Other compatible servers get no Ollama fields by default.
     p = get_provider("lmstudio:qwen", Config())
     body = p.payload([Message("user", "hi")], [], 10)
     assert "think" not in body and "reasoning_effort" not in body
+    # Opt-in reasoning_effort applies to any OpenAI-compatible server (TensorFold, oMLX, vLLM, LM Studio).
+    p_effort = get_provider("openai-compatible:Qwen3.8-Flash-Next-MLX-4bit", Config(reasoning_effort="none"))
+    body_effort = p_effort.payload([Message("user", "hi")], [], 10)
+    assert body_effort["reasoning_effort"] == "none" and "think" not in body_effort
 
 
 def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
