@@ -33,10 +33,13 @@ struct OnboardingView: View {
         .ignoresSafeArea()
         .animation(Theme.Motion.soft, value: page)
         .onAppear { perms.poll() }
-        .onChange(of: granted) { _, g in
-            if g, isPermissionPage {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { next() }
-            }
+        .onDisappear { perms.stopPolling() }
+        .task(id: grantedPage) {
+            guard let page = grantedPage else { return }
+            let shouldAdvance = await PermissionAdvance.afterDelay(from: page, delay: {
+                try await Task.sleep(for: .milliseconds(600))
+            }, current: { grantedPage })
+            if shouldAdvance { next() }
         }
     }
 
@@ -49,7 +52,7 @@ struct OnboardingView: View {
         }
     }
 
-    var isPermissionPage: Bool { page.rawValue <= Page.accessibility.rawValue }
+    var grantedPage: Page? { granted ? page : nil }
 
     func next() {
         if let n = Page(rawValue: page.rawValue + 1) { page = n }

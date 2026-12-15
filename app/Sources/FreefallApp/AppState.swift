@@ -454,11 +454,16 @@ final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
     @Published var microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-    var timer: Timer?
+    private var timer: Timer?
 
     func poll() {
-        timer?.invalidate()
+        stopPolling()
+        refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+    }
+    func stopPolling() {
+        timer?.invalidate()
+        timer = nil
     }
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
