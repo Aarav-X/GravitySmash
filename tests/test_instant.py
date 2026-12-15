@@ -56,6 +56,11 @@ from ws_test_server import socket_dir, ws_connection
         ("type hello world", "type", dict(text="hello world")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("open Safari", "open", dict(text="Safari")),
+        ("Open Google Chrome again.", "open", dict(text="Google Chrome")),
+        ("Open the Downloads folder again, please.", "open", dict(text="Downloads")),
+        ("open ~/Projects/Try Again", "open", dict(text="~/Projects/Try Again")),
+        ('open "Try Again"', "open", dict(text="Try Again")),
+        ("Open VS Code.", "open", dict(text="Visual Studio Code")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
@@ -74,6 +79,8 @@ def test_grammar_matches(text, kind, extra):
         "find the cheapest flight to Lisbon",
         "open settings and turn on dark mode",
         "open a new tab",
+        "open the browser window again",
+        "open sample project VS Code",
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
@@ -91,6 +98,31 @@ def test_grammar_matches(text, kind, extra):
 )
 def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("Switch to the summer notes window.", "summer notes"),
+        ("Open my demo project VS Code window", "demo project VS Code"),
+        ("open demo project VS Code", "demo project VS Code"),
+        ("Focus the window named Summer Notes in Preview", "Summer Notes in Preview"),
+        ("Open the Summer Notes window in Preview", "Summer Notes in Preview"),
+    ],
+)
+def test_window_focus_requires_client_capability(text, query):
+    assert instant.match(text, window_focus=False) is None
+    assert instant.plan(instant.match(text, window_focus=True), 10, 10) == [f'open "window: {query}"']
+
+
+@pytest.mark.parametrize("text", ["open a new browser window", "open Summer and send the window", "open a new window"])
+def test_window_lookup_does_not_swallow_other_tasks(text):
+    assert instant.match(text, window_focus=True) is None
+
+
+def test_vscode_open_name_is_specific_to_the_mac_client():
+    assert instant.match("open VS Code", platform="linux").text == "VS Code"
+    assert instant.match("open VS Code", platform="windows").text == "VS Code"
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():

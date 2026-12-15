@@ -44,6 +44,13 @@ _TASKY = re.compile(
     r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
+_WINDOW = re.compile(
+    r"(?:open|focus|switch to|bring up)\s+(?:the\s+|my\s+)?"
+    r"(?:(?P<suffix>.+?)\s+window(?:\s+in\s+(?P<app>.+?))?|window\s+(?:named\s+|called\s+)?"
+    r"(?P<prefix>.+?))(?:\s+again)?",
+    re.I,
+)
+_WINDOW_TASK = re.compile(r"\b(and|then|after|before|if|until)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 _SCROLL = re.compile(
@@ -108,6 +115,7 @@ def match(
     last_scroll: tuple[float, int, int] | None = None,
     now: float | None = None,
     platform: str | None = None,
+    window_focus: bool = False,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
@@ -125,6 +133,21 @@ def match(
     verb = verb.lower()
     rest = rest.strip()
 
+    if window_focus:
+        window = _WINDOW.fullmatch(s)
+        if window:
+            query = (window["suffix"] or window["prefix"]).strip()
+            if window["app"]:
+                query += " in " + window["app"]
+            if (
+                query
+                and not _ARTICLE.match(query)
+                and len(query) <= 120
+                and _OPEN_NAME.fullmatch(query)
+                and not _WINDOW_TASK.search(query)
+            ):
+                return Intent("open", text="window: " + query)
+
     if verb == "type" and rest:
         q = _quoted(rest)
         if q is not None:
@@ -141,8 +164,22 @@ def match(
 
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
-        name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
-        name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
+        # A quoted name or explicit path is literal, including a final "Again".
+        if not name.startswith(("/", "~/")):
+            name = re.sub(r",?\s+again$", "", name, flags=re.I).strip()
+            literal = _quoted(name)
+            if literal is not None:
+                name = literal
+            else:
+                name = re.sub(r"\s+(app|application|folder)$", "", name, flags=re.I).strip()
+                low_name = name.lower()
+                if window_focus and low_name.endswith((" vs code", " vscode", " visual studio code")):
+                    if len(name) <= MAX_OPEN_CHARS and _OPEN_NAME.fullmatch(name) and not _TASKY.search(name):
+                        return Intent("open", text="window: " + name)
+                if low_name.endswith((" window", " tab", " vs code", " vscode", " visual studio code")):
+                    return None  # A named window, tab or project needs the planner.
+                if low_name in {"vs code", "vscode"} and resolve_platform(platform) == "macos":
+                    name = "Visual Studio Code"
         if (
             not name
             or len(name) > MAX_OPEN_CHARS

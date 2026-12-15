@@ -743,7 +743,13 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if key is None and provider is None:
-            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform)
+            intent = instant.match(
+                text,
+                last_scroll=self.last_scroll,
+                now=self.clock.now(),
+                platform=self.platform,
+                window_focus="window.focus" in self.capabilities and not self.local,
+            )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -831,6 +837,10 @@ class Session:
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
         "open_not_found": "no app or folder by that name",
+        "window_not_found": "no matching open window. Which app or title should I look for?",
+        "window_ambiguous": "several windows match. Which app or more specific title should I look for?",
+        "window_requires_drive": "switch to Drive to bring a window forward",
+        "window_focus_failed": "macOS could not focus the matching window",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",
@@ -885,6 +895,10 @@ class Session:
                         else "stopped"
                     )
                 )
+                if why in {"window_ambiguous", "window_not_found", "window_requires_drive", "window_focus_failed"}:
+                    message = self.INSTANT_ERRORS[why]
+                    self.tasks.note(message, t.id)
+                    await self.emit("say", text=message)
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
         except instant.InstantError as exc:
