@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # Dev tree: the website source; exported tree: the website itself.
 CANDIDATES = [ROOT / "scripts" / "public" / "site" / "install.sh", ROOT / "docs" / "install.sh"]
 SCRIPT = next((p for p in CANDIDATES if p.exists()), None)
+if sys.platform == "win32":
+    pytest.skip("install.sh is for macOS and Linux", allow_module_level=True)
 if SCRIPT is None:
     pytest.skip("install.sh not present", allow_module_level=True)
 
