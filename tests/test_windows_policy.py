@@ -14,6 +14,8 @@ from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.safety import gate
 
+from brain_host import as_brain_host
+
 
 @pytest.fixture(autouse=True)
 def windows_platform(monkeypatch):
@@ -76,6 +78,48 @@ def test_windows_delete_and_backspace_are_distinct():
     for key, vk in [("delete", 0x2E), ("backspace", 0x08)]:
         events = plan_events(parse_line(f"press {key}"), None, HeldState())
         assert [windows.VK_NAMES[e.key] for e in events] == [vk, vk]
+
+
+@pytest.mark.parametrize(
+    "spoken, expected, vk, confirm",
+    [
+        ("Backspace", "backspace", 0x08, False),
+        ("ctrl+bksp", "control+backspace", 0x08, False),
+        ("shift backspace", "shift+backspace", 0x08, False),
+        ("delete", "forwarddelete", 0x2E, False),
+        ("shift del", "shift+forwarddelete", 0x2E, True),
+        ("rightshift delete", "rightshift+forwarddelete", 0x2E, True),
+    ],
+)
+def test_instant_press_preserves_delete_direction(spoken, expected, vk, confirm):
+    from freefall import instant
+
+    intent = instant.match("press " + spoken)
+    (line,) = instant.plan(intent, 640, 400)
+    assert line == "press " + expected
+    cmd = parse_line(line)
+    assert cmd.args["keys"] == list(intent.keys)
+    events = plan_events(cmd, None, HeldState())
+    assert [windows.VK_NAMES[e.key] for e in events if e.key not in keys.MODIFIERS] == [vk, vk]
+    verdict = gate.SafetyGate().rule_check(cmd)
+    assert (verdict.action if verdict else None) == ("confirm" if confirm else None)
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+@pytest.mark.parametrize("spoken", ["delete", "backspace"])
+def test_instant_delete_uses_client_keyboard(monkeypatch, platform, spoken):
+    from freefall import instant
+
+    as_brain_host(monkeypatch, platform)
+    forward = spoken == "delete" and platform != "macos"
+    intent = instant.match("press shift " + spoken, platform=platform)
+    expected = ("shift", "forwarddelete" if forward else "delete")
+    assert intent is not None and intent.keys == expected
+    (line,) = instant.plan(intent, 640, 400)
+    cmd = parse_line(line)
+    assert cmd.args["keys"] == list(expected)
+    verdict = gate.SafetyGate(platform=platform).rule_check(cmd)
+    assert (verdict.action if verdict else None) == ("confirm" if forward else None)
 
 
 def test_windows_prompt_preserves_coordinate_space_and_pointer():

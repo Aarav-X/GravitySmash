@@ -27,7 +27,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from .act.keys import parse_combo
+from .act.keys import MODIFIERS, command_key, normalize_key, parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 
@@ -67,6 +67,9 @@ _REPEAT = re.compile(
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
     re.I,
 )
+# These characters also have meaning in the command grammar. Use their
+# named aliases so a planned press parses back to the same keys.
+_PRESS_NAMES = {",": "comma", "`": "backtick", "+": "plus"}
 
 
 class InstantError(ValueError):
@@ -86,10 +89,26 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
+def _punctuation_key(s: str) -> bool:
+    """Is the final comma or period a key in a press command?"""
+    m = re.match(r"press\s+(?:the\s+)?", s, re.I)
+    if not m:
+        return False
+    prefix = s[m.end() : -1]
+    if not prefix or prefix.rstrip().endswith("+"):
+        return True
+    # "Ctrl Shift ." names a key, but "Enter ." ends a sentence.
+    return prefix[-1].isspace() and all(normalize_key(k) in MODIFIERS for k in prefix.replace("+", " ").split())
+
+
 def _clean(text: str) -> str:
     s = text.strip().replace("’", "'")
     s = _POLITE.sub("", s)
-    s = re.sub(r",?\s+please[.!]*$", "", s, flags=re.I)
+    s, polite = re.subn(r"\s+please[.!]*$", "", s, flags=re.I)
+    if polite and s.endswith(",") and not _punctuation_key(s):
+        s = s[:-1]
+    if s.endswith(".") and _punctuation_key(s):
+        return s
     return s.rstrip(" .!").strip()
 
 
@@ -204,11 +223,15 @@ def match(
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s+(key|keys)$", "", chord, flags=re.I).strip()
-        words = chord.replace("+", " ").split()
-        if not words or len(words) > 5:
-            return None
-        keys = parse_combo("+".join(words))
-        if keys is None:
+        # Resolve Delete for the client keyboard before the generated line
+        # passes through the command parser a second time.
+        delete = "backspace" if resolve_platform(platform) == "macos" else "forwarddelete"
+        chord = re.sub(r"\bdelete\b", delete, chord, flags=re.I)
+        # Accept spoken spaces between keys, keeping explicit separators
+        # so parse_combo can distinguish "ctrl++" from an incomplete "ctrl+".
+        parts = ("+".join(part.split()) for part in chord.split("+"))
+        keys = parse_combo("+".join(parts))
+        if keys is None or len(keys) > 5:
             return None
         return Intent("press", keys=tuple(keys))
 
@@ -258,7 +281,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        names = (_PRESS_NAMES.get(key) or command_key(key) for key in intent.keys)
+        return ["press " + "+".join(names)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

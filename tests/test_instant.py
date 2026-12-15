@@ -160,6 +160,45 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
 
 
+@pytest.mark.parametrize(
+    "chord, expected",
+    [
+        ("Ctrl++", ("control", "+")),
+        ("Command + +", ("cmd", "+")),
+        ("control shift++", ("control", "shift", "+")),
+        ("ctrl + c", ("control", "c")),
+        ("ctrl plus", ("control", "+")),
+        (".", (".",)),
+        ("ctrl+.", ("control", ".")),
+        ("ctrl .", ("control", ".")),
+        ("ctrl+f.", ("control", "f")),
+        ("Enter .", ("return",)),
+        ("Ctrl+F .", ("control", "f")),
+        ("the Ctrl Shift .", ("control", "shift", ".")),
+        ("Ctrl+., please.", ("control", ".")),
+        ("plus", ("+",)),
+        ("comma", (",",)),
+        ("ctrl+,", ("control", ",")),
+        ("Ctrl+, please", ("control", ",")),
+        ("Ctrl+F, please", ("control", "f")),
+        ("ctrl period, please.", ("control", ".")),
+        ("backtick", ("`",)),
+        ("shift+grave", ("shift", "`")),
+    ],
+)
+def test_press_preserves_keys_through_command_parsing(chord, expected):
+    intent = instant.match("press " + chord)
+    assert intent is not None and intent.keys == expected
+    (line,) = instant.plan(intent, 640, 400)
+    cmd = parse_line(line)
+    assert isinstance(cmd, Command) and cmd.args["keys"] == list(expected)
+
+
+@pytest.mark.parametrize("chord", ["ctrl+", "+x", "ctrl++c", "shift+++", "ctrl+alt+cmd+shift+fn++"])
+def test_press_rejects_incomplete_or_oversize_chords(chord):
+    assert instant.match("press " + chord) is None
+
+
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 def test_open_is_a_gated_command(monkeypatch, platform):
     # The client's own platform, with its brain on the same machine.
