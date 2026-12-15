@@ -897,6 +897,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    from .audio.early import early_enabled
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -914,7 +915,14 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
-    pipe = VoicePipeline(stt, decider, partial_every_s=cfg.partial_every_s, on_intent=on_intent, on_final=on_final)
+    pipe = VoicePipeline(
+        stt,
+        decider,
+        partial_every_s=cfg.partial_every_s,
+        on_intent=on_intent,
+        on_final=on_final,
+        early=early_enabled(cfg),
+    )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 

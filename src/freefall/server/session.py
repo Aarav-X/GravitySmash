@@ -15,9 +15,10 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, ocr
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError
+from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -33,6 +34,7 @@ from ..providers import get_provider
 from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
+from ..live.resolve import match_ax_unique
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
@@ -192,6 +194,9 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        # Transcribes push to talk in the pause before the keys are released
+        # (audio/early.py); one per recording, handed to listen() at the end.
+        self.early = None
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -362,17 +367,18 @@ class Session:
             return
         if kind == 2:
             if len(payload) % 2:
-                self.audio.clear()
+                self.drop_audio()
                 raise ValueError("invalid PCM16")
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
                 # Not an invalid event: the user just talked long. Nothing of
                 # this recording is transcribed or sent anywhere.
-                self.audio.clear()
+                self.drop_audio()
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
+            self.feed_early(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -418,10 +424,58 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    async def locate_target(self, name, frame):
+        """Where the control called `name` is on `frame`, without a model:
+        (element number, centre) from the target app's accessibility table,
+        else (None, point) from the frame's own text (ocr.py), else None.
+        Only one clear match counts; anything ambiguous is left to the model."""
+        table = self.elements.for_frame(frame.width, frame.height) if self.target_app and not self.local else None
+        if table is not None and len(table):
+            m = match_ax_unique(name, list(table.elements.values()))
+            if m is not None:
+                el = m[0]
+                n = next(k for k, v in table.elements.items() if v is el)
+                return n, (el["x"] + el["w"] // 2, el["y"] + el["h"] // 2)
+        finder = self.text_finder()
+        if finder is not None:
+            hit = await finder.find(name, frame)
+            if hit is not None:
+                return None, (hit.x, hit.y)
+        return None
+
+    def text_finder(self):
+        """On-device text recognition for targets (ocr.py), or None when off or unavailable."""
+        return ocr.default_finder() if self.cfg.ocr else None
+
+    def drop_audio(self):
+        """Discard the push to talk recording so far, and its early transcription."""
+        self.audio.clear()
+        if self.early is not None:
+            self.early.cancel()
+            self.early = None
+
+    def feed_early(self, payload):
+        if self.early is None:
+            try:
+                if not early_enabled(self.cfg):
+                    return
+                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+            except Exception:
+                return  # a bad setting or STT: transcribe at release as before
+        self.early.feed(payload, self.audio)
+
+    async def listen(self, pcm, early=None):
         try:
-            # Silence is never transcribed (nor sent to a cloud speech service).
-            text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+            text = None
+            if early is not None:
+                # Started in the pause before release; None when they spoke
+                # again after it, or it failed: then transcribe it all.
+                text = await early.take()
+                if text is not None and self.telemetry:
+                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+            if text is None:
+                # Silence is never transcribed (nor sent to a cloud speech service).
+                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -480,7 +534,7 @@ class Session:
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False
-                    self.audio.clear()
+                    self.drop_audio()
                     await self.emit(
                         "error",
                         code="audio",
@@ -492,7 +546,7 @@ class Session:
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
-                    self.audio.clear()  # never prepend it to the next utterance
+                    self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
                 if not self.audio:
@@ -501,7 +555,8 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                early, self.early = self.early, None
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -744,6 +799,14 @@ class Session:
         # always planned by the model.
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform)
+            if intent is not None and intent.kind == "click" and intent.text:
+                # "click Export": instant only when the control is found on
+                # screen exactly once; otherwise the model looks for it.
+                frame = self.ring.newest()
+                found = await self.locate_target(intent.text, frame) if frame is not None else None
+                self.idle()  # nothing else started during the lookup
+                if found is None:
+                    intent = None
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -866,7 +929,14 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                element = at = None
+                if intent.kind == "click" and intent.text:
+                    # Again on the frame the click is planned on: it may have moved.
+                    found = await self.locate_target(intent.text, frame)
+                    if found is None:
+                        raise instant.InstantError(f"“{intent.text}” is no longer on the screen; try again.")
+                    element, at = found
+                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame), at=at, element=element)
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
                 await b.raw(lines)
@@ -935,7 +1005,9 @@ class Session:
             ax = self.ax_query if "ax.query" in self.capabilities else None
             decider = get_decider(cfg.decider, cfg)
             elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            resolver = Resolver(
+                ax, grounder, self.ring.newest, chooser=decider, elements=elements, text=self.text_finder()
+            )
             agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
         except Exception as exc:
@@ -950,7 +1022,7 @@ class Session:
             await self.emit("live.state", on=False, provider=redact(name), error=reason)
             raise LiveStartError(reason) from None
         self.live = agent
-        self.audio.clear()
+        self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
@@ -1059,7 +1131,7 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         cancelled = []
-        self.audio.clear()
+        self.drop_audio()
         self.audio_overflow = False
         if self.live is not None:
             self.live.cancel_tools()

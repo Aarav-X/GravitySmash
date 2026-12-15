@@ -79,10 +79,11 @@ def test_grammar_matches(text, kind, extra):
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
-        "press the blue button",
+        "click the link in the email",
+        "click Send and close",
+        "press the button",
         "scroll down and click buy",
         "scroll down 500",
-        "click the Send button",
         "again",  # no scroll yet
         "a little more",
         "",
@@ -464,3 +465,35 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+@pytest.mark.parametrize(
+    "text,name,extra",
+    [
+        # A named control is looked up on screen (accessibility, then the
+        # frame's text, test_ocr.py). Not found there exactly once, the
+        # session sends the request to the model as before.
+        ("click the Send button", "Send button", {}),
+        ("press the blue button", "blue", {}),
+        ("click on Export", "Export", {}),
+        ("double click Report.pdf", "Report.pdf", dict(count=2)),
+        ("right click Downloads", "Downloads", dict(button="right")),
+        ('click "Save, then quit"', "Save, then quit", {}),
+    ],
+)
+def test_named_clicks_ask_for_a_lookup(text, name, extra):
+    m = instant.match(text)
+    assert m is not None and m.kind == "click" and m.text == name
+    for k, v in extra.items():
+        assert getattr(m, k) == v
+
+
+def test_a_named_click_plans_the_element_or_the_point_it_was_found_at():
+    m = instant.match("click Export")
+    assert instant.plan(m, 800, 600, element=12) == ["press #12"]
+    assert instant.plan(m, 800, 600, at=(400, 300)) == ["click 400 300"]
+    assert instant.plan(instant.match("double click Export"), 800, 600, element=12, at=(5, 6)) == ["double 5 6"]
+    with pytest.raises(instant.InstantError):
+        instant.plan(m, 800, 600)  # nowhere found
+    with pytest.raises(instant.InstantError):
+        instant.plan(m, 800, 600, at=(900, 10))  # off the frame

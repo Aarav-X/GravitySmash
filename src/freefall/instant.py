@@ -8,6 +8,11 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
+    click [on] <name> | double click <name> | right click <name> | tap <name>
+    press the <name> button    -> on the control called <name>: the target
+                                  app's accessibility element, else the text
+                                  on the frame (ocr.py); found nowhere, or
+                                  found twice, the request goes to the model
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
@@ -38,6 +43,8 @@ MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
 PAGE_FRACTION = 0.85  # a page: this much of the frame height, so a little context stays
 MAX_PAGES = 10
+MAX_TARGET_CHARS = 60
+MAX_TARGET_WORDS = 6
 
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(
@@ -62,6 +69,25 @@ _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]?)?click(?:\s+(?:here|there|it|that))?$", re.I)
+_CLICK_TARGET = re.compile(r"^(double[\s-]?click|right[\s-]?click|click|tap)\s+(?:on\s+)?(.+)$", re.I)
+_PRESS_BUTTON = re.compile(r"^(?:the\s+)?(.+?)\s+button$", re.I)
+_VAGUE = {
+    "here",
+    "there",
+    "it",
+    "that",
+    "this",
+    "me",
+    "him",
+    "her",
+    "them",
+    "something",
+    "anything",
+    "the",
+    "a",
+    "an",
+    "my",
+}
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -76,7 +102,7 @@ class InstantError(ValueError):
 @dataclass(frozen=True)
 class Intent:
     kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    text: str = ""  # open: the name; type: the text; click: the control's name ("" = at the pointer)
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -100,6 +126,27 @@ def _quoted(s: str) -> str | None:
     if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
         return s[1:-1]
     return None
+
+
+def _click_target(name: str) -> str | None:
+    """A control name worth looking up on screen, or None (send it to the model)."""
+    quoted = _quoted(name)
+    if quoted is None:
+        name = re.sub(r"^(?:the|a|an|my)\s+", "", name.strip(), flags=re.I).strip(" .")
+    else:
+        name = quoted.strip()  # quoted: exactly these words, commas and all
+    if (
+        not name
+        or len(name) > MAX_TARGET_CHARS
+        or len(name.split()) > MAX_TARGET_WORDS
+        or "\n" in name
+        or not name.isprintable()
+        or name.lower() in _VAGUE
+        # "the link in the email", "Send and close": a task for the model
+        or (quoted is None and _TASKY.search(name))
+    ):
+        return None
+    return name
 
 
 def match(
@@ -209,7 +256,10 @@ def match(
             return None
         keys = parse_combo("+".join(words))
         if keys is None:
-            return None
+            # "press the Search button": a control, not a key.
+            m = _PRESS_BUTTON.match(rest)
+            name = _click_target(m.group(1)) if m else None
+            return Intent("click", text=name) if name else None
         return Intent("press", keys=tuple(keys))
 
     m = _CLICK.match(low)
@@ -220,6 +270,18 @@ def match(
         if modifier == "right":
             return Intent("click", button="right")
         return Intent("click")
+
+    m = _CLICK_TARGET.match(s)
+    if m:
+        name = _click_target(m.group(2))
+        if name is None:
+            return None
+        word = m.group(1).lower().replace("-", "").replace(" ", "")
+        if word == "doubleclick":
+            return Intent("click", text=name, count=2)
+        if word == "rightclick":
+            return Intent("click", text=name, button="right")
+        return Intent("click", text=name)
 
     m = _REPEAT.match(low)
     if m and last_scroll is not None and now is not None:
@@ -236,8 +298,20 @@ def _scaled(v: int, k: float) -> int:
     return int(math.copysign(max(40, round(abs(v) * k)), v))
 
 
-def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | None = None) -> list[str]:
+def plan(
+    intent: Intent,
+    width: int,
+    height: int,
+    pointer: tuple[int, int] | None = None,
+    *,
+    at: tuple[int, int] | None = None,
+    element: int | None = None,
+) -> list[str]:
     """Command lines for `intent` on a frame of `width` x `height` pixels.
+
+    A click on a named control (`intent.text`) needs where it was found on
+    this frame: `element`, its number in the accessibility table (a plain
+    click becomes `press #N`), or `at`, a point in the frame's pixels.
 
     `pointer` is the user's pointer in that frame's pixels, or None when it
     is unknown or outside the frame. Scrolls land at the pointer when known
@@ -263,6 +337,15 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)]
     if k == "open":
         return ["open " + quote(intent.text)]
+    if k == "click" and intent.text:
+        if element is not None and intent.count == 1 and intent.button == "left":
+            return [f"press #{element}"]
+        if at is None or not (0 <= at[0] < width and 0 <= at[1] < height):
+            raise InstantError(f"Could not find “{intent.text}” on the screen.")
+        x, y = at
+        if intent.count == 2:
+            return [f"double {x} {y}"]
+        return [f"click {x} {y}" + (" right" if intent.button == "right" else "")]
     if k == "click":
         if pointer is None:
             raise InstantError(

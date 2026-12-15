@@ -2,7 +2,9 @@
 
 Order, cheapest first:
 1. the accessibility tree from the client (zero model cost, a few ms);
-2. a grounding model on the newest frame (configurable: Gemini computer use,
+2. the text on the newest frame, read on this computer (ocr.py: no model,
+   tens of ms), when the target is written there exactly once;
+3. a grounding model on the newest frame (configurable: Gemini computer use,
    any vision model through a provider spec, or a local MLX/LM Studio server
    through `openai-compatible:` / `lmstudio:`).
 
@@ -20,6 +22,7 @@ from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
+from ..ocr import TextFinder
 from ..providers.base import Message
 from ..types import Frame
 
@@ -113,7 +116,7 @@ class Found:
     x: int
     y: int
     label: str
-    via: str  # "ax" | "grounder:<name>"
+    via: str  # "ax" | "ax+choice" | "ocr" | "grounder:<name>"
     ms: float
     score: float = 1.0
     role: str = ""
@@ -190,6 +193,29 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     return group[i], best
 
 
+def match_ax_unique(target: str, candidates: list[dict], threshold: float = 0.9) -> tuple[dict, float] | None:
+    """One clear accessibility match for a named control, or None: nothing
+    scores `threshold`, or two elements score the same (two "Reply" buttons).
+    For instant commands, which act without a model to break ties; ordinals
+    ("the second result") are left to the model."""
+    toks = words(target)
+    if any(t in ORDINALS for t in toks):
+        return None
+    roles: set[str] | None = None
+    for t in toks:
+        if t in ROLE_WORDS:
+            roles = (roles or set()) | ROLE_WORDS[t]
+    content = [t for t in toks if t not in STOP and t not in ROLE_WORDS]
+    if not content:
+        return None
+    scored = [(score_candidate(content, roles, c), c) for c in candidates]
+    best = max((s for s, _ in scored), default=0.0)
+    if best < threshold:
+        return None
+    top = [c for s, c in scored if s >= best - 1e-9]
+    return (top[0], best) if len(top) == 1 else None
+
+
 class ProviderGrounder:
     """Ask a vision model for one `click X Y` line on the newest frame.
 
@@ -249,8 +275,9 @@ AX_POLL_S = 0.25
 
 
 class Resolver:
-    """Tiers: AX fuzzy match (free, ms) -> a choice question over the numbered
-    AX table (Decisions API, text only) -> pixel grounder on the frame."""
+    """Tiers: AX fuzzy match (free, ms) -> the frame's own text (free, tens
+    of ms) -> a choice question over the numbered AX table (Decisions API,
+    text only) -> pixel grounder on the frame."""
 
     def __init__(
         self,
@@ -261,14 +288,16 @@ class Resolver:
         max_choices: int = 40,
         *,
         elements: ElementStore | None = None,
+        text: TextFinder | None = None,
     ):
         self.ax_query = ax_query
+        self.text = text
         self.elements = elements
         self.grounder = grounder
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
-        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.stats = {"ax": 0, "ax_choice": 0, "ocr": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
@@ -347,12 +376,25 @@ class Resolver:
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining))
+        frame = self.frame()
+        if self.text is not None and frame is not None:
+            hit = await self.text.find(target, frame)
+            if hit is not None:
+                self.stats["ocr"] += 1
+                return Found(
+                    hit.x,
+                    hit.y,
+                    f"text {hit.text!r}",
+                    "ocr",
+                    (time.perf_counter() - t0) * 1000,
+                    0.9 if hit.exact else 0.8,
+                )
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
                 return self._found(c, "ax+choice", t0, 0.8)
-        frame = self.frame()
+        frame = self.frame()  # the newest, after any choice question
         if self.grounder is not None and frame is not None:
             try:
                 pt = await asyncio.wait_for(self.grounder.locate(target, frame), 15)
