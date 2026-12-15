@@ -290,13 +290,15 @@ def test_prompts_offer_drawing_only_to_clients_that_draw():
 
 # ----------------------------------------------------------------- server
 @asynccontextmanager
-async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):
+async def client(
+    mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp", platform=None
+):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            create = dict(
-                mode=mode, modes=["dry-run", "background", mode], capabilities=list(capabilities), platform="macos"
-            )
+            create = dict(mode=mode, modes=["dry-run", "background", mode], capabilities=list(capabilities))
+            if platform:
+                create["platform"] = platform
             if target:
                 create["target_app"] = target
             await send(ws, "session.create", **create)
@@ -351,18 +353,20 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     asyncio.run(run())
 
 
-def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_a_client_without_draw_gets_only_v1_lines(monkeypatch, platform):
     planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
-        async with client(capabilities=("ax.query",), target=None) as (ws, s):
+        async with client(capabilities=("ax.query",), target=None, platform=platform) as (ws, s):
             await send(ws, "input.text.append", text="where is it")
             lines = await answer_all(ws, 2)
             await until(ws, "task.updated", state="done")
             assert lines == ["circle 40 18 12", 'say "done"']
             prompt = planner.calls[0]["messages"][0].content
-            assert prompt == GUIDE_PROMPT_V1 or prompt.startswith(GUIDE_PROMPT_V1[:200])
+            expected = system_prompt(guide=True, draw=False, platform=platform)
+            assert prompt == expected or prompt.startswith(expected[:200])
 
     asyncio.run(run())
 
