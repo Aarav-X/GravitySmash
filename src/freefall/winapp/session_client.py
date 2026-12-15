@@ -34,6 +34,13 @@ from .overlay import OverlayModel
 DEFAULT_WS_URL = "ws://127.0.0.1:8765/v1/session"
 
 
+def available_modes() -> tuple[str, ...]:
+    """Modes this app can honour. Windows has no background input path yet
+    (WindowsBackend is global SendInput), so Hands-Free is not offered there."""
+    base = ("dry-run", "guide", "background", "drive")
+    return tuple(m for m in base if not (m == "background" and sys.platform == "win32"))
+
+
 @dataclass
 class WinAppConfig:
     brain_url: str = DEFAULT_WS_URL
@@ -52,7 +59,11 @@ class WinAppConfig:
     confirmations: bool = True
     drive_consent: bool = False
     capabilities: tuple[str, ...] = ("draw", "draw.visible", "live", "voice.out")
-    modes: tuple[str, ...] = ("dry-run", "background", "drive", "guide")
+    modes: tuple[str, ...] = field(default_factory=available_modes)
+
+    def __post_init__(self) -> None:
+        if self.mode not in available_modes():
+            self.mode = "dry-run"
 
 
 @dataclass
@@ -311,7 +322,7 @@ class BrainSessionClient:
             await self._ws.send(HEADER.pack(kind, self._clock.now(), seq) + payload)
 
     def _make_executor(self) -> Executor:
-        if self.cfg.mode in ("background", "drive") and sys.platform == "win32":
+        if self.cfg.mode == "drive" and sys.platform == "win32":
             from ..act.windows import WindowsBackend
 
             return Executor(WindowsBackend(), self._clock, self._killswitch, live=True)

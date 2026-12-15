@@ -35,7 +35,7 @@ from ..redact import proxy_passwords, redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
@@ -733,6 +733,15 @@ class Session:
         if self.turn_busy():
             raise ValueError("busy, stop the active task first")
 
+    def require_key(self, spec):
+        """Raise MissingKey when `spec` needs an API key that is not set."""
+        from ..cli import _key_vendor
+
+        vendor = _key_vendor(spec)
+        if vendor is not None and self.cfg.api_key(vendor) is None:
+            envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
+            raise MissingKey(vendor, envs[0])
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -748,6 +757,7 @@ class Session:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
+        self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
@@ -925,6 +935,11 @@ class Session:
                 error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
             )
             raise ValueError("live mode is off while voice stays on this Mac")
+        try:
+            self.require_key(spec)
+        except MissingKey as exc:
+            await self.emit("live.state", on=False, provider=spec, error=str(exc))
+            raise
         backend = None
         self._live_starting = True  # a second live.start while this one connects does nothing
         try:

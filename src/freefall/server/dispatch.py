@@ -144,6 +144,14 @@ class DryRunOnly(ValueError):
         super().__init__(message)
 
 
+class MissingKey(ValueError):
+    """The chosen model needs an API key that is not set (code `missing_key`)."""
+
+    def __init__(self, vendor: str, env: str):
+        self.vendor, self.env = vendor, env
+        super().__init__(f"{vendor} needs {env}, which is not set. Open Settings to add the key.")
+
+
 SCRIPTED_VENDORS = {"fake"}
 
 
