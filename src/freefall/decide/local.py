@@ -210,6 +210,20 @@ def imperative(text: str) -> bool:
     return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
 
 
+def complete_instruction(text: str) -> bool:
+    """Conservative offline check for a finished utterance, never a partial.
+
+    Require an instruction and separate content. Reuse the existing vocabulary
+    and allow unspaced scripts. A bare verb or trailing pause is insufficient.
+    """
+    text = normalize(text).strip()
+    if not imperative(text) or text.endswith((",", ":", "-", "…", "...", "—")):
+        return False
+    for pattern in (IMPERATIVE, IMPERATIVE_I18N, IMPERATIVE_I18N_PLAIN):
+        text = pattern.sub(" ", text)
+    return any(c.isalnum() for c in text)
+
+
 def risk_level(text: str, levels: int = 5) -> float:
     """0 .. levels-1."""
     top = levels - 1
@@ -233,6 +247,8 @@ class LocalDecider:
             if q.kind == "predicate":
                 if q.name == "addressed_to_agent":
                     a.probability = 0.85 if imperative(text) else 0.3
+                elif q.name == "intent_complete" and state and state.get("utterance_ended"):
+                    a.probability = 0.85 if complete_instruction(text) else 0.3
                 elif q.name == "needs_replan":
                     a.probability = 0.1
                 else:

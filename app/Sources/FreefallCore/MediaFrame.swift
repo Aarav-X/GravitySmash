@@ -9,6 +9,8 @@ public struct MediaFrame: Equatable, Sendable {
         case pcm16 = 0x02
         /// Brain -> client: the live agent's voice, PCM16 24 kHz mono.
         case voice = 0x03
+        /// Never eligible for buffering as push-to-talk after Live ends.
+        case speechPlanner = 0x04
     }
 
     public static let headerSize = 13

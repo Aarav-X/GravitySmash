@@ -215,7 +215,10 @@ public struct LiveStart: Codable, Equatable, Sendable {
     /// Play the live model's voice. Spoken replies are opt-in: the brain sends
     /// no voice unless this is true.
     public var speak: Bool?
-    public init(provider: String? = nil, speak: Bool? = nil) {
+    /// The exact Custom speech destination confirmed for this activation.
+    public var speech_url: String?
+    public init(provider: String? = nil, speak: Bool? = nil, speech_url: String? = nil) {
+        self.speech_url = speech_url
         self.provider = provider
         self.speak = speak
     }
@@ -238,7 +241,6 @@ public struct LiveActivity: Codable, Equatable, Sendable {
     public var who: String  // user | agent
     public var active: Bool
     public var interrupted: Bool?
-    public var detail: String?
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {

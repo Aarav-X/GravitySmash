@@ -206,11 +206,15 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 ### Hands-free requests with Custom models
 
-Choose **Custom** in Settings > Models, configure both servers, then turn on **Live**. Start each request with your wake phrase (default “Freefall”). You can also say the phrase alone, then finish one request within six seconds. Set the phrase in Settings > Models or pass `FREEFALL_LIVE_WAKE_WORD` to a brain you start yourself. A client opts in by sending `live.start` with `provider` set to `speech-planner`.
+Hands-free Live starts **off**. In **Settings → Models → Custom**, save your vision and speech servers. The speech field starts with the loopback address of the local Whisper server. Live uses the same server settings and Keychain entries as typed requests and push to talk. “Voice stays on this Mac” disables Live.
 
-**Privacy.** The brain detects speech locally and sends speech segments, **including background conversation**, to the configured transcription server. It checks the wake phrase after transcription. Only addressed requests reach the usual planner and its safety checks. If a transcription is still pending, the brain drops new segments to avoid queuing stale commands. A spoken stop can interrupt a task without the wake phrase. “Voice stays on this Mac” disables Live.
+Turn on **Live** in the popover. Each time, Freefall names the speech server and asks you to confirm that it will transcribe **background conversations too**. Click **Start listening** to proceed. The listening indicator stays visible when the popover closes. Click **Stop Live** or press **Esc twice** to turn it off. Freefall requires a working input tap for Esc, and stops on lock, sleep, session switch or ten minutes without a request.
 
-Turn Live off to stop listening. The app also turns it off when you lock the Mac, and the brain turns off Live after ten minutes without an addressed request.
+Say your wake phrase and the whole request together, for example “Freefall, open the browser.” Set the phrase in Settings → Models. A wake phrase on its own never arms the next utterance. The brain checks the phrase after transcription, then uses the existing local voice checks for an addressed, complete instruction. The offline check is conservative and can miss valid requests. Only accepted requests reach the planner and its safety checks.
+
+Freefall processes audio in memory, drops overlapping turns while transcription is pending and never saves audio or logs rejected transcripts. A separate speech server controls its own retention. Use a server you trust.
+
+Clients opt in with `live.start`, provider `speech-planner` and the confirmed STT base URL in `speech_url`. Wait for `live.state` before sending PCM16 as media kind 4. Late packets are discarded, even if push to talk begins.
 
 ## The macOS app
 

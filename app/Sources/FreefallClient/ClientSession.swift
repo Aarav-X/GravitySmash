@@ -88,6 +88,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var emergencyStop: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -395,8 +396,8 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    public func sendAudio(_ chunk: Data, seq: UInt32) {
-        connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
+    public func sendAudio(_ chunk: Data, seq: UInt32, speechPlanner: Bool = false) {
+        connection.send(media: MediaFrame(kind: speechPlanner ? .speechPlanner : .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
@@ -447,12 +448,17 @@ public final class ClientSession {
         return "off_target_app: Private mode inserts only into \(app); switch to it and try again"
     }
 
+    public var canDetectEscape: Bool {
+        guard let port = tap?.tap else { return false }
+        return CGEvent.tapIsEnabled(tap: port)
+    }
+
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
+    public func startLive(provider: String? = nil, speechURL: String? = nil) {
         stopped = false
         tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
+        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive, speech_url: speechURL))
     }
 
     public func stopLive() {
@@ -1061,6 +1067,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            events.emergencyStop()
             voice.flush()
             escapePressed()
         }

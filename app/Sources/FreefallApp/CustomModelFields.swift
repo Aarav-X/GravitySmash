@@ -16,7 +16,7 @@ struct CustomModelFields: View {
         self.state = state
         self.service = service
         let saved = service == .llm ? state.customLLM : state.customSTT
-        _endpoint = ViewState(initialValue: saved?.baseURL ?? "")
+        _endpoint = ViewState(initialValue: saved?.baseURL ?? (service == .stt ? BrainLaunch.Voice.localURL : ""))
         _model = ViewState(initialValue: saved?.model ?? "")
     }
 
@@ -121,8 +121,8 @@ struct CustomLiveSettings: View {
             }
             .onAppear { phrase = state.wakeWord }
             Text(state.voiceKeptLocal
-                 ? "Local speech is enabled in Voice. Custom STT and Live are inactive."
-                 : "Live sends all speech segments to STT, including background speech. Only addressed requests go to the LLM.")
+                 ? "Voice stays on this Mac is enabled. Custom STT and Live are inactive."
+                 : "Live transcribes background speech. Say the wake phrase and a complete request together. Press Esc twice to stop.")
                 .font(T.callout).foregroundStyle(P.ink2)
         }
     }

@@ -38,6 +38,7 @@ extension AppState {
             guard saveKey(key, account) else { return false }
         }
         AppState.keyPresence.clear()
+        if isCustom && (live || livePrompt != nil) { setLive(false) }
         server.persist(in: defaults)
         switch server.service {
         case .llm:
@@ -46,7 +47,6 @@ extension AppState {
         case .stt: customSTT = server
         }
         guard isCustom, customLLM != nil else { return true }
-        if live { setLive(false) }
         if session == nil && !brain.running && onboarded {
             connect()
         } else {

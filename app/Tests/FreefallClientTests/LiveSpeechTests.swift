@@ -15,3 +15,22 @@ import Testing
     s.say("native audio")
     #expect(speaker.spoken == ["spoken"])
 }
+
+@MainActor @Test func emergencyStopIsLocalEvenWithoutBrainAcknowledgement() {
+    let s = ClientSession(config: SessionConfig())
+    var stopped = false
+    s.events.emergencyStop = { stopped = true }
+    s.escapePressed()
+    #expect(!stopped)
+    s.userInput(.killAll)
+    #expect(stopped && s.stopped)
+}
+
+@Test func speechPlannerAudioIsDistinctFromPushToTalk() throws {
+    let frame = MediaFrame(kind: .speechPlanner, ts: 0, seq: 1, payload: Data([0, 0]))
+    #expect(frame.encoded().first == 4)
+    #expect(frame.kind != .pcm16)
+    let data = try JSONEncoder().encode(LiveStart(provider: CustomServer.live, speech_url: BrainLaunch.Voice.localURL))
+    let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+    #expect(json["speech_url"] == BrainLaunch.Voice.localURL)
+}

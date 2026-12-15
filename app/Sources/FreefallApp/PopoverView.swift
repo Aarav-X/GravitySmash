@@ -10,6 +10,25 @@ struct PopoverView: View {
     @FocusState var askFocused: Bool
 
     var body: some View {
+        if let server = state.livePrompt {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Turn on hands-free Live?", systemImage: "mic.fill").font(.headline)
+                Text(server.liveNotice)
+                    .font(T.callout).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Cancel") { state.setLive(false) }
+                    Spacer()
+                    Button("Start listening") { state.confirmLive(server) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(18).frame(width: 360)
+        } else {
+            controls
+        }
+    }
+
+    private var controls: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
             if let note = state.brainNote, state.status != .connected {

@@ -17,7 +17,8 @@
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
       "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
-      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"}
+      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"},
+      "4": {"name": "speech_planner_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono, discarded outside speech-planner Live"}
     },
     "frame_meta_event": "media.frame.meta"
   },
@@ -275,9 +276,10 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "provider": {"type": ["string", "null"]},
+        "speech_url": {"type": ["string", "null"], "description": "For speech-planner, the exact STT base URL confirmed before listening."},
         "speak": {"type": ["boolean", "null"], "description": "Play the live model's voice. Spoken replies are opt-in: anything but true keeps it silent (transcripts still arrive)."}
       },
-      "examples": [{}, {"provider": "gemini-live", "speak": true}, {"provider": "speech-planner"}]
+      "examples": [{}, {"provider": "gemini-live", "speak": true}, {"provider": "speech-planner", "speech_url": "http://127.0.0.1:8178/v1"}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
@@ -469,8 +471,8 @@
     "LiveActivity": {
       "x-events": ["live.activity"], "x-direction": "brain-to-client", "x-swift": "LiveActivity",
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
-      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}, "detail": {"type": "string"}},
-      "examples": [{"who": "agent", "active": false, "interrupted": true}, {"who": "user", "active": false, "detail": "Transcribing…"}]
+      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
+      "examples": [{"who": "agent", "active": false, "interrupted": true}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",

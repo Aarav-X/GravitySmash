@@ -355,6 +355,14 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        # A Live packet can arrive after timeout or stop. Never buffer it
+        # as the start of the next push-to-talk request.
+        if kind == 4:
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            if self.live is not None and self.live.name == "speech-planner":
+                self.live.feed_audio(payload)
+            return
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -551,7 +559,9 @@ class Session:
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
                 with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                    await self.live_start(
+                        d.get("provider"), speak=d.get("speak") is True, speech_url=d.get("speech_url")
+                    )
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -904,7 +914,7 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None, speak=False):
+    async def live_start(self, provider=None, speak=False, *, speech_url=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
         from ..live.speech_planner import SpeechPlanner
 
@@ -930,6 +940,9 @@ class Session:
             if spec == SpeechPlanner.name:
                 if provider != SpeechPlanner.name:
                     raise ValueError("Select speech-planner explicitly in live.start")
+                # Bind the consent to the same destination the app displayed.
+                if not speech_url or speech_url != cfg.base_url("remote-stt"):
+                    raise ValueError("Confirm the current speech server before starting Live")
                 agent = SpeechPlanner(self)
                 backend = agent
             else:

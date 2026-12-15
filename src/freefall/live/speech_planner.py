@@ -9,7 +9,9 @@ import re
 from ..audio.stt import make_stt
 from ..audio.utterance import clean_transcript, is_stop
 from ..audio.vad import EnergyVAD
+from ..audio.voice import VoicePipeline
 from ..config import split_spec
+from ..decide.local import LocalDecider
 
 
 class SpeechPlanner:
@@ -31,7 +33,8 @@ class SpeechPlanner:
         self.wake = re.compile(rf"^{re.escape(self.wake_word)}(?!\w)[\s,.:!?-]*", re.IGNORECASE)
         self.stt = make_stt(cfg.stt, cfg)
         self.vad = self._new_vad()
-        self.wake_until = 0.0
+        # Never send candidate transcripts to a remote decider or collect VoiceEvents.
+        self.voice = VoicePipeline(self.stt, LocalDecider())
         self.pending = None
         self.job = None
         self.deadline = session.clock.now() + self.idle_seconds
@@ -59,43 +62,41 @@ class SpeechPlanner:
         # Fixed windows also bound the VAD's pre-roll for large audio packets.
         for offset in range(0, len(pcm), 960):
             for event in self.vad.feed(pcm[offset : offset + 960]):
-                if event.kind != "end":
+                # The VAD also ends at a hard cap, potentially mid-sentence.
+                if event.kind != "end" or len(event.pcm) >= self.vad.rate * 2 * self.vad.max_utterance_s:
                     continue
                 if self.pending is not None and not self.pending.done():
                     continue  # Never queue stale commands behind a slow request.
                 self.pending = asyncio.create_task(self._turn(event.pcm))
 
-    async def _detail(self, text):
-        await self.session.emit("live.activity", who="user", active=False, detail=text)
-
     async def _turn(self, pcm):
         s = self.session
         try:
-            follow_up = s.clock.now() < self.wake_until
-            self.wake_until = 0.0
-            await self._detail("Transcribing…")
             if not self._listening():
                 return
             text = clean_transcript(await self.stt.transcribe(pcm, 24000))
+            del pcm
             if not self._listening() or asyncio.current_task().cancelling():
                 return
             wake = self.wake.match(text)
-            request = text[wake.end() :].strip() if wake else text
+            if not wake:
+                return
+            request = text[wake.end() :].strip()
+            if not request:
+                return
             if is_stop(request):
                 await s.stop()
                 return
-            if wake and not request:
-                self.wake_until = s.clock.now() + 6
-                await self._detail(f"Heard “{self.wake_word}”. Say your request now.")
+            score, _ = await self.voice.addressed_probability(request, require_complete=True, ended=True)
+            if score is None or score < self.voice.act_threshold:
                 return
-            if not request or not (follow_up or wake):
-                await self._detail(f"Start your request with “{self.wake_word}”.")
-                return
-            await s.emit("live.transcript", role="user", text=text[:400], final=True)
             if not self._listening() or asyncio.current_task().cancelling():
                 return
             if s.turn_busy():
                 await s.emit("error", code="busy", message="Wait for the current task or say stop.")
+                return
+            await s.emit("live.transcript", role="user", text=text[:400], final=True)
+            if not self._listening() or asyncio.current_task().cancelling():
                 return
             s.request_pointer = None
             await s.start(request, user=True)
@@ -106,7 +107,6 @@ class SpeechPlanner:
 
     def cancel_tools(self):
         self.vad = self._new_vad()
-        self.wake_until = 0.0
         if self.pending and self.pending is not asyncio.current_task():
             self.pending.cancel()
 
