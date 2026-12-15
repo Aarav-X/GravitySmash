@@ -12,7 +12,7 @@ import pytest
 from ws_test_server import socket_dir, ws_connection
 
 from freefall.cli import (app_selection, build_parser, doctor_fixes, doctor_notes, exit_with_app, main,
-                              selected_key_report, serve_notes)
+                              permission_report, selected_key_report, serve_notes)
 from freefall.commands import Command, parse_all, parse_line
 from freefall.config import Config
 from freefall.providers import get_provider
@@ -299,3 +299,13 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", no_tty)
     assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", "--no-tap"]) == 2
     assert "no terminal" in capsys.readouterr().out
+
+
+def test_doctor_permissions_are_labelled_for_the_terminal_not_the_app():
+    perms = [("Screen Recording", "ok", "capture"), ("Accessibility", "MISSING", "AX inspect")]
+    lines = permission_report(perms, "Terminal")
+    assert lines[0] == "Permissions for your terminal (Terminal), not for Freefall.app:"
+    assert "Accessibility" in lines[2] and "MISSING" in lines[2]
+    assert "Freefall.app has its own" in lines[-1] and "cannot read those" in lines[-1]
+    fixes = doctor_fixes(perms, {"openai"}, set(), Config(), host_app="Terminal")
+    assert any("(your terminal, not Freefall.app)" in f for f in fixes)
