@@ -39,6 +39,10 @@ def test_direct_commands_stop_before_sending_a_missing_task(op):
             result = await s.call("act", lines=[line, 'note "blue"'])
             assert len(result) == 1 and "unknown task" in result[0]
             s.request.assert_not_awaited()
+            started = [c.kwargs["cmd_id"] for c in s.emit.await_args_list if c.args == ("computer.safety.started",)]
+            finished = [c.kwargs for c in s.emit.await_args_list if c.args == ("computer.safety.finished",)]
+            assert len(started) == len(finished) == 1
+            assert finished[0]["cmd_id"] == started[0] and finished[0]["outcome"] == "block"
             assert s.tasks.active() == first
             assert s.tasks.notes() == []
             assert not any(c.args == ("task.updated",) for c in s.emit.await_args_list)

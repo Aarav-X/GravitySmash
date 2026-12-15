@@ -715,6 +715,7 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()
             error = f"unknown task #{cmd.args['id']}"
+            await self.gate.finalize(cmd, Verdict("deny", error))
             timing.dispatched_t = self.clock.now()
             timing.extra.update(verdict="deny", error=error)
             self.confirmed.append(f"{cmd.as_written} (error: {error})")
