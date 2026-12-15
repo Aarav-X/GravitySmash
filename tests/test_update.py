@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -214,12 +215,16 @@ def test_download_verifies_and_writes_only_into_folder(gh, feed_dir, key, tmp_pa
     out_dir = tmp_path / "profile" / "updates"
     before = set(tmp_path.rglob("*"))
     seen = []
-    out = update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys), progress=lambda g, t: seen.append(g))
+    with patch.object(Path, "mkdir", autospec=True, side_effect=Path.mkdir) as mkdir:
+        out = update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys), progress=lambda g, t: seen.append(g))
     assert out["status"] == "downloaded"
     assert Path(out["path"]) == out_dir / "Freefall-macOS.dmg"
     assert Path(out["path"]).read_bytes() == DMG
     assert seen[-1] == len(DMG)
-    assert oct(out_dir.stat().st_mode & 0o777) == "0o700"
+    # Check the requested mode everywhere. Only POSIX reports it through stat().
+    mkdir.assert_any_call(out_dir, mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix":
+        assert out_dir.stat().st_mode & 0o777 == 0o700
     new = set(tmp_path.rglob("*")) - before
     assert all(p == out_dir.parent or out_dir in p.parents or p == out_dir for p in new), new
     assert sorted(p.name for p in out_dir.iterdir()) == ["Freefall-macOS.dmg"]
