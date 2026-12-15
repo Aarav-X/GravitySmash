@@ -2,8 +2,8 @@
 failures, draw.event feedback and the answer card (docs/draw.md).
 
 No model calls, no OS input: the server runs on a unix socket (loopback TCP on
-Windows, ws_test_server.py), the planner is the scripted fake provider and the
-test plays a Mac client: only the Mac client draws so far.
+Windows, ws_test_server.py) and the planner is the scripted fake provider.
+The tests simulate Mac, Windows and Linux clients. Only the Mac client draws.
 """
 
 import asyncio
@@ -25,6 +25,7 @@ from freefall.commands import (
     parse_line,
 )
 from freefall.config import Config
+from freefall.platforms import PLATFORM_NAMES
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 
@@ -362,8 +363,16 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
-def test_a_client_without_draw_gets_only_v1_lines(monkeypatch, platform):
+def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
+    check_guide_without_draw(monkeypatch, "macos")
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_guide_without_draw_uses_the_client_platform(monkeypatch, platform):
+    check_guide_without_draw(monkeypatch, platform)
+
+
+def check_guide_without_draw(monkeypatch, platform):
     planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
@@ -376,7 +385,7 @@ def test_a_client_without_draw_gets_only_v1_lines(monkeypatch, platform):
             prompt = planner.calls[0]["messages"][0].content
             assert prompt.startswith(system_prompt(guide=True, platform=platform, draw=False))
             if platform != "macos":
-                assert f"their {platform.capitalize()} computer" in prompt
+                assert PLATFORM_NAMES[platform] in prompt
             assert 'answer "text"' not in prompt and DRAW_VISIBLE_NOTE not in prompt
 
     asyncio.run(run())
