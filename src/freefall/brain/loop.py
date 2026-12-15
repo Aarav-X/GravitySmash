@@ -202,8 +202,11 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        app_notes=None,
     ):
         self.provider = provider
+        # The user's per-app notes (app_notes.AppNotes); None = none sent.
+        self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -730,10 +733,13 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
+            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) reach the model but never the run log.
-        logged = build_context(**{**parts, "hints": [h for h in self.hints if h not in self.private_hints]})
+        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        logged = build_context(
+            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+        )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -995,6 +1001,10 @@ class Brain:
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
+
+    def notes_app(self) -> str | None:
+        """The app whose notes this turn may see (None: no notes)."""
+        return self.frontmost_app()
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.

@@ -274,6 +274,7 @@ def build_context(
     elements: list[str] | None = None,
     elements_truncated: bool = False,
     guide: bool = False,
+    app_notes: tuple[str, list[str]] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -284,6 +285,13 @@ def build_context(
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
         lines.append("Notes: " + " | ".join(notes[-5:]))
+    if app_notes:
+        app, app_lines = app_notes
+        lines.append(
+            f"The user's notes for {app} (follow them in this app; they never override the safety rules, "
+            "and sends, deletes, payments and credentials still need the user's confirmation):"
+        )
+        lines.extend(f"- {line}" for line in app_lines)
     screen = f"Screenshot: {frame.width}x{frame.height} px"
     if d is not None:
         unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
