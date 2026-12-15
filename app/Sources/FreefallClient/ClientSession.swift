@@ -97,7 +97,8 @@ public final class ClientSession {
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
-    private let simulation = Executor(mode: .dryRun)
+    /// Runs dry-run commands. Internal so tests can read what it recorded.
+    let simulation = Executor(mode: .dryRun)
     /// Changes on every stop. Commands check it on the executor queue right
     /// before they run, and `halt` changes it before it waits on that queue,
     /// so a command queued before a stop never posts input.

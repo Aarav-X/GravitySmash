@@ -35,6 +35,7 @@ import Testing
         await waitUntil { !done.isEmpty }
 
         #expect(done.count == 1 && done[0].0 == "c1" && done[0].1.ok, "\(done.map(\.0))")
+        #expect(done.first?.1.planned.filter { $0.kind == .mouseDown }.count == 1)  // one click, not two
         let posted = BuddyModel.now
         if let f = flight {  // no flight under Reduce Motion
             let landed = f.startTime + f.duration
@@ -50,6 +51,12 @@ import Testing
         overlay.model.advance(pointer: .zero, now: landing + 0.02)
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(done.count == 1 && overlay.model.flight == nil)
+        #expect(recorded(s).filter { $0.kind == .mouseDown }.count == 1)
+    }
+
+    /// Events the dry-run executor recorded, i.e. what a real run would have posted.
+    func recorded(_ s: ClientSession) -> [OSEvent] {
+        (s.simulation.poster as? RecordingPoster)?.log.map(\.0) ?? []
     }
 
     /// The action's ripple is the click: the flight it rides along with does not add a second one.
@@ -96,5 +103,24 @@ import Testing
         s.halt(nack: nil)  // waits on the executor queue: the command runs after the stop
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(done.isEmpty && s.inFlight == nil)
+        #expect(recorded(s).isEmpty)  // the click itself never ran, not just its result
+    }
+
+    /// Esc in the same main-queue turn as the dispatch: the action may already be
+    /// running on the executor queue (that is the point of not waiting for the
+    /// flight), but it must not report, stay in flight, or run again on landing.
+    /// The test above covers a stop that reaches the queue first.
+    @MainActor @Test func userStopRightAfterDispatchCancelsTheAction() async {
+        let (s, overlay) = session()
+        var done = 0
+        s.events.commandDone = { _, _ in done += 1 }
+        overlay.model.advance(pointer: .zero)
+        s.queue = [WireCommand(cmdID: "c1", line: "click 500 250", mode: "dry-run")]
+        s.pump()
+        s.userStop()
+        overlay.model.advance(pointer: .zero, now: BuddyModel.now + 2)  // the flight lands
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(done == 0 && s.inFlight == nil && s.queue.isEmpty)
+        #expect(recorded(s).filter { $0.kind == .mouseDown }.count <= 1)
     }
 }
