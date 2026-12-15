@@ -11,17 +11,24 @@ final class SpeechModels: ObservableObject {
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var working: String?  // the model being downloaded or removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
+    @Published private(set) var statusError: String?
     private var process: Process?
 
     func state(_ id: String) -> SpeechModelState { states[id] ?? .checking }
 
     func refresh() {
+        guard process == nil else { return }
+        statusError = nil
         needsRuntime = false
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
             if let s = LocalSpeechModel.status(line: line) { self?.available = true; self?.states[s.id] = s.state }
-        } end: { _ in }
+        } end: { [weak self] ok in
+            // The command's explicit unavailable response has its own instructions.
+            guard !ok, self?.available == true else { return }
+            self?.statusError = "The brain could not check models on this Mac."
+        }
     }
 
     func install(_ id: String, then done: @escaping () -> Void) {
@@ -131,6 +138,10 @@ struct SpeechRecognitionSection: View {
                     Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
+                if let error = models.statusError {
+                    Text(error).font(T.callout).foregroundStyle(.red)
+                    Button("Retry model check") { models.refresh() }
+                }
                 ForEach(LocalSpeechModel.all) { row($0) }
             } else {
                 Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
@@ -146,7 +157,8 @@ struct SpeechRecognitionSection: View {
                 Text(m.size).font(T.caption).foregroundStyle(P.ink3)
                 Spacer()
                 switch models.state(m.id) {
-                case .checking, .unavailable: ProgressView().controlSize(.small)
+                case .checking, .unavailable:
+                    if models.statusError == nil { ProgressView().controlSize(.small) }
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
                         .disabled(models.working != nil || models.needsRuntime)
