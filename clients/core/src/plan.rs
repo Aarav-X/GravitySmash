@@ -181,6 +181,7 @@ impl Held {
 /// The Python planner uses 40 screenshot pixels per wheel line. Page
 /// movement has the opposite sign and even a small scroll moves one line.
 fn scroll_lines(pixels: i64) -> i64 {
+    // Match Python's round() at half lines so both planners scroll the same distance.
     let lines = (pixels as f64 / 40.0).round_ties_even() as i64;
     if lines == 0 { -pixels.signum() } else { -lines }
 }
