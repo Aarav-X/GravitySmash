@@ -1,6 +1,12 @@
-"""Opt-in TypeSafe System One adapter. No network access until decide()."""
+"""Opt-in TypeSafe System One adapter. No network access until decide().
+
+Talks to TypeSafe directly (`jev[:<model>]`, POST /systemone) or to the same
+model through OpenRouter's Decisions API (`jev:openrouter:typesafe/jev-1.14`,
+POST /decisions), so one OpenRouter key covers planner and decider.
+"""
 
 import base64
+import json
 import os
 from time import perf_counter
 from uuid import uuid4
@@ -17,13 +23,17 @@ class JevDecider:
         self.model = model
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        # OpenRouter serves Jev as "typesafe/jev-x.y" on POST /decisions.
+        self.openrouter = "openrouter.ai" in self.base_url
         self.name = f"typesafe:{model}"
 
     async def decide(self, questions, *, text="", images=(), state=None):
         if not questions:
             return []
         validate(questions)
-        key = self.api_key or os.environ["TYPESAFE_API_KEY"]
+        key = self.api_key or os.environ[
+            "OPENROUTER_API_KEY" if self.openrouter else "TYPESAFE_API_KEY"
+        ]
         start = perf_counter()
         items = {}
         for q in questions:
@@ -37,7 +47,22 @@ class JevDecider:
             items[q.name] = item
         evidence = {"text": text, "context": state or {}}
         body = {"model": self.model, "state": evidence, "questions": items}
-        if images:
+        path = "systemone"
+        if self.openrouter:
+            path = "decisions"
+            state = [json.dumps(evidence)]
+            state += [
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": "data:image/jpeg;base64,"
+                        + base64.b64encode(f.jpeg).decode("ascii")
+                    },
+                }
+                for f in images
+            ]
+            body["state"] = state
+        elif images:
             assets = {
                 str(uuid4()): {
                     "type": "image",
@@ -50,7 +75,7 @@ class JevDecider:
             body["assets"] = assets
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(
-                f"{self.base_url}/systemone",
+                f"{self.base_url}/{path}",
                 json=body,
                 headers={"Authorization": f"Bearer {key}"},
             )
@@ -64,6 +89,13 @@ class JevDecider:
 
 
 def create(model, config):
+    if model and model.startswith("openrouter:"):
+        # jev:openrouter:typesafe/jev-1.14 -> OpenRouter Decisions API
+        return JevDecider(
+            model.split(":", 1)[1],
+            api_key=config.api_key("openrouter"),
+            base_url=config.base_url("openrouter") or "https://openrouter.ai/api/v1",
+        )
     return JevDecider(
         model or "jev-latest",
         api_key=config.api_key("typesafe"),

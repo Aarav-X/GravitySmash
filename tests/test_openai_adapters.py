@@ -90,6 +90,29 @@ class AdapterTests(IsolatedAsyncioTestCase):
             )
         self.assertEqual(result[0].probability, 0.9)
 
+    async def test_jev_openrouter(self):
+        def handle(request):
+            self.assertEqual(str(request.url), "https://openrouter.ai/api/v1/decisions")
+            self.assertEqual(request.headers["authorization"], "Bearer or-test")
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "typesafe/jev-1.14")
+            self.assertNotIn("assets", body)
+            self.assertEqual(json.loads(body["state"][0])["text"], "hi")
+            self.assertEqual(
+                body["state"][1]["image_url"]["url"], "data:image/jpeg;base64,YWJj"
+            )
+            return httpx.Response(
+                200, json={"answers": {"done": {"type": "noul", "noul": 0.7}}}
+            )
+
+        with mock_http(handle):
+            result = await JevDecider(
+                "typesafe/jev-1.14",
+                api_key="or-test",
+                base_url="https://openrouter.ai/api/v1",
+            ).decide(QUESTIONS[:1], text="hi", images=[FRAME])
+        self.assertEqual(result[0].probability, 0.7)
+
     async def test_invalid_and_empty(self):
         d = OpenAIDecisions()
         self.assertEqual(await d.decide([]), [])

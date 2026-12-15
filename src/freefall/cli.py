@@ -53,6 +53,8 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
     if vendor in {"openai", "openai-decisions", "decisions"}:
         return cfg.api_key("openai") is not None
     if vendor in {"jev", "typesafe"}:
+        if rest and rest.startswith("openrouter:"):
+            return cfg.api_key("openrouter") is not None
         return cfg.api_key("typesafe") is not None
     if vendor == "structured":
         return _vendor_has_key(cfg, rest)
