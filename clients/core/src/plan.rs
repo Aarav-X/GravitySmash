@@ -24,6 +24,7 @@ impl Mapping {
         let sy = f64::from(fh) / height;
         let px = ((x - left) * sx).floor() as u32;
         let py = ((y - top) * sy).floor() as u32;
+        // plan_capture builds the region around the clipped windows in plan.keep, so px <= fw and py <= fh.
         let pw = ((w * sx).ceil() as u32).min(fw - px);
         let ph = ((h * sy).ceil() as u32).min(fh - py);
         [px, py, pw, ph]
