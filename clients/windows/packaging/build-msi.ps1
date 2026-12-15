@@ -75,6 +75,10 @@ Get-ChildItem -Path $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-It
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+# The Start Menu shortcut runs the desktop app (Tk) with pythonw.exe: both must be in the bundle.
+if (-not (Test-Path (Join-Path $PyDir "pythonw.exe"))) { throw "the archive has no pythonw.exe" }
+& $Python -I -B -c "import tkinter, freefall.winapp.ui"
+if ($LASTEXITCODE -ne 0) { throw "the bundled Python cannot load the desktop app (tkinter missing?)" }
 Copy-Item (Join-Path $Here "freefall-brain.cmd") $Stage
 Copy-Item (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE.txt")
 

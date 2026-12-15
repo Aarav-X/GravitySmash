@@ -2,7 +2,9 @@
   Freefall for Windows: the client binary and the bundled brain (a standalone
   CPython with the brain and its pinned dependencies). WiX Toolset 5, built by
   build-msi.ps1, which stages the files and passes the two variables below.
-  Per-machine install into Program Files; bin\ goes on PATH.
+  Per-machine install into Program Files; bin\ goes on PATH. A Start Menu
+  shortcut opens the desktop app (`freefall app`, the bundled Python's
+  pythonw.exe, so no console window).
 
   Not built or installed on a real machine yet (see ../README.md).
 -->
@@ -26,6 +28,20 @@
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
 
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="StartMenuDir" Name="Freefall" />
+    </StandardDirectory>
+
+    <Component Id="StartMenuShortcut" Directory="StartMenuDir" Guid="3D6F2A71-9B84-4E0C-A1D5-7C2E58B4F0A9">
+      <Shortcut Id="FreefallDesktopShortcut" Name="Freefall"
+                Description="Freefall desktop app: voice, drawing and confirmations"
+                Target="[INSTALLFOLDER]brain\python\pythonw.exe"
+                Arguments="-B -m freefall.cli app"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="RemoveStartMenuDir" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="5B0D6E43-2C55-4B7A-9E0E-4C1E8F0B9A21">
       <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
@@ -33,6 +49,7 @@
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="StartMenuShortcut" />
     </Feature>
   </Package>
 </Wix>

@@ -106,7 +106,9 @@ above are fully tested on macOS.
 the release client in `bin\` (added to PATH), a standalone CPython in
 `brain\python\` checked against the SHA-256 you pass, the brain installed into
 it from this checkout with its exactly pinned dependencies (wheels only), and
-`freefall-brain.cmd` to start it on loopback. No path of the build machine
+`freefall-brain.cmd` to start it on loopback. A Start Menu shortcut, `Freefall`,
+opens the desktop app (`pythonw.exe -B -m freefall.cli app`: no console window);
+the build checks that the bundled Python has `pythonw.exe` and `tkinter`. No path of the build machine
 ships: the client is built with `--remap-path-prefix` for the checkout and
 the cargo home, pip installs with `--no-compile`, `direct_url.json` and the
 `Scripts\` launchers are removed, byte-code is compiled once with
