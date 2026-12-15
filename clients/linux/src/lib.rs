@@ -14,12 +14,14 @@
 //!   ([`atspi`]). Background mode acts through AT-SPI actions (Action,
 //!   EditableText, Component.GrabFocus), never the pointer.
 //!
+//! The `windows` diagnostic ([`x11`]) runs independently of the brain.
 //! The real backends are not built yet: [`real_backends`] says so, and the
 //! binary runs with `--fake` until they are.
 
 pub mod atspi;
 pub mod display;
 pub mod proc;
+pub mod x11;
 
 use freefall_client_core::backend::Backends;
 
