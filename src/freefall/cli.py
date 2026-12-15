@@ -379,8 +379,8 @@ def cmd_doctor(args) -> int:
 
 # ------------------------------------------------------------------------- run
 async def _run_async(args, cfg: Config) -> int:
+    from .act.backend import make_input_backend
     from .act.executor import Executor
-    from .act.quartz import DryRunBackend, QuartzBackend
     from .brain import Brain, BrainConfig, Printer, timing_table
     from .capture.backends import make_backend
     from .capture.capturer import Capturer
@@ -429,7 +429,7 @@ async def _run_async(args, cfg: Config) -> int:
     capturer.start()
 
     killswitch = KillSwitch()
-    exec_backend = QuartzBackend() if live else DryRunBackend()
+    exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       confirm=terminal_confirm, live=live)
@@ -551,7 +551,7 @@ def cmd_run(args) -> int:
             return 2
         cfg.dry_run = False
         if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this Mac. Esc twice stops it.")
+            print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
             if input("Type 'live' to continue: ").strip() != "live":
                 print("aborted")
                 return 2
@@ -659,7 +659,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
-    mode.add_argument("--live", action="store_true", help="inject real input with CGEvent")
+    mode.add_argument("--live", action="store_true", help="inject real input")
     r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
