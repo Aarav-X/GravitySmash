@@ -175,6 +175,21 @@ public final class ClientSession {
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        let browser: () -> URL? = { [weak self] in
+            guard let self, let target = self.config.targetApp else { return nil }
+            let bound = self.capturer?.bound
+            guard !self.config.isPrivate || bound != nil,
+                  let bundle = AXSearch.app(target: target, bound: bound)?.bundleURL?.standardizedFileURL else { return nil }
+            // Only an app registered for both web schemes, never an arbitrary URL handler.
+            for scheme in ["https", "http"] {
+                guard let sample = URL(string: "\(scheme)://example.com"),
+                      NSWorkspace.shared.urlsForApplications(toOpen: sample).contains(where: { $0.standardizedFileURL == bundle })
+                else { return nil }
+            }
+            return bundle
+        }
+        executor.targetBrowser = browser
+        simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
 

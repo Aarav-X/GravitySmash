@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from .act.keys import parse_combo
 from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
+from .commands import MAX_OPEN_CHARS as MAX_LINK_CHARS
+from .open_links import instant_link, link_error
 
 REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
@@ -86,13 +88,6 @@ class Intent:
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
-def _clean(text: str) -> str:
-    s = text.strip().replace("’", "'")
-    s = _POLITE.sub("", s)
-    s = re.sub(r",?\s+please[.!]*$", "", s, flags=re.I)
-    return s.rstrip(" .!").strip()
-
-
 def _quoted(s: str) -> str | None:
     s = s.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
@@ -117,7 +112,17 @@ def match(
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
-    s = _clean(text)
+    # Do this before stripping sentence punctuation: a final dot or ! may
+    # belong to the address. Keep multi-part requests on the planner path.
+    request = _POLITE.sub("", text.strip())
+    request = re.sub(r",?\s+please[.!]*$", "", request, flags=re.I)
+    if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
+        rest = match_open[1]
+        quoted = _quoted(rest)
+        if quoted is not None or not any(c.isspace() for c in rest):
+            if link := instant_link(quoted or rest):
+                return Intent("open", text=link)
+    s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:
         return None
     low = s.lower()
@@ -262,6 +267,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":
+        if error := link_error(intent.text):
+            raise InstantError(error)
+        if len(intent.text) > MAX_LINK_CHARS:
+            raise InstantError(f"open address exceeds {MAX_LINK_CHARS} characters")
         return ["open " + quote(intent.text)]
     if k == "click":
         if pointer is None:
