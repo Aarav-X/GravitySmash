@@ -1,7 +1,8 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
-  groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
+  groq:<model>            Groq /openai/v1/audio/transcriptions (e.g. whisper-large-v3-turbo); the
+                          default when no STT is set and GROQ_API_KEY is the only voice key
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
                           loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)

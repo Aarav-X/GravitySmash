@@ -59,23 +59,41 @@ public enum BrainLaunch {
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    /// Every key Settings can save: the providers', plus Groq's, which is
+    /// only for speech-to-text.
+    public static var keyAccounts: [String] {
+        var out: [String] = []
+        for a in providers.compactMap(\.keyAccount) + ["GROQ_API_KEY"] where !out.contains(a) { out.append(a) }
+        return out
+    }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    /// `groqHears`: the brain will transcribe with Groq (its key is the only
+    /// voice key and the voice is not kept on this Mac); only then does the
+    /// Groq key go along. See `groqHearsVoice`.
+    public static func brainKeyAccounts(provider name: String, liveProvider: String, groqHears: Bool = false) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY", groqHears ? "GROQ_API_KEY" : nil]
+            .compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
+    }
+
+    /// Whether the brain the app starts transcribes with Groq: the same rule
+    /// as the brain's (config.load_config). It does when a Groq key is saved,
+    /// no OpenAI key is, and the voice is not kept on this Mac (`--stt
+    /// whisper-local` or a speech model on this Mac: a choice the brain never overrides).
+    public static func groqHearsVoice(openAIKey: Bool, groqKey: Bool, voiceLocal: Bool) -> Bool {
+        groqKey && !openAIKey && !voiceLocal
     }
 
     /// Environment for the brain the app starts: the app's own environment,

@@ -348,7 +348,7 @@ With `run --voice`, Freefall keeps listening if speech-to-text fails or the deci
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set. When `--stt` is not set anywhere (flag, `FREEFALL_STT` or config file), `GROQ_API_KEY` is set and `OPENAI_API_KEY` is not, voice goes to Groq (`groq:whisper-large-v3-turbo`); a chosen `--stt`, including a model on this computer, is never switched.
 
 | Model | Download | Notes |
 |---|---|---|
