@@ -25,11 +25,9 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     # tests/test_bench_client.py
     "tests/test_bench_client.py::test_client_up_closes_the_log_and_reaps_the_child_when_it_never_connects": "starts a shell script as the client; Windows cannot run it directly",
     # tests/test_chatgpt_provider.py
-    "tests/test_chatgpt_provider.py::test_a_cloned_repo_config_cannot_choose_the_codex_binary": "writes a Windows path into TOML unescaped",
     "tests/test_chatgpt_provider.py::test_a_codex_that_cannot_turn_off_the_shell_is_refused": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_a_hung_turn_times_out_and_is_interrupted": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_app_server_must_prove_no_mcp_server_is_on": POSIX_UID,
-    "tests/test_chatgpt_provider.py::test_chatgpt_needs_no_api_key_and_no_model": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_codex_gets_a_trimmed_environment_and_no_api_keys": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_codex_others_can_replace_is_refused": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_doctor_reports_presence_and_sign_in_without_tokens": POSIX_UID,
