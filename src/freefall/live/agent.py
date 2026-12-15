@@ -89,6 +89,30 @@ TOOLS = [
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
 
+_FAILED = re.compile(r"(?:pointer )?(?:denied|error|skipped|refused|busy)\b")
+_SESSION_REFUSAL = re.compile(r"(?:busy|denied): ")
+
+
+def act_failed(status: str) -> bool:
+    """Whether one act line failed, from its confirmed status.
+
+    The brain reports '<line> (<outcome>)', for example 'type "busy" (ok)';
+    the session alone answers 'busy: ...' or 'denied: ...'. Only the outcome
+    counts: the typed text or a description can contain any word.
+    """
+    if _SESSION_REFUSAL.match(status):
+        return True
+    s = status.rstrip()
+    outcome = s
+    if s.endswith(")"):
+        depth = 0
+        for i in range(len(s) - 1, -1, -1):
+            depth += {")": 1, "(": -1}.get(s[i], 0)
+            if depth == 0:
+                outcome = s[i + 1 : -1]
+                break
+    return _FAILED.match(outcome.strip()) is not None
+
 
 @dataclass
 class LiveMetrics:
@@ -394,7 +418,7 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
