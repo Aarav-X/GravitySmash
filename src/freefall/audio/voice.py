@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from inspect import isawaitable
 from typing import AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
@@ -72,8 +73,28 @@ class VoicePipeline:
         if cb is None:
             return
         r = cb(text)
-        if asyncio.iscoroutine(r):
+        if isawaitable(r):
             await r
+
+    async def _emit_final(self, text: str) -> None:
+        intent = None
+        if not self._fired:
+            self._fired = True
+            if self.on_intent is not None:
+                intent = self.on_intent(text)
+        if not isawaitable(intent):
+            await self._emit(self.on_final, text)
+            return
+
+        # Short requests can reach both callbacks at once. Start the intent
+        # first, but allow its handler to wait for the final transcript.
+        callbacks = (asyncio.ensure_future(intent), asyncio.create_task(self._emit(self.on_final, text)))
+        try:
+            await asyncio.gather(*callbacks)
+        finally:
+            for callback in callbacks:
+                callback.cancel()
+            await asyncio.gather(*callbacks, return_exceptions=True)
 
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
         start = time.monotonic()
@@ -113,11 +134,30 @@ class VoicePipeline:
                     pending.cancel()
                     await asyncio.gather(pending, return_exceptions=True)
                 pending = None
-            await self._final(pcm, rate, start)
+            if pending is None:
+                await self._final(pcm, rate, start)
+            else:
+                # An early intent can outlive the final. A failed intent must
+                # still interrupt a blocked final callback, and vice versa.
+                final = asyncio.create_task(self._final(pcm, rate, start))
+                try:
+                    await asyncio.wait((pending, final), return_when=asyncio.FIRST_COMPLETED)
+                    if pending.done():
+                        await pending
+                        pending = None
+                    await final
+                finally:
+                    final.cancel()
+                    await asyncio.gather(final, return_exceptions=True)
             self._fired = False
 
         try:
             async for pcm, rate in chunks:
+                # A published intent can outlive its utterance. Surface its
+                # failure even on a silent chunk, before replacing the task.
+                if pending_fired and pending is not None and pending.done():
+                    await pending
+                    pending = None
                 if vad is None:
                     vad = EnergyVAD(rate=rate)
                 for ev in vad.feed(pcm):
@@ -159,7 +199,4 @@ class VoicePipeline:
         kind = "final" if (p is not None and p >= 0.5) else "ignored"
         self.events.append(VoiceEvent(kind, text, time.monotonic() - start, p, stt_ms, dms))
         if kind == "final":
-            if not self._fired:
-                self._fired = True
-                await self._emit(self.on_intent, text)
-            await self._emit(self.on_final, text)
+            await self._emit_final(text)
