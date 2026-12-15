@@ -19,7 +19,7 @@ import Testing
     let home = "/Homes/me"
     let folders: Set<String> = ["/Homes/me", "/Homes/me/Downloads", "/Homes/me/Desktop", "/Homes/me/Projects", "/Applications"]
     let apps: [String: [String]] = [
-        "/Applications": ["Safari.app", "Visual Studio Code.app", "Notes.txt"],
+        "/Applications": ["Safari.app", "Visual Studio Code.app", "Brave Browser.app", "Google Chrome.app", "Notes.txt"],
         "/System/Applications": ["System Settings.app", "Notes.app"],
         "/System/Applications/Utilities": ["Terminal.app"],
     ]
@@ -40,6 +40,8 @@ import Testing
         #expect(resolve("System Settings") == .app(path: "/System/Applications/System Settings.app"))
         #expect(resolve("terminal.app") == .app(path: "/System/Applications/Utilities/Terminal.app"))
         #expect(resolve("Notes") == .app(path: "/System/Applications/Notes.app"))  // never Notes.txt
+        #expect(resolve("brave") == .app(path: "/Applications/Brave Browser.app"))
+        #expect(resolve("chrome") == .app(path: "/Applications/Google Chrome.app"))
     }
 
     @Test func refusesFilesMissingThingsAndTraversal() {

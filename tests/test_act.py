@@ -225,3 +225,38 @@ def test_input_monitor_logic():
     assert not ks.stopped
     mon.handle("key_down", ESC_KEYCODE, tagged=False, now=3.2)
     assert ks.stopped and killed == [1]
+
+
+def test_resolve_open_target_and_live_open(monkeypatch, tmp_path):
+    from freefall.act import executor as exec_mod
+
+    docs = tmp_path / "Documents"
+    docs.mkdir()
+    secret = tmp_path / "notes.txt"
+    secret.write_text("hi")
+    pkg = tmp_path / "Fake.app"
+    pkg.mkdir()
+
+    assert exec_mod.resolve_open_target("Documents", home=str(tmp_path)) == ("folder", str(docs))
+    assert exec_mod.resolve_open_target("~/Documents", home=str(tmp_path)) == ("folder", str(docs))
+    assert exec_mod.resolve_open_target(str(secret), home=str(tmp_path)) is None
+    assert exec_mod.resolve_open_target(str(pkg), home=str(tmp_path)) is None
+
+    launched = []
+
+    async def fake_launch(kind, path):
+        launched.append((kind, path))
+        return None
+
+    monkeypatch.setattr(exec_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(exec_mod, "resolve_open_target", lambda name: ("app", "/Applications/Safari.app") if name == "Safari" else None)
+    monkeypatch.setattr(exec_mod, "_launch_macos_open", fake_launch)
+
+    async def go():
+        ex = Executor(DryRunBackend(), SessionClock(), KillSwitch(), live=True)
+        ok = await ex.execute(parse_line('open "Safari"'), None)
+        assert ok.error is None and ok.injected and launched == [("app", "/Applications/Safari.app")]
+        miss = await ex.execute(parse_line('open "NoSuchApp"'), None)
+        assert miss.error == "open_not_found" and not miss.injected
+
+    asyncio.run(go())

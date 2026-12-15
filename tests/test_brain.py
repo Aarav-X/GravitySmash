@@ -267,3 +267,11 @@ def test_missing_verifier_preserves_dry_run_and_explicit_opt_out():
         brain.decider = None
         result = asyncio.run(brain.run("check the label"))
         assert result.status == "done" and result.verified_p is None
+
+
+def test_repeated_identical_say_without_action_stops_early():
+    brain, provider, *_ = make('say "What would you like me to do?"\n', max_turns=6)
+    result = asyncio.run(brain.run("unclear request"))
+    assert result.status == "done"
+    assert result.summary == "What would you like me to do?"
+    assert result.turns == 2 and len(provider.calls) == 2

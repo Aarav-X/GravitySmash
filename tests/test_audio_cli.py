@@ -204,3 +204,40 @@ def test_gemini_stt_mocked(monkeypatch):
     assert seen["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
     assert seen["key"] == "test-key"
     assert seen["mime"] == "audio/wav"
+
+
+def test_whisper_cpp_stt_mocked_and_silence_guard():
+    import struct
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        return httpx.Response(200, json={"text": " open brave \n"})
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with patch.object(stt_mod, "client", return_value=mock_client):
+            rec = stt_mod.make_stt("whisper-cpp:base.en", Config())
+            # Short or silent clips are skipped without calling whisper-server.
+            assert asyncio.run(rec.transcribe(tone(0.1), RATE)) == ""
+            assert asyncio.run(rec.transcribe(b"\x00\x00" * int(RATE * 0.5), RATE)) == ""
+            assert calls == []
+            # Normal speech audio is sent to whisper-server and cleaned.
+            assert asyncio.run(rec.transcribe(tone(0.4), RATE)) == "open brave"
+            assert len(calls) == 1
+    finally:
+        asyncio.run(mock_client.aclose())
+
+    # Low-energy Whisper silence hallucinations are dropped; normal volume is kept.
+    assert stt_mod._clean_whisper_text("you", rms=120.0) == ""
+    assert stt_mod._clean_whisper_text("you", rms=1000.0) == "you"
+    assert stt_mod._clean_whisper_text("[BLANK_AUDIO]", rms=1000.0) == ""
+    quiet = struct.pack("<h", 10) * int(RATE * 0.5)
+    assert stt_mod._pcm16_rms(quiet) < 80.0

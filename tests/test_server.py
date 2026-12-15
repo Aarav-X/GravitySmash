@@ -247,7 +247,9 @@ def test_region_freshness():
     cmd = parse_line("click 5 5")
     s.media(frame(18))
     assert not stale(cmd, old, s.ring.newest(), old.t + 2)
-    s.media(frame(19, "red"))
+    s.media(frame(19, (253, 253, 253)))
+    assert not stale(cmd, old, s.ring.newest(), old.t + 2)  # minor JPEG/pixel jitter
+    s.media(frame(20, "red"))
     assert not stale(cmd, old, s.ring.newest(), old.t + 1)
     assert stale(cmd, old, s.ring.newest(), old.t + 2)
     s.tasks.close()

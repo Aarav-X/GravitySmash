@@ -46,9 +46,17 @@ def stale(cmd, frame, latest, now):
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.convert("RGB").crop(box).tobytes()
 
-    return pixels(frame) != pixels(latest)
+    a, b = pixels(frame), pixels(latest)
+    if a == b:
+        return False
+    if len(a) != len(b) or not a:
+        return True
+    # Ignore tiny JPEG re-compression jitter on an unchanged target; real UI
+    # changes around the click point exceed a few intensity levels on average.
+    mean_diff = sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+    return mean_diff > 6.0
 
 
 class WireGate(SafetyGate):
@@ -143,17 +151,32 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        latest = s.ring.newest()
+        if stale(cmd, frame, latest, s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit(
                 "ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200
             )
+        # When a slower local planner takes >1.5s and we just pixel-verified
+        # that the target area in `latest` still matches `frame` (same display
+        # and size), bind to `latest.seq` so the client's coarse changedRect
+        # bounding box does not reject an unchanged target as stale.
+        cmd_seq = frame.seq
+        if (
+            latest is not None
+            and latest is not frame
+            and target(cmd, frame)
+            and cmd.verb not in ELEMENT_REF_VERBS
+            and (frame.width, frame.height, frame.meta.get("display"))
+            == (latest.width, latest.height, latest.meta.get("display"))
+        ):
+            cmd_seq = latest.seq
         item = dict(
             cmd_id=s.cmd_id,
             line=cmd.raw,
-            seq=frame.seq,
-            frame_seq=frame.seq,
+            seq=cmd_seq,
+            frame_seq=cmd_seq,
             mode=s.mode,
         )
         if point := target(cmd, frame):
@@ -166,9 +189,9 @@ class WireSink(Executor):
         await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
-            return ExecResult(
-                cmd, error=(reply or {}).get("error") or "no acknowledgement"
-            )
+            err = (reply or {}).get("error") or "no acknowledgement"
+            print(f"cmd {s.cmd_id} ({cmd.verb}) rejected: {err}", flush=True)
+            return ExecResult(cmd, error=err)
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)

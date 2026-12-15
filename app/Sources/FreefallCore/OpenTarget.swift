@@ -44,8 +44,31 @@ public enum OpenTarget: Equatable, Sendable {
         }
         guard !n.contains("/") else { return nil }
         let want = low.hasSuffix(".app") ? low : low + ".app"
-        for dir in appDirectories(home: home) {
+        let dirs = appDirectories(home: home)
+        for dir in dirs {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
+        }
+        // Fallback for common short spoken names ("brave" -> "Brave Browser.app",
+        // "chrome" -> "Google Chrome.app"): match a whole word inside an installed
+        // .app bundle name when unambiguous.
+        let stem = low.hasSuffix(".app") ? String(low.dropLast(4)) : low
+        if stem.count >= 3 {
+            let queryWords = stem.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "_" })
+            var prefixHits: [String] = []
+            var wordHits: [String] = []
+            for dir in dirs {
+                for entry in list(dir) where entry.lowercased().hasSuffix(".app") {
+                    let base = String(entry.dropLast(4)).lowercased()
+                    let words = base.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "_" })
+                    if base.hasPrefix(stem + " ") || words.starts(with: queryWords) {
+                        prefixHits.append(dir + "/" + entry)
+                    } else if queryWords.count == 1 && words.contains(queryWords[0]) {
+                        wordHits.append(dir + "/" + entry)
+                    }
+                }
+            }
+            if prefixHits.count == 1 { return .app(path: prefixHits[0]) }
+            if prefixHits.isEmpty && wordHits.count == 1 { return .app(path: wordHits[0]) }
         }
         return nil
     }

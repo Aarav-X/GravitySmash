@@ -390,6 +390,7 @@ class Brain:
             self._opened = cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
+            self.print(f"  error: {res.error}")
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
         self._finish_timing(timing)
 
@@ -897,6 +898,17 @@ class Brain:
                 # the refusals as feedback.
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            if (
+                not self.cfg.guide
+                and self._done_summary is None
+                and not self._turn_mutated
+                and not self._inspected
+                and len(self.said) >= 2
+                and self.said[-1] == self.said[-2]
+            ):
+                result.status = "done"
+                result.summary = self.said[-1]
                 break
             if self._done_summary is not None:
                 summary = self._done_summary

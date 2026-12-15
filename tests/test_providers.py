@@ -97,6 +97,7 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     collect(local, images=())
     assert seen[1].url.host == "localhost" and seen[1].url.port == 11434
     assert "authorization" not in seen[1].headers
+    assert json.loads(seen[1].content)["reasoning_effort"] == "none"
 
 
 def test_http_error_is_sanitized(mock, monkeypatch):

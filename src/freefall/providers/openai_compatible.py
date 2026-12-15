@@ -54,7 +54,12 @@ class OpenAICompatibleProvider:
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        return build_payload(self.model, messages, images, max_tokens)
+        p = build_payload(self.model, messages, images, max_tokens)
+        if self.vendor == "ollama":
+            # Keep local latency low and avoid burning max_tokens on thinking
+            # tokens (e.g. qwen3/qwen3.5) before emitting commands.
+            p["reasoning_effort"] = "none"
+        return p
 
     async def stream(
         self,
