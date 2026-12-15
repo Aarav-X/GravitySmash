@@ -72,6 +72,38 @@ def test_only_future_changes_no_no_yes_one_notification_and_no_task(monkeypatch)
     asyncio.run(run())
 
 
+def test_push_to_talk_explains_the_active_watch_and_stop_still_cancels(monkeypatch):
+    async def run():
+        s, fake = await setup(monkeypatch)
+        monkeypatch.setattr(session, "heard_speech", lambda *args: True)
+
+        async def speak(words):
+            s.cfg.stt = "fake:" + words
+            s.media(HEADER.pack(2, 0, 0) + b"\0\0")
+            await client_says(s, "input.audio.end", [])
+            await s.transcription
+
+        try:
+            await start(s)
+            await event(s, "active")
+            await speak("scroll down")
+            response = s.ws.queue.get_nowait()
+            assert not errors(response)
+            assert response["type"] == "error"
+            assert response["data"]["code"] == "audio_busy"
+            assert response["data"]["message"] == "Cancel the watch to start another task."
+            assert len(response["data"]["message"]) <= 40  # the Mac companion's error bubble
+            assert s.watch and s.watch.key == "one" and not s.current
+            await speak("stop")
+            await event(s, "cancelled")
+            assert not s.turn_busy() and s.watch is None and not fake.calls
+            assert not any(e["type"] in {"computer.commands", "task.updated"} for e in s.ws.text)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_guard_stop_reaches_an_idle_watcher(monkeypatch):
     class Tripped:
         tripped = "private frame refused"
