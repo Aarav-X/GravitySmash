@@ -8,6 +8,8 @@
 //!   as the screencast so absolute pointer positions map to the stream.
 //! - GlobalShortcuts: the stop shortcut (see `monitor`).
 
+use std::time::{Duration, Instant};
+
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
 
 pub const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -21,6 +23,8 @@ pub const DEVICE_KEYBOARD: u32 = 1;
 pub const DEVICE_POINTER: u32 = 2;
 /// ScreenCast cursor mode: drawn into the frames (so the model sees it).
 pub const CURSOR_EMBEDDED: u32 = 2;
+/// How long a started stream may take to deliver its first frame.
+pub const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn source_type(private: bool) -> u32 {
     if private { SOURCE_WINDOW } else { SOURCE_MONITOR }
@@ -54,13 +58,13 @@ pub struct Stream {
 
 impl Stream {
     /// `[x, y, w, h]` in logical points, from the stream properties (or the
-    /// frame size when the compositor gives none).
+    /// frame size when the compositor gives none, or an empty one).
     pub fn bounds(&self, frame: Option<[u32; 2]>) -> Option<[f64; 4]> {
         let [x, y] = self.position.unwrap_or([0, 0]);
         let [w, h] = match (self.size, frame) {
-            (Some(s), _) => s,
-            (None, Some(f)) => [f[0] as i32, f[1] as i32],
-            (None, None) => return None,
+            (Some(s), _) if s[0] > 0 && s[1] > 0 => s,
+            (_, Some(f)) => [f[0] as i32, f[1] as i32],
+            (_, None) => return None,
         };
         (w > 0 && h > 0).then_some([x as f64, y as f64, w as f64, h as f64])
     }
@@ -77,6 +81,22 @@ pub fn private_window(stream: &Stream, target: TargetBinding, frame: Option<[u32
             on_screen: true,
         }],
         _ => Vec::new(),
+    }
+}
+
+/// Polls `latest` until it gives a frame or `timeout` passes. The portal
+/// starts the stream before the compositor has drawn into it, and until the
+/// first frame there is nothing to send and (KDE window streams) no size.
+pub fn first_frame<T>(timeout: Duration, mut latest: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(f) = latest() {
+            return Some(f);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -113,6 +133,12 @@ mod tests {
             source_type: Some(SOURCE_WINDOW),
         };
         assert_eq!(window.bounds(None), None);
+        let empty = Stream {
+            size: Some([0, 0]),
+            ..window.clone()
+        };
+        assert_eq!(empty.bounds(None), None, "a 0 x 0 size is no size");
+        assert_eq!(empty.bounds(Some([800, 600])), Some([0.0, 0.0, 800.0, 600.0]));
         let w = private_window(&window, t, Some([800, 600]));
         assert_eq!(
             w,
@@ -122,5 +148,18 @@ mod tests {
                 on_screen: true
             }]
         );
+    }
+
+    #[test]
+    fn waits_for_the_first_frame() {
+        let mut polls = 0;
+        let f = first_frame(Duration::from_secs(5), || {
+            polls += 1;
+            (polls == 3).then_some([800u32, 600])
+        });
+        assert_eq!((f, polls), (Some([800, 600]), 3));
+        let start = Instant::now();
+        assert_eq!(first_frame::<u32>(Duration::from_millis(50), || None), None);
+        assert!(start.elapsed() >= Duration::from_millis(50));
     }
 }

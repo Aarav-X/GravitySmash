@@ -318,12 +318,24 @@ pub struct PortalCapture {
 }
 
 impl PortalCapture {
-    pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
-        PortalCapture {
+    /// Waits for the stream's first frame, so the session starts with a
+    /// display size and something to send.
+    pub fn new(
+        session: Rc<PortalSession>,
+        frames: Box<dyn FrameSource>,
+        target: Option<TargetBinding>,
+    ) -> Result<Self, String> {
+        portal::first_frame(portal::FIRST_FRAME_TIMEOUT, || frames.latest()).ok_or_else(|| {
+            format!(
+                "no frame from the compositor in {} s",
+                portal::FIRST_FRAME_TIMEOUT.as_secs()
+            )
+        })?;
+        Ok(PortalCapture {
             session,
             frames,
             target,
-        }
+        })
     }
 
     fn frame_size(&self) -> Option<[u32; 2]> {
