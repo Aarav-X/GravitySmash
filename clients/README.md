@@ -36,12 +36,13 @@ the client refuses every acting command itself) and drive (needs the app's
 consent flow, so the headless binaries refuse it).
 
 With `--text`, both binaries wait up to `--seconds N` (default 30) for the
-task to finish after submitting it. A timeout or a task stopped by the brain
-returns exit status 1. Results and replies go to stdout and the error goes to
-stderr. A zero-second budget prevents submission. With no `--text`, a successful
-connection and first capture return 0. Windows Private mode requires a first
-frame from the selected app before submitting a request or reporting success.
-Pressing Esc twice still exits cleanly.
+submitted task to finish. A timeout, a task stopped by the brain or a scripted
+model refusing to run outside dry-run returns exit status 1. Results and replies
+go to stdout and the error goes to stderr. A zero-second budget prevents
+submission. With no `--text`, a successful connection and first capture return 0.
+Windows Private mode requires a first frame from the selected app before
+submitting a request or reporting success. Pressing Esc twice still exits cleanly,
+including during startup.
 
 ## Linux client
 

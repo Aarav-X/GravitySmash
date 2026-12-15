@@ -185,10 +185,20 @@ fn run_into(
 }
 
 fn run_request<T: Transport>(c: &mut Client<T>, a: &Args) -> Result<(), String> {
+    // A stop may have arrived during the handshake or the first capture.
+    c.poll_user()?;
+    if c.stopped() {
+        return Ok(());
+    }
+    let captured = c.capture_once()?;
+    c.poll_user()?;
+    if c.stopped() {
+        return Ok(());
+    }
     // A Windows private target may have left the selected display. Do not
     // submit a request or report success without a frame. X11 may still be
     // waiting for the first repaint.
-    if !c.capture_once()?
+    if !captured
         && c.cfg.platform.as_deref() == Some("windows")
         && let CaptureScope::Private { display, .. } = &c.cfg.scope
     {
@@ -211,6 +221,7 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut active_task = None;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -224,12 +235,20 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
+        match event {
+            // The demo planner refused the request before creating a task.
+            Some(BrainEvent::Error(e)) if e.code == "dry_run_only" => return Err(e.message),
+            // The brain republishes all tasks, including ones the model added.
+            // An instant command can also stop without ever publishing "active".
+            Some(BrainEvent::TaskUpdated(t)) if active_task.as_ref().is_none_or(|id| id == &t.task_id) => {
+                match t.state.as_str() {
+                    "active" => active_task = Some(t.task_id),
+                    "done" => return Ok(()),
+                    "stopped" => return Err("task stopped".into()),
+                    _ => {}
+                }
             }
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -305,12 +324,47 @@ mod tests {
     }
 
     #[test]
+    fn escape_during_startup_never_submits_the_text() {
+        use crate::safety::{UserEvent, UserEventKind};
+        use crate::transport::{Incoming, mem_pair};
+
+        for stop_at in [1, 2] {
+            let (transport, mut brain) = mem_pair();
+            let (backends, h) = fakes::backends(None);
+            let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+            let mut polls = 0;
+            c.set_user_monitor(Box::new(move || {
+                polls += 1;
+                if polls != stop_at {
+                    return vec![];
+                }
+                [1.0, 1.3]
+                    .map(|t| UserEvent {
+                        kind: UserEventKind::KeyDown { escape: true },
+                        tag: 0,
+                        t,
+                    })
+                    .to_vec()
+            }));
+            let args = parse_args(&s(&["--text", "hi", "--seconds", "1"])).unwrap();
+            run_request(&mut c, &args).unwrap();
+            assert!(c.stopped());
+            assert_eq!(*h.grabs.borrow(), stop_at - 1);
+            while let Some(msg) = brain.recv(Duration::ZERO).unwrap() {
+                if let Incoming::Text(text) = msg {
+                    assert!(!text.contains("input.text.append"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn refresh_only_while_the_task_is_pending() {
         use crate::protocol::{encode, ev};
         use crate::transport::mem_pair;
         use serde_json::json;
 
-        let check = |states: &[&str], seconds, expected, frames| {
+        let check = |states: &[(u64, &str)], seconds, expected, frames| {
             let (transport, mut brain) = mem_pair();
             let (backends, h) = fakes::backends(Some(FAKE_TARGET));
             let mut cfg = ClientConfig::new("test");
@@ -326,25 +380,32 @@ mod tests {
                 .unwrap();
             c.start(Duration::from_secs(1)).unwrap();
             c.capture_once().unwrap();
-            for (i, state) in states.iter().enumerate() {
-                let task = json!({"task_id": 1, "state": state, "title": "test"});
+            for (i, (id, state)) in states.iter().enumerate() {
+                let task = json!({"task_id": id, "state": state, "title": "test"});
                 brain
                     .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, i as u64 + 2, &task))
                     .unwrap();
             }
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
-            let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
+            let mut clock = [0, 1, 1, 1, 1, 1].into_iter().map(Duration::from_secs);
             let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
         };
-        check(&["done"], u64::MAX, Ok(()), 1);
-        check(&["stopped"], 2, Err("task stopped".into()), 1);
-        check(&["active"], 1, Err("timed out before the task ended".into()), 1);
-        check(&["active", "done"], 2, Ok(()), 2);
-        check(&["queued", "stopped"], 2, Err("task stopped".into()), 2);
+        check(&[(1, "done")], u64::MAX, Ok(()), 1);
+        check(&[(1, "stopped")], 2, Err("task stopped".into()), 1);
+        check(&[(1, "active")], 1, Err("timed out before the task ended".into()), 1);
+        check(&[(1, "active"), (1, "done")], 2, Ok(()), 2);
+        check(&[(1, "queued"), (1, "stopped")], 2, Err("task stopped".into()), 2);
+        check(
+            &[(1, "active"), (2, "done"), (1, "stopped")],
+            2,
+            Err("task stopped".into()),
+            2,
+        );
+        check(&[(1, "active"), (2, "stopped"), (1, "done")], 2, Ok(()), 2);
     }
 
     #[test]
