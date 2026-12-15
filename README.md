@@ -137,6 +137,30 @@ whisper_model = "/absolute/path/to/ggml-small.bin"
 Use a multilingual model for language detection. The brain pipes each recording to
 whisper-cli on release. The selected planner still receives the resulting text.
 
+### Push-to-talk settings on macOS
+
+In Settings → Voice, choose an installed recognizer or **Brain configuration** to
+use the usual server settings. Changing the model reconnects the app-managed
+brain. **Review before running** opens the transcript in the menu bar for edits.
+Press Return to submit it as a typed request. **Speak replies** controls playback independently.
+
+For Whisper, put whisper-cli next to the Freefall Python executable. The picker
+looks for ggml-*.bin in Freefall/Models, superwhisper and MacWhisper/models under
+the user's Application Support directory.
+
+For optional offline Parakeet on Apple Silicon, build the FluidAudio helper after
+creating the Freefall environment:
+
+```sh
+swift build --package-path app/Parakeet -c release
+cp app/Parakeet/.build/release/FreefallParakeet .venv/bin/
+```
+
+The helper reads existing Core ML models under
+`~/Library/Application Support/FluidAudio/Models/` in `parakeet-tdt-0.6b-v3`
+or `parakeet-ultra`. The corresponding server settings are `parakeet:v3` and
+`parakeet:ultra`. The first run can take longer while Core ML prepares the model.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

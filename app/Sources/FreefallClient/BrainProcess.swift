@@ -10,6 +10,7 @@ import FreefallCore
 /// ~/Library/Logs/Freefall/brain.log. The child exits when the app goes away
 /// (its stdin closes), so a crash never leaves a brain with stale keys behind.
 public final class BrainProcess {
+    private var recognition: [String: String] = [:]
     public enum Outcome: Equatable {
         case alreadyRunning  // someone else's brain answered; we use it as is
         case started
@@ -74,7 +75,7 @@ public final class BrainProcess {
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
-    public func ensure(brainURL: String, providerSpec: String, keys: @escaping () -> [String: String],
+    public func ensure(brainURL: String, providerSpec: String, recognition: [String: String] = [:], keys: @escaping () -> [String: String],
                        done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
@@ -85,13 +86,14 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if self.recognition != recognition || spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
                 return
             }
+            self.recognition = recognition
             let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
@@ -110,7 +112,7 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment.merging(recognition) { _, new in new }, keys: keys)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])

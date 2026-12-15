@@ -541,3 +541,22 @@ def test_whisper_cpp_receives_mono_wav(monkeypatch, tmp_path):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     stt = make_stt("whisper.cpp:ru", Config(whisper_model=str(model)))
     assert asyncio.run(stt.transcribe(bytes(4800), 24000)) == "Привет!"
+
+
+def test_review_does_not_run_transcript_or_noise():
+    async def run():
+        async with client() as (ws, s):
+            for seq, text in enumerate(("[BLANK_AUDIO]", "search"), 1):
+                s.cfg.stt = "fake:" + text
+                await ws.send(HEADER.pack(2, 0, seq) + bytes(160))
+                await send(ws, "input.audio.end", review=True)
+                if seq == 1:
+                    await until(ws, "error", code="no_speech")
+                else:
+                    await until(ws, "input.transcript", text=text, review=True)
+                await s.transcription
+                assert not s.tasks.list()
+            await send(ws, "input.text.append", text="edited request")
+            await until(ws, "task.updated", title="edited request")
+
+    asyncio.run(run())

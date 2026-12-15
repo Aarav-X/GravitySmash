@@ -195,6 +195,7 @@ class Session:
             "session.created",
             session=self.id,
             brain="freefall/0.2",
+            audio_review=True,
             provider=self.cfg.provider,
             decider=self.cfg.decider,
         )
@@ -260,13 +261,17 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    async def listen(self, pcm, review=False):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            if not text.strip():
+            text = text.strip()
+            if text.upper() in {"", "[BLANK_AUDIO]", "[MUSIC PLAYING]", "[MUSIC]", "[SILENCE]"}:
                 await self.emit("error", code="no_speech", message="No speech detected. Hold Control-Space while speaking.")
                 return
-            if not self.guard_tripped():
+            if self.guard_tripped():
+                return
+            await self.emit("input.transcript", text=text, review=review)
+            if not review:
                 await self.start(text)
         except TranscriptionSetupError as exc:
             await self.emit("error", code="audio_setup", message=str(exc))
@@ -316,7 +321,7 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), review=d.get("review") is True))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))

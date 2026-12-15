@@ -270,7 +270,36 @@ struct SettingsView: View {
     }
 
     var voice: some View {
-        Form {
+        let options = Recognition.installed
+        return Form {
+            Section(header: FormHeader("Push-to-talk recognition")) {
+                Picker("Engine & model", selection: $state.recognitionID) {
+                    Text("Brain configuration").tag("")
+                    ForEach(options) { model in Text(model.name).tag(model.id) }
+                    if !state.recognitionID.isEmpty && !options.contains(where: { $0.id == state.recognitionID }) {
+                        Text("Unavailable").tag(state.recognitionID)
+                    }
+                }
+                .onChange(of: state.recognitionID) { _, _ in state.recognitionChanged() }
+                .disabled(!state.brain.running || state.listening || state.live || state.current != nil)
+                if state.recognitionID.hasPrefix("/") {
+                    Picker("Language", selection: $state.recognitionLanguage) {
+                        Text("Automatic").tag("auto")
+                        Text("Russian").tag("ru")
+                        Text("English").tag("en")
+                    }
+                    .onChange(of: state.recognitionLanguage) { _, _ in state.recognitionChanged() }
+                    .disabled(!state.brain.running || state.listening || state.live || state.current != nil)
+                }
+                Toggle("Review before running", isOn: $state.reviewVoice)
+                    .disabled(state.listening || (!state.canReview && !state.reviewVoice))
+                if state.reviewVoice {
+                    Text("Edit the transcript in the menu bar and press Return to run.").font(T.callout)
+                }
+                if !state.lastTranscript.isEmpty {
+                    LabeledContent("Last transcript") { Text(state.lastTranscript).textSelection(.enabled) }
+                }
+            }
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }

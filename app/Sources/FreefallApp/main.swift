@@ -73,6 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             DispatchQueue.main.async { self?.refreshIndicator() }
         }
         listeningObserver = state.$listening.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshIndicator() } }
+        state.showTranscript = { [weak self] in
+            guard let self else { return }
+            if !self.popover.isShown { self.togglePopover() }
+            NSApp.activate(ignoringOtherApps: true)
+        }
         state.showDisclosure = { [weak self] in
             guard let self, self.windows["onboarding"]?.isVisible != true else { return }
             self.show("disclosure")

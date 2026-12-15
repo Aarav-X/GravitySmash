@@ -20,6 +20,7 @@ public enum EventType {
     public static let axElements = "ax.elements"
     // brain -> client
     public static let liveState = "live.state"
+    public static let inputTranscript = "input.transcript"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
@@ -335,8 +336,14 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 
 // MARK: - Typed payloads (brain -> client)
 
+public struct AudioTranscript: Codable, Sendable {
+    public var text: String
+    public var review: Bool
+}
+
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var session: String
+    public var audio_review: Bool?
     public var brain: String?
     public var provider: String?
     public var decider: String?

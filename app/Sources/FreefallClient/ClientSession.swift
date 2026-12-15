@@ -70,6 +70,7 @@ public struct SessionEvents {
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
+    public var transcript: (AudioTranscript) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
@@ -303,9 +304,13 @@ public final class ClientSession {
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio() {
+    public func endAudio(review: Bool = false) {
+        struct AudioEnd: Encodable {
+            let pointer: ClientState.Point
+            let review: Bool
+        }
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        send(EventType.inputAudioEnd, AudioEnd(pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded()), review: review))
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -487,6 +492,12 @@ public final class ClientSession {
                 overlay?.model.set(state: l.on ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
+            }
+        case EventType.inputTranscript:
+            if let t = try? env.payload(AudioTranscript.self) {
+                if t.review { overlay?.model.set(state: .idle) }
+                overlay?.model.transcript(t.text)
+                events.transcript(t)
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {

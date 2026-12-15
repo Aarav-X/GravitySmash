@@ -60,21 +60,44 @@ class WhisperCppTranscription:
         if not executable:
             raise TranscriptionSetupError("Install whisper-cli in the Freefall environment or on PATH.")
         samples = await asyncio.to_thread(resample, pcm, rate, 16000)
-        process = await asyncio.create_subprocess_exec(
-            executable, "-m", str(self.model), "-l", self.language, "-nt", "-np", "-otxt", "-of", "-", "-f", "-",
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+        return await _local_transcript(
+            pcm_to_wav(samples, 16000), executable, "-m", str(self.model), "-l", self.language,
+            "-nt", "-np", "-otxt", "-of", "-", "-f", "-",
         )
-        try:
-            async with asyncio.timeout(90):
-                output, _ = await process.communicate(pcm_to_wav(samples, 16000))
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-        if process.returncode:
-            raise RuntimeError(f"whisper-cli exited with status {process.returncode}")
-        return output.decode().strip()
+
+
+class ParakeetTranscription:
+    def __init__(self, variant: str):
+        if variant not in ("v3", "ultra"):
+            raise TranscriptionSetupError("Choose Parakeet v3 or Ultra.")
+        self.variant = variant
+        self.name = f"parakeet:{variant}"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        helper = Path(sys.executable).with_name("FreefallParakeet")
+        if not helper.is_file():
+            raise TranscriptionSetupError("Build the optional FreefallParakeet helper first.")
+        samples = await asyncio.to_thread(resample, pcm, rate, 16000)
+        return await _local_transcript(samples, str(helper), self.variant)
+
+
+async def _local_transcript(samples: bytes, *command: str) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(90):
+            output, _ = await process.communicate(samples)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if process.returncode:
+        raise RuntimeError(f"Local recognizer exited with status {process.returncode}")
+    return output.decode().strip()
+
 
 
 class OpenAITranscription:
@@ -170,6 +193,8 @@ class FakeSTT:
 
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
+    if vendor == "parakeet":
+        return ParakeetTranscription(model)
     if vendor == "whisper.cpp":
         return WhisperCppTranscription(model, config.whisper_model)
     if vendor == "fake":

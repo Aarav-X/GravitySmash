@@ -163,6 +163,20 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    @Published var recognitionID = UserDefaults.standard.string(forKey: "recognitionID") ?? ""
+    @Published var recognitionLanguage = UserDefaults.standard.string(forKey: "recognitionLanguage") ?? "auto"
+    @Published var reviewVoice = UserDefaults.standard.bool(forKey: "reviewVoice") {
+        didSet { defaults.set(reviewVoice, forKey: "reviewVoice") }
+    }
+    @Published var lastTranscript = ""
+    @Published var canReview = false
+    var showTranscript: () -> Void = {}
+
+    func recognitionChanged() {
+        defaults.set(recognitionID, forKey: "recognitionID")
+        defaults.set(recognitionLanguage, forKey: "recognitionLanguage")
+        connect()
+    }
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -351,6 +365,7 @@ final class AppState: ObservableObject {
             failPending(why)
             return
         }
+        canReview = false
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
@@ -359,7 +374,8 @@ final class AppState: ObservableObject {
         }
         brainNote = brain.running ? nil : "Starting the brain"
         let accounts = keyAccountsForBrain
-        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
+        let recognition = Recognition.environment(id: recognitionID, language: recognitionLanguage)
+        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, recognition: recognition, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
             switch outcome {
@@ -418,6 +434,7 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            self.canReview = c.audio_review == true
             self.brainSession = c.session
             let queued = self.pendingText
             self.pendingText.removeAll()
@@ -438,6 +455,14 @@ final class AppState: ObservableObject {
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.transcript = { [weak self] transcript in
+            guard let self else { return }
+            self.lastTranscript = transcript.text
+            if transcript.review {
+                self.draft = transcript.text
+                self.showTranscript()
+            }
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
@@ -562,6 +587,14 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        if reviewVoice && !canReview {
+            overlay.model.showError("Review needs a connected, updated brain.")
+            return
+        }
+        if !recognitionID.isEmpty && !brain.running {
+            overlay.model.showError("Local recognition needs the app-managed brain.")
+            return
+        }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
@@ -583,7 +616,7 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
-        session?.endAudio()
+        session?.endAudio(review: reviewVoice)
         overlay.model.set(state: .thinking)
     }
 
