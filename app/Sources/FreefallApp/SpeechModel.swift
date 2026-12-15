@@ -8,14 +8,17 @@ import SwiftUI
 final class SpeechModels: ObservableObject {
     @Published var states: [String: SpeechModelState] = [:]
     @Published var available = true
+    @Published var needsRuntime = false  // the first download also installs the local-stt extra
     @Published private(set) var working: String?  // the model being downloaded or removed
     private var process: Process?
 
     func state(_ id: String) -> SpeechModelState { states[id] ?? .checking }
 
     func refresh() {
+        needsRuntime = false
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
+            if line == "needs-runtime" { self?.needsRuntime = true }
             if let s = LocalSpeechModel.status(line: line) { self?.available = true; self?.states[s.id] = s.state }
         } end: { _ in }
     }
@@ -25,11 +28,18 @@ final class SpeechModels: ObservableObject {
         working = id
         states[id] = .downloading(0)
         run(["install", id]) { [weak self] line in
-            if let s = SpeechModelState(line: line) { self?.states[id] = s }
+            guard let s = SpeechModelState(line: line) else { return }
+            self?.states[id] = s
+            if case .downloading = s { self?.needsRuntime = false }  // it is installed now
         } end: { [weak self] _ in
             self?.working = nil
-            if case .downloading = self?.state(id) { self?.states[id] = .failed("The download stopped. Try again.") }
-            if self?.state(id) == .ready { done() }
+            switch self?.state(id) {
+            case .downloading, .installingRuntime: self?.states[id] = .failed("The download stopped. Try again.")
+            case .ready:
+                self?.needsRuntime = false
+                done()
+            default: break
+            }
         }
     }
 
@@ -109,9 +119,13 @@ struct SpeechRecognitionSection: View {
         .onAppear { models.refresh() }
         Section(header: FormHeader("Models on this Mac")) {
             if models.available {
+                if models.needsRuntime {
+                    Text("On-device speech is not installed yet. Your first download also adds the speech engine it needs (about 121 MB).")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 ForEach(LocalSpeechModel.all) { row($0) }
             } else {
-                Text("On-device speech needs Python 3.12 or 3.13 in the Freefall folder's .venv. Then run: make app")
+                Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -128,6 +142,10 @@ struct SpeechRecognitionSection: View {
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
                         .disabled(models.working != nil)
+                case .installingRuntime:
+                    ProgressView().controlSize(.small)
+                    Text("Installing the speech engine").font(T.caption).foregroundStyle(P.ink2)
+                    Button("Cancel") { models.cancel() }
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
                     Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)

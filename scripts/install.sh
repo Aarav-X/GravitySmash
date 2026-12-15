@@ -52,23 +52,25 @@ pick_python() {
 if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
   rm -rf "$VENV"
   if [ -n "$UV" ]; then
-    "$UV" venv --quiet --python ">=3.11" "$VENV"
+    # On-device speech has no wheels for 3.14 yet: prefer 3.12 or 3.13 if one is here.
+    "$UV" venv --quiet --no-python-downloads --python ">=3.12,<3.14" "$VENV" 2>/dev/null \
+      || "$UV" venv --quiet --python ">=3.11" "$VENV"
   else
     PY="$(pick_python)" || fail "Python 3.11 or newer is missing. Install uv (https://docs.astral.sh/uv/) or Python from python.org or Homebrew (brew install python)."
     "$PY" -m venv "$VENV"
   fi
 fi
 echo "    $("$VENV/bin/python" --version) at $VENV"
-if [ -n "$UV" ]; then
-  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$ROOT"
-else
-  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$ROOT"
+# On-device speech (the local-stt extra) is installed from Settings > Voice, on
+# the first model download. Here it is only kept up to date if already there.
+TARGET="$ROOT"
+if "$VENV/bin/python" -c 'import importlib.metadata as m; m.version("onnx-asr")' 2>/dev/null; then
+  TARGET="$ROOT[local-stt]"
 fi
-# On-device speech-to-text is optional: without it the app uses a cloud one.
 if [ -n "$UV" ]; then
-  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$ROOT[local-speech]" || echo "    on-device speech is not available here"
+  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$TARGET"
 else
-  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$ROOT[local-speech]" || echo "    on-device speech is not available here"
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$TARGET"
 fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
 echo "    brain installed (pinned dependencies)"

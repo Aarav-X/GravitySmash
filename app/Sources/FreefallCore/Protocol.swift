@@ -174,6 +174,7 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
 /// One line of `freefall speech-model install` output.
 public enum SpeechModelState: Equatable, Sendable {
     case checking, unavailable, missing, ready
+    case installingRuntime  // the brain's optional local-stt extra, before the first model
     case downloading(Double)
     case failed(String)
 
@@ -183,6 +184,7 @@ public enum SpeechModelState: Equatable, Sendable {
         case "unavailable": self = .unavailable
         case "missing": self = .missing
         case "ready": self = .ready
+        case "runtime": self = .installingRuntime
         case "progress":
             guard parts.count == 2, let p = Double(parts[1]) else { return nil }
             self = .downloading(min(1, max(0, p)))

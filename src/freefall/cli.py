@@ -645,6 +645,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if args.voice or args.voice_file:
+        from .audio import local_speech
+
+        if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
+            print(f"error: {why}", file=sys.stderr)
+            return 2
     if args.live:
         if split_spec(cfg.provider)[0] == "fake":
             print(f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
@@ -914,6 +920,8 @@ def cmd_serve(args):
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):
+        if why := local_speech.problem(cfg.stt):
+            print(f"note: push to talk will not work yet. {why}", flush=True)
         local_speech.preload(cfg.stt)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
@@ -941,22 +949,34 @@ def cmd_serve(args):
 
 
 def cmd_speech_model(args):
-    """Short lines Freefall.app reads. status: "<spec> ready|missing" per
-    model, or "unavailable". install: "progress 0.42" lines, then "ready" or
-    "error <why>"."""
+    """Short lines Freefall.app reads. status: "unavailable" (wrong Python), or
+    "needs-runtime" if the local-stt extra is missing, then "<spec>
+    ready|missing" per model. install: "runtime" while it adds the extra,
+    "progress 0.42" lines, then "ready" or "error <why>"."""
+    import signal
+    import threading
+
     from .audio import local_speech
 
     if args.action == "remove":
         local_speech.remove(args.model)
         print("missing", flush=True)
         return 0
-    if not local_speech.runtime_available():
-        print("unavailable", flush=True)
-        return 0 if args.action == "status" else 1
+    runtime = local_speech.runtime_available()
     if args.action == "status":
+        if not local_speech.python_supported():
+            print("unavailable", flush=True)
+            print(local_speech.UNSUPPORTED, file=sys.stderr)
+            return 0
+        if not runtime:
+            print("needs-runtime", flush=True)
         for spec in local_speech.MODELS:
-            print(spec, "ready" if local_speech.installed(spec) else "missing", flush=True)
+            print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         return 0
+    # Cancel in the app is a SIGTERM: exit through the cleanup, which also
+    # stops a running pip or uv and deletes the partial file.
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     shown = -1
 
     def progress(p):
@@ -966,6 +986,9 @@ def cmd_speech_model(args):
             print(f"progress {p:.2f}", flush=True)
 
     try:
+        if not runtime or not local_speech.python_supported():
+            print("runtime", flush=True)
+            local_speech.install_runtime()
         local_speech.install(args.model, progress)
     except local_speech.LocalSpeechError as exc:
         print(f"error {exc}", flush=True)

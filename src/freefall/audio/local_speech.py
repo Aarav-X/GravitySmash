@@ -6,15 +6,18 @@ A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
 
-Needs the `local-speech` extra (onnx-asr, onnxruntime, numpy).
+Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy), which the default
+install leaves out. The same command adds it when it is missing.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.metadata
 import importlib.util
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -27,6 +30,10 @@ import httpx
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
+
+
+UNSUPPORTED = ("On-device speech needs Python 3.12 or 3.13; Freefall runs on "
+               f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
 
 
 class LocalSpeechError(RuntimeError):
@@ -103,8 +110,74 @@ def other_copies() -> list[Path]:
     return [Path.home() / "Library/Application Support/com.pais.handy/models"] if sys.platform == "darwin" else []
 
 
+def python_supported() -> bool:
+    """The versions the extra's pins have wheels for (pyproject.toml)."""
+    return (3, 12) <= sys.version_info[:2] < (3, 14)
+
+
 def runtime_available() -> bool:
-    return all(importlib.util.find_spec(m) is not None for m in ("onnx_asr", "onnxruntime", "numpy"))
+    """Whether the `local-stt` extra is installed. pip and uv write INSTALLER
+    after a package's files, so an interrupted install does not count."""
+    try:
+        return all(importlib.metadata.distribution(d).read_text("INSTALLER") for d in ("onnx-asr", "onnxruntime", "numpy"))
+    except importlib.metadata.PackageNotFoundError:
+        return False
+
+
+def problem(spec: str) -> str | None:
+    """Why this model cannot run now and what to do about it, or None."""
+    fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
+    if not python_supported():
+        return UNSUPPORTED
+    if not runtime_available():
+        return f"On-device speech is not installed (the optional local-stt extra). {fix}"
+    if not installed(spec):
+        return f"The speech model {spec} is not downloaded. {fix}"
+    return None
+
+
+def runtime_pins() -> list[str]:
+    """The `local-stt` extra's exact pins, from freefall's own metadata."""
+    pins = []
+    for line in importlib.metadata.requires("freefall") or []:
+        pin, _, marker = line.partition(";")
+        if "local-stt" in marker:
+            pins.append(pin.strip())
+    return pins
+
+
+def _installer() -> list[str]:
+    """pip if this environment has it, else uv (its environments have no pip).
+    The app's PATH is minimal, so uv is also looked up where it usually is."""
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+    places = [Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".cargo/bin"]
+    uv = shutil.which("uv") or shutil.which("uv", path=os.pathsep.join(map(str, places)))
+    if uv is None:
+        raise LocalSpeechError("Installing on-device speech needs pip or uv, and neither was found. "
+                               "Install uv (https://docs.astral.sh/uv/) and try again.")
+    return [uv, "pip", "install", "--quiet", "--python", sys.executable]
+
+
+def install_runtime() -> None:
+    """Add the `local-stt` extra to the environment this runs in. Only its
+    pins are passed, so the freefall package a brain is running from stays
+    as it is. Wheels only: nothing is compiled."""
+    if not python_supported():
+        raise LocalSpeechError(UNSUPPORTED)
+    pins = runtime_pins()
+    if not pins:  # installed before the extra existed
+        raise LocalSpeechError("Freefall's Python setup is out of date. In the Freefall folder, run: make app")
+    try:
+        done = subprocess.run([*_installer(), "--only-binary", ":all:", *pins],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    except OSError as exc:
+        raise LocalSpeechError(f"Could not install on-device speech: {exc.strerror or exc}") from exc
+    importlib.invalidate_caches()
+    if done.returncode != 0 or not runtime_available():
+        print(done.stderr, file=sys.stderr, end="")
+        raise LocalSpeechError("Could not install on-device speech. Check your connection and disk space, then try "
+                               "again. For details, run: freefall speech-model install")
 
 
 def installed(spec: str) -> bool:
@@ -226,10 +299,8 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE) -> str:
     global _model
     with _lock:
         if _model is None or _model.spec != spec:
-            if not runtime_available():
-                raise LocalSpeechError("On-device speech is not set up. In the Freefall folder, run: make app")
-            if not installed(spec):
-                raise LocalSpeechError("The speech model is not downloaded. Get it in Settings > Voice.")
+            if why := problem(spec):
+                raise LocalSpeechError(why)
             _model = None  # free the other one first
             _model = Model(spec)
         return _model.transcribe(pcm, rate) if pcm is not None else ""
@@ -237,7 +308,7 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE) -> str:
 
 def preload(spec: str) -> None:
     """Load the model in the background, so the first request does not wait."""
-    if runtime_available() and installed(spec):
+    if problem(spec) is None:
         threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
 
 

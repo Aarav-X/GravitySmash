@@ -47,6 +47,7 @@ import Testing
         #expect(s?.id == "whisper:turbo" && s?.state == .missing)
         #expect(LocalSpeechModel.status(line: "other:model ready") == nil && LocalSpeechModel.status(line: "unavailable") == nil)
         #expect(LocalSpeechModel.named("") == nil && LocalSpeechModel.named("canary:180m-flash") != nil)
+        #expect(SpeechModelState(line: "runtime") == .installingRuntime && LocalSpeechModel.status(line: "needs-runtime") == nil)
         #expect(SpeechModelState(line: "progress 0.42") == .downloading(0.42))
         #expect(SpeechModelState(line: "ready") == .ready && SpeechModelState(line: "missing") == .missing)
         #expect(SpeechModelState(line: "error Download failed. Try again.") == .failed("Download failed. Try again."))
