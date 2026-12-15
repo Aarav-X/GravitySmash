@@ -38,7 +38,7 @@ Tools:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press cmd+a       wait 300
     open "Google Chrome"   open "Downloads"
-  open starts an app or folder by its name in Applications, or brings it forward when it runs. It is the only way to open or switch apps: cmd+space (Spotlight) and cmd+tab do not work here.
+  open starts an app or folder by its name in Applications, or brings it forward when it runs. Apple's own apps go by their English names, whatever language the user speaks ("Rechner" is "Calculator", "Systemeinstellungen" is "System Settings"). If it is not found, try the full name ("Microsoft Word", not "Word"). It also works when you cannot see the screen. It is the only way to open or switch apps: cmd+space (Spotlight) and cmd+tab do not work here.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from freefall.capture.ring import FrameRing
 from freefall.config import Config
 from freefall.live import make_backend, match_ax
 from freefall.live.agent import voiced
@@ -376,3 +377,29 @@ def test_live_act_sends_open_to_the_session():
         session.live_act.assert_awaited_once_with(['open "Google Chrome"'])
 
     asyncio.run(run())
+
+
+def test_open_reaches_the_app_without_a_screen_image():
+    """Screen Recording denied: no frame ever arrives, `open` must still work."""
+    async def run():
+        s, _ = local_session()
+        s.local, s.mode, s.modes, s.ring = False, "background", ["background"], FrameRing()
+        s.fresh_after = s.clock.now()  # as after Esc twice
+        s.emit, sent = AsyncMock(), []
+
+        async def request(key, kind, timeout, **data):
+            sent.append((kind, data))
+            return {"ok": True}
+
+        s.request = request
+        out = await asyncio.wait_for(s.live_act(['open "Google Chrome"']), 2)
+        s.fresh_after = None
+        with pytest.raises(ValueError, match="Screen Recording"):
+            await s.live_act(["press cmd+l"])
+        return out, sent
+
+    out, sent = asyncio.run(run())
+    assert out == ['open "Google Chrome" (ok)']
+    assert [k for k, _ in sent] == ["computer.commands"]
+    cmd = sent[0][1]["cmds"][0]
+    assert cmd["line"] == 'open "Google Chrome"' and "frame_seq" not in cmd

@@ -26,6 +26,16 @@ def target(cmd, frame):
     )
 
 
+NO_SCREEN = ("Freefall cannot see the screen. Ask the user to allow Freefall under System Settings > "
+             "Privacy & Security > Screen Recording and restart it. open \"App name\" works without it.")
+
+
+def blind(lines):
+    """True when every line works without a screen image (only `open "..."`)."""
+    cmds = [parse_line(line) for line in lines]
+    return bool(cmds) and all(isinstance(c, Command) and c.verb == "open" for c in cmds)
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_VERBS:
         return False  # the client re-reads the element itself before acting
@@ -147,10 +157,10 @@ class WireSink(Executor):
         item = dict(
             cmd_id=s.cmd_id,
             line=cmd.raw,
-            seq=frame.seq,
-            frame_seq=frame.seq,
             mode=s.mode,
         )
+        if frame is not None:  # `open` may run before the first frame
+            item.update(seq=frame.seq, frame_seq=frame.seq)
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb in ELEMENT_VERBS:
@@ -236,11 +246,14 @@ class SessionBrain(Brain):
 
     async def raw(self, lines):
         frame = self.ring.newest()
-        if not frame or not lines:
-            raise ValueError("need a frame and at least one command")
-        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+        if not lines:
+            raise ValueError("need at least one command")
+        if not frame and not blind(lines):
+            raise ValueError(NO_SCREEN)
+        width, height = (frame.width, frame.height) if frame else (None, None)
+        table = self.elements.for_frame(width, height) if frame and self.elements else None
         commands = [
-            parse_line(line, width=frame.width, height=frame.height, elements=table)
+            parse_line(line, width=width, height=height, elements=table)
             for line in lines
         ]
         if any(
@@ -252,7 +265,7 @@ class SessionBrain(Brain):
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()
             await self._dispatch(
-                cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame
+                cmd, ActionTiming(1, i, cmd.raw, frame.t if frame else t, t, t, t, t), frame
             )
             if self.interrupted.is_set() or self.timings[-1].extra["verdict"] == "deny":
                 break
