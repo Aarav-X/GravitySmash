@@ -151,6 +151,7 @@ def run_hook(monitor) -> None:
         monitor._ready.set()
         return
     # Both callback objects stay in this stack frame until we unhook.
+    # stop_hook can signal this event as soon as the thread ID is visible.
     monitor._hook_stop_requested = threading.Event()
     monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
     monitor._ready.set()
