@@ -91,7 +91,7 @@ struct OnboardingView: View {
     var copy: Copy {
         switch page {
         case .microphone:
-            return Copy(title: "Let Freefall hear you", body: "Freefall hears you while you hold the talk keys, and all the time in Live mode. Your voice goes to the model you pick.",
+            return Copy(title: "Let Freefall hear you", body: "Freefall hears you while you hold the talk keys, and all the time in Live or Hands-free mode. Your voice goes to the model you pick, or is turned into text on this Mac.",
                         pane: "Privacy_Microphone", waiting: "Waiting for Microphone")
         case .screen:
             return Copy(title: "Let Freefall see your screen", body: "While it is running, Freefall streams your whole screen to the model you pick, so it can see what you see and where to click.",

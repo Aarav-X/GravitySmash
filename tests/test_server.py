@@ -109,6 +109,19 @@ def test_streaming_and_audio(monkeypatch):
     asyncio.run(run())
 
 
+def test_text_append_carries_the_pointer_of_spoken_words():
+    """Words transcribed on the client come as input.text.append with the
+    pointer at release, like input.audio.end; typed text carries none."""
+    async def run(**pointer):
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="test", **pointer)
+            await until(ws, "computer.commands")
+            return s.request_pointer
+
+    assert asyncio.run(run(pointer={"x": 600, "y": 400})) == {"x": 600.0, "y": 400.0}
+    assert asyncio.run(run()) is None
+
+
 def test_nack_stops_pending_and_requires_fresh_frame():
     async def run():
         async with client() as (ws, s):
