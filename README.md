@@ -221,7 +221,11 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
-If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
+**Dictate into a field** by assigning a shortcut in Settings > Shortcuts. It starts unassigned. Focus an editable field, hold the shortcut for up to a minute, then release. Freefall uses your Voice settings and inserts the text without starting a task. In English, try “thanks for the update comma I'll send it tomorrow” or say “new line” for a line break. Line breaks always ask first. Press Esc twice to cancel.
+
+Dictation needs Accessibility and Input Monitoring. It refuses password fields and stops if the original field is no longer focused or the app cannot insert at the selection. Dry-run skips the write. Guide and Live do not accept dictation.
+
+If short push-to-talk or dictation clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
 
 ```toml
 stt_language = "fr"
@@ -419,7 +423,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
+| Voice | While you hold the talk shortcut (⌃Space by default) or the optional dictation shortcut, or while Live is on | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
@@ -451,7 +455,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk or dictation shortcut or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

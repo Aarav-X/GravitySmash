@@ -262,7 +262,9 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop ||
+                companion.open != oldValue.open || companion.dictate != oldValue.dictate {
+                if session?.hasDictation == true { stop() }  // unregistering can lose the key-up
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -292,6 +294,7 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
+    @Published var dictating = false
     @Published var live = false
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -468,7 +471,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || dictating || live)
     }
 
     /// The streaming indicator line, while connected.
@@ -618,6 +621,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        if session?.hasDictation == true { stop() }
         switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
         case .nothing:
             return
@@ -723,6 +727,7 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.dictationRecording = { [weak self] recording in self?.dictating = recording }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -822,6 +827,7 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        guard session?.hasDictation != true else { return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -865,10 +871,40 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
+    /// A separate hold. A pending recording must never end as a spoken task.
+    func startDictating() {
+        guard !listening, !live, !dictating else { return }
+        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        guard status == .connected, let session else {
+            if status != .connecting { connect() }
+            overlay.model.showError("Connecting. Try dictating again soon.")
+            return
+        }
+        guard !voiceKeptLocal || voiceStaysLocal else {
+            overlay.model.showError("Local voice unavailable. Check Voice.")
+            return
+        }
+        guard label != .working, label != .thinking, label != .waiting else {
+            overlay.model.showError("Wait for the current task to finish.")
+            return
+        }
+        session.startDictation(deviceID: chosenMicrophone)
+    }
+
+    func endDictating() {
+        guard dictating, let session else { return }
+        // Consent or the local-only setting can change during the hold.
+        guard status == .connected, disclosureAccepted, !voiceKeptLocal || voiceStaysLocal else {
+            session.userStop()
+            return
+        }
+        session.endDictation()
+    }
+
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, session?.hasDictation != true else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()

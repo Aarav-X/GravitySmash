@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
+    var dictateHotkey: Hotkey?
     var openHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
@@ -89,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$label, state.$listening, state.$dictating)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -177,11 +178,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.makeKeyAndOrderFront(nil)
     }
 
-    /// Talk (hold), open the command box, and the optional extra stop
+    /// Talk or dictate (hold), open the command box, and the optional extra stop
     /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
     func registerShortcuts() {
         hotkey = nil
         stopHotkey = nil
+        dictateHotkey = nil
         openHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
@@ -211,6 +213,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         state.openShortcutNote = openProblem
+        if let d = c.dictate {
+            if systemHolds(d) || !ShortcutRules.allowed(d, others: [talk, c.stop, c.open].compactMap { $0 }) {
+                taken.append(d.display)
+            } else {
+                let key = Hotkey(id: 4, keyCode: UInt32(d.keyCode), modifiers: d.carbonModifiers,
+                                 down: { [weak self] in self?.state.startDictating() },
+                                 up: { [weak self] in self?.state.endDictating() })
+                if key.registered { dictateHotkey = key } else { taken.append(d.display) }
+            }
+        }
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
             ? "\(taken.joined(separator: " and ")) is already used by another app. Pick another shortcut."
