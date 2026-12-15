@@ -30,6 +30,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
+    "0g": ["ZG_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
@@ -45,6 +46,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
     "vercel": "https://ai-gateway.vercel.sh/v1",
+    "0g": "https://router-api.0g.ai/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
@@ -59,7 +61,9 @@ FREEFALL_ENVS = {
     "FREEFALL_DEXTER_URL": "dexter_url",
     "FREEFALL_POINTER_GUARD_BOX": "pointer_guard_box",
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
+    "FREEFALL_0G_TRUST_MODE": "zerog_trust_mode",
 }
+ZEROG_TRUST_MODES = ("private", "verified", "key")
 
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
@@ -86,6 +90,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
+        "zerog_trust_mode",
         "codex_bin",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
@@ -271,6 +276,7 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    zerog_trust_mode: str = "private"  # 0G: private | verified | key
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -497,6 +503,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if cfg.zerog_trust_mode not in ZEROG_TRUST_MODES:
+        raise ConfigError(
+            f"zerog_trust_mode (FREEFALL_0G_TRUST_MODE) must be one of {', '.join(ZEROG_TRUST_MODES)}, "
+            f"got {cfg.zerog_trust_mode!r}"
+        )
     return cfg
 
 

@@ -26,6 +26,7 @@ VENDORS: dict[str, str] = {
     "openrouter": "openrouter",
     "deepseek": "deepseek",
     "vercel": "vercel",
+    "0g": "zerog",
     "openai-compatible": "openai_compatible",
     "ollama": "openai_compatible",
     "lmstudio": "openai_compatible",

@@ -274,6 +274,7 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "0g": "ZG_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -633,6 +634,7 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "0g",
         "openai-compatible",
         "typesafe",
         "deepgram",
@@ -1190,7 +1192,7 @@ def cmd_bench(args) -> int:
 
 # ---------------------------------------------------------------------- models
 def cmd_models(args) -> int:
-    """Public model list of OpenRouter or Vercel AI Gateway, no key sent."""
+    """Public model list of OpenRouter, Vercel AI Gateway or 0G, no key sent."""
     from . import catalog
 
     cfg = _config_from_args(args)
@@ -1210,7 +1212,7 @@ def cmd_models(args) -> int:
     )
     for m in models:
         mark = "  tested with Freefall" if m.tested else ""
-        caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
+        caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools), ("private", m.private)) if on) or "-"
         print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
         print(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
@@ -1281,9 +1283,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
 
-    m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
+    m = sub.add_parser(
+        "models", help="list a provider's public models (OpenRouter, Vercel AI Gateway, 0G); no key is sent"
+    )
     m.add_argument("--config", help="TOML config path")
-    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel"])
+    m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel", "0g"])
     m.add_argument("--vision", action="store_true", help="only models that take images")
     m.add_argument("--tools", action="store_true", help="only models that call tools")
     m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
