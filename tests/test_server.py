@@ -15,7 +15,8 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from freefall.config import Config
 from freefall.mcp import build
 from freefall.providers.fake import FakeProvider
-from freefall.server import Hub
+from freefall.server import Hub, socket_path
+from freefall.tasks import TaskStore
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import stale
 from freefall.commands import parse_line
@@ -397,3 +398,23 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_socket_dir_tightened_when_created_by_another_writer(monkeypatch, tmp_path):
+    """The task store used to make ~/.freefall with the default umask, which made
+    every later serve/mcp call fail; socket_path now tightens an owned directory."""
+    home = tmp_path / "home"
+    directory = home / ".freefall"
+    directory.mkdir(parents=True)
+    directory.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    assert socket_path(8765) == directory / "control-8765.sock"
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_task_store_creates_private_data_dir(tmp_path):
+    store = TaskStore(tmp_path / "home" / ".freefall" / "tasks.sqlite")
+    try:
+        assert (tmp_path / "home" / ".freefall").stat().st_mode & 0o777 == 0o700
+    finally:
+        store.close()
