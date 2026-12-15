@@ -906,6 +906,7 @@ class Session:
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.speech_planner import SpeechPlanner
 
         if self.live is not None or self.guard_tripped():
             return
@@ -925,19 +926,26 @@ class Session:
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
         try:
-            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
-            grounder = None
-            if cfg.grounder:
-                try:
-                    grounder = ProviderGrounder(cfg.grounder, cfg)
-                except Exception:
-                    grounder = None
-            ax = self.ax_query if "ax.query" in self.capabilities else None
-            decider = get_decider(cfg.decider, cfg)
-            elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-            agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-            await agent.start()
+            # Sending every detected utterance to STT requires an explicit client opt-in.
+            if spec == SpeechPlanner.name:
+                if provider != SpeechPlanner.name:
+                    raise ValueError("Select speech-planner explicitly in live.start")
+                agent = SpeechPlanner(self)
+                backend = agent
+            else:
+                backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+                grounder = None
+                if cfg.grounder:
+                    try:
+                        grounder = ProviderGrounder(cfg.grounder, cfg)
+                    except Exception:
+                        grounder = None
+                ax = self.ax_query if "ax.query" in self.capabilities else None
+                decider = get_decider(cfg.decider, cfg)
+                elements = self.elements if self.target_app and not self.local else None
+                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                await agent.start()
         except Exception as exc:
             # Say why (no key, a dead proxy) instead of a bare "cannot start".
             # redact() scrubs URL credentials and the proxy passwords in use.
@@ -955,7 +963,7 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self, notify=True, *, disconnected=False):
+    async def live_stop(self, notify=True, *, disconnected=False, reason=None):
         agent, self.live = self.live, None
         if agent is None:
             return
@@ -964,8 +972,10 @@ class Session:
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
-                detail = {"error": "live session closed"} if disconnected else {}
-                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                if disconnected:
+                    reason = "live session closed"
+                detail = {"error": reason} if reason else {}
+                await self.emit("live.state", on=False, provider=agent.name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1009,7 +1019,7 @@ class Session:
         self.acting = True
         try:
             self.validate_mode(self.mode)
-            if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            if self.live is not None and scripted(self.live.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
             await self.fresh()
             try:

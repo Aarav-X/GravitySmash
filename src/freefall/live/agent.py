@@ -240,6 +240,7 @@ class LiveAgent:
     ):
         self.s = session
         self.backend = backend
+        self.name = backend.name
         self.resolver = resolver
         self.decider = decider
         self.crop_below = crop_below

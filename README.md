@@ -193,7 +193,7 @@ The LLM alone supports typed requests. Configure STT for push to talk. Selecting
 
 ## Live mode (preview)
 
-Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
+By default, Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
@@ -203,6 +203,14 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
+
+### Hands-free requests with Custom models
+
+Choose **Custom** in Settings > Models, configure both servers, then turn on **Live**. Start each request with your wake phrase (default “Freefall”). You can also say the phrase alone, then finish one request within six seconds. Set the phrase in Settings > Models or pass `FREEFALL_LIVE_WAKE_WORD` to a brain you start yourself. A client opts in by sending `live.start` with `provider` set to `speech-planner`.
+
+**Privacy.** The brain detects speech locally and sends speech segments, **including background conversation**, to the configured transcription server. It checks the wake phrase after transcription. Only addressed requests reach the usual planner and its safety checks. If a transcription is still pending, the brain drops new segments to avoid queuing stale commands. A spoken stop can interrupt a task without the wake phrase. “Voice stays on this Mac” disables Live.
+
+Turn Live off to stop listening. The app also turns it off when you lock the Mac, and the brain turns off Live after ten minutes without an addressed request.
 
 ## The macOS app
 
