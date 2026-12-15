@@ -80,10 +80,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_safety_tasks_capture.py::test_deny_sees_through_shell_obfuscation_and_multiline_asks": "shell-command rules are written for a POSIX shell; Windows asks instead of denying",
     "tests/test_safety_tasks_capture.py::test_rule_confirm_beats_low_risk": MAC_KEYS,
     "tests/test_safety_tasks_capture.py::test_run_logs_are_owner_only": POSIX_MODES,
-    # tests/test_server.py
-    "tests/test_server.py::test_confirmation_approval_and_task_events": MAC_KEYS,
-    "tests/test_server.py::test_consent_confirmation_and_revocation": MAC_KEYS,
-    "tests/test_server.py::test_held_modifier_runs_without_confirmation_but_delete_asks": MAC_KEYS,
     # tests/test_windows_control.py
     "tests/test_windows_control.py::test_windows_serve_and_bridge_end_to_end": "known gap: times out on the hosted Windows runner; needs a real Windows machine",
 }
