@@ -119,3 +119,7 @@ not sign, upload or publish. The `windows-msi` CI job runs it when the
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <install_only archive URL> -PythonSha256 <hex>
 ```
+
+After installing the MSI, open a new terminal and run `freefall-brain` to start
+the bundled brain. The command in `bin\` forwards arguments to the original
+`freefall-brain.cmd` in the installation folder.
