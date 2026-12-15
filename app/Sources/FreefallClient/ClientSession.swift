@@ -86,6 +86,7 @@ public struct SessionEvents {
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
+    public var dictationRecording: (Bool) -> Void = { _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
@@ -117,6 +118,8 @@ public final class ClientSession {
     public private(set) var stopped = false
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
+    var supportsDictation = false
+    var dictation: Dictation?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
@@ -203,6 +206,7 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("draw")
+            c.append("dictation")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
         return c
@@ -642,6 +646,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                supportsDictation = c.dictation == true
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -696,6 +701,8 @@ public final class ClientSession {
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
+                if let id = e.dictation_id, id == dictation?.id { cancelDictation() }
+                if e.code == "bad_event", dictation?.mic == nil { cancelDictation() }
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 overlay?.model.showError(e.message)
                 events.error(e)
@@ -906,7 +913,7 @@ public final class ClientSession {
         inFlight = cmd
         busy = true
         // An Insert's `type` line, checked before any backend is picked.
-        if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
+        if cmd.dictation_id == nil, insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
             insertPending = false
             let mode = cmd.mode.flatMap(InputMode.init(rawValue:)) ?? config.mode
             if let refusal = Self.insertRefusal(mode: mode, targetApp: config.targetApp, targetFrontmost: targetFrontmost()) {
@@ -925,6 +932,28 @@ public final class ClientSession {
             var reason = "unparsed"
             if case .rejected(let r)? = parsed?.result { reason = r }
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
+            return
+        }
+        if hasDictation, cmd.dictation_id == nil, case .type = command {
+            // A reply missing the ID must never fall through to key events.
+            finish(cmd, ExecOutcome(ok: false, error: "off_target_element", via: "none"))
+            return
+        }
+        if let id = cmd.dictation_id {
+            guard let hold = dictation, hold.id == id, hold.mic == nil,
+                  case .type(let text) = command else {
+                finish(cmd, ExecOutcome(ok: false, error: "off_target_element", via: "none"))
+                return
+            }
+            dictation = nil  // consume the ID exactly once, even on a refusal
+            work.async { [weak self] in
+                guard let self else { return }
+                let out = backend.dictate(text, into: hold.field) { self.generation == ticket }
+                DispatchQueue.main.async {
+                    guard self.generation == ticket else { return }
+                    self.finish(cmd, out)
+                }
+            }
             return
         }
         if command.element != nil {
@@ -1030,7 +1059,8 @@ public final class ClientSession {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
         }
-        events.commandDone(cmd, out)
+        // A transcript belongs in the field, never the task timeline or replay.
+        if cmd.dictation_id == nil { events.commandDone(cmd, out) }
         if !queue.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.pump() }
         }
@@ -1058,6 +1088,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        cancelDictation()
         insertPending = false
         if scope == .escape {
             voice.flush()
