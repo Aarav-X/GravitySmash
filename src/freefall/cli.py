@@ -1264,7 +1264,8 @@ def _serve_message(text: str, *, error: bool = False) -> None:
         print(text, file=stream, flush=True)
     except UnicodeEncodeError:
         # A redirected Windows log may not be able to represent the Python path.
-        safe = text.encode(stream.encoding, errors="backslashreplace").decode(stream.encoding)
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        safe = text.encode(encoding, errors="backslashreplace").decode(encoding)
         print(safe, file=stream, flush=True)
 
 

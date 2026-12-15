@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import BytesIO, TextIOWrapper
+from types import SimpleNamespace
 
 import pytest
 
@@ -54,3 +55,12 @@ def test_serve_reports_invalid_pointer_on_redirected_stderr(cfg):
     with TextIOWrapper(buf, encoding="cp1252") as err, redirect_stderr(err):
         assert cli.main(["serve"]) == 2
         assert r"unknown pointer '\u672a\u77e5'" in buf.getvalue().decode("cp1252")
+
+
+def test_serve_flushes_errors_when_the_stream_has_no_encoding_attribute(cfg):
+    cfg.pointer = "未知"
+    buf = BytesIO()
+    with TextIOWrapper(buf, encoding="ascii") as err:
+        with redirect_stderr(SimpleNamespace(write=err.write, flush=err.flush)):
+            assert cli.main(["serve"]) == 2
+        assert rb"unknown pointer '\u672a\u77e5'" in buf.getvalue()
