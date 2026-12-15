@@ -25,6 +25,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..pricing import planner_cost_usd
 from ..providers.base import Message, Provider
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
@@ -179,6 +180,7 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        self._turn_costs: list[float | None] = []
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -678,8 +680,14 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        cost = planner_cost_usd(
+            self.provider.name, getattr(pt, "input_tokens", None), getattr(pt, "output_tokens", None),
+            base_url=getattr(self.provider, "base_url", ""),
+        )
+        self._turn_costs.append(cost)
         self._log(
             "turn_done",
+            planner_cost_usd=cost,
             turn=turn,
             commands=n_cmds,
             text="".join(text_parts),
@@ -827,6 +835,7 @@ class Brain:
             raise
 
     async def _run(self, task: str) -> RunResult:
+        self._turn_costs.clear()
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
@@ -884,6 +893,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
+                    self._turn_costs.append(None)
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
@@ -956,7 +966,13 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
-        self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
+        # An abandoned request may have incurred charges without reporting usage.
+        costs = self._turn_costs
+        total = None
+        if len(costs) == turn and None not in costs:
+            total = round(sum(c for c in costs if c is not None), 9)
+        self._log("run_done", status=result.status, summary=result.summary, turns=turn,
+                  commands=result.commands, error=result.error, planner_cost_usd=total)
         return result
 
 
