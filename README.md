@@ -235,7 +235,7 @@ Restart the brain for the change to take effect (quit and reopen the app if it s
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while the talk shortcut (⌃Space by default) is held |
+| Microphone | Hold the talk shortcut (⌃Space by default) for push to talk, or turn on Live for continuous speech. If macOS asks for access, allow it and repeat the shortcut or turn on Live again. |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
 **Four modes.** Pick one in the popover.

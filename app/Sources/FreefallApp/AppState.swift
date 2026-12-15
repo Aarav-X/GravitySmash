@@ -821,7 +821,7 @@ final class AppState: ObservableObject {
         }
         mic.deviceID = chosenMicrophone
         do { try mic.start() } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError((error as? MicStreamer.StartError)?.message ?? "Microphone unavailable")
             return
         }
         live = true
@@ -859,7 +859,7 @@ final class AppState: ObservableObject {
             listening = true
             overlay.model.set(state: .listening)
         } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError((error as? MicStreamer.StartError)?.message ?? "Microphone unavailable")
         }
     }
 
