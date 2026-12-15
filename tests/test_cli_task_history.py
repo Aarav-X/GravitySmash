@@ -54,6 +54,28 @@ def test_another_cli_process_cannot_redirect_a_pending_note(monkeypatch, tmp_pat
         assert store.get(1).status == "done" and store.active().id == 2
 
 
+def test_a_failed_note_never_appears_in_either_request(monkeypatch, tmp_path):
+    from freefall.act.executor import ExecResult, Executor
+
+    execute = Executor.execute
+    before = []
+
+    async def decline_note(self, cmd, frame):
+        if cmd.verb == "note":
+            with closing(TaskStore(tmp_path / "tasks.sqlite")) as other:
+                other.add("parallel job", activate=True)
+                before.append(other.notes())
+            return ExecResult(cmd, error="refused")
+        return await execute(self, cmd, frame)
+
+    monkeypatch.setattr(Executor, "execute", decline_note)
+    run_request(monkeypatch, tmp_path, "first job", 'note "not saved"\ndone "finished"\n')
+    assert before == [[]]
+    with closing(TaskStore(tmp_path / "tasks.sqlite")) as store:
+        assert store.notes() == []
+        assert store.active().title == "parallel job"
+
+
 def test_a_job_that_runs_during_startup_does_not_duplicate_the_request(monkeypatch, tmp_path):
     from freefall.brain import Brain
 
