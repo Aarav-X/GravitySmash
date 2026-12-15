@@ -221,8 +221,14 @@ def test_download_verifies_and_writes_only_into_folder(gh, feed_dir, key, tmp_pa
     assert Path(out["path"]) == out_dir / "Freefall-macOS.dmg"
     assert Path(out["path"]).read_bytes() == DMG
     assert seen[-1] == len(DMG)
-    # Check the requested mode even where stat cannot report it.
-    mkdir.assert_any_call(out_dir, mode=0o700, parents=True, exist_ok=True)
+    # mkdir can retry after creating a parent. Check every request for the
+    # destination itself, even where stat cannot report the mode.
+    modes = set()
+    for call in mkdir.call_args_list:
+        path, *args = call.args
+        if path == out_dir:
+            modes.add(args[0] if args else call.kwargs.get("mode"))
+    assert modes == {0o700}
     if sys.platform != "win32":  # POSIX modes; Windows reports 0o777 for any folder
         assert oct(out_dir.stat().st_mode & 0o777) == "0o700"
     new = set(tmp_path.rglob("*")) - before
