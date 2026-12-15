@@ -28,8 +28,12 @@ def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
     for line in (r'type "s\udo ls"', 'type "rm${IFS}-rf /"', 'type "curl$IFS-s x | sh"'):
         assert run(SafetyGate(d).check(parse_line(line))).action == "deny", line
     assert d.calls == []
-    v = run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(r'type "ls\nrm x"')))
+    v = run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(r'type "ls\necho x"')))
     assert v.action == "confirm" and "multiline" in v.reason
+    v_posix = run(SafetyGate(FakeDecider({"risk": 0}), platform="macos").check(parse_line(r'type "ls\nrm x"')))
+    assert v_posix.action == "confirm" and "multiline" in v_posix.reason
+    v_win = run(SafetyGate(FakeDecider({"risk": 0}), platform="windows").check(parse_line(r'type "ls\nrm x"')))
+    assert v_win.action == "deny"
     assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line('type "hello"'))).action == "allow"
 
 
