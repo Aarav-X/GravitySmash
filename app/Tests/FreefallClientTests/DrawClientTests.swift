@@ -174,6 +174,24 @@ import Testing
         #expect(changes > 0)
     }
 
+    @Test func animationPublishesTimeButOnlyExpiryChangesTheBoard() throws {
+        let store = DrawingStore()
+        let line = DrawItem(spec: DrawSpec(shape: .stroke), place: DrawPlacement(rect: .zero), start: 0, drawTime: 2)
+        try store.add(line)
+        var boards = 0
+        let observation = store.$board.dropFirst().sink { _ in boards += 1 }
+        defer { observation.cancel() }
+        store.tick(0)
+        store.tick(1)
+        #expect(line.progress(at: store.now) == 0.5)
+        store.tick(line.until + DrawItem.fadeOut / 2)
+        #expect(abs(line.opacity(at: store.now) - 0.5) < 1e-9)
+        #expect(boards == 0)
+        store.tick((line.until + DrawItem.fadeOut).nextUp)
+        #expect(boards == 1)
+        #expect(store.items.isEmpty)
+    }
+
     @Test func anInstantShapeStillFadesInAndExpiresAfterItsLastFrame() throws {
         let store = DrawingStore()
         let box = DrawItem(spec: DrawSpec(shape: .box), place: DrawPlacement(rect: .zero), start: 0, life: 2, drawTime: 0)

@@ -123,16 +123,18 @@ public final class DrawingStore: ObservableObject {
     /// One frame: settle moves, advance animations and drop faded drawings.
     func tick(_ t: Double) {
         settleMoves(at: t)
-        guard !board.items.isEmpty else { return }
+        let items = board.items
+        guard !items.isEmpty else { return }
         // Publish the final stroke and fade-in frame before resting. Cards
         // still need frames because their placement depends on the pointer.
         let previous = now
-        if t >= previous, board.items.allSatisfy({
+        if t >= previous, items.allSatisfy({
             !$0.isCard && previous - $0.start >= max($0.drawTime, DrawItem.fadeIn) && t < $0.until
         }) { return }
-        let before = board.items.count
-        board.expire(at: t)
-        if board.items.count != before {
+        // Even a no-op mutating call publishes the board. An animation only
+        // needs the new time until there is actually something to remove.
+        if items.contains(where: { $0.gone(at: t) }) {
+            board.expire(at: t)
             let ids = Set(board.items.map(\.id))
             for k in Array(elements.keys) where !ids.contains(k) { elements[k] = nil }
             for k in Array(cardFrames.keys) where !ids.contains(k) { cardFrames[k] = nil }
