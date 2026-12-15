@@ -322,6 +322,8 @@ public final class ClientSession {
 
     public func resumeInput() {
         stopped = false
+        executor.stopRequested = false
+        simulation.stopRequested = false
         tap?.resetKillSwitch()
     }
 
@@ -347,6 +349,8 @@ public final class ClientSession {
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
         stopped = false
+        executor.stopRequested = false
+        simulation.stopRequested = false
         tap?.resetKillSwitch()
         ensureCapture()
         send(EventType.liveStart, LiveStart(provider: provider))
@@ -684,6 +688,8 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
+        executor.stopRequested = true
+        simulation.stopRequested = true
         let sim = simulation
         let exec = executor
         work.async {

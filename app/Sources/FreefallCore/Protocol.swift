@@ -343,11 +343,15 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var mode: String?
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
-    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil) {
+    /// Task this command belongs to, when the brain is running one. Absent
+    /// on older brains and on commands outside a task.
+    public var task_id: String?
+    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, taskID: String? = nil) {
         self.cmd_id = cmdID
         self.line = line
         self.frame_seq = frameSeq
         self.mode = mode
+        self.task_id = taskID
     }
 }
 

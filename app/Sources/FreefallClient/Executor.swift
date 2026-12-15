@@ -87,6 +87,17 @@ public final class Executor {
     public private(set) var lastPID: pid_t?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
+    /// Stop signal for an in-flight `execute`: set from the main thread in
+    /// `ClientSession.halt()` and read on the work queue between events in
+    /// `postAll` (and the dry-run loop). A plain Bool like `preferAX` and
+    /// `ClientSession.stopped`: practical visibility is enough for a stop
+    /// signal on Apple platforms, no lock needed.
+    public var stopRequested = false
+
+    /// Thrown from `postAll` when `stopRequested` is set between events.
+    private enum ExecutorStop: Error {
+        case cancelled
+    }
     /// OS events actually posted (not planned), for proofs and tests.
     public private(set) var postedCount = 0
     /// Element focused by the last background click, used by `type`.
@@ -189,7 +200,12 @@ public final class Executor {
         switch mode {
         case .dryRun:
             held = planHeld
-            for e in planned { try? poster.post(e, to: .system) }
+            for e in planned {
+                if stopRequested {
+                    return ExecOutcome(ok: false, error: "cancelled", via: "none", planned: planned, cursor: cursor)
+                }
+                try? poster.post(e, to: .system)
+            }
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
@@ -210,6 +226,8 @@ public final class Executor {
             let t = clock.now()
             do {
                 try postAll(planned, to: .system)
+            } catch ExecutorStop.cancelled {
+                return ExecOutcome(ok: false, error: "cancelled", via: "hid-events", planned: planned, cursor: cursor)
             } catch {
                 return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
             }
@@ -222,6 +240,7 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget) throws {
         do {
             for e in evs {
+                if stopRequested { throw ExecutorStop.cancelled }
                 try poster.post(e, to: target)
                 if e.kind != .sleep { postedCount += 1 }
                 // Track only events actually posted, including partial chords and drags.
@@ -297,6 +316,8 @@ public final class Executor {
         let t = clock.now()
         do {
             try postAll(planned, to: .process(pid))
+        } catch ExecutorStop.cancelled {
+            return fail("cancelled")
         } catch {
             return fail("\(error)")
         }

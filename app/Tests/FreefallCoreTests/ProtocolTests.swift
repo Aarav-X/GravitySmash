@@ -21,7 +21,7 @@ import Testing
     @Test func decodeBrainCommands() throws {
         let text = """
         {"type":"computer.commands","id":"evt_1","session":"s_1","ts":12.5,
-         "data":{"cmds":[{"cmd_id":"c1","line":"click 10 20","target":{"x":10,"y":20,"display":1}},
+         "data":{"cmds":[{"cmd_id":"c1","line":"click 10 20","task_id":"42","target":{"x":10,"y":20,"display":1}},
                          {"cmd_id":"c2","line":"type \\"Jev\\"","frame_seq":7}]}}
         """
         let env = try Envelope.decode(text)
@@ -29,6 +29,8 @@ import Testing
         #expect(cmds.cmds.count == 2)
         #expect(cmds.cmds[0].target?.display == 1)
         #expect(cmds.cmds[1].frame_seq == 7)
+        #expect(cmds.cmds[0].task_id == "42")
+        #expect(cmds.cmds[1].task_id == nil)
         #expect(CommandParser.parse(cmds.cmds[1].line)?.command == .type(text: "Jev"))
     }
 

@@ -434,7 +434,9 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        guard let i = tasks.firstIndex(where: { $0.state == "active" }) else { return }
+        let i = c.task_id.flatMap { tid in tasks.firstIndex(where: { $0.id == tid }) }
+            ?? tasks.firstIndex(where: { $0.state == "active" })
+        guard let i else { return }
         var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         if let j = tasks[i].steps.firstIndex(where: { $0.id == c.cmd_id }) { tasks[i].steps[j] = s } else { tasks[i].steps.append(s) }
