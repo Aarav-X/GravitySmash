@@ -2,30 +2,52 @@ import Carbon
 import Foundation
 import FreefallCore
 
-/// Maps characters to virtual key codes for the user's current keyboard
-/// layout. Virtual key codes are positions, not letters: on AZERTY, code 0 is
-/// "q", so `press cmd+a` must not send code 0 blindly (that would be cmd+q).
+public struct KeyStroke: Equatable, Sendable {
+    public let code: UInt16
+    public let flags: UInt64
+
+    public init(code: UInt16, flags: UInt64 = 0) {
+        self.code = code
+        self.flags = flags
+    }
+}
+
+/// Maps characters to virtual key codes and required modifier flags for the
+/// user's current keyboard layout. Virtual key codes are positions, not letters:
+/// on AZERTY, code 0 is "q", and on ISO layouts punctuation like "=", "/", "[",
+/// "]" and "`" require Shift or Option on main keyboard keys rather than ANSI
+/// positions or numeric keypad codes.
 public final class KeyboardLayout {
     public static let shared = KeyboardLayout()
 
-    private var cache: [String: UInt16] = [:]
+    private var cache: [String: KeyStroke] = [:]
     private var layoutID = ""
     private let lock = NSLock()
 
-    /// Key code that types `char` (lowercase, no modifiers) on the current
-    /// layout, or nil when no single key does.
-    public func keyCode(for char: String) -> UInt16? {
+    /// Key stroke (code + layer modifiers) that types `char` on the current layout.
+    public func stroke(for char: String) -> KeyStroke? {
         lock.lock()
         defer { lock.unlock() }
         refreshIfNeeded()
         return cache[char.lowercased()]
     }
 
+    /// Key code that types `char` (lowercase) on the current layout, or nil when unavailable.
+    public func keyCode(for char: String) -> UInt16? {
+        stroke(for: char)?.code
+    }
+
+    /// Resolve a grammar key name to its virtual key code and layer modifiers:
+    /// single-character keys go through the active layout; named keys keep fixed codes.
+    public func resolveStroke(_ key: String) -> KeyStroke? {
+        if key.count == 1 { return stroke(for: key) }
+        return Keys.codes[key].map { KeyStroke(code: $0) }
+    }
+
     /// Resolve a grammar key name: character keys go through the layout,
     /// named keys (return, tab, arrows, F-keys, modifiers) keep their fixed codes.
     public func resolve(_ key: String) -> UInt16? {
-        if key.count == 1 { return keyCode(for: key) }
-        return Keys.codes[key]
+        resolveStroke(key)?.code
     }
 
     private func refreshIfNeeded() {
@@ -41,25 +63,52 @@ public final class KeyboardLayout {
         cache = Self.table(for: source)
     }
 
-    static func table(for source: TISInputSource) -> [String: UInt16] {
-        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
-        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-        var out: [String: UInt16] = [:]
-        data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
-            guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
-            for code in UInt16(0)..<UInt16(128) {
-                var dead: UInt32 = 0
-                var chars = [UniChar](repeating: 0, count: 4)
-                var len = 0
-                let err = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
-                                         OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, chars.count, &len, &chars)
-                guard err == noErr, len == 1 else { continue }
-                let s = String(utf16CodeUnits: chars, count: len).lowercased()
-                // Keep the first (lowest) code for a character; skip control chars.
-                if out[s] == nil, let u = s.unicodeScalars.first, u.value >= 0x20 { out[s] = code }
+    static func buildTable(probe: (UInt16, UInt32) -> String?) -> [String: KeyStroke] {
+        let shiftMod = UInt32((shiftKey >> 8) & 0xff)
+        let optionMod = UInt32((optionKey >> 8) & 0xff)
+        let shiftFlag = Keys.modifierFlags["shift"] ?? 0
+        let optionFlag = Keys.modifierFlags["option"] ?? 0
+        let layers: [(ucMod: UInt32, cgFlags: UInt64)] = [
+            (0, 0),
+            (shiftMod, shiftFlag),
+            (optionMod, optionFlag),
+            (shiftMod | optionMod, shiftFlag | optionFlag),
+        ]
+        // Scan main keyboard keys across unshifted/Shift/Option layers before
+        // keypad/extended codes so keypad keys never shadow shifted punctuation
+        // (e.g. KeypadEquals vs Shift+0 on ISO layouts).
+        let mainCodes: [UInt16] = Array(0...50) + [93, 94]
+        let auxCodes: [UInt16] = Array(65..<128)
+        var out: [String: KeyStroke] = [:]
+        for codes in [mainCodes, auxCodes] {
+            for layer in layers {
+                for code in codes {
+                    guard let s = probe(code, layer.ucMod)?.lowercased(),
+                          s.count == 1, let u = s.unicodeScalars.first, u.value >= 0x20,
+                          out[s] == nil else { continue }
+                    out[s] = KeyStroke(code: code, flags: layer.cgFlags)
+                }
             }
         }
         return out
+    }
+
+    static func table(for source: TISInputSource) -> [String: KeyStroke] {
+        guard let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return [:] }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+        let kbdType = UInt32(LMGetKbdType())
+        return data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> [String: KeyStroke] in
+            guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return [:] }
+            return buildTable { code, ucMod in
+                var dead: UInt32 = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                var len = 0
+                let err = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), ucMod, kbdType,
+                                         OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, chars.count, &len, &chars)
+                guard err == noErr, len == 1 else { return nil }
+                return String(utf16CodeUnits: chars, count: len)
+            }
+        }
     }
 
     public var currentLayoutID: String {

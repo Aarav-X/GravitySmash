@@ -462,4 +462,42 @@ import Testing
         // character keys resolve through the live layout to some code that types them
         if let a = KeyboardLayout.shared.resolve("a") { #expect(a < 128) }
     }
+
+    @Test func keyboardLayoutResolvesShiftedAndOptionPunctuationOverKeypad() {
+        let shiftMod = UInt32((0x0200 >> 8) & 0xff)
+        let optionMod = UInt32((0x0800 >> 8) & 0xff)
+        let shiftFlag = Keys.modifierFlags["shift"]!
+        let optionFlag = Keys.modifierFlags["option"]!
+        let table = KeyboardLayout.buildTable { code, ucMod in
+            switch (code, ucMod) {
+            case (0, 0): return "a"
+            case (10, 0): return "\\"
+            case (29, 0): return "0"
+            case (30, 0): return "+"
+            case (26, shiftMod): return "/"
+            case (29, shiftMod): return "="
+            case (43, shiftMod): return ";"
+            case (10, optionMod): return "`"
+            case (30, optionMod): return "]"
+            case (33, optionMod): return "["
+            case (75, 0): return "/"
+            case (81, 0): return "="
+            default: return nil
+            }
+        }
+        #expect(table["\\"] == KeyStroke(code: 10, flags: 0))
+        #expect(table["+"] == KeyStroke(code: 30, flags: 0))
+        #expect(table["="] == KeyStroke(code: 29, flags: shiftFlag))
+        #expect(table["/"] == KeyStroke(code: 26, flags: shiftFlag))
+        #expect(table[";"] == KeyStroke(code: 43, flags: shiftFlag))
+        #expect(table["["] == KeyStroke(code: 33, flags: optionFlag))
+        #expect(table["]"] == KeyStroke(code: 30, flags: optionFlag))
+        #expect(table["`"] == KeyStroke(code: 10, flags: optionFlag))
+
+        for ch in ["=", "+", "-", "[", "]", ";", "\\", "/", "`", "'", ",", "."] {
+            let stroke = KeyboardLayout.shared.resolveStroke(ch)
+            #expect(stroke != nil)
+            if let stroke { #expect(stroke.code <= 50) }
+        }
+    }
 }
