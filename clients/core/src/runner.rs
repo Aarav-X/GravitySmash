@@ -16,7 +16,7 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{Client, ClientConfig};
+use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,14 +30,21 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, fake: false, seconds: 30 };
+    let mut a = Args {
+        brain: DEFAULT_BRAIN_URL.into(),
+        text: None,
+        mode: Mode::DryRun,
+        private: None,
+        fake: false,
+        seconds: 30,
+    };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
-            "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background or drive")?,
+            "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
@@ -45,6 +52,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
+    // TODO(drive): drive stays refused until (1) a consent flow exists and
+    // (2) the drive fixes from the #55 review have run on a real Windows
+    // desktop: held keys left out of the modifier guard and released on Esc
+    // twice, takeover, a cut-short SendInput and exit (plan::Held,
+    // Input::release_all, Client's Drop); takeover firing while a batch runs
+    // (Client::poll_user before every command); drive points and keys
+    // refused outside the target in Private mode (keys::require_on_target).
+    // All are built and tested with fakes; none has run on Windows yet.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
@@ -54,10 +69,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
+pub const USAGE: &str =
+    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
-pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
+pub const FAKE_TARGET: TargetBinding = TargetBinding {
+    pid: 4242,
+    start_time: 1,
+};
+
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 
 pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
@@ -80,7 +100,7 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
             }
         }
     };
-    match run_with_output(client_name, &a, backends, |line| println!("{line}")) {
+    match run_cli(client_name, &a, backends, RunHooks::fake()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
@@ -89,54 +109,108 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     }
 }
 
-/// Connect, send one request, answer the brain until the task ends or time is up.
-pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    run_with_output(client_name, a, backends, |line| lines.push(line))?;
-    Ok(lines)
+/// What an OS binary adds to [`run`]: the real Private-mode target and the
+/// user-input monitor (low-level hooks on Windows).
+pub struct RunHooks {
+    /// The app instance `--private NAME` binds to.
+    pub target: TargetBinding,
+    /// User input from the OS monitor. The session owns it and polls it
+    /// between brain messages and before every command (Esc twice stops
+    /// everything, other input takes over).
+    pub user_events: UserMonitor,
 }
 
-// Keep command results and replies visible in the CLI even when the task fails.
-fn run_with_output(
-    client_name: &str, a: &Args, backends: Backends, mut output: impl FnMut(String),
+impl RunHooks {
+    /// The fake client binds to its fixture and reads no OS user input.
+    pub fn fake() -> Self {
+        Self {
+            target: FAKE_TARGET,
+            user_events: Box::new(Vec::new),
+        }
+    }
+}
+
+/// Connect and optionally submit one request. A stopped or unfinished task is
+/// an error. Explicitly stopping the client with Esc twice remains a clean exit.
+pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
+    run_with(client_name, a, backends, RunHooks::fake())
+}
+
+/// [`run`] with a real target and a user-input monitor.
+pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    run_into(client_name, a, backends, hooks, &mut out)?;
+    Ok(out)
+}
+
+/// Print the session's results and replies even when the request fails.
+/// The binaries report the error separately on stderr.
+pub fn run_cli(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks) -> Result<(), String> {
+    let mut out = Vec::new();
+    let outcome = run_into(client_name, a, backends, hooks, &mut out);
+    for line in out {
+        println!("{line}");
+    }
+    outcome
+}
+
+fn run_into(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    out: &mut Vec<String>,
 ) -> Result<(), String> {
-    // Don't submit a task the client will immediately abandon.
+    // Never send a request the client will immediately abandon.
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: name.clone() };
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: hooks.target,
+            name: name.clone(),
+        };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
-    output(format!("session {} with {}", created.session, created.brain));
+    out.push(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
-    let Some(text) = &a.text else { return Ok(()) };
-    c.send_text(text)?;
-    let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
-    for r in &c.results {
-        output(format!("{} ok={} {}", r.cmd_id, r.ok, r.error.as_deref().unwrap_or_default()));
-    }
-    for s in &c.said {
-        output(format!("say: {s}"));
-    }
+    let outcome = if let Some(text) = &a.text {
+        c.send_text(text)?;
+        let start = Instant::now();
+        wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+    } else {
+        Ok(())
+    };
+    finish(&mut c, out);
     outcome
 }
 
 fn wait_for_task<T: Transport>(
-    c: &mut Client<T>, budget: Duration, mut elapsed: impl FnMut() -> Duration,
+    c: &mut Client<T>,
+    budget: Duration,
+    mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
-            break;
+            return Err(TASK_TIMEOUT.into());
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(remaining.min(Duration::from_millis(200)))? {
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(());
+        }
+        let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        if c.stopped() {
+            return Ok(()); // Esc twice while a batch ran
+        }
+        if let Some(BrainEvent::TaskUpdated(t)) = event {
             match t.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
@@ -146,14 +220,34 @@ fn wait_for_task<T: Transport>(
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
         if now >= budget {
-            break;
+            return Err(TASK_TIMEOUT.into());
         }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
             c.capture_once()?;
             last_frame = elapsed();
         }
     }
-    Err(TASK_TIMEOUT.into())
+}
+
+fn finish<T: Transport>(c: &mut Client<T>, out: &mut Vec<String>) {
+    // Exit: let go of anything the agent still holds (the Drop does it too,
+    // for error paths; this one reports what was released).
+    let released = c.release_input();
+    for r in &c.results {
+        out.push(format!(
+            "{} ok={} {}",
+            r.cmd_id,
+            r.ok,
+            r.error.as_deref().unwrap_or_default()
+        ));
+    }
+    out.extend(c.said.iter().map(|s| format!("say: {s}")));
+    if c.stopped() {
+        out.push("stopped: Esc pressed twice".into());
+    }
+    if !released.is_empty() {
+        out.push(format!("released: {}", released.join(", ")));
+    }
 }
 
 #[cfg(test)]
@@ -174,15 +268,23 @@ mod tests {
             let (transport, mut brain) = mem_pair();
             let (backends, h) = fakes::backends(Some(FAKE_TARGET));
             let mut cfg = ClientConfig::new("test");
-            cfg.scope = CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: "Fixture".into() };
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
             let mut c = Client::new(cfg, transport, backends);
             let created = json!({"session": "s_1", "brain": "test"});
-            brain.send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)).unwrap();
+            brain
+                .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+                .unwrap();
             c.start(Duration::from_secs(1)).unwrap();
             c.capture_once().unwrap();
             for (i, state) in states.iter().enumerate() {
                 let task = json!({"task_id": 1, "state": state, "title": "test"});
-                brain.send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, i as u64 + 2, &task)).unwrap();
+                brain
+                    .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, i as u64 + 2, &task))
+                    .unwrap();
             }
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
@@ -196,16 +298,53 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err("timed out before the task ended".into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+        check(&["queued", "stopped"], 2, Err("task stopped".into()), 2);
+    }
+
+    #[test]
+    fn a_timeout_keeps_the_reply_and_reports_what_was_released() {
+        use crate::plan::PlannedEvent;
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("test");
+        cfg.mode = Mode::Drive;
+        let mut c = Client::new(cfg, transport, backends);
+        h.held
+            .borrow_mut()
+            .apply(&PlannedEvent::KeyDown { key: "shift".into() });
+        let say = json!({"text": "working"});
+        brain.send_text(encode(ev::SAY, Some("s_1"), 0.0, 1, &say)).unwrap();
+        let budget = Duration::from_secs(1);
+        let mut clock = [Duration::ZERO, budget].into_iter();
+        let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+        let mut out = Vec::new();
+        finish(&mut c, &mut out);
+        assert_eq!(outcome, Err(TASK_TIMEOUT.into()));
+        assert_eq!(out, ["say: working", "released: shift"]);
+        assert!(h.held.borrow().is_empty());
     }
 
     #[test]
     fn dry_run_is_the_default_and_drive_is_refused() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
-        assert_eq!((a.mode, a.fake, a.brain.as_str()), (Mode::DryRun, true, DEFAULT_BRAIN_URL));
+        assert_eq!(
+            (a.mode, a.fake, a.brain.as_str()),
+            (Mode::DryRun, true, DEFAULT_BRAIN_URL)
+        );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
-        assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));
+        assert_eq!(
+            parse_args(&s(&["--mode", "background", "--private", "FixtureApp"]))
+                .unwrap()
+                .private
+                .as_deref(),
+            Some("FixtureApp")
+        );
     }
 }
