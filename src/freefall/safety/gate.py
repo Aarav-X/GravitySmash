@@ -586,6 +586,7 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        read_only_tools: set[str] | Callable[[str], bool] | None = None,
     ):
         self.fast_path = fast_path
         # The client's OS (session.create); None: the brain's own OS.
@@ -599,6 +600,7 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.confirmations = confirmations
+        self.read_only_tools = read_only_tools
         self.held: set[str] = set()
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
@@ -700,7 +702,20 @@ class SafetyGate:
             return Verdict("confirm", "starts another Freefall agent")
         return None
 
+    def is_read_only_tool(self, name: str) -> bool:
+        """Return True only when the user explicitly marked this tool read-only."""
+        if self.read_only_tools is None:
+            return False
+        if callable(self.read_only_tools):
+            return bool(self.read_only_tools(name))
+        return name in self.read_only_tools
+
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb == "tool":
+            name = cmd.args["name"]
+            if self.is_read_only_tool(name):
+                return Verdict("allow", f"read-only tool: {name}")
+            return Verdict("confirm", f"calls tool {name}")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
