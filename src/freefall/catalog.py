@@ -6,8 +6,8 @@ cookie, no prompt, no screen. It goes to the same host as the provider
 (`config.base_url(vendor) + "/models"`), with a client of its own so no
 default header of the model clients can ride along. The result is cached in
 the profile folder (`data_dir/catalog/<vendor>.json`) with its fetch date for
-24 hours. If a refresh fails or every row is malformed, the cache is used
-whatever its age and its date is shown.
+24 hours; when the network fails, the cache is used whatever its age and its
+date is shown.
 
 `tested_models.json` (committed next to this file) lists the models that
 passed the Freefall benchmark (item 395); they are marked "tested with
@@ -235,8 +235,12 @@ def load(
     transport: httpx.BaseTransport | None = None,
     tested_path: Path | None = None,
 ) -> Catalog:
-    """The catalog for `vendor`: from the cache when under 24 h old (unless
-    `refresh`), else from the network, else the stale cache with its date."""
+    """Use a cached catalog under 24 hours old unless `refresh` is set.
+
+    A nonempty list of entirely malformed rows counts as a failed refresh.
+    On failure, return the saved catalog with its original date or raise
+    `CatalogError` if there is no cached copy.
+    """
     url = catalog_url(vendor, cfg)
     path = cache_path(cfg, vendor)
     cached = _read_cache(path)
