@@ -5,11 +5,12 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-// Freefall: menu-bar app. The Drop lives on screen; this shell is the quiet
-// utility around it (popover, onboarding, settings, history).
+// Freefall: regular app with a menu bar item and a Dock icon. The Drop lives
+// on screen; this shell is the quiet utility around it (popover, panel,
+// onboarding, settings, history).
 //
 //   Freefall.app                      normal launch
-//   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
+//   FreefallApp --shot popover|panel|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 
@@ -21,13 +22,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var hotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
 
-    /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
-    /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
-    /// nothing sends them to the focused field, so a key could not be pasted.
+    /// A regular app has a real app menu; the Edit menu keeps the editing
+    /// shortcuts (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) working in text fields.
     func installMenu() {
         let main = NSMenu()
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu()
+        let appItem = NSMenuItem(title: "Freefall", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "Freefall")
+        let showItem = NSMenuItem(title: "Show Freefall", action: #selector(showPanel), keyEquivalent: "")
+        showItem.target = self
+        appMenu.addItem(showItem)
+        appMenu.addItem(withTitle: "About Freefall", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Freefall", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -113,6 +123,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
     }
 
+    /// Standalone window with the popover content, reachable from the Dock
+    /// icon and the app menu when the menu bar item is crowded out.
+    @objc func showPanel() {
+        popover.performClose(nil)
+        if let w = windows["panel"] {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let w = AppWindows.make("panel", state: state,
+                                openSettings: { [weak self] in self?.show("settings") },
+                                openHistory: { [weak self] in self?.show("history") })
+        w.isReleasedWhenClosed = false
+        w.center()
+        windows["panel"] = w
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPanel()
+        return true
+    }
+
     func show(_ name: String) {
         popover.performClose(nil)
         if let w = windows[name] {
@@ -120,10 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = AppWindows.make(name, state: state) { [weak self] in
+        let w = AppWindows.make(name, state: state, onboardingDone: { [weak self] in
             self?.windows[name]?.close()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }
+        })
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
@@ -133,7 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 }
 
 enum AppWindows {
-    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
+    static func make(_ name: String, state: AppState,
+                     openSettings: @escaping () -> Void = {},
+                     openHistory: @escaping () -> Void = {},
+                     onboardingDone: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         var title = "Freefall"
@@ -152,13 +189,22 @@ enum AppWindows {
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
             title = "What Freefall sends"
+        case "panel":
+            view = AnyView(
+                ScrollView { PopoverView(state: state, openSettings: openSettings, openHistory: openHistory) }
+                    .background(.regularMaterial))
+            title = "Freefall"
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
         let host = NSHostingController(rootView: view)
+        if name == "panel" { host.sizingOptions = [] }
         let w = NSWindow(contentViewController: host)
         w.styleMask = style
         w.title = title
+        if name == "panel" {
+            w.setContentSize(NSSize(width: 360, height: 520))
+        }
         if name == "onboarding" {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
@@ -236,6 +282,6 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }
 }
