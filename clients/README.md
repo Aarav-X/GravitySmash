@@ -53,6 +53,11 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
+The portal keeps a full-screen ScreenCast grant (ScreenCast version 4 or
+later) and a drive-mode RemoteDesktop grant (version 2 or later) until the
+user revokes it: the restore token is kept in `$XDG_STATE_HOME/freefall/`
+(mode 0600), so the dialog shows on the first run only. A Private-mode window
+pick is never kept.
 
 `--private NAME` matches /proc comm, the executable name, X11 WM_CLASS or the
 AT-SPI application name; two running instances are refused (use `pid:N`).
