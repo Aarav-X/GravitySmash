@@ -11,9 +11,10 @@
 //! the pixels are read.
 
 use crate::frame::{self, Rgb};
+use crate::proc::ProcProbe;
 use crate::x11::WindowList;
 use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
+use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use std::sync::Arc;
 use x11rb::connection::Connection;
@@ -317,12 +318,32 @@ impl X11Capture {
         Ok((canvas, binding))
     }
 
+    /// Root-relative pixel rects of this process's own top-level windows.
+    fn own_windows(&self) -> Vec<[i64; 4]> {
+        let me = std::process::id();
+        let Some(start) = ProcProbe.start_time(me) else { return Vec::new() };
+        let mine = TargetBinding { pid: me, start_time: start };
+        self.list
+            .windows()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, w)| w.owner == mine && w.on_screen)
+            .map(|(_, w)| [w.rect[0] as i64, w.rect[1] as i64, w.rect[2].ceil() as i64, w.rect[3].ceil() as i64])
+            .collect()
+    }
+
     /// The frame before scaling and encoding.
     pub fn grab_rgb(&self, display: u32, plan: &CapturePlan) -> Result<(Rgb, Option<TargetBinding>), String> {
         let root = self.root_size().ok_or("root window gone")?;
         let area = pixel_rect(plan.region, root).ok_or("capture region is off screen")?;
         match &plan.keep {
-            None => Ok((self.read(self.root, area, self.root_layout)?, None)),
+            None => {
+                let mut rgb = self.read(self.root, area, self.root_layout)?;
+                // Freefall's own windows (tray popover, marker) never go to the brain.
+                let own = self.own_windows();
+                blank(&mut rgb, &own, [area[0], area[1]]);
+                Ok((rgb, None))
+            }
             Some(keep) if keep.is_empty() => Err("no target window; no frame".into()),
             Some(keep) => {
                 let (rgb, binding) = self.private(display, keep, area)?;
@@ -358,9 +379,34 @@ impl Capture for X11Capture {
     }
 }
 
+/// Paint `rects` (root pixels) black in an image whose top-left is `origin`.
+pub fn blank(img: &mut Rgb, rects: &[[i64; 4]], origin: [i64; 2]) {
+    let (w, h) = (img.width as i64, img.height as i64);
+    for r in rects {
+        let x0 = (r[0] - origin[0]).clamp(0, w);
+        let y0 = (r[1] - origin[1]).clamp(0, h);
+        let x1 = (r[0] + r[2] - origin[0]).clamp(0, w);
+        let y1 = (r[1] + r[3] - origin[1]).clamp(0, h);
+        for y in y0..y1 {
+            let row = (y * w) as usize * 3;
+            img.data[row + x0 as usize * 3..row + x1 as usize * 3].fill(0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_windows_are_blanked_and_clipped() {
+        let mut img = Rgb { width: 4, height: 2, data: vec![9; 24] };
+        // Root rect [11, 20, 10, 1] in an image at origin [10, 20]: x 1..4, row 0.
+        blank(&mut img, &[[11, 20, 10, 1], [-50, -50, 5, 5]], [10, 20]);
+        assert_eq!(&img.data[..3], &[9, 9, 9]);
+        assert!(img.data[3..12].iter().all(|&v| v == 0));
+        assert!(img.data[12..].iter().all(|&v| v == 9));
+    }
 
     const A: TargetBinding = TargetBinding { pid: 10, start_time: 1 };
     const B: TargetBinding = TargetBinding { pid: 11, start_time: 2 };
@@ -520,6 +566,39 @@ mod tests {
         fn at(rgb: &Rgb, x: i64, y: i64) -> [u8; 3] {
             let i = ((y * rgb.width as i64 + x) * 3) as usize;
             [rgb.data[i], rgb.data[i + 1], rgb.data[i + 2]]
+        }
+
+        /// A window of this very process (as the tray popover or the marker
+        /// would be) is black in a full-screen frame; another app's is not.
+        #[test]
+        #[ignore = "requires Xvfb"]
+        fn own_windows_stay_out_of_full_screen_frames() {
+            let (mut server, display) = xvfb("400x300x24");
+            let (conn, screen) = x11rb::connect(Some(&display)).unwrap();
+            let conn = Arc::new(conn);
+            let root = conn.setup().roots[screen].root;
+            let mut other = helper(&display, "200,0,100,100,65280");
+            let own = conn.generate_id().unwrap();
+            let aux = CreateWindowAux::new().background_pixel(0xff0000);
+            conn.create_window(0, own, root, 0, 0, 100, 100, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+            let pid = conn.intern_atom(false, b"_NET_WM_PID").unwrap().reply().unwrap().atom;
+            conn.change_property32(PropMode::REPLACE, own, pid, AtomEnum::CARDINAL, &[std::process::id()]).unwrap();
+            conn.map_window(own).unwrap();
+            conn.sync().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let cap = X11Capture::from_connection(conn.clone(), screen).unwrap();
+            let windows = cap.windows();
+            let bounds = cap.display_bounds(1).unwrap();
+            let full = plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &windows).unwrap();
+            let (rgb, owner) = cap.grab_rgb(1, &full).unwrap();
+            assert_eq!(owner, None);
+            assert_eq!(at(&rgb, 50, 50), [0, 0, 0], "own window is blanked");
+            assert_eq!(at(&rgb, 250, 50), [0, 255, 0], "other app stays visible");
+            drop(other.stdin.take());
+            let _ = other.wait();
+            drop((cap, conn));
+            let _ = server.kill();
+            let _ = server.wait();
         }
 
         /// The test acts as a reparenting window manager: the target sits in a

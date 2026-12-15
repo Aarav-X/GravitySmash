@@ -64,6 +64,14 @@ bindsym --release Ctrl+space exec freefall-tray --talk-stop
 
 `freefall-tray --show` opens the popover and `--quit` quits.
 
+## Esc twice and the `input` group
+
+Background and Drive modes stop on Esc twice, so they refuse to start when the
+Esc-twice monitor cannot run. On X11 the monitor uses XInput2 and needs nothing
+extra. On Wayland it reads `/dev/input`, which needs the `input` group. Know
+what that grants: every program you run can then read the keyboard, not only
+Freefall. Prefer an X11 session if that is not acceptable, or stay in Dry-run.
+
 ## Known gaps
 
 | Desktop | Gap |

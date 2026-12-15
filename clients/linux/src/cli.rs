@@ -2,16 +2,24 @@
 //!
 //! ```text
 //! freefall-linux [--fake] [--brain URL] [--text "..."] [--mode dry-run|background|drive]
-//!                [--private APP] [--seconds N]
+//!                [--private APP] [--seconds N] [--without-esc-monitor]
 //! ```
 //!
 //! Dry-run is the default. `--fake` runs the shared fake backends (see
 //! `freefall_client_core::runner`). Without it the Linux backends for the
 //! running session are used. `--private APP` binds the session to one running
 //! application (pid plus start time), found by its AT-SPI or process name.
-//! Drive mode asks for consent on the terminal first and needs the Esc-twice
-//! monitor; confirmations from the brain are always denied (no UI here).
+//! Background and Drive modes need the Esc-twice monitor and refuse to start
+//! without it. `--without-esc-monitor` lets Background mode run anyway (it
+//! acts only inside the bound app, through accessibility); Drive mode never
+//! runs without it and asks for consent on the terminal first. Confirmations
+//! from the brain are always denied (no UI here).
+//!
+//! On Wayland the monitor reads /dev/input, which needs the `input` group.
+//! Every program the user runs can then read the keyboard, not only Freefall.
+//! Prefer an X11 session, or grant this knowingly.
 
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
@@ -32,13 +40,15 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// Background mode without the Esc-twice monitor, chosen explicitly.
+    pub without_esc_monitor: bool,
 }
 
 pub const USAGE: &str = "usage: freefall-linux [--fake] [--brain URL] [--text TEXT] \
-[--mode dry-run|background|drive] [--private APP] [--seconds N]";
+[--mode dry-run|background|drive] [--private APP] [--seconds N] [--without-esc-monitor]";
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, fake: false, seconds: 60 };
+    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, fake: false, seconds: 60, without_esc_monitor: false };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -49,6 +59,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--without-esc-monitor" => a.without_esc_monitor = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -59,10 +70,32 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.fake && a.mode == Mode::Drive {
         return Err("drive mode does not run with --fake".into());
     }
+    if a.without_esc_monitor && a.mode == Mode::Drive {
+        return Err("drive mode always needs the Esc-twice monitor".into());
+    }
     Ok(a)
 }
 
+/// Background and Drive act on the desktop: they stop on Esc twice, so they
+/// need the monitor. Background may run without it only when asked for.
+pub fn check_monitor(mode: Mode, have_monitor: bool, without_esc_monitor: bool) -> Result<(), String> {
+    match mode {
+        Mode::DryRun => Ok(()),
+        _ if have_monitor => Ok(()),
+        Mode::Background if without_esc_monitor => {
+            eprintln!("warning: running without the Esc-twice monitor (--without-esc-monitor)");
+            Ok(())
+        }
+        Mode::Background => Err("background mode needs the Esc-twice monitor, which could not start. \
+On Wayland it reads /dev/input (the input group, which lets every program of this user read the keyboard). \
+Pass --without-esc-monitor to run without it."
+            .into()),
+        Mode::Drive => Err("drive mode needs the Esc-twice monitor, which could not start".into()),
+    }
+}
+
 /// Drive mode moves the real pointer and keyboard. Ask on the terminal.
+#[cfg(target_os = "linux")]
 fn drive_consent() -> Result<(), String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
@@ -115,9 +148,7 @@ fn real(a: &Args) -> Result<Vec<String>, String> {
         drive_consent()?;
     }
     let (backends, watch) = crate::wiring::backends(a.mode, target.as_ref().map(|t| t.0))?;
-    if a.mode == Mode::Drive && watch.is_none() {
-        return Err("drive mode needs the Esc-twice monitor, which could not start".into());
-    }
+    check_monitor(a.mode, watch.is_some(), a.without_esc_monitor)?;
     run(a, target, backends, watch)
 }
 
@@ -192,5 +223,17 @@ mod tests {
         assert!(parse_args(&s(&["--mode", "drive", "--fake"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
+        assert!(parse_args(&s(&["--mode", "drive", "--without-esc-monitor"])).is_err());
+        assert!(parse_args(&s(&["--mode", "background", "--private", "x", "--without-esc-monitor"])).unwrap().without_esc_monitor);
+    }
+
+    #[test]
+    fn acting_modes_need_the_monitor() {
+        assert!(check_monitor(Mode::DryRun, false, false).is_ok());
+        assert!(check_monitor(Mode::Background, false, false).is_err());
+        assert!(check_monitor(Mode::Background, false, true).is_ok());
+        assert!(check_monitor(Mode::Background, true, false).is_ok());
+        assert!(check_monitor(Mode::Drive, false, true).is_err());
+        assert!(check_monitor(Mode::Drive, true, false).is_ok());
     }
 }

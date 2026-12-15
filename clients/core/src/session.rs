@@ -42,6 +42,9 @@ impl ClientConfig {
     }
 }
 
+/// Grab failures in a row before the session stops (see `capture_once`).
+pub const MAX_GRAB_FAILURES: u32 = 20;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -61,6 +64,7 @@ pub struct Client<T: Transport> {
     arbiter: InputArbiter,
     in_flight: Vec<String>,
     stopped: bool,
+    grab_failures: u32,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -91,6 +95,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             in_flight: Vec::new(),
             stopped: false,
+            grab_failures: 0,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -202,9 +207,17 @@ impl<T: Transport> Client<T> {
         };
         // A grab can fail for a moment (a window moved or closed between the
         // window list and the read). No frame this tick; the next one retries.
+        // Many failures in a row mean capture is broken: stop with the reason.
         let frame = match self.b.capture.grab(display, &plan) {
-            Ok(f) => f,
+            Ok(f) => {
+                self.grab_failures = 0;
+                f
+            }
             Err(e) => {
+                self.grab_failures += 1;
+                if self.grab_failures >= MAX_GRAB_FAILURES {
+                    return Err(format!("capture failed {MAX_GRAB_FAILURES} times in a row: {e}"));
+                }
                 self.log.push(format!("no frame: grab failed: {e}"));
                 return Ok(false);
             }
@@ -463,5 +476,45 @@ mod audio_tests {
         // A second release without new audio sends nothing.
         assert_eq!(c.end_audio(), Ok(false));
         assert!(brain.recv(Duration::from_millis(10)).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod grab_failure_tests {
+    use super::*;
+    use crate::backend::{Capture, Frame};
+    use crate::fakes::{self, FakeCapture};
+    use crate::privacy::{CapturePlan, WindowInfo};
+    use crate::transport::mem_pair;
+
+    /// Fails every grab, like a capture backend that has broken for good.
+    struct Broken(FakeCapture);
+
+    impl Capture for Broken {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            self.0.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.0.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            self.0.windows()
+        }
+        fn grab(&mut self, _: u32, _: &CapturePlan) -> Result<Frame, String> {
+            Err("window gone".into())
+        }
+    }
+
+    #[test]
+    fn a_failed_grab_skips_a_frame_and_many_in_a_row_stop() {
+        let (client_end, _brain) = mem_pair();
+        let mut b = fakes::backends(None).0;
+        b.capture = Box::new(Broken(FakeCapture::new()));
+        let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, b);
+        for _ in 1..MAX_GRAB_FAILURES {
+            assert_eq!(c.capture_once(), Ok(false));
+        }
+        let err = c.capture_once().unwrap_err();
+        assert!(err.contains("20 times in a row") && err.contains("window gone"), "{err}");
     }
 }

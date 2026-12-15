@@ -84,8 +84,10 @@ fn connect(spec: &Spec, app: &Sender<AppMsg>) -> Result<Live, String> {
     }
     let (b, watch) = backends(spec, target.as_ref().map(|t| t.0))?;
     let _ = app.send(AppMsg::Note(String::new()));
-    if spec.mode == Mode::Drive && watch.is_none() {
-        return Err("Drive mode needs the Esc-twice monitor, which could not start.".into());
+    // Background and Drive stop on Esc twice, so they need the monitor
+    // (same rule as the freefall-linux command line, without its opt-out).
+    if !spec.fake {
+        freefall_linux::cli::check_monitor(spec.mode, watch.is_some(), false)?;
     }
     let mut cfg = ClientConfig::new(CLIENT_NAME);
     cfg.mode = spec.mode;
