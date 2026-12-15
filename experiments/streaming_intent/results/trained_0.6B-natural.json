@@ -1,0 +1,89 @@
+{
+ "requests": 70,
+ "step_accuracy": 0.9603960396039604,
+ "action_accuracy": 0.9111111111111111,
+ "request_success": 0.8857142857142857,
+ "unexpected_sends": 0,
+ "corrections_handled": 1.0,
+ "corrections_n": 18,
+ "invalid_actions": 0,
+ "ms_per_word_median": 14.761729049496353,
+ "ms_per_word_p95": 58.04675002582371,
+ "by_tag": {
+  "cancel": "4/4",
+  "correction": "12/12",
+  "negative_send": "3/3",
+  "plain": "31/35",
+  "send": "21/25"
+ },
+ "failures": [
+  {
+   "words": "message Priya can we push the review to Thursday and send it <end>",
+   "diff": [
+    "can: want type \"can\" | got .",
+    "we: want type \"we\" | got .",
+    "push: want type \"push\" | got .",
+    "the: want type \"the\" | got .",
+    "review: want type \"review\" | got .",
+    "to: want type \"to\" | got .",
+    "Thursday: want type \"Thursday\" | got .",
+    "send: want send | got compose \"can we push the review to Thursday\" ; send"
+   ]
+  },
+  {
+   "words": "look up vacation policy <end>",
+   "diff": [
+    "up: want search | got scroll up"
+   ]
+  },
+  {
+   "words": "summarize what happened in this channel today <end>",
+   "diff": [
+    "<end>: want ask \"summarize what happened in this channel today\" | got ask \"what happened in this channel today\""
+   ]
+  },
+  {
+   "words": "show me my mentions <end>",
+   "diff": [
+    "mentions: want click 3 | got click 1"
+   ]
+  },
+  {
+   "words": "open my saved stuff <end>",
+   "diff": [
+    "stuff: want click 4 | got .",
+    "<end>: want . | got ask \"open my saved stuff\""
+   ]
+  },
+  {
+   "words": "DM Jonas are you free for a quick call then send it <end>",
+   "diff": [
+    "are: want type \"are\" | got .",
+    "you: want type \"you\" | got .",
+    "free: want type \"free\" | got .",
+    "for: want type \"for\" | got .",
+    "a: want type \"a\" | got .",
+    "quick: want type \"quick\" | got .",
+    "call: want type \"call\" | got .",
+    "send: want send | got compose \"are you free for a quick call\" ; send"
+   ]
+  },
+  {
+   "words": "write and also bring the charger and send <end>",
+   "diff": [
+    "also: want type \"and also\" | got type \"also\""
+   ]
+  },
+  {
+   "words": "go to Sindre and write don't forget the standup and send <end>",
+   "diff": [
+    "forget: want type \"don't forget\" | got type \"forget\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B",
+ "set": "natural",
+ "fewshot": 0,
+ "seconds": 14
+}

@@ -1,0 +1,231 @@
+{
+ "requests": 98,
+ "step_accuracy": 0.8951612903225806,
+ "action_accuracy": 0.7654639175257731,
+ "request_success": 0.7448979591836735,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.7619047619047619,
+ "corrections_n": 21,
+ "invalid_actions": 0,
+ "ms_per_word_median": 11.081416509114206,
+ "ms_per_word_p95": 60.47624978236854,
+ "by_tag": {
+  "cancel": "1/3",
+  "correction": "14/17",
+  "negative_send": "1/2",
+  "plain": "39/52",
+  "send": "21/30"
+ },
+ "failures": [
+  {
+   "words": "show me where people mentioned me <end>",
+   "diff": [
+    "people: want . | got click 14",
+    "me: want click 3 | got .",
+    "<end>: want . | got ask \"me where people mentioned me\""
+   ]
+  },
+  {
+   "words": "take me to the main page <end>",
+   "diff": [
+    "page: want click 1 | got click 4"
+   ]
+  },
+  {
+   "words": "return to where I was <end>",
+   "diff": [
+    "was: want click 8 | got .",
+    "<end>: want . | got ask \"where I was\""
+   ]
+  },
+  {
+   "words": "browse all the channels <end>",
+   "diff": [
+    "channels: want click 14 | got click 11"
+   ]
+  },
+  {
+   "words": "show me what I viewed recently <end>",
+   "diff": [
+    "recently: want click 10 | got .",
+    "<end>: want . | got ask \"what I viewed recently\""
+   ]
+  },
+  {
+   "words": "DM Ragnar sorry I missed your call send it <end>",
+   "diff": [
+    "I: want type \"sorry I\" | got .",
+    "missed: want type \"missed\" | got .",
+    "your: want type \"your\" | got .",
+    "call: want type \"call\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "draft can you check the numbers and then show me the deck and send <end>",
+   "diff": [
+    "draft: want focus message | got .",
+    "can: want type \"can\" | got .",
+    "you: want type \"you\" | got .",
+    "check: want type \"check\" | got .",
+    "the: want type \"the\" | got .",
+    "numbers: want type \"numbers\" | got .",
+    "show: want type \"and then show\" | got .",
+    "me: want type \"me\" | got .",
+    "the: want type \"the\" | got .",
+    "deck: want type \"deck\" | got .",
+    "send: want send | got .",
+    "<end>: want . | got ask \"draft can you check the numbers\""
+   ]
+  },
+  {
+   "words": "message Sindre actually let's move it to next week and send <end>",
+   "diff": [
+    "let's: want type \"actually let's\" | got .",
+    "move: want type \"move\" | got .",
+    "it: want type \"it\" | got .",
+    "to: want type \"to\" | got .",
+    "next: want type \"next\" | got click 9",
+    "week: want type \"week\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "DM Priya wait for me before you start send <end>",
+   "diff": [
+    "for: want type \"wait for\" | got .",
+    "me: want type \"me\" | got .",
+    "before: want type \"before\" | got .",
+    "you: want type \"you\" | got .",
+    "start: want type \"start\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "message Jonas don't merge that yet and send it <end>",
+   "diff": [
+    "merge: want type \"don't merge\" | got .",
+    "that: want type \"that\" | got .",
+    "yet: want type \"yet\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "write I'll grab coffee actually make that tea and send <end>",
+   "diff": [
+    "make: want . | got type \"actually make\"",
+    "that: want . | got type \"that\"",
+    "tea: want erase 1 ; type \"tea\" | got type \"tea\""
+   ]
+  },
+  {
+   "words": "message Kari running late be there soon and send oh wait don't send <end>",
+   "diff": [
+    "don't: want . | got cancel"
+   ]
+  },
+  {
+   "words": "type the server is down again forget it <end>",
+   "diff": [
+    "forget: want . | got type \"forget\"",
+    "it: want cancel | got type \"it\""
+   ]
+  },
+  {
+   "words": "message the design channel new mockups are up and send <end>",
+   "diff": [
+    "design: want goto #design ; focus message | got goto #design",
+    "new: want type \"new\" | got .",
+    "mockups: want type \"mockups\" | got goto #mockups",
+    "are: want type \"are\" | got .",
+    "up: want type \"up\" | got .",
+    "send: want send | got .",
+    "<end>: want . | got ask \"are up and send\""
+   ]
+  },
+  {
+   "words": "write please don't deploy before lunch go ahead and send <end>",
+   "diff": [
+    "go: want . | got type \"go\"",
+    "ahead: want . | got type \"ahead\""
+   ]
+  },
+  {
+   "words": "draft I'm so sorry about the delay but hold off on sending <end>",
+   "diff": [
+    "draft: want focus message | got .",
+    "I'm: want type \"I'm\" | got .",
+    "so: want type \"so\" | got .",
+    "about: want type \"sorry about\" | got .",
+    "the: want type \"the\" | got .",
+    "delay: want type \"delay\" | got .",
+    "<end>: want . | got compose \"draft I'm so sorry about the delay\""
+   ]
+  },
+  {
+   "words": "let Priya know the invoice went out <end>",
+   "diff": [
+    "<end>: want compose \"let Priya know the invoice went out\" | got ask \"know the invoice went out\""
+   ]
+  },
+  {
+   "words": "go to general and announce that the office is closed on monday <end>",
+   "diff": [
+    "<end>: want compose \"announce that the office is closed on monday\" | got ask \"announce that the office is closed on Monday\""
+   ]
+  },
+  {
+   "words": "search for budget review sorry forecast <end>",
+   "diff": [
+    "forecast: want erase 1 ; type \"forecast\" | got type \"sorry forecast\""
+   ]
+  },
+  {
+   "words": "dig up the onboarding doc <end>",
+   "diff": [
+    "up: want search | got scroll up",
+    "the: want type \"the\" | got .",
+    "onboarding: want type \"onboarding\" | got goto #onboarding",
+    "doc: want type \"doc\" | got .",
+    "<end>: want key enter | got ."
+   ]
+  },
+  {
+   "words": "what's the latest from Ragnar <end>",
+   "diff": [
+    "Ragnar: want . | got goto Ragnar",
+    "<end>: want ask \"what's the latest from Ragnar\" | got ."
+   ]
+  },
+  {
+   "words": "when is the next all hands <end>",
+   "diff": [
+    "next: want . | got click 9",
+    "<end>: want ask \"when is the next all hands\" | got ."
+   ]
+  },
+  {
+   "words": "get me back to Slack <end>",
+   "diff": [
+    "back: want . | got click 8"
+   ]
+  },
+  {
+   "words": "open slack and go to tia <end>",
+   "diff": [
+    "tia: want goto Thea | got goto Anna"
+   ]
+  },
+  {
+   "words": "dm yonas see you at 5 no 6 <end>",
+   "diff": [
+    "yonas: want goto Jonas ; focus message | got goto Ragnar ; focus message"
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r2",
+ "set": "natural_v2",
+ "fewshot": 0,
+ "seconds": 22
+}

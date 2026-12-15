@@ -1,0 +1,140 @@
+{
+ "requests": 70,
+ "step_accuracy": 0.5066006600660066,
+ "action_accuracy": 0.12058823529411765,
+ "request_success": 0.11428571428571428,
+ "unexpected_sends": 1,
+ "corrections_handled": 0.0,
+ "corrections_n": 18,
+ "invalid_actions": 59,
+ "ms_per_word_median": 47.119271010160446,
+ "ms_per_word_p95": 956.3597501255572,
+ "by_tag": {
+  "cancel": "0/4",
+  "correction": "0/12",
+  "negative_send": "0/3",
+  "plain": "8/35",
+  "send": "0/25"
+ },
+ "failures": [
+  {
+   "words": "open Slack go to the chat with Ragnar no I meant Anna and write I'll look into it right away and send <end>",
+   "diff": [
+    "meant: want . | got \u00bb to",
+    "and: want . | got \u00bb I",
+    "write: want focus message | got .",
+    "I'll: want type \"I'll\" | got .",
+    "look: want type \"look\" | got \u00bb into",
+    "into: want type \"into\" | got \u00bb that",
+    "it: want type \"it\" | got \u00bb is",
+    "right: want type \"right\" | got \u00bb now",
+    "away: want type \"away\" | got \u00bb from",
+    "and: want . | got \u00bb I",
+    "send: want send | got \u00bb it",
+    "<end>: want . | got ask \"I'll look into it now away from and I send it <end>\""
+   ]
+  },
+  {
+   "words": "pop over to Slack <end>",
+   "diff": [
+    "Slack: want open Slack | got ."
+   ]
+  },
+  {
+   "words": "head to the dev channel <end>",
+   "diff": [
+    "dev: want goto #dev | got ."
+   ]
+  },
+  {
+   "words": "hop into general <end>",
+   "diff": [
+    "general: want goto #general | got .",
+    "<end>: want . | got ask \"hop into general\""
+   ]
+  },
+  {
+   "words": "go to Kari actually no Jonas <end>",
+   "diff": [
+    "Jonas: want goto Jonas | got .",
+    "<end>: want . | got ask \"can you check if Jonas replied\""
+   ]
+  },
+  {
+   "words": "open the design channel and show me the threads <end>",
+   "diff": [
+    "design: want goto #design | got .",
+    "and: want . | got \u00bb open",
+    "the: want . | got \u00bb design",
+    "threads: want click 11 | got \u00bb and",
+    "<end>: want . | got ask \"can you show me the design threads and <end>\""
+   ]
+  },
+  {
+   "words": "go to infra no wait release notes <end>",
+   "diff": [
+    "infra: want goto #infra | got .",
+    "notes: want goto #release-notes | got .",
+    "<end>: want . | got ask \"can you check if release notes are ready\""
+   ]
+  },
+  {
+   "words": "message Priya can we push the review to Thursday and send it <end>",
+   "diff": [
+    "Priya: want goto Priya ; focus message | got goto Priya",
+    "can: want type \"can\" | got .",
+    "we: want type \"we\" | got .",
+    "push: want type \"push\" | got .",
+    "the: want type \"the\" | got .",
+    "review: want type \"review\" | got .",
+    "to: want type \"to\" | got .",
+    "Thursday: want type \"Thursday\" | got .",
+    "send: want send | got .",
+    "<end>: want . | got ask \"can we push the review to Thursday and send it\""
+   ]
+  },
+  {
+   "words": "shoot Anna a message saying I'm five minutes out and send <end>",
+   "diff": [
+    "saying: want focus message | got .",
+    "I'm: want type \"I'm\" | got .",
+    "and: want . | got type \"and\""
+   ]
+  },
+  {
+   "words": "go to Ragnar and tell him the build is green and send it <end>",
+   "diff": [
+    "build: want . | got \u00bb is",
+    "is: want . | got \u00bb green",
+    "green: want . | got \u00bb and",
+    "and: want . | got \u00bb I",
+    "send: want compose \"tell him the build is green\" ; send | got \u00bb it",
+    "it: want . | got \u00bb is",
+    "<end>: want . | got ask \"can you tell him the build is green and and I send it it is green\""
+   ]
+  },
+  {
+   "words": "go to Thea let her know I'll be late tomorrow <end>",
+   "diff": [
+    "<end>: want compose \"let her know I'll be late tomorrow\" | got ask \"I'll be late tomorrow\""
+   ]
+  },
+  {
+   "words": "write see you at four no five <end>",
+   "diff": [
+    "write: want focus message | got .",
+    "see: want type \"see\" | got .",
+    "you: want type \"you\" | got .",
+    "at: want type \"at\" | got .",
+    "four: want type \"four\" | got .",
+    "five: want erase 1 ; type \"five\" | got .",
+    "<end>: want . | got ask \"see you at four no five\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-1.7B-4bit",
+ "adapter": null,
+ "set": "natural",
+ "fewshot": 3,
+ "seconds": 102
+}

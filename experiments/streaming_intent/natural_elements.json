@@ -1,0 +1,10 @@
+[
+ [1, "button", "Home"], [2, "button", "DMs"], [3, "button", "Activity"], [4, "button", "Later"],
+ [5, "button", "More"], [6, "button", "Search"], [7, "button", "New message"], [8, "button", "Back"],
+ [9, "button", "Forward"], [10, "button", "History"], [11, "button", "Threads"], [12, "button", "Huddles"],
+ [13, "button", "Drafts & sent"], [14, "button", "Directories"], [15, "button", "Message box"],
+ [16, "link", "#general"], [17, "link", "#dev"], [18, "link", "#design"], [19, "link", "#infra"],
+ [20, "link", "#release-notes"], [21, "link", "#random"], [22, "link", "Ragnar Hansen"], [23, "link", "Anna Berg"],
+ [24, "link", "Sindre Bakke"], [25, "link", "Thea Lindqvist"], [26, "link", "Kari Lund"], [27, "link", "Jonas Lie"],
+ [28, "link", "Priya Nair"]
+]

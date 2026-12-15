@@ -1,0 +1,106 @@
+{
+ "requests": 400,
+ "step_accuracy": 0.9921440261865794,
+ "action_accuracy": 0.9797979797979798,
+ "request_success": 0.945,
+ "unexpected_sends": 1,
+ "corrections_handled": 0.9424083769633508,
+ "corrections_n": 191,
+ "invalid_actions": 0,
+ "ms_per_word_median": 13.851208495907485,
+ "ms_per_word_p95": 120.36412488669157,
+ "by_tag": {
+  "ask": "30/35",
+  "cancel": "33/33",
+  "compose": "55/55",
+  "correction": "140/148",
+  "multi": "291/311",
+  "negative_send": "44/48",
+  "plain": "27/29",
+  "search": "39/40",
+  "send": "154/162",
+  "write": "203/216"
+ },
+ "failures": [
+  {
+   "words": "show me my notifications and then um send her a message saying don't forget the demo at three no wait write can't wait to see it and post it <end>",
+   "diff": [
+    "notifications: want click 23 | got click 1"
+   ]
+  },
+  {
+   "words": "go to partners who asked me something today <end>",
+   "diff": [
+    "<end>: want ask \"who asked me something today\" | got ask \"something today\""
+   ]
+  },
+  {
+   "words": "jump to Sindre no no mobile app then message Mia open the conversation with Elin then who asked me something today <end>",
+   "diff": [
+    "mobile: want . | got goto #mobile-app",
+    "app: want goto #mobile-app | got .",
+    "<end>: want ask \"who asked me something today\" | got ask \"something today\""
+   ]
+  },
+  {
+   "words": "open Slack send them a message saying actually let's skip it today and send it <end>",
+   "diff": [
+    "let's: want type \"actually let's\" | got type \"let's\""
+   ]
+  },
+  {
+   "words": "switch to Elin who asked me something today <end>",
+   "diff": [
+    "<end>: want ask \"who asked me something today\" | got ask \"something today\""
+   ]
+  },
+  {
+   "words": "open my saved messages then search Slack for the uh client call <end>",
+   "diff": [
+    "messages: want click 8 | got click 1"
+   ]
+  },
+  {
+   "words": "bring up Calendar and send her a message saying I fixed the typo and pushed it but don't send it <end>",
+   "diff": [
+    "pushed: want type \"and pushed\" | got send",
+    "it: want type \"it\" | got ."
+   ]
+  },
+  {
+   "words": "um bring up Slack and then open my mentions and then give me a quick recap <end>",
+   "diff": [
+    "mentions: want click 22 | got click 18"
+   ]
+  },
+  {
+   "words": "show the people directory type I'll get back to uh you this afternoon no type actually let's skip it today <end>",
+   "diff": [
+    "let's: want type \"actually let's\" | got type \"let's\""
+   ]
+  },
+  {
+   "words": "go to partners no I meant Thea then type actually let's skip it today <end>",
+   "diff": [
+    "let's: want type \"actually let's\" | got type \"let's\""
+   ]
+  },
+  {
+   "words": "open my mentions <end>",
+   "diff": [
+    "mentions: want click 16 | got click 18"
+   ]
+  },
+  {
+   "words": "go to the infra channel switch to Lukas who asked me something today <end>",
+   "diff": [
+    "<end>: want ask \"who asked me something today\" | got ask \"something today\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-1.7B-4bit",
+ "adapter": "adapters/1.7B",
+ "set": "test_template",
+ "fewshot": 0,
+ "seconds": 200
+}

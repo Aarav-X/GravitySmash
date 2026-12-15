@@ -1,0 +1,116 @@
+{
+ "requests": 400,
+ "step_accuracy": 0.9915704027474243,
+ "action_accuracy": 0.9780130293159609,
+ "request_success": 0.955,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.9397590361445783,
+ "corrections_n": 166,
+ "invalid_actions": 0,
+ "ms_per_word_median": 38.84989593643695,
+ "ms_per_word_p95": 181.59783398732543,
+ "by_tag": {
+  "ask": "49/52",
+  "cancel": "26/27",
+  "compose": "50/51",
+  "correction": "118/127",
+  "direct": "44/46",
+  "multi": "299/316",
+  "negative_send": "39/40",
+  "plain": "16/16",
+  "search": "44/45",
+  "send": "137/144",
+  "write": "195/206"
+ },
+ "failures": [
+  {
+   "words": "open the security alerts channel and open the bookmarks and write to him the deadline is today no sorry tomorrow and hit send <end>",
+   "diff": [
+    "security: want . | got goto #security-alerts",
+    "alerts: want goto #security-alerts | got click 9"
+   ]
+  },
+  {
+   "words": "jump to mobile app channel and also pull up huddles <end>",
+   "diff": [
+    "mobile: want . | got open #mobile-app",
+    "app: want goto #mobile-app | got ."
+   ]
+  },
+  {
+   "words": "switch to Finder I mean Notes switch to security alerts and then uh open the chat with Priya Nair <end>",
+   "diff": [
+    "security: want . | got goto #security-alerts",
+    "alerts: want goto #security-alerts | got click 9"
+   ]
+  },
+  {
+   "words": "when did Bjorn last post here <end>",
+   "diff": [
+    "<end>: want ask \"when did Bjorn last post here\" | got ask \"when did last post here\""
+   ]
+  },
+  {
+   "words": "switch to Slack actually Safari and go to the chat with Ein Ruud and then scroll back down type I printed the slides and then she is out today send it <end>",
+   "diff": [
+    "Ein: want goto Elin | got goto Eirik"
+   ]
+  },
+  {
+   "words": "open mobile app then switch to infra and then go up then when did Mia last post here <end>",
+   "diff": [
+    "mobile: want . | got open Mobile",
+    "app: want goto #mobile-app | got ."
+   ]
+  },
+  {
+   "words": "er bring up the people list then DM Bjorn Tveit can't wait to see it send it <end>",
+   "diff": [
+    "can't: want type \"can't\" | got .",
+    "to: want type \"wait to\" | got .",
+    "see: want type \"see\" | got .",
+    "it: want type \"it\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "pull up Slack and then open the partners channel no wait security alerts then write to her that can we do it Thursday actually Friday then send <end>",
+   "diff": [
+    "security: want . | got goto #security-alerts",
+    "alerts: want goto #security-alerts | got click 15"
+   ]
+  },
+  {
+   "words": "go to mobile app channel actually growth and switch to finance and also send her a message saying the backup finished then I'll pick it up later no wait say I'll pick it up later <end>",
+   "diff": [
+    "mobile: want . | got open #mobile-app",
+    "app: want goto #mobile-app | got ."
+   ]
+  },
+  {
+   "words": "let's see alerts then open the partners channel and then write the backup finished and also we'll wrap up at five and send that <end>",
+   "diff": [
+    "alerts: want click 13 | got click 16"
+   ]
+  },
+  {
+   "words": "switch to security alerts channel then say I'm back home no type show them the new version so the order shipped and send it <end>",
+   "diff": [
+    "security: want . | got goto #security-alerts",
+    "alerts: want goto #security-alerts | got click 22"
+   ]
+  },
+  {
+   "words": "pull up Safari then open the security alerts channel and also ping Victor the backup finished then the price went up <end>",
+   "diff": [
+    "security: want . | got goto #security-alerts",
+    "alerts: want goto #security-alerts | got click 16"
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B-r2",
+ "set": "test_template",
+ "fewshot": 0,
+ "seconds": 499
+}

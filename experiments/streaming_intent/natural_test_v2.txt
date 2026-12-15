@@ -1,0 +1,119 @@
+# Held-out hand-written requests (v2), written without seeing the training generator. One request per line.
+# Markup: {actions} after the word that decides them, [dictated text], <end> = the pause after the request.
+# click @Name is replaced with that element's id from natural_elements.json.
+
+# navigation
+jump into my chat with Kari {goto Kari}
+bring up the DM with Jonas {goto Jonas} Lie
+switch over to the design {goto #design} channel
+show me the release notes {goto #release-notes} channel
+pull up Priya {goto Priya}
+go to Anna {goto Anna} wait not her Thea {goto Thea}
+open the chat with Sindre {goto Sindre} no I meant Ragnar {goto Ragnar}
+let's check out random {goto #random}
+go to the infra {goto #infra} channel actually make that dev {goto #dev}
+open Ragnar {goto Ragnar} Hansen
+I need to talk to Jonas {goto Jonas}
+um can you get me into uh the general {goto #general} channel
+go to Priya {goto Priya} no not Priya Anna {goto Anna}
+take me over to design {goto #design} sorry I mean infra {goto #infra}
+head into the conversation with Kari {goto Kari} oh wait Sindre {goto Sindre} Bakke
+
+# sidebar buttons by another name
+check my notifications {click @Activity}
+show me where people mentioned me {click @Activity}
+open my bookmarks {click @Later}
+pull up my saved items {click @Later}
+show me my direct messages {click @DMs}
+open my outbox {click @Drafts & sent}
+take me to the main page {click @Home}
+return to where I was {click @Back}
+go to the previous screen {click @Back}
+open my voice calls {click @Huddles}
+browse all the channels {click @Directories}
+show me what I viewed recently {click @History}
+
+# dictated messages
+ping Kari {goto Kari ; focus message} [are you around] and send {send}
+message Thea {goto Thea ; focus message} [no worries take your time] and send {send}
+DM Ragnar {goto Ragnar ; focus message} [sorry I missed your call] send {send} it
+go to dev {goto #dev} and write {focus message} [the staging server is back up] and send {send}
+go to Anna {goto Anna} and type {focus message} [I'm heading home now talk later] and send {send}
+draft {focus message} [can you check the numbers and then show me the deck] and send {send}
+message Sindre {goto Sindre ; focus message} [actually let's move it to next week] and send {send}
+DM Priya {goto Priya ; focus message} [wait for me before you start] send {send}
+message Jonas {goto Jonas ; focus message} [don't merge that yet] and send {send} it
+go to random {goto #random} and respond {focus message} [happy friday everyone] then send {send}
+type {focus message} [the demo is on Thursday at two] wait three {erase 1 ; type "three"}
+write {focus message} [I'll grab coffee] actually make that tea {erase 1 ; type "tea"} and send {send}
+write {focus message} [hey are you] no scratch that write {clear} [quick question about the deploy] and send {send}
+type {focus message} [the build failed] actually no type {clear} [the build passed on the second try]
+message Kari {goto Kari ; focus message} [running late be there soon] and send {send} oh wait don't send {cancel}
+write {focus message} [let's look at it tomorrow] but don't send it
+DM Anna {goto Anna ; focus message} [can you take a look at my PR] and send {send} it never mind {cancel}
+type {focus message} [the server is down again] forget it {cancel}
+message Ragnar {goto Ragnar ; focus message} [the site is down can you look] and send {send}
+write {focus message} [check out the new home page] then send {send} it
+message the design {goto #design ; focus message} channel [new mockups are up] and send {send}
+respond {focus message} [no I can't make it today] and send {send}
+write {focus message} [but I thought we agreed on blue] and send {send}
+type {focus message} [I actually finished it last night and it works] and send {send}
+write {focus message} [I'm going down to the lobby and back in five] and send {send}
+write {focus message} [please don't deploy before lunch] go ahead and send {send}
+draft {focus message} [I'm so sorry about the delay] but hold off on sending
+
+# compose
+go to Kari {goto Kari} and let her know the client loved the demo and send {compose "let her know the client loved the demo" ; send}
+go to Sindre {goto Sindre} ask him if he can cover my shift on friday <end> {compose "ask him if he can cover my shift on friday"}
+let Priya {goto Priya} know the invoice went out <end> {compose "let Priya know the invoice went out"}
+go to dev {goto #dev} and let everyone know the deploy is done and send {compose "let everyone know the deploy is done" ; send}
+go to Thea {goto Thea} and thank her for covering yesterday and send {compose "thank her for covering yesterday" ; send} it
+open Anna {goto Anna} and remind her about the budget review <end> {compose "remind her about the budget review"}
+go to Jonas {goto Jonas} tell him I'm stuck in traffic and send {compose "tell him I'm stuck in traffic" ; send}
+go to general {goto #general} and announce that the office is closed on monday <end> {compose "announce that the office is closed on monday"}
+
+# search
+can you search {search} for [the offsite agenda] <end> {key enter}
+do a search {search} for [holiday party] <end> {key enter}
+look for {search} [the vendor contract] <end> {key enter}
+search {search} [kubernetes upgrade] <end> {key enter}
+open slack {open Slack} and search {search} for [standup notes] <end> {key enter}
+search {search} slack for [the wifi password] <end> {key enter}
+search {search} for [budget review] sorry forecast {erase 1 ; type "forecast"} <end> {key enter}
+dig up {search} [the onboarding doc] <end> {key enter}
+
+# ask
+what's the latest from Ragnar <end> {ask "what's the latest from Ragnar"}
+catch me up on what I missed today <end> {ask "catch me up on what I missed today"}
+give me a quick summary of this thread <end> {ask "give me a quick summary of this thread"}
+did anyone answer my question about the vpn <end> {ask "did anyone answer my question about the vpn"}
+go to design {goto #design} and tell me what people think of the new logo <end> {ask "tell me what people think of the new logo"}
+when is the next all hands <end> {ask "when is the next all hands"}
+list the action items from this morning <end> {ask "list the action items from this morning"}
+how many unread messages do I have <end> {ask "how many unread messages do I have"}
+
+# other apps
+fire up Spotify {open Spotify}
+open Chrome {open Chrome} no actually Safari {open Safari}
+bring up my calendar {open Calendar}
+launch Figma {open Figma} wait I meant Notion {open Notion}
+switch to Mail {open Mail}
+can you open the terminal {open Terminal} for me
+get me back to Slack {open Slack}
+open Finder {open Finder} sorry Notes {open Notes}
+
+# speech-recognition noise
+go to Ragnor {goto Ragnar}
+message Pria {goto Priya ; focus message} [the deck is ready] and send {send}
+take me to sindra {goto Sindre}
+open slack {open Slack} and go to tia {goto Thea}
+dm yonas {goto Jonas ; focus message} [see you at 5] no 6 {erase 1 ; type "6"}
+go to carrie {goto Kari}
+write {focus message} [call at 2] actually 3 {erase 1 ; type "3"} and send {send}
+go to anna {goto Anna} burg
+open figma {open Figma} no slack {open Slack}
+
+# run-on chains
+open slack {open Slack} jump to dev {goto #dev} and um write {focus message} [heads up the build is red] and send {send}
+open Slack {open Slack} then check my notifications {click @Activity}
+go to Thea {goto Thea} write {focus message} [I'll share the notes later] and send {send} it

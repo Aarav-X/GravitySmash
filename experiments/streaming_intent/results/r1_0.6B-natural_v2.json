@@ -1,0 +1,103 @@
+{
+ "requests": 98,
+ "step_accuracy": 0.8398617511520737,
+ "action_accuracy": 0.6380208333333334,
+ "request_success": 0.4897959183673469,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.6666666666666666,
+ "corrections_n": 21,
+ "invalid_actions": 0,
+ "ms_per_word_median": 43.24131249450147,
+ "ms_per_word_p95": 334.03074997477233,
+ "by_tag": {
+  "cancel": "0/3",
+  "correction": "13/17",
+  "negative_send": "1/2",
+  "plain": "23/52",
+  "send": "13/30"
+ },
+ "failures": [
+  {
+   "words": "check my notifications <end>",
+   "diff": [
+    "notifications: want click 3 | got click 2"
+   ]
+  },
+  {
+   "words": "show me where people mentioned me <end>",
+   "diff": [
+    "me: want click 3 | got .",
+    "<end>: want . | got ask \"show me where people mentioned me\""
+   ]
+  },
+  {
+   "words": "open my bookmarks <end>",
+   "diff": [
+    "bookmarks: want click 4 | got click 1"
+   ]
+  },
+  {
+   "words": "pull up my saved items <end>",
+   "diff": [
+    "items: want click 4 | got click 1"
+   ]
+  },
+  {
+   "words": "show me my direct messages <end>",
+   "diff": [
+    "messages: want click 2 | got click 1"
+   ]
+  },
+  {
+   "words": "open my outbox <end>",
+   "diff": [
+    "outbox: want click 13 | got click 1"
+   ]
+  },
+  {
+   "words": "take me to the main page <end>",
+   "diff": [
+    "page: want click 1 | got .",
+    "<end>: want . | got ask \"take me to the main page\""
+   ]
+  },
+  {
+   "words": "return to where I was <end>",
+   "diff": [
+    "was: want click 8 | got .",
+    "<end>: want . | got ask \"where I was\""
+   ]
+  },
+  {
+   "words": "go to the previous screen <end>",
+   "diff": [
+    "screen: want click 8 | got .",
+    "<end>: want . | got ask \"to the previous screen\""
+   ]
+  },
+  {
+   "words": "open my voice calls <end>",
+   "diff": [
+    "calls: want click 12 | got click 1"
+   ]
+  },
+  {
+   "words": "browse all the channels <end>",
+   "diff": [
+    "channels: want click 14 | got click 1"
+   ]
+  },
+  {
+   "words": "show me what I viewed recently <end>",
+   "diff": [
+    "recently: want click 10 | got .",
+    "<end>: want . | got ask \"what I viewed recently\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B",
+ "set": "natural_v2",
+ "fewshot": 0,
+ "seconds": 96
+}

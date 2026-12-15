@@ -1,0 +1,74 @@
+# Hand-written requests, phrased differently from the training templates. One request per line.
+# Markup: {actions} after the word that decides them, [dictated text], <end> = the pause after the request.
+# click @Name is replaced with that element's id from natural_elements.json.
+
+open Slack {open Slack} go to the chat with Ragnar {goto Ragnar} no I meant Anna {goto Anna} and write {focus message} [I'll look into it right away] and send {send}
+can you open Slack {open Slack}
+hey open Slack {open Slack} please
+pop over to Slack {open Slack}
+head to the dev {goto #dev} channel
+hop into general {goto #general}
+take me to Thea {goto Thea}
+open my conversation with Sindre {goto Sindre}
+go to Kari {goto Kari} actually no Jonas {goto Jonas}
+open the design {goto #design} channel and show me the threads {click @Threads}
+go to infra {goto #infra} no wait release notes {goto #release-notes}
+message Priya {goto Priya ; focus message} [can we push the review to Thursday] and send {send} it
+shoot Anna {goto Anna} a message saying {focus message} [I'm five minutes out] and send {send}
+go to Ragnar {goto Ragnar} and tell him the build is green and send {compose "tell him the build is green" ; send} it
+go to Thea {goto Thea} let her know I'll be late tomorrow <end> {compose "let her know I'll be late tomorrow"}
+write {focus message} [see you at four] no five {erase 1 ; type "five"}
+type {focus message} [the meeting is on Tuesday] sorry Wednesday {erase 1 ; type "Wednesday"} and send {send}
+write {focus message} [thanks for the help] no sorry write {clear} [thanks for all the help today] and send {send}
+write {focus message} [I'll be there in ten] and send {send} it no wait don't send {cancel}
+reply {focus message} [sounds great] but don't send it yet
+write {focus message} [can you check the logs] never mind {cancel}
+search {search} for [quarterly report] <end> {key enter}
+look up {search} [vacation policy] <end> {key enter}
+find {search} [the onboarding checklist] <end> {key enter}
+scroll down {scroll down} a bit
+scroll up {scroll up} and open threads {click @Threads}
+what did Anna say about the release <end> {ask "what did Anna say about the release"}
+summarize what happened in this channel today <end> {ask "summarize what happened in this channel today"}
+go to dev {goto #dev} and summarize the last hour <end> {ask "summarize the last hour"}
+open Slack {open Slack} and check my activity {click @Activity}
+show me my mentions {click @Activity}
+go back {click @Back}
+open my saved stuff {click @Later}
+open drafts {click @Drafts & sent}
+open Safari {open Safari} no Slack {open Slack}
+switch to Figma {open Figma}
+um go to the chat with uh Sindre {goto Sindre} and write {focus message} [I pushed the fix] and send {send}
+go to Anna {goto Anna} Berg
+DM Jonas {goto Jonas ; focus message} [are you free for a quick call] then send {send} it
+open the chat with Kari {goto Kari} and write {focus message} to her [no rush on the slides] and send {send}
+write {focus message} [then we're good to go]
+write {focus message} [and also bring the charger] and send {send}
+go to general {goto #general} and write {focus message} [good morning everyone] and send {send}
+go to the random {goto #random} channel and scroll up {scroll up}
+open Slack {open Slack} go to Priya {goto Priya} sorry Thea {goto Thea} and ask her if the design is ready and send {compose "ask her if the design is ready" ; send}
+go to Ragnar {goto Ragnar} and say {focus message} [I'll handle it] and send {send}
+write {focus message} [I'll be in at nine] actually ten {erase 1 ; type "ten"}
+write {focus message} [let's meet on Friday] no wait Monday {erase 1 ; type "Monday"} and send {send}
+write {focus message} [ok] and send {send} it actually cancel {cancel} that
+go to Jonas {goto Jonas} and write {focus message} [hey] no wait never mind {cancel}
+open Notes {open Notes}
+open Slack {open Slack} and search {search} for [budget] <end> {key enter}
+go to Sindre {goto Sindre} and write {focus message} [don't forget the standup] and send {send}
+go to dev {goto #dev} write {focus message} [deploying now] send {send} it
+go to Thea {goto Thea} no I mean Priya {goto Priya} no Kari {goto Kari}
+write {focus message} [the fix is live] and post {send} it
+write {focus message} [thanks] and hit send {send}
+reply {focus message} [yes] and send {send}
+type {focus message} [sorry I was in a meeting] and send {send}
+who is on call this week <end> {ask "who is on call this week"}
+go to infra {goto #infra} and check if anyone replied to me <end> {ask "check if anyone replied to me"}
+open my DMs {click @DMs}
+go home {click @Home}
+write {focus message} [call me when you're free] but don't send it
+write {focus message} [lunch at one] no two {erase 1 ; type "two"} and send {send} it
+go to the chat with Anna {goto Anna} and write {focus message} [I'll look into it right away] and send {send}
+open Slack {open Slack} go to Ragnar {goto Ragnar} write {focus message} [on it] send {send}
+open Slack {open Slack} then go to dev {goto #dev} then scroll down {scroll down}
+jump to release notes {goto #release-notes}
+please go to Priya {goto Priya}

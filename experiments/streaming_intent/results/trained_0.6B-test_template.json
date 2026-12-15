@@ -1,0 +1,106 @@
+{
+ "requests": 400,
+ "step_accuracy": 0.9878887070376432,
+ "action_accuracy": 0.9686573485811097,
+ "request_success": 0.8725,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.8691099476439791,
+ "corrections_n": 191,
+ "invalid_actions": 0,
+ "ms_per_word_median": 9.26829141099006,
+ "ms_per_word_p95": 50.11029215529561,
+ "by_tag": {
+  "ask": "31/35",
+  "cancel": "30/33",
+  "compose": "55/55",
+  "correction": "133/148",
+  "multi": "269/311",
+  "negative_send": "38/48",
+  "plain": "28/29",
+  "search": "39/40",
+  "send": "136/162",
+  "write": "173/216"
+ },
+ "failures": [
+  {
+   "words": "send him a message saying the server is back up and send <end>",
+   "diff": [
+    "up: want type \"up\" | got scroll up"
+   ]
+  },
+  {
+   "words": "go to Elin open the conversation with Eirik Holt reply with the server is back up never mind <end>",
+   "diff": [
+    "up: want type \"up\" | got scroll up"
+   ]
+  },
+  {
+   "words": "pull up Linear and then reply I fixed the typo and pushed it but don't send it <end>",
+   "diff": [
+    "pushed: want type \"and pushed\" | got type \"pushed\"",
+    "it: want type \"it\" | got ."
+   ]
+  },
+  {
+   "words": "um switch to Mail open DMs and go down a little and then type the server is back up <end>",
+   "diff": [
+    "up: want type \"up\" | got scroll up"
+   ]
+  },
+  {
+   "words": "jump to security alerts and also er say I fixed the typo and pushed it and send <end>",
+   "diff": [
+    "pushed: want type \"and pushed\" | got type \"pushed\"",
+    "it: want type \"it\" | got ."
+   ]
+  },
+  {
+   "words": "switch to Finder then send him a message saying the server is back up <end>",
+   "diff": [
+    "up: want type \"up\" | got scroll up"
+   ]
+  },
+  {
+   "words": "bring up Spotify sorry Notes then write the server is back up <end>",
+   "diff": [
+    "up: want type \"up\" | got scroll up"
+   ]
+  },
+  {
+   "words": "switch to Mail actually Calendar go to infra and also give me a quick recap <end>",
+   "diff": [
+    "<end>: want ask \"give me a quick recap\" | got compose \"give me a quick recap\""
+   ]
+  },
+  {
+   "words": "open Slack send them a message saying actually let's skip it today and send it <end>",
+   "diff": [
+    "skip: want type \"skip\" | got .",
+    "it: want type \"it\" | got ."
+   ]
+  },
+  {
+   "words": "open my saved messages then search Slack for the uh client call <end>",
+   "diff": [
+    "messages: want click 8 | got click 1"
+   ]
+  },
+  {
+   "words": "bring up Calendar and send her a message saying I fixed the typo and pushed it but don't send it <end>",
+   "diff": [
+    "pushed: want type \"and pushed\" | got type \"pushed\""
+   ]
+  },
+  {
+   "words": "type don't forget the demo at three and hit send <end>",
+   "diff": [
+    "forget: want type \"don't forget\" | got type \"forget\""
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": "adapters/0.6B",
+ "set": "test_template",
+ "fewshot": 0,
+ "seconds": 118
+}

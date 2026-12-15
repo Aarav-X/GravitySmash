@@ -1,0 +1,120 @@
+{
+ "requests": 70,
+ "step_accuracy": 0.5907590759075908,
+ "action_accuracy": 0.11428571428571428,
+ "request_success": 0.1,
+ "unexpected_sends": 0,
+ "corrections_handled": 0.16666666666666666,
+ "corrections_n": 18,
+ "invalid_actions": 8,
+ "ms_per_word_median": 6.55145850032568,
+ "ms_per_word_p95": 258.22004210203886,
+ "by_tag": {
+  "cancel": "1/4",
+  "correction": "2/12",
+  "negative_send": "0/3",
+  "plain": "4/35",
+  "send": "0/25"
+ },
+ "failures": [
+  {
+   "words": "open Slack go to the chat with Ragnar no I meant Anna and write I'll look into it right away and send <end>",
+   "diff": [
+    "write: want focus message | got .",
+    "I'll: want type \"I'll\" | got .",
+    "look: want type \"look\" | got .",
+    "into: want type \"into\" | got .",
+    "it: want type \"it\" | got .",
+    "right: want type \"right\" | got .",
+    "away: want type \"away\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "can you open Slack <end>",
+   "diff": [
+    "Slack: want open Slack | got ."
+   ]
+  },
+  {
+   "words": "hey open Slack please <end>",
+   "diff": [
+    "Slack: want open Slack | got ."
+   ]
+  },
+  {
+   "words": "pop over to Slack <end>",
+   "diff": [
+    "Slack: want open Slack | got ."
+   ]
+  },
+  {
+   "words": "head to the dev channel <end>",
+   "diff": [
+    "dev: want goto #dev | got ."
+   ]
+  },
+  {
+   "words": "hop into general <end>",
+   "diff": [
+    "general: want goto #general | got ."
+   ]
+  },
+  {
+   "words": "open the design channel and show me the threads <end>",
+   "diff": [
+    "design: want goto #design | got .",
+    "threads: want click 11 | got ."
+   ]
+  },
+  {
+   "words": "go to infra no wait release notes <end>",
+   "diff": [
+    "infra: want goto #infra | got .",
+    "notes: want goto #release-notes | got ."
+   ]
+  },
+  {
+   "words": "message Priya can we push the review to Thursday and send it <end>",
+   "diff": [
+    "Priya: want goto Priya ; focus message | got goto Priya",
+    "can: want type \"can\" | got .",
+    "we: want type \"we\" | got .",
+    "push: want type \"push\" | got .",
+    "the: want type \"the\" | got .",
+    "review: want type \"review\" | got .",
+    "to: want type \"to\" | got .",
+    "Thursday: want type \"Thursday\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "shoot Anna a message saying I'm five minutes out and send <end>",
+   "diff": [
+    "saying: want focus message | got .",
+    "I'm: want type \"I'm\" | got .",
+    "five: want type \"five\" | got .",
+    "minutes: want type \"minutes\" | got .",
+    "out: want type \"out\" | got .",
+    "send: want send | got ."
+   ]
+  },
+  {
+   "words": "go to Ragnar and tell him the build is green and send it <end>",
+   "diff": [
+    "send: want compose \"tell him the build is green\" ; send | got ."
+   ]
+  },
+  {
+   "words": "go to Thea let her know I'll be late tomorrow <end>",
+   "diff": [
+    "<end>: want compose \"let her know I'll be late tomorrow\" | got ."
+   ]
+  }
+ ],
+ "model": "mlx-community/Qwen3-0.6B-4bit",
+ "adapter": null,
+ "set": "natural",
+ "fewshot": 3,
+ "seconds": 23
+}
