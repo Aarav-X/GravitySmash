@@ -55,3 +55,23 @@ private func step(_ id: String, _ line: String) -> Step {
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
 }
+
+@Test func taskHistoryRetainsOnlyNewestFinishedRunsWithoutDroppingPendingRuns() {
+    let start = Date(timeIntervalSince1970: 1000)
+    var tasks = (1...200).map { number in
+        TaskRecord(id: String(number), title: "Finished", state: "done", started: start, ended: start, mode: "guide")
+    }
+    tasks += [
+        TaskRecord(id: "active", run: "test/active", title: "Active", state: "active", started: start, mode: "guide"),
+        TaskRecord(id: "queued", run: "test/queued", title: "Queued", state: "queued", started: start, mode: "guide"),
+    ]
+    TaskBook.update(TaskUpdated(taskID: "new", state: "done", title: "New"), session: "test", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 202)
+    #expect(tasks.first?.title == "New")
+    #expect(!tasks.contains { $0.id == "200" })
+    #expect(tasks.suffix(2).map(\.id) == ["active", "queued"])
+
+    TaskBook.update(TaskUpdated(taskID: "active", state: "done", title: "Active"), session: "test", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 201)
+    #expect(tasks.last?.id == "queued")
+}

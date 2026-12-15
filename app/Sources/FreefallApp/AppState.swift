@@ -66,6 +66,17 @@ enum TaskBook {
             tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
                                     mode: mode, notes: t.notes ?? []), at: 0)
         }
+        tasks = retainingHistory(tasks)
+    }
+
+    /// Keep the newest 200 finished records and any unfinished runs.
+    static func retainingHistory(_ tasks: [TaskRecord]) -> [TaskRecord] {
+        var finished = 0
+        return tasks.filter { task in
+            if task.state == "active" || task.state == "queued" { return true }
+            finished += 1
+            return finished <= 200
+        }
     }
 
     /// The active task of this session (never a stale record from history).
@@ -1018,7 +1029,7 @@ enum HistoryStore {
     }
     static func save(_ t: [TaskRecord]) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
+        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t)) { try? d.write(to: url, options: .atomic) }
     }
 }
 
