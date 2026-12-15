@@ -19,6 +19,7 @@ from freefall.config import Config
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
+from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
 
@@ -61,7 +62,7 @@ from ws_test_server import socket_dir, ws_connection
     ],
 )
 def test_grammar_matches(text, kind, extra):
-    m = instant.match(text)
+    m = instant.match(text, platform="macos")  # cmd zoom; ctrl off macOS (test_platform.py)
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
@@ -135,7 +136,7 @@ def test_a_page_is_most_of_the_frame_height_and_another_page_repeats_it():
 def test_plan_lines_parse_and_pass_through_the_gate():
     lines = []
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
-        lines += instant.plan(instant.match(text), 640, 400)
+        lines += instant.plan(instant.match(text, platform="macos"), 640, 400)
     assert lines == [
         "scroll 320 200 0 360",
         "press control+tab",
@@ -198,18 +199,22 @@ def test_press_rejects_incomplete_or_oversize_chords(chord):
     assert instant.match("press " + chord) is None
 
 
-def test_open_is_a_gated_command():
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_open_is_a_gated_command(monkeypatch, platform):
+    # The client's own platform, with its brain on the same machine.
+    as_brain_host(monkeypatch, platform)
+    gate = SafetyGate(platform=platform)
     cmd = parse_line('open "Safari"')
     assert isinstance(cmd, Command) and cmd.verb == "open" and cmd.args["text"] == "Safari"
     assert isinstance(parse_line('open ""'), Rejected)
-    assert SafetyGate().needs_risk_check(cmd)
+    assert gate.needs_risk_check(cmd)
     # Scrolls and the tab and zoom combos are navigation: no risk call.
     for text in ["scroll down", "next tab", "previous tab", "zoom in", "zoom out"]:
-        line = instant.plan(instant.match(text), 640, 400)[0]
-        assert not SafetyGate().needs_risk_check(parse_line(line, width=640, height=400)), line
+        line = instant.plan(instant.match(text, platform=platform), 640, 400)[0]
+        assert not gate.needs_risk_check(parse_line(line, width=640, height=400)), line
     # Dangerous text typed instantly is still denied by the gate's rules.
-    deny = asyncio.run(SafetyGate().check(parse_line(instant.plan(instant.match('type "sudo rm -rf /"'), 10, 10)[0])))
-    assert deny.action == "deny"
+    typed = instant.plan(instant.match('type "sudo rm -rf /"', platform=platform), 10, 10)[0]
+    assert asyncio.run(gate.check(parse_line(typed))).action == "deny"
 
 
 def test_pointer_maps_through_region_or_display():

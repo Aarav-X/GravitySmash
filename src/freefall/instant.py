@@ -223,8 +223,8 @@ def match(
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s+(key|keys)$", "", chord, flags=re.I).strip()
-        # The spoken Delete key belongs to the client keyboard. The brain
-        # can run on another OS and will parse the generated line again.
+        # Resolve Delete for the client keyboard before the generated line
+        # passes through the command parser a second time.
         delete = "backspace" if resolve_platform(platform) == "macos" else "forwarddelete"
         chord = re.sub(r"\bdelete\b", delete, chord, flags=re.I)
         # Accept spoken spaces between keys, keeping explicit separators

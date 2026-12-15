@@ -14,6 +14,8 @@ from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.safety import gate
 
+from brain_host import as_brain_host
+
 
 @pytest.fixture(autouse=True)
 def windows_platform(monkeypatch):
@@ -103,23 +105,21 @@ def test_instant_press_preserves_delete_direction(spoken, expected, vk, confirm)
     assert (verdict.action if verdict else None) == ("confirm" if confirm else None)
 
 
-@pytest.mark.parametrize("host", ["darwin", "win32"])
-@pytest.mark.parametrize("client", ["macos", "windows", "linux"])
-def test_instant_delete_uses_client_keyboard(monkeypatch, host, client):
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+@pytest.mark.parametrize("spoken", ["delete", "backspace"])
+def test_instant_delete_uses_client_keyboard(monkeypatch, platform, spoken):
     from freefall import instant
 
-    for module in (keys, platforms):
-        monkeypatch.setattr(module, "sys", SimpleNamespace(platform=host))
-    for spoken in ("delete", "backspace"):
-        forward = spoken == "delete" and client != "macos"
-        intent = instant.match("press shift " + spoken, platform=client)
-        expected = ("shift", "forwarddelete" if forward else "delete")
-        assert intent is not None and intent.keys == expected
-        (line,) = instant.plan(intent, 640, 400)
-        cmd = parse_line(line)
-        assert cmd.args["keys"] == list(expected)
-        verdict = gate.SafetyGate(platform=client).rule_check(cmd)
-        assert (verdict.action if verdict else None) == ("confirm" if forward else None)
+    as_brain_host(monkeypatch, platform)
+    forward = spoken == "delete" and platform != "macos"
+    intent = instant.match("press shift " + spoken, platform=platform)
+    expected = ("shift", "forwarddelete" if forward else "delete")
+    assert intent is not None and intent.keys == expected
+    (line,) = instant.plan(intent, 640, 400)
+    cmd = parse_line(line)
+    assert cmd.args["keys"] == list(expected)
+    verdict = gate.SafetyGate(platform=platform).rule_check(cmd)
+    assert (verdict.action if verdict else None) == ("confirm" if forward else None)
 
 
 def test_windows_prompt_preserves_coordinate_space_and_pointer():
