@@ -265,6 +265,8 @@ The companion shows what Freefall is doing at a glance:
 
 Background mode is tested end to end against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
 
+**Menu commands.** `menu "File > Export as PDF…"` presses an item in the target app's menu bar through Accessibility: no pointer or key events, so it works in Background mode. Names match without regard to case or a trailing ellipsis. A wrong name comes back as `menu_not_found` with the closest names, a greyed-out item as `menu_disabled`, a path that stops at a submenu as `menu_submenu` with its items. `inspect menu` lists the app's menus for the next turn, so the model does not have to guess names. Items that send, delete, pay, quit or close always ask first, and Guide mode refuses both lines. Only clients with the `menu` capability get them (the Mac app; Windows and Linux parse the line and refuse it for now). `app/scripts/e2e_menu.sh` runs it end to end against `FixtureApp` with the scripted fake model.
+
 For scripts and CI there is a headless client with the same stack and no UI:
 
 ```bash
@@ -383,6 +385,7 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
+menu "File > Export as PDF…"    inspect menu                (press a menu bar item by its path; list the app's menus)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```

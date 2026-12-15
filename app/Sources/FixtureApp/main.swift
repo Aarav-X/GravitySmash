@@ -4,7 +4,9 @@ import SwiftUI
 // FixtureApp: a tiny, deterministic target for Freefall's input tests.
 // A search field, a Search button, a result label, and a Send button that asks
 // for confirmation. Every control has an accessibility identifier so tests can
-// read state back through AX. It never activates itself, so tests can prove
+// read state back through AX. Its menus are a target for `menu "Edit > Clear
+// Results"`: File > Send… asks like the Send button, File > Export > As Text
+// is a submenu item and File > Print… is always disabled. It never activates itself, so tests can prove
 // that input reaches it while another app stays frontmost.
 
 final class FixtureModel: ObservableObject {
@@ -20,6 +22,13 @@ final class FixtureModel: ObservableObject {
         searches += 1
         result = query.isEmpty ? "Type something first" : "Results for \(query)"
         results = query.isEmpty ? [] : (1...3).map { "\(query) result \($0)" }
+        opened = "Nothing opened"
+    }
+
+    func clear() {
+        query = ""
+        result = "No search yet"
+        results = []
         opened = "Nothing opened"
     }
 }
@@ -97,10 +106,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(item("Clear Results", #selector(clearResults)))
         editItem.submenu = edit
+        let fileItem = NSMenuItem()
+        let file = NSMenu(title: "File")
+        file.autoenablesItems = false
+        file.addItem(item("Send…", #selector(sendFromMenu)))
+        let exportItem = NSMenuItem(title: "Export", action: nil, keyEquivalent: "")
+        let export = NSMenu(title: "Export")
+        export.addItem(item("As Text", #selector(exportText)))
+        exportItem.submenu = export
+        file.addItem(exportItem)
+        let print = item("Print…", #selector(exportText))
+        print.isEnabled = false
+        file.addItem(print)
+        fileItem.submenu = file
+        main.addItem(fileItem)
         main.addItem(editItem)
         NSApp.mainMenu = main
     }
+
+    func item(_ title: String, _ action: Selector) -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        i.target = self
+        return i
+    }
+
+    @objc func clearResults() { model.clear(); log("menu Clear Results") }
+    @objc func sendFromMenu() { model.confirming = true; log("menu Send") }
+    @objc func exportText() { model.opened = "Exported as Text"; log("menu Export > As Text") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()

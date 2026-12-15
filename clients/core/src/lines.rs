@@ -7,6 +7,8 @@
 //! press KEY[+KEY]     hold KEY | release KEY                 wait MS
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
+//! menu "File > Export…"   (parsed; refused as bad_command until Windows and
+//!                           Linux can press menu items: no `menu` capability)
 //! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
 //! ```
 //!
@@ -86,6 +88,12 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// Press a menu bar item by its path. Parsed so the grammar matches the
+    /// brain's; these clients do not send the `menu` capability, so the brain
+    /// never sends one, and the session refuses it if one arrives.
+    Menu {
+        path: Vec<String>,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -95,6 +103,8 @@ pub enum Line {
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
 pub const MAX_OPEN_CHARS: usize = 200;
+pub const MAX_MENU_CHARS: usize = 200;
+pub const MAX_MENU_DEPTH: usize = 6;
 
 impl Line {
     pub fn is_element(&self) -> bool {
@@ -335,6 +345,18 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "menu" => {
+            let text = unquote(quoted)?;
+            let path: Vec<String> = text.split('>').map(|p| p.trim().to_string()).collect();
+            if text.chars().count() > MAX_MENU_CHARS
+                || text.chars().any(char::is_control)
+                || !(2..=MAX_MENU_DEPTH).contains(&path.len())
+                || path.iter().any(String::is_empty)
+            {
+                return Err("menu needs a path like \"File > Export\"".into());
+            }
+            Line::Menu { path }
+        }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
@@ -474,6 +496,26 @@ mod tests {
             }
         );
         assert!(open.posts_input(), "open acts, so the mode gate applies");
+    }
+
+    #[test]
+    fn parses_menu() {
+        let menu = parse(r#"menu "File > Export as PDF…""#).unwrap();
+        assert_eq!(
+            menu,
+            Line::Menu {
+                path: vec!["File".into(), "Export as PDF…".into()]
+            }
+        );
+        assert!(menu.posts_input(), "menu acts, so the mode gate applies");
+        for bad in [
+            r#"menu "File""#,
+            r#"menu "File >  > X""#,
+            r#"menu "A>B>C>D>E>F>G""#,
+            "menu \"a\n> b\"",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

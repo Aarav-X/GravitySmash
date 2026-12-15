@@ -4,7 +4,8 @@ Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
 2. Always-confirm rules (key combos that delete files, send shortcuts,
    typed text with a line break: it presses Return mid-text, which can send
-   a message).
+   a message, and `menu` items whose names delete, send, pay, quit or
+   close).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
    heuristic answers if the decider is slow or fails. The question asks only
    about irreversible, high-risk actions: sending a message or email,
@@ -198,7 +199,24 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
 ]
-CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
+CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open", "menu"}
+# `menu "File > Quit"`: a menu press names what it does, so items that quit or
+# close ask on top of the risky words (send, delete, pay...). The keyboard
+# shortcut for the same item may not ask; the menu line is the model reaching
+# for that item by name, which is reason enough to check with the user.
+MENU_CONFIRM = re.compile(r"\b(quit|close|closes|closing|log\s*out|sign\s*out|shut\s*down|restart)\b", re.I)
+
+
+def menu_confirm(cmd: Command) -> str:
+    """Why a `menu` line always asks, or "". Only the items below the menu
+    bar title are read: the title (`File`, `Edit`) says nothing about the
+    action."""
+    for item in cmd.args.get("path", [])[1:]:
+        if risky(item) or MENU_CONFIRM.search(item):
+            return f"menu item: {item}"
+    return ""
+
+
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
@@ -302,6 +320,9 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb == "menu":
+            why = menu_confirm(cmd)
+            return Verdict("confirm", why) if why else None
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops

@@ -69,6 +69,9 @@ def moves_focus(cmd: Command) -> bool:
     return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
 
 
+MAX_MENU_LISTING = 2_000  # chars of `inspect menu` output shown to the planner
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -108,6 +111,10 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # The client presses menu bar items by path (capability `menu`): the
+    # prompt lists `menu "File > Export…"`. Off: menu lines are refused here
+    # with feedback, before the safety gate or the client sees them.
+    menu: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -452,6 +459,29 @@ class Brain:
         self._finish_timing(timing)
         return True
 
+    def refuses_menu(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+        """A `menu` line for a client that cannot press menu items. True:
+        refused here with feedback; nothing ran, so the run goes on and the
+        model can use a shortcut or click the menu instead."""
+        if cmd.verb not in ("menu", "menu_list"):
+            return False
+        timing.extra["menu_checked"] = True
+        if self.cfg.menu:
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["soft"] = True
+        why = "this client cannot press menu items; use a keyboard shortcut or click the menu"
+        self.confirmed.append(f"{cmd.as_written} (not run: {why})")
+        self.feedback.append(f"{cmd.as_written} not run: {why}")
+        self.print(f"  NOT RUN {cmd.raw}: {why}")
+        self._log("menu_refused", line=cmd.raw)
+        self._finish_timing(timing)
+        return True
+
     def _draw_refusal(self, cmd: Command) -> str | None:
         """Why a draw line may not go out (capability, limits), or None."""
         if not self.cfg.draw and not draw.is_legacy(cmd):
@@ -677,6 +707,8 @@ class Brain:
             return
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
+        if "menu_checked" not in timing.extra and self.refuses_menu(cmd, timing, assessment):
+            return
         if cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -768,6 +800,11 @@ class Brain:
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
+        if cmd.verb == "menu_list" and res.error is None:
+            listing = res.observed.get("menus")
+            if isinstance(listing, str) and listing.strip():
+                # The app's own menu names: untrusted text, kept short.
+                self.feedback.append(f"Menus of the app (untrusted app text): {listing[:MAX_MENU_LISTING]}")
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -977,6 +1014,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            menu=self.cfg.menu,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

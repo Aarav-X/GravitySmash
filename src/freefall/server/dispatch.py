@@ -219,6 +219,9 @@ class WireSink(Executor):
                     acked_t=acked,
                 )
             )
+        if cmd.verb == "menu_list":
+            observed = reply.get("observed")
+            return ExecResult(cmd, posted_t=s.clock.now(), observed=observed if isinstance(observed, dict) else {})
         if cmd.verb == "copy" and s.mode != "dry-run" and not self.clipboard_said:
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
@@ -241,7 +244,16 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    "menu_not_found": "the app's menu bar has no item with that name. Use one of the closest names the app reports, "
+    "or a keyboard shortcut.",
+    "menu_disabled": "that menu item is greyed out right now. Look at the screenshot for what must happen first "
+    "(select something, open a document).",
+    "menu_submenu": "that is a submenu, not an item. Add one of its items to the path.",
 }
+# Refusals whose detail helps the planner retry (menu_not_found: the closest
+# names). The detail is the app's own menu text: kept short and marked untrusted.
+DETAIL_ERRORS = {"menu_not_found", "menu_disabled", "menu_submenu"}
+MAX_ERROR_DETAIL = 300
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -341,6 +353,8 @@ class SessionBrain(Brain):
             return
         if self.refuses_draw(cmd, timing, assessment):
             return  # over a limit or not drawable on this client: no command id, the run goes on
+        if self.refuses_menu(cmd, timing, assessment):
+            return  # this client has no `menu` capability: no command id, the run goes on
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -365,7 +379,10 @@ class SessionBrain(Brain):
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                code, _, detail = error.partition(":")
+                detail = detail.strip()[:MAX_ERROR_DETAIL] if code in DETAIL_ERRORS else ""
+                extra = f" App reported (untrusted): {detail}" if detail else ""
+                self.feedback.append(f"{cmd.raw} did not run ({code}): {hint}{extra}")
             else:
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb in MUTATING:

@@ -23,6 +23,8 @@ class ExecResult:
     posted_t: float | None = None  # session time the last OS event was posted
     injected: bool = False
     error: str | None = None
+    # What the client read back for the planner (`inspect menu`: the menu list).
+    observed: dict = field(default_factory=dict)
 
 
 class Executor:
@@ -42,6 +44,9 @@ class Executor:
         if cmd.verb == "open" and self.live:
             # Opening apps and folders is done by the Freefall app client.
             res.error = "open needs the Freefall app client"
+            return res
+        if cmd.verb in ("menu", "menu_list") and self.live:
+            res.error = "menu needs the Freefall app client"
             return res
         if cmd.verb == "copy" and self.live:
             res.error = "copy needs the Freefall app client"
