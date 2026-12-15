@@ -23,7 +23,7 @@ from .overlay import DrawOverlayWindow
 from .panels import open_memory_notes
 from .recorder import NoteRecorder, make_transcriber
 from .secrets import KeyStore
-from .session_client import AppCallbacks, BrainSessionClient, WinAppConfig, available_modes
+from .session_client import AppCallbacks, BrainSessionClient, WinAppConfig
 from .tray import TrayIcon
 
 # Palette — Obsidian & Cobalt dark Fluent style
@@ -52,7 +52,7 @@ FONT_MONO = ("Consolas", 9)
 MODE_META: list[tuple[str, str, str]] = [
     ("dry-run", "Preview", "Plans steps safely without touching your mouse or keyboard."),
     ("guide", "Show Me", "Draws highlights, arrows, and Answer Cards on screen."),
-    ("background", "Hands-Free", "Acts inside apps without taking your mouse. Not available on Windows yet (macOS / UIA only)."),
+    ("background", "Hands-Free", "Acts silently while you keep working."),
     ("drive", "Take Control", "Moves the mouse and types, with safety confirmations. Press Esc twice to stop."),
 ]
 
@@ -676,8 +676,6 @@ class FreefallDesktopApp:
                 font=FONT_SM,
                 cursor="hand2",
             )
-            if key not in available_modes():
-                btn.configure(state="disabled", cursor="arrow", disabledforeground=FG_MUTED)
             btn.pack(side="left", fill="x", expand=True, padx=1)
             self._mode_btns[key] = btn
 
@@ -934,7 +932,7 @@ class FreefallDesktopApp:
         self.client.send_text(text)
 
     def _set_mode(self, mode: str) -> None:
-        if mode == self.cfg.mode or mode not in available_modes():
+        if mode == self.cfg.mode:
             return
         if mode == "drive" and not self.cfg.drive_consent:
             ok = messagebox.askyesno(
