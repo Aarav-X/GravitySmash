@@ -1,9 +1,18 @@
-"""WebSocket sessions and an owner-only local control channel."""
+"""WebSocket sessions and an owner-only local control channel.
+
+POSIX uses a unix-domain socket under ~/.freefall. Windows has no asyncio
+unix-server support, so it binds a loopback TCP port and writes the ephemeral
+port plus a random per-run bearer token to ~/.freefall/control-<port>.json,
+protected by the user's profile ACLs.
+"""
 
 import asyncio
+import hmac
 import json
 import os
+import secrets
 import struct
+import sys
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -15,6 +24,9 @@ from .session import Session
 
 def socket_path(port):
     directory = Path.home() / ".freefall"
+    if sys.platform == "win32":
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / f"control-{port}.json"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -72,15 +84,26 @@ class Hub:
             self.sessions.discard(s)
             await s.close()
 
-    async def control(self, reader, writer):
+    async def control(self, reader, writer, *, token=None):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
-            if not self.sessions:
-                result = {"offline": True}
-            elif len(self.sessions) > 1:
-                raise ValueError("connect only one app for MCP control")
+            if token is not None and (
+                not isinstance(req, dict)
+                or not isinstance(req.get("token"), str)
+                or not hmac.compare_digest(req["token"], token)
+            ):
+                result = {"error": "unauthorized"}
             else:
-                result = {"value": await next(iter(self.sessions)).call(**req)}
+                if token is not None:
+                    req = {k: v for k, v in req.items() if k != "token"}
+                if not isinstance(req, dict):
+                    raise ValueError("invalid control request")
+                if not self.sessions:
+                    result = {"offline": True}
+                elif len(self.sessions) > 1:
+                    raise ValueError("connect only one app for MCP control")
+                else:
+                    result = {"value": await next(iter(self.sessions)).call(**req)}
         except ValueError as exc:
             result = {"error": str(exc)}
         except Exception:
@@ -92,8 +115,49 @@ class Hub:
             writer.close()
 
 
+class _WindowsControl:
+    def __init__(self, server, path):
+        self.server = server
+        self.path = path
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.server.close()
+        await self.server.wait_closed()
+        self.path.unlink(missing_ok=True)
+        return False
+
+
+async def _start_windows_control(hub, path):
+    """Loopback TCP control server authenticated by a random per-run token."""
+    token = secrets.token_hex(32)
+    server = await asyncio.start_server(
+        lambda reader, writer: hub.control(reader, writer, token=token), "127.0.0.1", 0, limit=16 << 20
+    )
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        endpoint_port = server.sockets[0].getsockname()[1]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"port": endpoint_port, "token": token}))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        server.close()
+        await server.wait_closed()
+        raise
+    return _WindowsControl(server, path)
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg)
+    path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
-        async with await asyncio.start_unix_server(hub.control, socket_path(port)):
-            await asyncio.Future()
+        if sys.platform == "win32":
+            async with await _start_windows_control(hub, path):
+                await asyncio.Future()
+        else:
+            async with await asyncio.start_unix_server(hub.control, path):
+                await asyncio.Future()
