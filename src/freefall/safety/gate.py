@@ -94,6 +94,19 @@ CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type"
 TEXT_VERBS = {"type", "el_type"}
 
 
+def _normalize_keys(keys) -> set[str]:
+    return {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in keys}
+
+
+def _delete_combo_reason(keys, label: str) -> str | None:
+    norm = _normalize_keys(keys)
+    if sys.platform == "win32" and any(c <= norm for c in WINDOWS_CONFIRM_COMBOS):
+        return f"deletes: {label}"
+    if any(c <= norm for c in CONFIRM_COMBOS):
+        return f"deletes: {label}"
+    return None
+
+
 @dataclass
 class Verdict:
     action: str  # allow | confirm | deny
@@ -148,17 +161,17 @@ class SafetyGate:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
         if cmd.verb == "press":
-            keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
-                    for k in cmd.args["keys"]}
-            if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
-                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
-            if any(c <= keys for c in CONFIRM_COMBOS):
-                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
+            reason = _delete_combo_reason(cmd.args["keys"], "+".join(cmd.args["keys"]))
+            if reason is not None:
+                return Verdict("confirm", reason)
         return None
 
     def needs_risk_check(self, cmd: Command) -> bool:
-        if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":
-            return True  # a button press, same risk as a click
+        if self.mode != "off" and cmd.verb == "hold":
+            key = cmd.args.get("key")
+            if key == "mouse":
+                return True  # a button press, same risk as a click
+            return not cmd.args.get("modifier") and key not in SAFE_KEYS
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
             return False
         if cmd.verb == "press":
@@ -217,11 +230,28 @@ class SafetyGate:
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
+    def _held_delete_reason(self, cmd: Command) -> str | None:
+        held_keys = sorted(k for k in self.held if k != "mouse")
+        if not held_keys:
+            return None
+        if cmd.verb == "press":
+            keys = list(cmd.args["keys"])
+        elif cmd.verb == "hold" and cmd.args.get("key") != "mouse":
+            keys = [cmd.args["key"]]
+        else:
+            return None
+        combined = held_keys + [k for k in keys if k not in held_keys]
+        return _delete_combo_reason(combined, "+".join(combined))
+
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
-        # Assessments run concurrently; this runs in command order. Held keys
-        # and buttons no longer need a confirmation (they are not
-        # irreversible, and Esc twice releases them). With confirmations off,
-        # nothing asks; deny rules still hold.
+        # Assessments run concurrently; this runs in command order. Holding a
+        # modifier stays prompt-free, but a delete shortcut split across hold
+        # and press or hold must still confirm. With confirmations off, nothing
+        # asks; deny rules still hold.
+        if v.action != "deny":
+            reason = self._held_delete_reason(cmd)
+            if reason is not None:
+                v = Verdict("confirm", reason, v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
