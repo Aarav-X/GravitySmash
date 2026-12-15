@@ -174,9 +174,10 @@ def scripted(spec: str | None) -> bool:
 
 
 class WireSink(Executor):
-    def __init__(self, session, scripted=False):
+    def __init__(self, session, scripted=False, *, dictation_id: str | None = None):
         super().__init__(DryRunBackend(), session.clock)
         self.s = session
+        self.dictation_id = dictation_id
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
@@ -209,6 +210,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if self.dictation_id is not None:
+            if cmd.verb != "type" or not s.dictation_allowed():
+                return ExecResult(cmd, error="dictation_target_changed")
+            item["dictation_id"] = self.dictation_id
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":
@@ -232,7 +237,7 @@ class WireSink(Executor):
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
-        if cmd.verb in MUTATING:
+        if cmd.verb in MUTATING and self.dictation_id is None:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
             s.action_times.append(
