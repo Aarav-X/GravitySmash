@@ -1,0 +1,56 @@
+"""Startup diagnostics must survive a redirected Windows log."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import BytesIO, TextIOWrapper
+
+import pytest
+
+from freefall import cli, server
+from freefall.config import Config
+
+
+@pytest.fixture
+def cfg(monkeypatch):
+    cfg = Config(provider="fake:demo", decider="local", stt="fake")
+    monkeypatch.delenv("FREEFALL_EXIT_WITH_APP", raising=False)
+    monkeypatch.setattr(cli, "load_config", lambda *_: cfg)
+    monkeypatch.setattr(server, "serve", lambda *_: pytest.fail("unexpected server start"))
+    return cfg
+
+
+@pytest.mark.parametrize("encoding, shown", [("cp1252", r"café-\u6771\u4eac"), ("utf-8", "café-東京")])
+def test_serve_flushes_startup_lines_before_listening(monkeypatch, cfg, encoding, shown):
+    name = "café-東京"
+    prefix = rf"C:\{name}\venv"
+    interpreter = cli.interpreter_line(rf"{prefix}\Scripts\python.exe", prefix, r"C:\Python")
+    monkeypatch.setattr(cli, "interpreter_line", lambda: interpreter)
+    cfg.provider = f"fake:{name}"
+    cfg.stt = f"whisper-local:{name}"
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", "http://127.0.0.1:8178/v1")
+    cfg.pointer = "dexter"
+    cfg.dexter_url = f"wss://{name}.example/ws"
+    buf = BytesIO()
+    calls = []
+
+    async def fake_serve(host, port, config):
+        calls.append((config.provider, config.stt, config.dexter_url))
+        # A real server may never return, so the messages must already be visible.
+        log = buf.getvalue().decode(encoding)
+        assert rf"C:\{shown}\venv\Scripts\python.exe" in log
+        assert f"whisper-local:{shown}" in log
+        assert f"wss://{shown}.example/ws" in log
+        assert f"provider=fake:{shown}" in log
+
+    monkeypatch.setattr(server, "serve", fake_serve)
+    with TextIOWrapper(buf, encoding=encoding) as out, redirect_stdout(out):
+        assert cli.main(["serve"]) == 0
+        assert out.errors == "strict"
+    assert calls == [(f"fake:{name}", f"whisper-local:{name}", f"wss://{name}.example/ws")]
+
+
+def test_serve_reports_invalid_pointer_on_redirected_stderr(cfg):
+    cfg.pointer = "未知"
+    buf = BytesIO()
+    with TextIOWrapper(buf, encoding="cp1252") as err, redirect_stderr(err):
+        assert cli.main(["serve"]) == 2
+        assert r"unknown pointer '\u672a\u77e5'" in buf.getvalue().decode("cp1252")
