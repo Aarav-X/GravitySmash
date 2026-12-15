@@ -56,3 +56,37 @@ public struct FrameGate {
 
     public mutating func reset() { last = nil }
 }
+
+/// A sampled change is only useful once its JPEG reaches the frame callback.
+/// Keep no failed buffer. Retry with the next complete frame, then wait for
+/// another change or the usual heartbeat if the same picture still fails.
+struct FrameDeliveryGate {
+    private enum Pending { case none, retry, wait }
+    private var pending = Pending.none
+    private var samples = FrameGate()
+
+    mutating func reset() { self = FrameDeliveryGate() }
+
+    mutating func complete(_ grid: [UInt8], width: Int, height: Int, heartbeatDue: Bool,
+                           emit: ([Int]) -> Bool) {
+        let change = samples.feed(grid, width: width, height: height)
+        guard change != nil || pending == .retry || heartbeatDue else { return }
+        // A newer change can be somewhere else. Cover the missed one too.
+        let rect = pending == .none ? (change ?? []) : [0, 0, width, height]
+        if emit(rect) {
+            pending = .none
+        } else if !rect.isEmpty {
+            pending = change == nil ? .wait : .retry
+        }
+    }
+
+    /// An idle heartbeat has no fresh samples. After a missed change, mark
+    /// it conservatively and start the next complete frame with a fresh grid.
+    mutating func idleHeartbeat(width: Int, height: Int, emit: ([Int]) -> Bool) {
+        if pending == .none {
+            _ = emit([])
+        } else if emit([0, 0, width, height]) {
+            reset()
+        }
+    }
+}
