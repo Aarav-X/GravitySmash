@@ -76,6 +76,7 @@ class VoicePipeline:
     act_threshold: float = 0.7
     min_words_for_intent: int = 4
     events: list[VoiceEvent] = field(default_factory=list)
+    _fired: bool = field(default=False, init=False, repr=False, compare=False)
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
