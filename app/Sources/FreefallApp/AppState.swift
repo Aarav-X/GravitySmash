@@ -129,6 +129,9 @@ final class AppState: ObservableObject {
                 active.close()
                 session = nil
                 status = .off
+                // Live sends no request that would reconnect: without a new
+                // session its open mic would stream to nothing.
+                if live { connect() }
             }
         }
     }
