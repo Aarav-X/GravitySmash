@@ -189,6 +189,28 @@ mod tests {
     }
 
     #[test]
+    fn scroll_commands_encode_signed_wheel_deltas() {
+        use freefall_client_core::lines::parse;
+        use freefall_client_core::plan::{Mapping, plan};
+
+        let map = Mapping { region: [0.0, 0.0, 128.0, 96.0], frame: [128, 96] };
+        let encode = |line: &str| {
+            let events = plan(&parse(line).unwrap(), &map).unwrap();
+            records(&events, [0, 0, 128, 96])
+        };
+        let down = encode("scroll 64 48 0 360").unwrap();
+        assert_eq!(down[1..], [Record::Mouse { dx: 0, dy: 0, data: -1080, flags: MOUSEEVENTF_WHEEL }]);
+        let diagonal = encode("scroll 64 48 80 -120").unwrap();
+        assert_eq!(diagonal[1..], [
+            Record::Mouse { dx: 0, dy: 0, data: 360, flags: MOUSEEVENTF_WHEEL },
+            Record::Mouse { dx: 0, dy: 0, data: 240, flags: MOUSEEVENTF_HWHEEL },
+        ]);
+        // 273 lines fit in a signed wheel delta, 274 do not.
+        assert!(encode("scroll 64 48 0 10939").is_ok());
+        assert!(encode("scroll 64 48 0 10940").is_err());
+    }
+
+    #[test]
     fn records_for_a_click_a_combo_text_and_scroll() {
         let screen = [0, 0, 1920, 1080];
         let ev = |e| vec![e];
