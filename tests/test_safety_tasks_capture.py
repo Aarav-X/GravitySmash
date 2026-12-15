@@ -33,6 +33,27 @@ def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
     assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line('type "hello"'))).action == "allow"
 
 
+def test_deny_forced_recursive_rm_however_the_flags_are_written():
+    # Split, reordered and long flags delete exactly what `rm -rf` does.
+    for platform in ("macos", "linux"):
+        d = FakeDecider({"risk": 0})
+        gate = SafetyGate(d, platform=platform)
+        for text in (
+            "rm -r -f ~",
+            "rm -f -R ~/Documents",
+            "rm --recursive --force /",
+            "rm -r --force ~",
+            "rm ~ -rf",
+            "/bin/rm -i -r -f ~",
+            "cd /tmp && rm -r -f x",
+        ):
+            assert run(gate.check(parse_line(f'type "{text}"'))).action == "deny", (platform, text)
+        assert d.calls == []
+        # Not forced and recursive in one command: the rule stays out of the way.
+        for text in ("rm -r old", "rm -f notes.txt", "rm -r old; ls -f", "confirm -r -f", "inform the team"):
+            assert run(gate.check(parse_line(f'type "{text}"'))).action == "allow", (platform, text)
+
+
 def test_rule_confirm_beats_low_risk():
     # Deleting files by shortcut asks even when the decider says low risk.
     for line in ("press cmd+delete", "press cmd+shift+delete"):
