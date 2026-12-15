@@ -210,6 +210,22 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
 
+## Windows client (preview)
+
+A first piece of Windows support ([#63](https://github.com/walidboulanouar/freefall/issues/63)): a small client that captures one app, streams it to a brain, and answers the brain's commands in dry-run. It speaks the same protocol as the macOS client and is plain Python with no extra dependencies (`ctypes` over Windows.Graphics.Capture). It needs Windows 10 version 1903 or later and has been run on Windows 11 only.
+
+```powershell
+freefall serve --provider fake:demo --decider local            # the brain with the scripted Demo model, in one terminal
+freefall client windows                                        # in another: what --target-app can name
+freefall client snap --target-app notepad --out frame.jpg      # the exact frame a brain would get
+freefall client connect --target-app notepad --text "show me a dry run"
+```
+
+- **One app, nothing else.** `--target-app` is required: an executable name, an exact window title, or a pid. The client binds to that one process and captures each of its windows on its own, so another app's window lying on top is not in the frame, and everything around the windows is black. With no window of the target on screen it sends no frame at all, and when the app exits capture ends for good. There is no whole-display capture.
+- **You can see it.** Windows draws its yellow capture border around the windows being captured.
+- **Dry-run only.** The client offers the brain no other mode. It checks each command, plans the input it maps to, reports that back, and posts nothing. Confirmation requests are answered no unless you pass `--confirm yes`.
+- **Not there yet:** the accessibility element table (UI Automation), real input with Esc twice to stop, and voice. `open` is answered for the target app only, and opens nothing.
+
 ## Use it from other agents (MCP)
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
@@ -346,7 +362,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later.
+**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows has a first piece: a [client that captures one app and runs in dry-run](#windows-client-preview). Help is welcome in [#63](https://github.com/walidboulanouar/freefall/issues/63).
 
 ## Roadmap
 

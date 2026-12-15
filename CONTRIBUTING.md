@@ -30,6 +30,10 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 
 Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `create(spec_rest, config)`, register it in `decide/__init__.py`, and test it with a mocked transport.
 
+## Working on a client
+
+A client for another OS lives in `src/freefall/client/`. `plan.py` (which windows may be captured), `frames.py` (building a frame) and `session.py` (the protocol) are shared and have no OS calls; put the native part in its own package next to `win/` and give `ClientSession` a source with `displays()`, `grab()`, `close()` and `exited`. Keep the capture rule: the target app's windows only, no frame when there is none, and no fallback to the whole display. Tests for it stay offline like the rest: `tests/test_client_session.py` runs the session against the real brain over an in-memory pipe with a fake source.
+
 ## Style
 
 Python 3.11+, type hints, small modules, plain docstrings that say why. Run `pytest` before sending a change.

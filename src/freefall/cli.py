@@ -763,6 +763,9 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
+    client = sub.add_parser("client", add_help=False, help="capture one app and connect it to a brain (Windows, dry-run)")
+    client.add_argument("rest", nargs=argparse.REMAINDER, help="connect | snap | windows, see `freefall client --help`")
+    client.set_defaults(func=cmd_client)
     return p
 
 
@@ -851,7 +854,18 @@ def cmd_mcp(args):
     run(args.http)
 
 
+def cmd_client(args):
+    from .client.cli import main as client_main
+
+    return client_main(args.rest)
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["client"]:  # it has its own subcommands and its own --help
+        from .client.cli import main as client_main
+
+        return client_main(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
