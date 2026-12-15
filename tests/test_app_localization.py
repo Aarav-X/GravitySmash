@@ -2,11 +2,97 @@
 
 import json
 import plistlib
+import re
 from pathlib import Path
 
 import pytest
 
 from app.scripts import localize
+
+# Match the literal forms used by the app, including SwiftUI's implicit lookups.
+# Swift decides the argument types. Check the surrounding words and positions
+# here, and check the actual format types in compile_catalog.
+LOOKUP = re.compile(
+    r"\b(?:(?:String\s*\(\s*localized:|accessibilityAction\s*\(\s*named:|prompt:)"
+    r"|(?:NSLocalizedString|LocalizedStringKey|Text|Button|Label|TextField|SecureField|Toggle|Picker|"
+    r"FormHeader|LabeledContent|GroupBox|Menu|Section|Link|help|accessibilityLabel|accessibilityHint|"
+    r'accessibilityValue)\s*\()\s*"'
+)
+
+
+def swift_key(source: str, start: int) -> str:
+    """Read a normal Swift string, collapsing each interpolation to one marker."""
+    text = []
+    depth = 0
+    i = start
+    while i < len(source):
+        ch = source[i]
+        if depth:
+            if ch == '"':
+                # Nested format strings and separators inside an expression.
+                literal = re.match(r'"(?:[^"\\]|\\.)*"', source[i:])
+                assert literal, "Unterminated string in interpolation"
+                i += literal.end()
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+        elif source.startswith(r"\(", i):
+            text.append("%@")
+            depth = 1
+            i += 2
+            continue
+        elif source.startswith("\\u{", i):
+            end = source.index("}", i + 3)
+            text.append(chr(int(source[i + 3 : end], 16)))
+            i = end + 1
+            continue
+        elif ch == "\\":
+            text.append(json.loads('"' + source[i : i + 2] + '"'))
+            i += 2
+            continue
+        elif ch == '"':
+            return "".join(text)
+        else:
+            text.append(ch)
+        i += 1
+    raise AssertionError("Unterminated localized Swift string")
+
+
+def test_all_app_lookups_have_catalog_entries() -> None:
+    root = localize.RESOURCES.parent / "Sources"
+    english = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")["en"]
+    keys = {key.replace("%lld", "%@") for key in english}
+    missing = []
+    for path in sorted(root.rglob("*.swift")):
+        if "FixtureApp" in path.parts:
+            continue
+        source = path.read_text(encoding="utf-8")
+        for match in LOOKUP.finditer(source):
+            if source[source.rfind("\n", 0, match.start()) + 1 : match.start()].lstrip().startswith("//"):
+                continue
+            key = swift_key(source, match.end())
+            # Empty controls, bare values, symbols and branding have no translated text.
+            if key in {"", "%@", "+", "!", "F", "Freefall", "FixtureApp"}:
+                continue
+            if key not in keys:
+                line = source.count("\n", 0, match.start()) + 1
+                missing.append(f"{path.relative_to(root)}:{line} {key!r}")
+    assert not missing, "Missing Localizable.xcstrings keys:\n" + "\n".join(missing)
+
+
+def test_dynamic_settings_and_step_labels_are_translated() -> None:
+    english = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")["en"]
+    # These values are looked up by rawValue at runtime.
+    assert {"General", "Voice", "Models", "Safety", "Shortcuts", "Privacy", "About"} <= english.keys()
+    assert {"done", "active", "waiting", "todo", "failed"} <= english.keys()
+
+
+def test_port_is_a_string_in_every_language() -> None:
+    key = "Port %@ is taken by another program. Quit it, or change the brain URL in Settings."
+    for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
+        assert localize.arguments(table[key]) == (0, [(1, "@")])
 
 
 def test_shipped_tables_round_trip(tmp_path: Path) -> None:

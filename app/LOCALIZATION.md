@@ -9,12 +9,15 @@ The Command Line Tools build has no Xcode resource phase. Before signing, `scrip
 - SwiftUI string literals use the default table. Use `String(localized:)` for a string built before it reaches a view. Add its key and both translations to the catalog manually.
 - Give ambiguous labels separate keys with English defaults. The approval button uses `confirmation.now` and the task heading uses `Now`.
 - Keep argument types and positions intact. To move the countdown before the action, use `%2$lld` for the number and `%1$@` for the action.
+- Interpolate port numbers as `String(port)` with a `%@` placeholder. Numeric interpolation can insert a thousands separator.
 - Translate the display value only. Keep consent identifiers, provider names used as picker tags, settings keys, executable commands and protocol values stable. User and model text remain in their original language.
 - To ship another language, include it in both catalogs, the build and screenshot language lists, and the coverage tests.
 
 ## Review and verification
 
 Review the entries marked **Safety review** first. In each language, check who receives data, whether sharing is active or conditional, and how Private mode limits capture. The countdown shows time left to confirm. A timeout declines the action. Check immediate approval, cancellation and pressing Esc twice. Verify that Dry-run and Guide cannot be mistaken for modes that act.
+
+The offline tests check literal lookups in Swift source against the catalog. If a lookup uses a runtime key, cover its possible values explicitly, as the tests do for settings panes and step statuses. The Swift tests also check how Foundation renders port numbers in different locales.
 
 From the repository root, run the offline checks and build on macOS.
 
