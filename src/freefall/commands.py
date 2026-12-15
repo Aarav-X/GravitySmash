@@ -195,7 +195,7 @@ def _clean(line: str) -> str:
     # Translating the entire type line would corrupt even text escaped by quote().
     prefix = re.match(r"(?:type|write)\b(?:\s*#\d+)?\s*:?\s*", s, re.I)
     if prefix:
-        return prefix[0] + _normalize_type_quotes(s[prefix.end():])
+        return prefix[0] + _normalize_type_quotes(s[prefix.end() :])
     return s.translate(_SMART)
 
 
