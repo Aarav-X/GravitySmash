@@ -50,6 +50,7 @@ let package = Package(
         ),
         .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
+        .testTarget(name: "FixtureAppTests", dependencies: ["FixtureApp"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(

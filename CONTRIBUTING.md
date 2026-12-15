@@ -53,3 +53,15 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 ## Style
 
 Python 3.11+, type hints, small modules, plain docstrings that say why. Run `pytest` before sending a change.
+
+## macOS fixture latency benchmark
+
+Run from the repository root:
+
+```bash
+swift run --package-path app FixtureApp --latency-bench 42 > /tmp/freefall-latency.jsonl
+```
+
+Start each trial in FixtureApp and activate **Click target** when it appears. The fixture uses 20 trials with seeded delays and positions. Use the same seed, display, and fixture setup when comparing runs. For a Freefall app run, select FixtureApp in **Private** capture mode and record the mode, model, and overlay settings alongside the output.
+
+The fixture measures the time from the target's first AppKit draw to the first accepted button activation using a single monotonic clock. The board counts off-target clicks during that window. Each trial records its outcome, misses, and available timestamps. The summary includes hit rate across attempted trials and median and nearest-rank p95 across hits. Closing the window records any active trial as cancelled.
