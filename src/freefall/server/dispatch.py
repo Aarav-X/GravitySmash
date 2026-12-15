@@ -169,7 +169,7 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
-        if cmd.verb in ("task", "note"):
+        if cmd.verb == "note":
             await s.publish_tasks()
         if s.local:
             res = await super().execute(cmd, frame)
@@ -273,6 +273,15 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     _recoveries = 0
     stops_on_refused_point_line = False  # _dispatch below stops or recovers on each line
+
+    async def _task_cmd(self, cmd):
+        task = await super()._task_cmd(cmd)
+        if task is not None:
+            s = self.executor.s
+            # Stopped tasks are stored as done. An explicit transition supersedes the stop.
+            s.stopped.discard(task.id)
+            await s.publish_tasks()
+        return task
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
