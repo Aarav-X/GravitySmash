@@ -74,7 +74,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_instant.py::test_instant_runs_through_gate_and_mode": LOOPBACK,
     "tests/test_instant.py::test_open_is_a_gated_command": MAC_ZOOM,
     "tests/test_instant.py::test_spoken_click_lands_at_the_pointer_from_push_to_talk": LOOPBACK,
-    "tests/test_instant.py::test_unmatched_text_still_goes_to_the_model": TMP_PATH,
     # tests/test_safety_tasks_capture.py
     "tests/test_safety_tasks_capture.py::test_confirmation_cannot_be_split_or_padded": MAC_KEYS,
     "tests/test_safety_tasks_capture.py::test_deny_sees_through_shell_obfuscation_and_multiline_asks": "shell-command rules are written for a POSIX shell; Windows asks instead of denying",
