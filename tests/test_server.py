@@ -575,3 +575,42 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+
+
+def test_empty_audio_end_returns_idle_without_error():
+    async def run():
+        async with client() as (ws, _):
+            await send(ws, "input.audio.end")
+            data = await until(ws, "computer.label.updated", label="Idle")
+            assert data["label"] == "Idle"
+
+    asyncio.run(run())
+
+
+def test_overlapping_audio_end_cancels_stale_transcription(monkeypatch):
+    gate = asyncio.Event()
+    calls = []
+
+    class SlowThenFastSTT:
+        name = "fake:slow-then-fast"
+
+        async def transcribe(self, pcm, rate):
+            calls.append(len(pcm))
+            if len(calls) == 1:
+                await gate.wait()
+                return "stale"
+            return "fresh"
+
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: SlowThenFastSTT())
+
+    async def run():
+        async with client(provider='done "ok"\n') as (ws, _):
+            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            await send(ws, "input.audio.end")
+            await asyncio.sleep(0.05)
+            await ws.send(HEADER.pack(2, 0, 2) + bytes(320))
+            await send(ws, "input.audio.end")
+            await until(ws, "task.updated", title="fresh")
+
+    asyncio.run(run())
+    assert calls == [160, 320]
