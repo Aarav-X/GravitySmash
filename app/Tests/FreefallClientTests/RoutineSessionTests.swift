@@ -67,6 +67,26 @@ import Testing
         #expect(sent.isEmpty)
     }
 
+    @Test func candidatesMustMatchTheConnectionAndTargetBeforeReachingHistory() throws {
+        let s = ClientSession(config: config())
+        var tasks = [TaskUpdated]()
+        s.events.task = { tasks.append($0) }
+        func receive(_ session: String, _ target: String) {
+            let data: JSONValue = [
+                "task_id": .number(1), "title": "weekly", "state": "done", "origin": "user",
+                "routine": ["request": "weekly", "target": .string(target),
+                            "steps": [["action": "press", "role": "AXButton", "label": "Export"]]],
+            ]
+            s.handle(Envelope(type: EventType.taskUpdated, session: session, ts: 0, data: data))
+        }
+        receive("fixture", "FixtureApp")
+        s.handle(created())
+        receive("previous", "FixtureApp")
+        receive("fixture", "OtherApp")
+        receive("fixture", "FixtureApp")
+        #expect(tasks.map { $0.routine != nil } == [false, false, false, true])
+    }
+
     @Test func registerOnlyThisAppThenRequestAnExplicitRun() throws {
         let s = ClientSession(config: config())
         #expect(s.capabilities.contains("routines"))

@@ -715,14 +715,7 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self, weak s] t in
-            guard let self, let s, self.session === s else { return }
-            var update = t
-            if !s.supportsRoutines || update.routine?.target != s.config.routineTarget {
-                update.routine = nil
-            }
-            self.taskUpdated(update)
-        }
+        s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)

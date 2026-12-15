@@ -272,6 +272,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        supportsRoutines = false
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -640,8 +641,8 @@ public final class ClientSession {
         switch env.type {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
-                sessionID = c.session
                 supportsRoutines = c.routines == true && config.routineTarget != nil
+                sessionID = c.session
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -667,7 +668,11 @@ public final class ClientSession {
         case EventType.say:
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
-            if let t = try? env.payload(TaskUpdated.self) {
+            if var t = try? env.payload(TaskUpdated.self) {
+                // A candidate belongs only to the connection and app that requested it.
+                if !supportsRoutines || env.session != sessionID || t.routine?.target != config.routineTarget {
+                    t.routine = nil
+                }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
