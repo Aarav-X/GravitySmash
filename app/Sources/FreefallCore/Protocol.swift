@@ -142,6 +142,56 @@ public enum LiveProviders {
     }
 }
 
+/// A speech model the brain can run on this Mac (src/freefall/audio/local_speech.py).
+public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
+    public let id: String  // the brain's --stt spec
+    public let name: String
+    public let size: String
+    public let note: String
+
+    public static let all: [LocalSpeechModel] = [
+        .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
+              note: "Recommended. Accurate and quick, 25 European languages."),
+        .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
+              note: "Fastest, but misses more words. Uses your Mac's language: French, English, German or Spanish."),
+        .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
+              note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
+        .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
+              note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
+    ]
+
+    /// The saved choice, or nil (cloud) when it names no model here.
+    public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
+
+    /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
+    public static func status(line: String) -> (id: String, state: SpeechModelState)? {
+        let parts = line.split(separator: " ").map(String.init)
+        guard parts.count == 2, named(parts[0]) != nil, let s = SpeechModelState(line: parts[1]) else { return nil }
+        return (parts[0], s)
+    }
+}
+
+/// One line of `freefall speech-model install` output.
+public enum SpeechModelState: Equatable, Sendable {
+    case checking, unavailable, missing, ready
+    case downloading(Double)
+    case failed(String)
+
+    public init?(line: String) {
+        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        switch parts.first {
+        case "unavailable": self = .unavailable
+        case "missing": self = .missing
+        case "ready": self = .ready
+        case "progress":
+            guard parts.count == 2, let p = Double(parts[1]) else { return nil }
+            self = .downloading(min(1, max(0, p)))
+        case "error": self = .failed(parts.count == 2 ? parts[1] : "The speech model could not be installed.")
+        default: return nil
+        }
+    }
+}
+
 public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
     public init(provider: String? = nil) { self.provider = provider }

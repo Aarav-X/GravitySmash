@@ -267,6 +267,17 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 
+Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `gemini:<model>`, or on this computer, with no key:
+
+| Model | Download | Notes |
+|---|---|---|
+| `parakeet:v3` | 670 MB | recommended, 25 European languages |
+| `canary:180m-flash` | 580 MB | English, French, German or Spanish, following your Mac's language |
+| `whisper:small` | 250 MB | 99 languages, weaker on single words |
+| `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
+
+In the app, download and pick one in Settings > Voice. From the command line: `pip install -e '.[local-speech]'` (Python 3.12 or 3.13), then `freefall speech-model install parakeet:v3` and `freefall serve --stt parakeet:v3`. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Live mode still uses its own realtime model. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
@@ -338,7 +349,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google) | Newest frame, task, accessibility text | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
-| OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
+| OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 

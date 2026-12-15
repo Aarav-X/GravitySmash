@@ -3,6 +3,8 @@
   openai:<model>      OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>      Google Gemini generateContent with inline WAV audio
+  parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
+                      on this computer, no key (audio/local_speech.py)
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
@@ -17,6 +19,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from .local_speech import LocalTranscription, is_local
 
 
 class STT(Protocol):
@@ -129,6 +132,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
+    if is_local(spec):
+        return LocalTranscription(spec)
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"))
     raise ValueError(f"unknown STT {spec!r}")

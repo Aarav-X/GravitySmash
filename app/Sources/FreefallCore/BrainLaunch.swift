@@ -171,17 +171,25 @@ public enum BrainLaunch {
     /// Pick the command: recorded venv Python, then the venv next to the app,
     /// then `uv run` in the repo. `exists` is injected for tests.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
-                               host: String, port: Int, providerSpec: String,
+                               host: String, port: Int, providerSpec: String, stt: String? = nil,
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        try tool(install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
+                 arguments: ["serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+                     + (stt.map { ["--stt", $0] } ?? []), exists: exists)
+    }
+
+    /// Any `freefall` subcommand, run with the same Python as the brain.
+    public static func tool(install: Install?, bundlePath: String, uvCandidates: [String], arguments: [String],
+                            exists: (String) -> Bool) throws -> Command {
+        let cli = ["-m", "freefall.cli"] + arguments
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
         if let py = pythons.compactMap({ $0 }).first(where: exists) {
-            return Command(executable: py, arguments: serve)
+            return Command(executable: py, arguments: cli)
         }
         if let root = roots.first, let uv = uvCandidates.first(where: exists) {
-            return Command(executable: uv, arguments: ["run", "--quiet", "--project", root, "python"] + serve)
+            return Command(executable: uv, arguments: ["run", "--quiet", "--project", root, "python"] + cli)
         }
         throw LaunchError.notInstalled
     }

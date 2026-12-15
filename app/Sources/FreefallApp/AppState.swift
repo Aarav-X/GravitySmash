@@ -166,6 +166,14 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
+    @Published var speechModel: String {
+        didSet {
+            guard speechModel != oldValue else { return }
+            defaults.set(speechModel, forKey: "speechModel")
+            brainSettingsChanged()
+        }
+    }
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
@@ -205,6 +213,7 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
+        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
@@ -359,7 +368,8 @@ final class AppState: ObservableObject {
         }
         brainNote = brain.running ? nil : "Starting the brain"
         let accounts = keyAccountsForBrain
-        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
+        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec,
+                     stt: speechModel.isEmpty ? nil : speechModel, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
             switch outcome {

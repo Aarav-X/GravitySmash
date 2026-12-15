@@ -52,7 +52,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex"}:
+                  "chatgpt", "codex", "parakeet", "canary", "whisper"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -792,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
-    r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
+    r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe or parakeet:v3 (on this computer)")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -845,6 +845,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
+    speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
+    speech.add_argument("action", choices=["install", "status", "remove"])
+    speech.add_argument("model", nargs="?", default="parakeet:v3",
+                        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"])
+    speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -906,6 +911,10 @@ def cmd_serve(args):
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
+    from .audio import local_speech
+
+    if local_speech.is_local(cfg.stt):
+        local_speech.preload(cfg.stt)
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
         from .point import PointerError, pointer_url
 
@@ -929,6 +938,40 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_speech_model(args):
+    """Short lines Freefall.app reads. status: "<spec> ready|missing" per
+    model, or "unavailable". install: "progress 0.42" lines, then "ready" or
+    "error <why>"."""
+    from .audio import local_speech
+
+    if args.action == "remove":
+        local_speech.remove(args.model)
+        print("missing", flush=True)
+        return 0
+    if not local_speech.runtime_available():
+        print("unavailable", flush=True)
+        return 0 if args.action == "status" else 1
+    if args.action == "status":
+        for spec in local_speech.MODELS:
+            print(spec, "ready" if local_speech.installed(spec) else "missing", flush=True)
+        return 0
+    shown = -1
+
+    def progress(p):
+        nonlocal shown
+        if int(p * 100) > shown:
+            shown = int(p * 100)
+            print(f"progress {p:.2f}", flush=True)
+
+    try:
+        local_speech.install(args.model, progress)
+    except local_speech.LocalSpeechError as exc:
+        print(f"error {exc}", flush=True)
+        return 1
+    print("ready", flush=True)
+    return 0
 
 
 def cmd_mcp(args):

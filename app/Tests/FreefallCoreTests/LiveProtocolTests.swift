@@ -42,6 +42,17 @@ import Testing
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
     }
 
+    @Test func readsTheSpeechModelTool() {
+        let s = LocalSpeechModel.status(line: "whisper:turbo missing")
+        #expect(s?.id == "whisper:turbo" && s?.state == .missing)
+        #expect(LocalSpeechModel.status(line: "other:model ready") == nil && LocalSpeechModel.status(line: "unavailable") == nil)
+        #expect(LocalSpeechModel.named("") == nil && LocalSpeechModel.named("canary:180m-flash") != nil)
+        #expect(SpeechModelState(line: "progress 0.42") == .downloading(0.42))
+        #expect(SpeechModelState(line: "ready") == .ready && SpeechModelState(line: "missing") == .missing)
+        #expect(SpeechModelState(line: "error Download failed. Try again.") == .failed("Download failed. Try again."))
+        #expect(SpeechModelState(line: "Traceback") == nil && SpeechModelState(line: "progress x") == nil)
+    }
+
     @Test func sessionCreateAdvertisesLiveCapabilities() throws {
         let c = SessionCreate(displays: [], mode: .background, inputBackend: "pid-events")
         #expect(c.capabilities == ["ax.query", "ax.elements", "live", "voice.out"])

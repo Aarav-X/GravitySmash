@@ -12,6 +12,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
+from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
@@ -265,6 +266,9 @@ class Session:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
             if text.strip() and not self.guard_tripped():
                 await self.start(text)
+        except LocalSpeechError as exc:
+            self.last_error = str(exc)
+            await self.emit("error", code="audio", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(

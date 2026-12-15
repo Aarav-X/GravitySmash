@@ -18,6 +18,7 @@ public final class BrainProcess {
 
     public private(set) var process: Process?
     public private(set) var spec: String?
+    public private(set) var stt: String?
     private(set) var keysPrint: Int?
     private var stdinPipe: Pipe?
     public var startTimeout: TimeInterval = 25
@@ -51,6 +52,12 @@ public final class BrainProcess {
         return [home + "/.local/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv", home + "/.cargo/bin/uv"]
     }
 
+    /// A `freefall` subcommand run with the installed brain's Python.
+    public static func tool(_ arguments: [String]) throws -> BrainLaunch.Command {
+        try BrainLaunch.tool(install: readInstall(), bundlePath: Bundle.main.bundlePath, uvCandidates: uvCandidates,
+                             arguments: arguments, exists: { FileManager.default.fileExists(atPath: $0) })
+    }
+
     public init() {}
 
     public var running: Bool { process?.isRunning == true }
@@ -74,7 +81,7 @@ public final class BrainProcess {
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
-    public func ensure(brainURL: String, providerSpec: String, keys: @escaping () -> [String: String],
+    public func ensure(brainURL: String, providerSpec: String, stt: String? = nil, keys: @escaping () -> [String: String],
                        done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
@@ -85,24 +92,24 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || self.stt != stt || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
                 return
             }
-            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, keys: current ?? keys())
+            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, stt: stt, keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
-    func start(host: String, port: Int, providerSpec: String, keys: [String: String]) -> Outcome {
+    func start(host: String, port: Int, providerSpec: String, stt: String? = nil, keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
                 install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
-                host: host, port: port, providerSpec: providerSpec,
+                host: host, port: port, providerSpec: providerSpec, stt: stt,
                 exists: { FileManager.default.fileExists(atPath: $0) })
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)
@@ -127,6 +134,7 @@ public final class BrainProcess {
         }
         process = p
         spec = providerSpec
+        self.stt = stt
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
@@ -164,6 +172,7 @@ public final class BrainProcess {
         stdinPipe = nil
         process = nil
         spec = nil
+        stt = nil
         keysPrint = nil
     }
 

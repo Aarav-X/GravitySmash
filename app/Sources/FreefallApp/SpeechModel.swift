@@ -1,0 +1,154 @@
+import Foundation
+import FreefallClient
+import FreefallCore
+import SwiftUI
+
+/// The on-device speech models: asks the brain's `speech-model` command to
+/// check, download or remove them, one at a time, and follows its output.
+final class SpeechModels: ObservableObject {
+    @Published var states: [String: SpeechModelState] = [:]
+    @Published var available = true
+    @Published private(set) var working: String?  // the model being downloaded or removed
+    private var process: Process?
+
+    func state(_ id: String) -> SpeechModelState { states[id] ?? .checking }
+
+    func refresh() {
+        run(["status"]) { [weak self] line in
+            if line == "unavailable" { self?.available = false }
+            if let s = LocalSpeechModel.status(line: line) { self?.available = true; self?.states[s.id] = s.state }
+        } end: { _ in }
+    }
+
+    func install(_ id: String, then done: @escaping () -> Void) {
+        guard process == nil else { return }
+        working = id
+        states[id] = .downloading(0)
+        run(["install", id]) { [weak self] line in
+            if let s = SpeechModelState(line: line) { self?.states[id] = s }
+        } end: { [weak self] _ in
+            self?.working = nil
+            if case .downloading = self?.state(id) { self?.states[id] = .failed("The download stopped. Try again.") }
+            if self?.state(id) == .ready { done() }
+        }
+    }
+
+    func remove(_ id: String) {
+        guard process == nil else { return }
+        working = id
+        run(["remove", id]) { _ in } end: { [weak self] ok in
+            self?.working = nil
+            if ok { self?.states[id] = .missing }
+        }
+    }
+
+    func cancel() {
+        let id = working
+        process?.terminate()
+        process = nil
+        working = nil
+        if let id { states[id] = .missing }
+    }
+
+    /// Runs the tool off the main thread; `line` and `end` come on it, and
+    /// not at all once cancelled.
+    private func run(_ action: [String], line: @escaping (String) -> Void, end: @escaping (Bool) -> Void) {
+        guard process == nil else { return }
+        guard let cmd = try? BrainProcess.tool(["speech-model"] + action) else {
+            available = false
+            return end(false)
+        }
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: cmd.executable)
+        p.arguments = cmd.arguments
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        process = p
+        func onMain(_ f: @escaping () -> Void) {
+            DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
+        }
+        DispatchQueue.global().async {
+            var ok = false
+            if (try? p.run()) != nil {
+                var buffer = Data()
+                while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
+                    buffer.append(d)
+                    while let nl = buffer.firstIndex(of: 10) {
+                        let text = String(decoding: buffer[..<nl], as: UTF8.self)
+                        buffer.removeSubrange(...nl)
+                        onMain { line(text) }
+                    }
+                }
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            }
+            onMain { [weak self] in
+                self?.process = nil
+                end(ok)
+            }
+        }
+    }
+}
+
+/// Settings > Voice: who turns speech into text.
+struct SpeechRecognitionSection: View {
+    @ObservedObject var state: AppState
+    @StateObject private var models = SpeechModels()
+
+    var body: some View {
+        Section(header: FormHeader("Speech recognition")) {
+            Picker("Understand speech with", selection: $state.speechModel) {
+                Text("Cloud").tag("")
+                ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
+                    Text($0.name + " (on this Mac)").tag($0.id)
+                }
+            }
+            Text(note).font(T.callout).foregroundStyle(P.ink2)
+        }
+        .onAppear { models.refresh() }
+        Section(header: FormHeader("Models on this Mac")) {
+            if models.available {
+                ForEach(LocalSpeechModel.all) { row($0) }
+            } else {
+                Text("On-device speech needs Python 3.12 or 3.13 in the Freefall folder's .venv. Then run: make app")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+        }
+    }
+
+    func row(_ m: LocalSpeechModel) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(m.name)
+                Text(m.size).font(T.caption).foregroundStyle(P.ink3)
+                Spacer()
+                switch models.state(m.id) {
+                case .checking, .unavailable: ProgressView().controlSize(.small)
+                case .missing, .failed:
+                    Button("Download") { models.install(m.id) { state.speechModel = m.id } }
+                        .disabled(models.working != nil)
+                case .downloading(let p):
+                    ProgressView(value: p).frame(width: 110)
+                    Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                    Button("Cancel") { models.cancel() }
+                case .ready:
+                    if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
+                    Button("Remove") {
+                        if state.speechModel == m.id { state.speechModel = "" }
+                        models.remove(m.id)
+                    }
+                    .disabled(models.working != nil)
+                }
+            }
+            Text(m.note).font(T.callout).foregroundStyle(P.ink2)
+            if case .failed(let why) = models.state(m.id) { Text(why).font(T.callout).foregroundStyle(.red) }
+        }
+    }
+
+    var note: String {
+        state.speechModel.isEmpty
+            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
+            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live still sends your voice to the Live model."
+    }
+}

@@ -97,6 +97,13 @@ import Testing
         #expect(near.executable == "/src/freefall/.venv/bin/python")
     }
 
+    @Test func passesTheSpeechToTextChoice() throws {
+        let c = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: app, uvCandidates: [],
+                                        host: "127.0.0.1", port: 1, providerSpec: "fake:demo", stt: LocalSpeechModel.all[0].id,
+                                        exists: { $0 == "/x/py" })
+        #expect(Array(c.arguments.suffix(4)) == ["--provider", "fake:demo", "--stt", "parakeet:v3"])
+    }
+
     @Test func fallsBackToUvThenExplains() throws {
         let uv = try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
         #expect(uv.executable == "/opt/homebrew/bin/uv")

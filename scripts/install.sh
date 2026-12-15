@@ -64,6 +64,12 @@ if [ -n "$UV" ]; then
 else
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$ROOT"
 fi
+# On-device speech-to-text is optional: without it the app uses a cloud one.
+if [ -n "$UV" ]; then
+  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$ROOT[local-speech]" || echo "    on-device speech is not available here"
+else
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$ROOT[local-speech]" || echo "    on-device speech is not available here"
+fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
 echo "    brain installed (pinned dependencies)"
 
