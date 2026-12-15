@@ -28,3 +28,19 @@ def test_script_file_still_replays(tmp_path, monkeypatch):
     path.write_text('say "one"\n---\nsay "two"\n', encoding="utf-8")
     monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", str(path))
     assert create("bench", None).scripts == ['say "one"\n', 'say "two"\n']
+
+
+@pytest.mark.parametrize("name", ["FREEFALL_FAKE_TTFT_MS", "FREEFALL_FAKE_CHUNK_MS"])
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "fast"])
+def test_invalid_fake_timing_names_the_variable(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=name):
+        create("bench", None)
+
+
+def test_fake_timing_accepts_zero_and_fractional_milliseconds(monkeypatch):
+    monkeypatch.setenv("FREEFALL_FAKE_TTFT_MS", "0")
+    monkeypatch.setenv("FREEFALL_FAKE_CHUNK_MS", "2.5")
+    provider = create("bench", None)
+    assert provider.first_token_s == 0
+    assert provider.delay_s == 0.0025
