@@ -10,6 +10,7 @@ import pytest
 from ws_test_server import socket_dir, ws_connection
 
 from freefall import instant, platforms
+from freefall.act import keys
 from freefall.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, system_prompt
 from freefall.commands import parse_line
 from freefall.config import Config
@@ -74,7 +75,11 @@ def test_session_create_reads_the_platform(monkeypatch):
     assert PLATFORMS == ("macos", "windows", "linux")
 
 
-def test_gate_uses_the_clients_platform_not_the_brains():
+@pytest.mark.parametrize("brain_os", ["darwin", "win32", "linux"])
+def test_gate_uses_the_clients_platform_not_the_brains(brain_os, monkeypatch):
+    for module in (keys, platforms):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform=brain_os))
+
     mac = SafetyGate(platform="macos")
     win = SafetyGate(platform="windows")
     linux = SafetyGate(platform="linux")
@@ -84,7 +89,11 @@ def test_gate_uses_the_clients_platform_not_the_brains():
     assert mac.rule_check(parse_line("press shift+del")) is None
     for line in ("press alt+f4", "press win+r", "press win+l"):
         assert win.rule_check(parse_line(line)) is None, line
-    assert win.rule_check(parse_line("press cmd+delete")).action == "confirm", "macOS rules still hold"
+    # Backspace names the Mac's Delete key on every host. On Windows,
+    # the literal "delete" means forward Delete.
+    mac_delete = parse_line("press cmd+backspace")
+    assert mac_delete.args["keys"] == ["cmd", "delete"]
+    assert win.rule_check(mac_delete).action == "confirm", "macOS rules still hold"
     # A Windows client's typed text goes through the Windows shell deny rules.
     assert win.rule_check(parse_line('type "del /f /s /q *"')).action == "deny"
     assert mac.rule_check(parse_line('type "del /f /s /q *"')) is None
