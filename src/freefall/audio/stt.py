@@ -25,11 +25,10 @@ import base64
 import io
 import ipaddress
 import math
-import os
 import re
 import time
 import wave
-from typing import Mapping, Protocol
+from typing import Protocol
 
 import httpx
 
@@ -407,17 +406,6 @@ DEFAULT_STT_MODELS = {
     "groq": "whisper-large-v3-turbo",
     "gnani": "prisma-v3.0",
 }
-
-
-def auto_stt(config: Config, env: Mapping[str, str] | None = None) -> str | None:
-    """Spec for the first vendor with a key (openai, groq, gemini, gnani), else None.
-
-    For callers that have no stt configured."""
-    env = os.environ if env is None else env
-    for vendor in ("openai", "groq", "gemini", "gnani"):
-        if any(env.get(n) for n in config.key_envs.get(vendor, [])):
-            return f"{vendor}:{DEFAULT_STT_MODELS.get(vendor, '')}".rstrip(":")
-    return None
 
 
 def make_stt(spec: str, config: Config) -> STT:
