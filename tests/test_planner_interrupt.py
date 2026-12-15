@@ -112,6 +112,25 @@ def test_interrupted_client_batch_stops_without_acting(when):
     asyncio.run(run())
 
 
+def test_interrupt_still_allows_the_move_back_before_releasing_the_mouse():
+    brain, provider, backend, _ = make(["move 10 10\nhold mouse\nmove 80 50\n", 'done "checked"\n'])
+    execute = brain.executor.execute
+
+    async def take_over(cmd, frame):
+        result = await execute(cmd, frame)
+        if cmd.raw == "move 80 50":
+            brain.interrupt("user input")
+        return result
+
+    brain.executor.execute = take_over
+    result = asyncio.run(brain.run("select"))
+    assert result.summary == "checked"
+    assert "user interrupted" in provider.calls[1]["messages"][1].content
+    assert [e.kind for e in backend.posted] == ["mouse_move", "mouse_down", "mouse_drag", "mouse_drag", "mouse_up"]
+    start, back = backend.posted[0], backend.posted[-2]
+    assert (back.x, back.y) == (start.x, start.y)
+
+
 def test_interrupted_attempts_do_not_count_as_repeated_clicks():
     brain, _, backend, _ = make(["click 1 1\n"] * 3, dry_run=False, app_response_timeout_s=0.01)
     assess = brain.gate.assess
