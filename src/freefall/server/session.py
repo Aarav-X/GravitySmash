@@ -12,6 +12,7 @@ from collections import deque
 from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict
 from io import BytesIO
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image
 
@@ -32,9 +33,15 @@ from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import redact
 from ..tasks import TaskStore
+from ..tasks.queue import RequestQueue, follow_up
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+
+if TYPE_CHECKING:
+    from ..capture.capturer import Capturer
+    from ..live import LiveAgent
+    from ..privacy import FrameGuard
 
 HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
@@ -158,7 +165,7 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None):
+    def __init__(self, cfg, ws=None, *, queue: RequestQueue | None = None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -166,36 +173,37 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self.tasks = TaskStore()
+        self.queue = queue
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
         self.serial = 0
-        self.pending = {}
+        self.pending: dict[str, asyncio.Future] = {}
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
-        self.job = None
+        self.job: asyncio.Task | None = None
         # live_act is in progress. idle() watches this as well as `job`:
         # Live does not use `job`, and a second turn would share one cmd_id.
         self.acting = False
-        self.current = None
+        self.current: int | None = None
         self.stopping = False
-        self.stopped = set()
-        self.state = {}
+        self.stopped: set[int] = set()
+        self.state: dict[str, Any] = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
-        self.held = set()
+        self.held: set[str] = set()
         self.status = "Listening"
-        self.fresh_after = None
-        self.capture = None
-        self.transcription = None
+        self.fresh_after: float | None = None
+        self.capture: Capturer | None = None
+        self.transcription: asyncio.Task | None = None
         self.display = 0
-        self.live = None
+        self.live: LiveAgent | None = None
         # Set from session.create: the app the client aims input at, if any.
-        self.target_app = None
+        self.target_app: str | None = None
         # What the client's frames show: "screen" (the whole display, the
         # default) or "app" (Private mode: only target_app's windows, masked
         # and cropped). The pointer lane needs "app": it never sees the whole
@@ -204,10 +212,10 @@ class Session:
         self.confirmations = getattr(cfg, "confirmations", True)
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
-        self.platform = None
+        self.platform: str | None = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
-        self.last_error = None
-        self.capabilities = set()
+        self.last_error: str | None = None
+        self.capabilities: set[str] = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
@@ -219,8 +227,8 @@ class Session:
         # long session must not keep all of it in memory.
         self.action_times: deque[dict] = deque(maxlen=ACTION_TIMES_KEPT)
         self.media_seq = 0
-        self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
-        self.ax_windows = []  # target window rects from the last ax.result, frame px
+        self.frame_guard: FrameGuard | None = None  # optional per-frame privacy check (privacy.FrameGuard)
+        self.ax_windows: list[list[float]] = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
@@ -228,18 +236,18 @@ class Session:
         # the user's Memory: kept only while memory is on (memory.set with
         # text), dropped when it is cleared, when the mode changes and after
         # HISTORY_TTL_S. In this session only; never in run logs.
-        self._history = []  # (brain clock, mode, request, result, from_user)
-        self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self._history: list[tuple[float, str, str, str, bool]] = []  # (brain clock, mode, request, result, from_user)
+        self.guide_history: list[tuple[str, str]] = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
-        self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
-        self.guard_refresh = None
+        self.draw_notes: list[str] = []  # draw.event feedback that arrived between tasks (next task's hints)
+        self.guard_refresh: asyncio.Task | None = None
         self.guard_stopped = False
         # The user's local memory (recent tasks, stated preferences), sent by
         # the app with memory.set. Held in this session only, never written
         # here; it reaches only the planner prompt.
         self.memory = ""
-        self.user_tasks = set()  # task ids the user started in the app (origin "user")
-        self.displays = {}  # display id -> session.create display info (origin, size in points)
+        self.user_tasks: set[int] = set()  # task ids the user started in the app (origin "user")
+        self.displays: dict[int, dict] = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
@@ -418,7 +426,7 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    async def listen(self, pcm, *, pointer=None):
         try:
             # Silence is never transcribed (nor sent to a cloud speech service).
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
@@ -434,6 +442,8 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
+                if not self.turn_busy():
+                    self.request_pointer = pointer
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
@@ -500,11 +510,12 @@ class Session:
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                pointer = _point(d.get("pointer"))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), pointer=pointer))
                 self.audio.clear()
             case "input.text.append":
-                self.request_pointer = _point(d.get("pointer"))
+                if not self.turn_busy():
+                    self.request_pointer = _point(d.get("pointer"))
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
@@ -731,7 +742,76 @@ class Session:
         if self.turn_busy():
             raise ValueError("busy, stop the active task first")
 
+    def resume_queue(self):
+        if self.queue is None:
+            raise ValueError("queue unavailable")
+        if self.stopping or self.guard_tripped() or (self.turn_busy() and self.current not in self.user_tasks):
+            raise ValueError("cannot resume queue now")
+        self.queue.paused = False
+        if not self.turn_busy():
+            self._advance()
+
+    def _advance(self):
+        queue = self.queue
+        if queue is None or queue.paused:
+            return
+        queue.paused = True  # fail closed on a guard, setup or storage error
+        if self.guard_tripped() or self.stopping:
+            return
+        if pending := queue.pending():
+            request = pending[0]
+            if (request.mode, request.target, request.capture) != (self.mode, self.target_app, self.capture_mode):
+                return
+            # Never reuse pointer coordinates from an earlier screen.
+            self.request_pointer = None
+            self._start(request.text, user=True)
+            try:
+                queue.remove(request.id)
+            except Exception:
+                if self.job is not None:
+                    self.job.cancel()
+                if self.current is not None:
+                    self.stopped.add(self.current)
+                    self.tasks.done(self.current)
+                    self.current = None
+                raise
+        queue.paused = False
+
+    def _watch_request(self, task_id: int, task: asyncio.Task, queue: RequestQueue) -> None:
+        # The job must have released the turn before start checks idle().
+        # Stop pauses synchronously, even if this callback is already scheduled.
+        def finished(job):
+            if job is not self.job or queue is not self.queue or queue.paused:
+                return
+            if job.cancelled() or job.exception() is not None or task_id in self.stopped:
+                queue.paused = True
+                return
+            try:
+                self._advance()
+            except Exception:
+                log("Queue paused: could not start the next request")
+
+        task.add_done_callback(finished)
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+        # Only new app requests can opt into automatic execution. History
+        # replays, model tasks, MCP and Live delegates never enter the queue.
+        if (
+            self.queue is not None
+            and user
+            and key is None
+            and mode is None
+            and provider is None
+            and decider is None
+            and not self.stopping
+            and self.current in self.user_tasks
+            and (request := follow_up(text))
+        ):
+            self.queue.append(request, self.mode, self.target_app, self.capture_mode)
+            return
+        return self._start(text, mode, provider, decider, key, user)
+
+    def _start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -757,7 +837,10 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        t = self.tasks.activate(key) if key is not None else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -765,6 +848,8 @@ class Session:
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.plan(b, t))
+        if user and self.queue is not None:
+            self._watch_request(t.id, self.job, self.queue)
         return self.describe(t)
 
     async def fresh(self):
@@ -801,6 +886,8 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
+                if result.status == "asked" and self.queue is not None:
+                    self.queue.paused = True
                 self.tasks.note(result.summary or result.status, t.id)
             else:
                 message = failure_message(result)
@@ -848,6 +935,8 @@ class Session:
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        if user and self.queue is not None:
+            self._watch_request(t.id, self.job, self.queue)
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -992,7 +1081,8 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        reason = self.frame_guard.tripped if self.frame_guard is not None else "unknown"
+        self.last_error = f"frame guard tripped: {reason}"
         await self.live_stop()
         await self.stop(False)
 
@@ -1057,6 +1147,8 @@ class Session:
         return self.job
 
     async def stop(self, notify=True):
+        if self.queue is not None:
+            self.queue.paused = True
         self.stopping = True
         self.audio.clear()
         self.audio_overflow = False
