@@ -492,7 +492,7 @@ class Session:
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             self.tasks.note(result.summary or result.status, t.id)
-            if result.status != "done":
+            if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 await self.emit(
                     "error",

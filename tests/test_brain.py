@@ -267,3 +267,31 @@ def test_missing_verifier_preserves_dry_run_and_explicit_opt_out():
         brain.decider = None
         result = asyncio.run(brain.run("check the label"))
         assert result.status == "done" and result.verified_p is None
+
+
+def test_say_only_turn_ends_asked_instead_of_repeating_the_question():
+    brain, provider, backend, _ = make(
+        'say "Should I search YouTube or Google?"\n', max_turns=6, dry_run=False)
+    result = asyncio.run(brain.run("go to youtube and search cats"))
+    assert result.status == "asked"
+    assert result.summary == "Should I search YouTube or Google?"
+    assert result.turns == 1 and len(provider.calls) == 1
+    assert backend.posted == []
+
+
+def test_say_after_acting_still_ends_asked_on_the_next_turn():
+    scripts = ["click 10 10\n", 'say "Which video should I open?"\n']
+    brain, provider, backend, _ = make(scripts, max_turns=6, dry_run=False,
+                                       app_response_timeout_s=0.01, early_done_threshold=None)
+    result = asyncio.run(brain.run("search cats"))
+    assert result.status == "asked" and result.turns == 2
+    assert result.summary == "Which video should I open?"
+    assert len(clicks(backend)) == 1
+
+
+def test_say_with_an_action_or_inspect_does_not_end_the_run():
+    for first in ['say "Opening it now."\nclick 10 10\n', 'say "Let me look closer."\ninspect 0 0 64 48\n']:
+        brain, provider, backend, _ = make([first, 'done "ok"\n'], dry_run=False,
+                                           app_response_timeout_s=0.01, early_done_threshold=None)
+        result = asyncio.run(brain.run("t"))
+        assert result.status == "done" and result.turns == 2

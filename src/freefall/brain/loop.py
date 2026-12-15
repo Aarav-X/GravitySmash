@@ -92,7 +92,7 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | unverified | max_turns | timeout | stopped | error
+    status: str  # done | asked | unverified | max_turns | timeout | stopped | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -189,6 +189,7 @@ class Brain:
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
         self.last_point = None  # PointResult of the last `point` line
+        self._turn_acted = False  # this turn ran an action, point or inspect, so it was not only asking
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
@@ -339,6 +340,8 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        if cmd.verb in MUTATING or cmd.verb in {"point", "point_at", "el_point", "inspect"}:
+            self._turn_acted = True
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
@@ -861,7 +864,9 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
+            self._turn_acted = False
             self._inspected = self._showed = self._refused_turn = False
+            said_before = len(self.said)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -924,6 +929,12 @@ class Brain:
                     )
                     break
                 result.status, result.summary = "done", summary
+                break
+            if self.said[said_before:] and not self._turn_acted and not self._refused_turn:
+                # The planner asked the user and ran nothing: wait for their
+                # answer instead of asking again on the next turn.
+                result.status = "asked"
+                result.summary = " ".join(self.said[said_before:])
                 break
             # Let the screen react before the next observation.
             await self._settle()
