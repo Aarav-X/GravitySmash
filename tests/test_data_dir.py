@@ -22,12 +22,6 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-posix_modes = pytest.mark.skipif(
-    sys.platform == "win32", reason="Windows has no POSIX mode bits; the profile's ACLs protect ~/.freefall"
-)
-
-
-@posix_modes
 def test_task_store_creates_a_private_data_dir(home):
     TaskStore(home / ".freefall" / "tasks.sqlite").close()
     assert mode(home / ".freefall") == 0o700
@@ -39,7 +33,6 @@ def test_cli_then_brain_works_on_a_fresh_home(home):
     assert socket_path(8765) == home / ".freefall" / name
 
 
-@posix_modes
 def test_brain_tightens_a_dir_others_could_only_read(home):
     (home / ".freefall").mkdir(mode=0o755)
     (home / ".freefall").chmod(0o755)
@@ -47,7 +40,6 @@ def test_brain_tightens_a_dir_others_could_only_read(home):
     assert mode(home / ".freefall") == 0o700
 
 
-@posix_modes
 @pytest.mark.parametrize("unsafe", [0o775, 0o777, 0o757])
 def test_brain_still_refuses_a_dir_others_could_write(home, unsafe):
     (home / ".freefall").mkdir()

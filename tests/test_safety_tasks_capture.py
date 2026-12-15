@@ -1,7 +1,6 @@
 import asyncio
 import sys
 
-import pytest
 from PIL import Image
 
 from freefall.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
@@ -158,11 +157,9 @@ def test_run_logs_are_owner_only(tmp_path):
     t = Telemetry(tmp_path / "runs", SessionClock())
     t.event("x", text="typed secret")
     t.close()
-    assert read_run(t.path)[0]["text"] == "typed secret"
-    if sys.platform == "win32":
-        pytest.skip("Windows has no POSIX mode bits; the profile's ACLs protect run logs")
     assert (tmp_path / "runs").stat().st_mode & 0o777 == 0o700
     assert t.path.stat().st_mode & 0o777 == 0o600
+    assert read_run(t.path)[0]["text"] == "typed secret"
 
 
 def test_fit_and_downscale():
