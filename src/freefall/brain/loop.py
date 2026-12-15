@@ -44,7 +44,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, selection_meta, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
@@ -116,6 +116,10 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # Optional selected text for this request: {"text", "app"?, "trimmed"?}.
+    # Untrusted screen content, never instructions; kept per task,
+    # never logged raw.
+    selection: dict | None = None
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -1010,8 +1014,10 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
-        context = build_context(**parts)
+        context = build_context(**parts, selection=self.cfg.selection)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # The logged context also leaves the selection out: telemetry records
+        # only its app, length and trimmed flag (selection_meta).
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
@@ -1034,6 +1040,7 @@ class Brain:
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
         )
+        meta = selection_meta(self.cfg.selection)
         self._log(
             "turn",
             turn=turn,
@@ -1042,6 +1049,7 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            **({"selection": meta} if meta else {}),
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)

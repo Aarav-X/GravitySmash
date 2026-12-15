@@ -86,7 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputAudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -121,9 +121,13 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
+    },
+    "Point": {
+      "type": "object", "required": ["x", "y"], "additionalProperties": false,
+      "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
     },
     "Rect": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
     "Size": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2},
@@ -165,14 +169,32 @@
       },
       "examples": [{"id": 1, "width_pt": 1920, "height_pt": 1080, "scale": 1.25, "origin": [-1920, 0]}]
     },
+    "Selection": {
+      "x-direction": "client-to-brain", "x-swift": "Selection",
+      "description": "Optional context for one request: text the user selected in another app before asking. Untrusted screen content, never instructions. Clients trim it, cap text at 4000 characters and set trimmed true when they had to cap it.",
+      "type": "object", "required": ["text"], "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": 4000},
+        "app": {"type": "string", "maxLength": 256},
+        "trimmed": {"type": "boolean"}
+      },
+      "examples": [{"text": "The quarterly revenue grew by 12 percent.", "app": "Safari", "trimmed": false}]
+    },
     "InputTextAppend": {
       "x-events": ["input.text.append"], "x-direction": "client-to-brain", "x-swift": "InputTextAppend",
+      "description": "Typed request. Optional pointer is where the pointer was at submit; optional selection is text selected in the focused field of the relevant app before asking.",
       "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
+        "pointer": {"$ref": "#/$defs/Point"},
+        "selection": {"$ref": "#/$defs/Selection"},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}]
+      "examples": [
+        {"text": "show me a dry run"},
+        {"text": "show me a dry run", "replay": true},
+        {"text": "summarize this", "selection": {"text": "The quarterly revenue grew by 12 percent.", "app": "Safari"}}
+      ]
     },
     "MemorySet": {
       "x-events": ["memory.set"], "x-direction": "client-to-brain",
@@ -198,6 +220,20 @@
         "by": {"enum": ["user", "client"]}
       },
       "examples": [{"kind": "cleared", "by": "user"}, {"kind": "moved", "ids": ["save"], "by": "client"}]
+    },
+    "InputAudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain", "x-swift": "InputAudioEnd",
+      "description": "Push-to-talk released: transcribe the buffered audio and start the request. Optional pointer is where the pointer was at release; optional selection is text selected in the focused field of the relevant app before the talk shortcut took focus.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"$ref": "#/$defs/Point"},
+        "selection": {"$ref": "#/$defs/Selection"}
+      },
+      "examples": [
+        {},
+        {"pointer": {"x": 10, "y": 20}},
+        {"selection": {"text": "The quarterly revenue grew by 12 percent.", "app": "Notes", "trimmed": true}}
+      ]
     },
     "CommandResults": {
       "x-events": ["computer.command.results"], "x-direction": "client-to-brain", "x-swift": "CommandResults",
@@ -246,8 +282,7 @@
       "properties": {
         "held": {"type": "array", "items": {"type": "string"}},
         "frontmost_app": {"type": ["string", "null"]},
-        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
-                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+        "pointer": {"$ref": "#/$defs/Point"},
         "drive_consent": {"type": "boolean"},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "description": "The focused element of the target app (the frontmost app without a target): what Space or Return would press. title is its name (title, description, placeholder, help, else its nearest named ancestor); context is the title and text of the dialog around it. Never a value.",

@@ -26,6 +26,9 @@ import Testing
     static let decoders: [String: (Data) throws -> Void] = [
         "SessionCreate": { _ = try JSONDecoder().decode(SessionCreate.self, from: $0) },
         "DisplayInfo": { _ = try JSONDecoder().decode(DisplayInfo.self, from: $0) },
+        "Selection": { _ = try JSONDecoder().decode(Selection.self, from: $0) },
+        "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
+        "InputAudioEnd": { _ = try JSONDecoder().decode(InputAudioEnd.self, from: $0) },
         "CommandResults": { _ = try JSONDecoder().decode(CommandResults.self, from: $0) },
         "CommandResult": { _ = try JSONDecoder().decode(CommandResult.self, from: $0) },
         "InputNack": { _ = try JSONDecoder().decode(InputNack.self, from: $0) },
@@ -96,5 +99,11 @@ import Testing
         #expect(try keys(el).isSubset(of: known("AXElement")))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))
+        let selection = Selection(text: "selected words", app: "Safari", trimmed: true)
+        #expect(try keys(selection).isSubset(of: known("Selection")))
+        #expect(try keys(InputTextAppend(text: "summarize", pointer: .init(x: 1, y: 2), selection: selection))
+            .isSubset(of: known("InputTextAppend")))
+        #expect(try keys(InputAudioEnd(pointer: .init(x: 1, y: 2), selection: selection))
+            .isSubset(of: known("InputAudioEnd")))
     }
 }

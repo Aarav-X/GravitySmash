@@ -252,7 +252,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            state.popoverOpened()
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+        }
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.

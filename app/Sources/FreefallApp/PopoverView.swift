@@ -22,6 +22,9 @@ struct PopoverView: View {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
+            if let selection = state.selection, let chip = SelectionChipModel(selection) {
+                selectionChip(chip).padding(.horizontal, 14).padding(.top, 6)
+            }
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
@@ -153,6 +156,32 @@ struct PopoverView: View {
         .frame(height: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+    }
+
+    /// Selected text that will ride with the next request. The x drops it;
+    /// nothing sends on its own.
+    func selectionChip(_ chip: SelectionChipModel) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "text.quote").font(.system(size: 10, weight: .semibold)).foregroundStyle(P.ink2)
+            Text(chip.appLabel).font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+            Text(chip.preview).font(T.callout).foregroundStyle(P.ink).lineLimit(1).truncationMode(.tail)
+            if chip.trimmed {
+                Text("trimmed").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button { state.dropSelection() } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(P.ink2)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove selected text")
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .frame(height: 24)
+        .background(Capsule().fill(P.surfaceSunken))
+        .overlay(Capsule().stroke(P.hairline, lineWidth: 0.5))
+        .accessibilityLabel("Selected text from \(chip.appLabel): \(chip.preview)\(chip.trimmed ? ", trimmed" : "")")
     }
 
     /// The talk shortcut, in words, right under the field (users asked for a

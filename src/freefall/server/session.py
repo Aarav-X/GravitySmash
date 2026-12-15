@@ -106,6 +106,8 @@ def insert_text(text):
     words = text.split()
     clean = ("".join(ch for ch in w if unicodedata.category(ch) not in ("Cc", "Cf")) for w in words)
     return " ".join(w for w in clean if w)
+SELECTION_MAX_CHARS = 4000
+SELECTION_APP_MAX_CHARS = 256
 
 
 class NoModel:
@@ -155,6 +157,31 @@ def failure_message(result) -> str:
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+def _selection(data):
+    """Validated optional selection from event data, or None when absent."""
+    if "selection" not in data:
+        return None
+    value = data["selection"]
+    if not isinstance(value, dict):
+        raise ValueError("invalid selection")
+    if set(value) - {"text", "app", "trimmed"}:
+        raise ValueError("invalid selection")
+    text = value.get("text")
+    if not isinstance(text, str) or not 1 <= len(text) <= SELECTION_MAX_CHARS:
+        raise ValueError("invalid selection text")
+    app = value.get("app")
+    if app is not None and (
+        not isinstance(app, str) or len(app) > SELECTION_APP_MAX_CHARS or not app.isprintable()
+    ):
+        raise ValueError("invalid selection app")
+    trimmed = value.get("trimmed")
+    if trimmed is not None and type(trimmed) is not bool:
+        raise ValueError("invalid selection trimmed")
+    return {
+        "text": text,
+        "app": app if isinstance(app, str) and app.strip() else None,
+        "trimmed": trimmed is True,
+    }
 
 
 class Session:
@@ -418,7 +445,7 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    async def listen(self, pcm, selection=None):
         try:
             # Silence is never transcribed (nor sent to a cloud speech service).
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
@@ -434,7 +461,7 @@ class Session:
                 await self.stop()
                 return
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.start(text, user=True, selection=selection)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
             await self.emit(
@@ -498,19 +525,23 @@ class Session:
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
+                selection = _selection(d)
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                # Selection belongs to this utterance only: held by the
+                # transcription task until it starts this one request.
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), selection))
                 self.audio.clear()
             case "input.text.append":
+                selection = _selection(d)
                 self.request_pointer = _point(d.get("pointer"))
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
-                await self.start(d["text"], user=not replay)
+                await self.start(d["text"], user=not replay, selection=selection)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -631,9 +662,10 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, selection=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
-        model: a provider object to use instead of building one (instant commands)."""
+        model: a provider object to use instead of building one (instant commands).
+        selection: selected text for this one request (untrusted context)."""
         cfg = self.cfg
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
@@ -675,6 +707,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                selection=selection,
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -731,10 +764,11 @@ class Session:
         if self.turn_busy():
             raise ValueError("busy, stop the active task first")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, selection=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        selection: selected text for this one request (untrusted context), or None."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -753,7 +787,7 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True)
+            b = self.brain(provider, decider, planning=True, selection=selection)
         except Exception:
             self.mode = previous
             raise

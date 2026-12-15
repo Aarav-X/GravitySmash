@@ -133,6 +133,42 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     }
 }
 
+/// Optional context for one request: selected text from another app.
+/// Untrusted screen content, never instructions.
+public struct Selection: Codable, Equatable, Sendable {
+    public var text: String
+    public var app: String?
+    public var trimmed: Bool?
+    public init(text: String, app: String? = nil, trimmed: Bool? = nil) {
+        self.text = text
+        self.app = app
+        self.trimmed = trimmed
+    }
+}
+
+public struct InputTextAppend: Codable, Equatable, Sendable {
+    public var text: String
+    public var pointer: ClientState.Point?
+    public var selection: Selection?
+    /// true only for a History replay (see session.create notes).
+    public var replay: Bool?
+    public init(text: String, pointer: ClientState.Point? = nil, selection: Selection? = nil, replay: Bool? = nil) {
+        self.text = text
+        self.pointer = pointer
+        self.selection = selection
+        self.replay = replay
+    }
+}
+
+public struct InputAudioEnd: Codable, Equatable, Sendable {
+    public var pointer: ClientState.Point?
+    public var selection: Selection?
+    public init(pointer: ClientState.Point? = nil, selection: Selection? = nil) {
+        self.pointer = pointer
+        self.selection = selection
+    }
+}
+
 // MARK: - Live mode (README: Live mode)
 
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
@@ -355,14 +391,6 @@ public struct InputNack: Codable, Equatable, Sendable {
 /// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
 /// as a model task (origin "model"): a replayed title may be model text, so
 /// it never becomes a remembered task or preference. Absent = typed by the user.
-public struct InputTextAppend: Codable, Equatable, Sendable {
-    public var text: String
-    public var replay: Bool?
-    public init(text: String, replay: Bool? = nil) {
-        self.text = text
-        self.replay = replay
-    }
-}
 
 /// The user (or the client) changed the model's drawings: cleared, dismissed,
 /// moved with a window, paused or resumed. One feedback line for the planner.
