@@ -17,6 +17,10 @@ public struct SessionConfig {
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
+    /// On-device text recognition for frames whose app exposes few AX controls.
+    public var textRecognitionEnabled = true
+    /// Replaceable in tests; nil behavior is a no-op, default is Vision.
+    public var textRecognizer: TextRecognizing = VisionTextRecognizer()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
@@ -541,15 +545,15 @@ public final class ClientSession {
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+        refreshElements(seq: f.seq, mapping: f.mapping, jpeg: f.jpeg)
     }
 
     // MARK: element tables (ax.elements)
 
-    var tables = ElementTableStore<AXNode>()
-    var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var tables = ElementTableStore<ElementTarget>()
+    var lastTable: (id: String, entries: [ElementEntry<ElementTarget>], size: [Int])?
     var readingElements = false
-    var pendingElements: (seq: UInt32, mapping: Mapping)?
+    var pendingElements: (seq: UInt32, mapping: Mapping, jpeg: Data?)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
 
     /// After each frame, read the target app's element table for it and send
@@ -558,36 +562,40 @@ public final class ClientSession {
     /// the table holds that app's elements and nothing else (in Private mode,
     /// of the process instance the capture is bound to). One read at a time;
     /// the newest frame waiting goes next.
-    func refreshElements(seq: UInt32, mapping: Mapping) {
+    func refreshElements(seq: UInt32, mapping: Mapping, jpeg: Data? = nil) {
         guard config.targetApp != nil, !stopped else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
-            pendingElements = (seq, mapping)
+            pendingElements = (seq, mapping, jpeg)
             return
         }
         readingElements = true
         let target = config.targetApp
+        let recognizer: TextRecognizing? = config.textRecognitionEnabled ? config.textRecognizer : nil
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated, textMs) = ElementReader.table(of: app, mapping: mapping, jpeg: jpeg, recognizer: recognizer)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
+                if let textMs {
+                    self.events.log("text recognition: \(Int(textMs.rounded())) ms (observation clock \(String(format: "%.2f", self.clock.now()))s)")
+                }
                 self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
                 if let next = self.pendingElements {
                     self.pendingElements = nil
-                    self.refreshElements(seq: next.seq, mapping: next.mapping)
+                    self.refreshElements(seq: next.seq, mapping: next.mapping, jpeg: next.jpeg)
                 }
             }
         }
     }
 
-    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
+    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<ElementTarget>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
@@ -1045,19 +1053,25 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest
+        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
+            let out: ExecOutcome
+            switch entry.ref {
+            case .ax(let node):
+                out = backend.executeElement(command, node: node, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true)
+            case .text(let target):
+                out = backend.executeTextElement(command, target: target, expected: entry.snapshot, mapping: mapping)
+            }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if out.ok, case .draw(let d) = command, let area = out.area {
-                    self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
+                if out.ok, case .draw(let d) = command, let area = out.area, case .ax(let node) = entry.ref {
+                    self.runDraw(cmd, d, mapping: mapping, element: (node, area), ticket: ticket)
                     return
                 }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }

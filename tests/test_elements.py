@@ -130,6 +130,24 @@ def test_table_privacy_and_validation():
     assert len(many) == 150 and many.truncated
 
 
+def test_text_recognition_rows_keep_text_source_and_reach_the_gate():
+    send = dict(n=1, role="text", label="Send", x=4, y=60, w=30, h=16, source="text")
+    note = dict(n=2, role="text", label="Export", x=4, y=4, w=50, h=14, source="text")
+    t = table(send, note)
+    assert t.get(1)["source"] == "text" and t.get(2)["source"] == "text"
+    assert t.lines()[0] == '#1 text "Send" @19,68'
+    assert t.lines()[1] == '#2 text "Export" @29,11'
+    assert 'text "Send"' in t.state_text()
+    with pytest.raises(ValueError):
+        table(dict(send, source="ocr"))
+
+    async def run():
+        verdict = await SafetyGate(None).check(parse_line("press #1", elements=t), None, "Task: tidy the form")
+        assert verdict.action == "confirm"  # recognized "Send" gets the same check as an AX button
+
+    asyncio.run(run())
+
+
 def test_prompt_lists_elements_in_the_models_space():
     t = table(FIELD, SEARCH, RESULT, dict(SEND, enabled=False))
     lines = t.lines()
