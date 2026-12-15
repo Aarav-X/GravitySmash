@@ -19,6 +19,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..providers.base import ProviderError
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -50,6 +51,13 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+def _parse_speed(value):
+    """Clamp optional client speed in [0, 1] or raise on invalid values."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("invalid speed")
+    return max(0.0, min(1.0, float(value)))
+
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -66,6 +74,8 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        self.active_brain = None
+        self.speed = None
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -191,6 +201,8 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
+        if "speed" in data and data["speed"] is not None:
+            self.speed = _parse_speed(data["speed"])
         await self.emit(
             "session.created",
             session=self.id,
@@ -260,16 +272,49 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
+    @staticmethod
+    def _task_error_message(exc: Exception | str) -> str:
+        """Map provider or task errors to safe user-facing copy without secrets."""
+        if isinstance(exc, TimeoutError):
+            return "Task timed out"
+        low = str(exc).lower()
+        if any(tok in low for tok in ("api key", "401", "unauthorized", "403")):
+            return "API key missing or rejected (check Settings > Models)"
+        if "429" in low or "rate limit" in low:
+            return "Provider rate limit reached, try again shortly"
+        if "image" in low or ("400" in low and ("vision" in low or "multimodal" in low)):
+            return "Selected model rejected image input (pick a Vision model)"
+        if any(tok in low for tok in ("connection", "connect", "dns")):
+            return "Cannot reach model provider"
+        return "Task failed"
+
+    async def _submit_text(self, text: str):
+        if self.live is not None:
+            await self.live.feed_text(text)
+        elif self.job and not self.job.done() and self.active_brain is not None:
+            self.active_brain.steer(text)
+            self.tasks.note(f"Steered: {text.strip()[:120]}", self.current)
+            await self.publish_tasks()
+        else:
+            try:
+                await self.start(text)
+            except ProviderError as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+                await self.emit("error", code="provider", message=self._task_error_message(exc))
+
     async def listen(self, pcm):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
             if text.strip() and not self.guard_tripped():
-                await self.start(text)
+                await self._submit_text(text)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
-            await self.emit(
-                "error", code="audio", message="Cannot transcribe or start task"
+            msg = (
+                "Voice transcription needs OPENAI_API_KEY (Settings > Models)"
+                if "no API key for STT" in str(exc)
+                else "Cannot transcribe or start task"
             )
+            await self.emit("error", code="audio", message=msg)
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -308,12 +353,14 @@ class Session:
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
-                await self.start(d["text"])
+                await self._submit_text(d["text"])
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
                 self.state.update(d)
+                if "speed" in d and d["speed"] is not None:
+                    self.speed = _parse_speed(d["speed"])
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -393,22 +440,44 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def _app_response_timeout(self):
+        base = self.cfg.app_response_timeout_s
+        if self.speed is None:
+            return base
+        s = max(0.0, min(1.0, self.speed))
+        if s <= 0.5:
+            target = base + (min(base, 0.8) - base) * (s / 0.5)
+        else:
+            lo = min(base, 0.8)
+            hi = min(base, 0.25)
+            target = lo + (hi - lo) * ((s - 0.5) / 0.5)
+        return max(0.15, target)
+
+    def _resolve_decider(self, spec=None):
+        target = spec or self.cfg.decider
+        if spec is None and target.startswith("openai") and not self.cfg.api_key("openai"):
+            return get_decider("local", self.cfg)
+        return get_decider(target, self.cfg)
+
+    def brain(self, provider=None, decider=None, planning=False, model=None, decider_instance=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
-        model: a provider object to use instead of building one (instant commands)."""
+        model: a provider object to use instead of building one (instant commands / direct act)."""
         cfg = self.cfg
-        if model is None:
-            decision = get_decider(decider or cfg.decider, cfg)
+        if decider_instance is not None:
+            decision = decider_instance
+        elif model is None:
+            decision = self._resolve_decider(decider)
         else:
             try:
-                decision = get_decider(decider or cfg.decider, cfg)
+                decision = self._resolve_decider(decider)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
+        prov = model or (get_provider(provider or cfg.provider, cfg) if (planning or provider is not None) else NoModel())
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=prov,
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -425,7 +494,7 @@ class Session:
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
-                app_response_timeout_s=cfg.app_response_timeout_s,
+                app_response_timeout_s=self._app_response_timeout(),
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
@@ -482,6 +551,7 @@ class Session:
             self.fresh_after = None
 
     async def plan(self, b, t):
+        self.active_brain = b
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -492,24 +562,37 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
+                if result.status == "error" and result.error:
+                    self.last_error = result.error[:300]
+                    msg = self._task_error_message(result.error)
+                    self.tasks.note(msg, t.id)
+                else:
+                    msg = "Task ended without verification"
+                    self.tasks.note(result.summary or result.status, t.id)
                 await self.emit(
                     "error",
                     code=result.status,
-                    message="Task ended without verification",
+                    message=msg,
                 )
+            else:
+                self.tasks.note(result.summary or result.status, t.id)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
+        except Exception as exc:
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+            self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+            msg = self._task_error_message(exc)
+            self.tasks.note(msg, t.id)
+            await self.emit("error", code="task", message=msg)
+        finally:
+            self.active_brain = None
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -581,13 +664,29 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
+    @staticmethod
+    def _live_error_message(exc: Exception) -> str:
+        msg = str(exc)
+        if "GEMINI_API_KEY" in msg:
+            return "Live mode needs GEMINI_API_KEY (Settings > Models)"
+        if "OPENAI_API_KEY" in msg:
+            return "Live mode needs OPENAI_API_KEY (Settings > Models)"
+        if "unknown live provider" in msg:
+            return "Unsupported Live provider"
+        return "Cannot start Live session"
+
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        spec = provider or cfg.live_provider
+        try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+        except Exception as exc:
+            await self.emit("live.state", on=False, provider=spec, error=self._live_error_message(exc))
+            return
         grounder = None
         if cfg.grounder:
             try:
@@ -595,15 +694,15 @@ class Session:
             except Exception:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
+        decider = self._resolve_decider()
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
         except Exception:
             await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+            await self.emit("live.state", on=False, provider=backend.name, error="Cannot start Live session")
+            return
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -658,14 +757,16 @@ class Session:
         if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
             return ["denied: " + DryRunOnly.MESSAGE]
         await self.fresh()
+        decider = self.live.decider if self.live is not None else None
         try:
-            return await self.brain().raw(lines)
+            return await self.brain(decider_instance=decider, model=NoModel()).raw(lines)
         finally:
             await self.label("Listening")
 
     async def stop(self, notify=True):
         self.stopping = True
         self.audio.clear()
+        self.active_brain = None
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()

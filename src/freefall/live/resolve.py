@@ -61,9 +61,15 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    w: int = 0
+    h: int = 0
 
     def as_dict(self) -> dict[str, Any]:
-        return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+        out: dict[str, Any] = {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+        if self.w > 0 and self.h > 0:
+            out["w"] = self.w
+            out["h"] = self.h
+        return out
 
 
 def candidate_text(c: dict) -> str:
@@ -204,6 +210,7 @@ class Resolver:
         return Found(
             int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2), describe(c), via,
             (time.perf_counter() - t0) * 1000, score, c.get("role", ""),
+            int(c.get("w") or 0), int(c.get("h") or 0),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -234,9 +241,9 @@ class Resolver:
             return None
         return usable[options.index(a.choice)] if a.choice in options else None
 
-    async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
-        """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+    async def find(self, target: str, *, wait_s: float = 1.5, retry_when_nonempty: bool = False) -> Found | None:
+        """AX first (retrying briefly when empty or waiting on a UI transition),
+        then chooser / pixel grounder."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
@@ -249,6 +256,11 @@ class Resolver:
                 c, s = m
                 self.stats["ax"] += 1
                 return self._found(c, "ax", t0, s)
+            # An app already exposing an AX tree won't conjure a missing icon
+            # by polling; fall straight through to the chooser/grounder unless
+            # we just acted and are waiting for new UI to settle.
+            if cands and not retry_when_nonempty and (self.chooser is not None or self.grounder is not None):
+                break
             if time.perf_counter() >= deadline:
                 break
             await asyncio.sleep(0.25)

@@ -105,7 +105,8 @@
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
-        "confirmations": {"type": "boolean"}
+        "confirmations": {"type": "boolean"},
+        "speed": {"type": "number", "minimum": 0, "maximum": 1}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -180,7 +181,8 @@
                     "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
         "drive_consent": {"type": "boolean"},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
-                     "properties": {"role": {"type": "string"}, "title": {"type": "string"}}}
+                     "properties": {"role": {"type": "string"}, "title": {"type": "string"}}},
+        "speed": {"type": "number", "minimum": 0, "maximum": 1}
       },
       "examples": [{"held": [], "frontmost_app": null, "pointer": {"x": 600, "y": 400}}]
     },

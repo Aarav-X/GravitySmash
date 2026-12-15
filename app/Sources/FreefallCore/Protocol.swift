@@ -110,10 +110,12 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var confirmations: Bool?
     /// Optional features this client implements: "ax.query", "live", "voice.out".
     public var capabilities: [String]?
+    /// Speed multiplier (0 = Careful, 0.5 = Normal, 1 = Fast).
+    public var speed: Double?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
-                capabilities: [String]? = Freefall.capabilities) {
+                capabilities: [String]? = Freefall.capabilities, speed: Double? = nil) {
         self.client = client
         self.displays = displays
         self.modes = mode == .dryRun ? ["dry-run"] : ["dry-run", mode.rawValue]
@@ -123,6 +125,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
         self.capabilities = capabilities
+        self.speed = speed
     }
 }
 
@@ -299,11 +302,13 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_app: String?
     public var pointer: Point
     public var ax_focus: Focus?
-    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil) {
+    public var speed: Double?
+    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil, speed: Double? = nil) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
         self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title) }
+        self.speed = speed
     }
 }
 

@@ -24,13 +24,13 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Command, Rejected, parse_line
+from ..commands import MUTATING, POINTER, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live (and may also receive typed text steering) and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
@@ -41,6 +41,7 @@ Tools:
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
+- annotate(shape, target, from_target, text, color, ttl_ms): draw or clear on-screen highlights without clicking (circle, rect, arrow, line, text, clear). Use it to point at, circle, or guide the user on screen.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
@@ -61,6 +62,22 @@ TOOLS = [
         "find",
         "Locate a visible UI element by description. Returns a ref (t1, t2...) for act, or found=false.",
         {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
+    ),
+    ToolSpec(
+        "annotate",
+        "Draw a temporary visual highlight on screen (circle, rect, arrow, line, text, or clear) without clicking.",
+        {
+            "type": "object",
+            "properties": {
+                "shape": {"type": "string", "enum": ["circle", "rect", "arrow", "line", "text", "clear"]},
+                "target": {"type": "string", "description": "Visible element description or find ref (required except for clear)."},
+                "from_target": {"type": "string", "description": "Optional start element description or ref for arrow or line."},
+                "text": {"type": "string", "description": "Optional short caption (required for text shape)."},
+                "color": {"type": "string", "description": "Optional hex color (#RRGGBB) or name (orange, blue, green, amber, red)."},
+                "ttl_ms": {"type": "integer", "description": "Display duration in milliseconds (default 4000)."},
+            },
+            "required": ["shape"],
+        },
     ),
     ToolSpec(
         "check",
@@ -88,6 +105,12 @@ TOOLS = [
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
+ANNOTATION_SHAPES = {"circle", "rect", "arrow", "line", "text", "clear"}
+ANNOTATION_COLORS = {
+    "orange", "canopy", "blue", "sky", "green", "landed",
+    "amber", "yellow", "hold", "red", "cutaway", "white", "ink",
+}
+HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
 @dataclass
@@ -204,6 +227,17 @@ class LiveAgent:
         except asyncio.QueueFull:
             pass
 
+    async def feed_text(self, text: str) -> None:
+        """Steer or instruct the live model with typed text."""
+        msg = text.strip()
+        if not msg:
+            return
+        self.last_voice_t = self.s.clock.now()
+        self.user_text = msg
+        self.trace.append({"t": round(self.last_voice_t, 3), "user": msg[-200:]})
+        await self.s.emit("live.transcript", role="user", text=msg[-400:], final=True)
+        await self.backend.send_text(msg)
+
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
         while True:
@@ -319,7 +353,14 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
-        handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}.get(ev.name)
+        handler = {
+            "act": self.tool_act,
+            "find": self.tool_find,
+            "annotate": self.tool_annotate,
+            "check": self.tool_check,
+            "say": self.tool_say,
+            "task": self.tool_task,
+        }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -354,13 +395,122 @@ class LiveAgent:
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
+    async def _resolve_target(self, target: str, *, wait_s: float = 0.0, retry_when_nonempty: bool = False) -> tuple[Found | None, str | None, str | None]:
+        """Resolve `@tN`, `tN`, `@"desc"`, or plain description to `(Found, ref_key, error)`."""
+        t = (target or "").strip()
+        if not t:
+            return None, None, "missing target"
+        ref_match = re.fullmatch(r"@?(t\d+)", t)
+        if ref_match:
+            key = ref_match.group(1)
+            f = self.refs.get(key)
+            if f is None:
+                return None, None, f"unknown ref {key}"
+            return f, key, None
+        m = REF.fullmatch(t)
+        desc = (m.group(1) or m.group(2)) if m else t
+        f = await self.resolver.find(desc, wait_s=wait_s, retry_when_nonempty=retry_when_nonempty)
+        if f is None:
+            return None, None, f"could not find {desc!r} on screen"
+        return f, self._ref(f), None
+
+    async def tool_annotate(
+        self,
+        shape: str = "circle",
+        target: str = "",
+        from_target: str = "",
+        text: str = "",
+        color: str = "",
+        ttl_ms: int = 4000,
+    ) -> dict:
+        """Draw or clear temporary overlay annotations without clicking."""
+        kind = (shape or "").strip().lower()
+        if kind not in ANNOTATION_SHAPES:
+            return {"ok": False, "error": f"unsupported shape {shape!r}"}
+        if kind == "clear":
+            await self.s.emit("ink.draw", shape="clear", params={})
+            return {"ok": True, "cleared": True}
+
+        clean_text = (text or "").strip()[:120]
+        if kind == "text" and not clean_text:
+            return {"ok": False, "error": "text annotation requires text"}
+
+        recent_act = self.last_act_t is not None and (self.s.clock.now() - self.last_act_t) < 1.0
+        f, ref, err = await self._resolve_target(
+            target,
+            wait_s=0.6 if recent_act else 0.0,
+            retry_when_nonempty=recent_act,
+        )
+        if err or f is None:
+            return {"ok": False, "error": err or "target not found"}
+
+        raw_color = (color or "").strip()
+        clean_color: str | None = None
+        if raw_color and (HEX_COLOR.match(raw_color) or raw_color.lower() in ANNOTATION_COLORS):
+            clean_color = raw_color.lower() if raw_color.lower() in ANNOTATION_COLORS else raw_color
+
+        try:
+            ttl_raw = int(4000 if ttl_ms is None else ttl_ms)
+        except (TypeError, ValueError):
+            ttl_raw = 4000
+        ttl = max(200, min(30_000, ttl_raw))
+        if kind in ("circle", "rect"):
+            pad = 6
+            if f.w > 0 and f.h > 0:
+                params: dict[str, Any] = {
+                    "x": max(0, f.x - f.w // 2 - pad),
+                    "y": max(0, f.y - f.h // 2 - pad),
+                    "w": f.w + pad * 2,
+                    "h": f.h + pad * 2,
+                }
+            else:
+                params = {"x": max(0, f.x - 22), "y": max(0, f.y - 22), "w": 44, "h": 44}
+        elif kind == "text":
+            params = {"x": f.x, "y": max(0, f.y - (f.h // 2 + 16) if f.h else f.y), "text": clean_text}
+        else:  # line or arrow
+            start_spec = (from_target or "").strip()
+            if start_spec:
+                start, _, serr = await self._resolve_target(
+                    start_spec,
+                    wait_s=0.6 if recent_act else 0.0,
+                    retry_when_nonempty=recent_act,
+                )
+                if serr or start is None:
+                    return {"ok": False, "error": serr or "start target not found"}
+                x1, y1 = start.x, start.y
+            elif kind == "line":
+                return {"ok": False, "error": "line annotation requires from_target"}
+            else:
+                frame = self.s.ring.newest()
+                dx = -70 if f.x >= 90 else 70
+                dy = -50 if f.y >= 70 else 50
+                x1, y1 = f.x + dx, f.y + dy
+                if frame is not None:
+                    x1 = max(8, min(frame.width - 8, x1))
+                    y1 = max(8, min(frame.height - 8, y1))
+            params = {"x1": x1, "y1": y1, "x2": f.x, "y2": f.y}
+
+        if clean_text and kind != "text":
+            params["text"] = clean_text
+
+        if clean_color:
+            await self.s.emit("ink.draw", shape=kind, params=params, color=clean_color, ttl_ms=ttl)
+        else:
+            await self.s.emit("ink.draw", shape=kind, params=params, ttl_ms=ttl)
+        return {"ok": True, "shape": kind, "ref": ref, "label": f.label, "via": f.via}
+
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m = REF.search(line)
         if m:
             desc = m.group(1) or m.group(2)
             if desc:
-                f = await self.resolver.find(desc)
+                recent_act = self.last_act_t is not None and (self.s.clock.now() - self.last_act_t) < 1.0
+                f = await self.resolver.find(
+                    desc,
+                    wait_s=0.6 if recent_act else 0.0,
+                    retry_when_nonempty=recent_act,
+                )
                 if f is None:
                     return None, f"could not find {desc!r} on screen"
                 self._ref(f)
@@ -388,17 +538,51 @@ class LiveAgent:
         if not lines:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
+
+        async def flush(batch: list[str]) -> str | None:
+            if not batch:
+                return None
+            out = await self.s.live_act(batch)
+            self.last_act_t = self.s.clock.now()
+            for status in out:
+                done.append(status)
+                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                    return status
+            if len(out) < len(batch):
+                return "stopped before batch finished"
+            return None
+
         async with self.act_lock:
-            for line in lines[:12]:
-                resolved, err = await self._resolve_line(line.strip())
+            batch: list[str] = []
+            batch_changes_screen = False
+            for raw_line in lines[:12]:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                m = REF.search(line)
+                needs_lookup = bool(m and (m.group(1) or m.group(2)))
+                if needs_lookup and batch and batch_changes_screen:
+                    err = await flush(batch)
+                    batch.clear()
+                    batch_changes_screen = False
+                    if err:
+                        return {"ok": False, "done": done, "error": err}
+                resolved, err = await self._resolve_line(line)
+                if err:
+                    if batch:
+                        ferr = await flush(batch)
+                        batch.clear()
+                        if ferr:
+                            return {"ok": False, "done": done, "error": ferr}
+                    return {"ok": False, "done": done, "error": err}
+                batch.append(resolved)
+                parsed = parse_line(resolved)
+                if isinstance(parsed, Command) and (parsed.verb in MUTATING or parsed.verb == "wait"):
+                    batch_changes_screen = True
+            if batch:
+                err = await flush(batch)
                 if err:
                     return {"ok": False, "done": done, "error": err}
-                out = await self.s.live_act([resolved])
-                status = out[-1] if out else "no result"
-                done.append(status)
-                self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
-                    return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
     async def tool_check(self, question: str = "") -> dict:

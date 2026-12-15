@@ -46,6 +46,7 @@ class FakeLiveBackend:
         self._quiet_s = 0.0
         self._utterance = 0
         self._calls = 0
+        self.sent_texts: list[str] = []
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.system = system
@@ -83,6 +84,7 @@ class FakeLiveBackend:
         return True
 
     async def send_text(self, text: str) -> None:
+        self.sent_texts.append(text)
         await self.q.put(LiveEvent("transcript_out", text="ok"))
         await self.q.put(LiveEvent("turn_complete"))
 

@@ -575,3 +575,164 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+
+
+def test_text_steers_live_and_running_planner(monkeypatch):
+    from freefall.live.fake import FakeLiveBackend
+
+    ready = asyncio.Event()
+
+    class TwoTurnPlanner(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.prompts = []
+
+        async def stream(self, msgs, *a, **kw):
+            self.prompts.append(msgs[-1].content)
+            if len(self.prompts) == 1:
+                yield "click 4 6\n"
+                await ready.wait()
+                yield "press space\n"
+            else:
+                yield 'done "steered"'
+
+    planner = TwoTurnPlanner()
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            # 1. Text during Live routes to LiveAgent.feed_text
+            s.cfg.live_provider = "fake:fixture"
+            await s.live_start()
+            assert isinstance(s.live.backend, FakeLiveBackend)
+            await send(ws, "input.text.append", text="highlight search")
+            await until(ws, "live.transcript", role="user", text="highlight search")
+            sent = list(s.live.backend.sent_texts)
+            await s.live_stop()
+
+            # 2. Text while planner runs steers Brain onto the next turn
+            await send(ws, "input.text.append", text="click first")
+            first_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first_cmd)
+            await send(ws, "input.text.append", text="actually do second")
+            ready.set()
+            done_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done_cmd["line"] == 'done "steered"'
+            await ack(ws, done_cmd)
+            await until(ws, "task.updated", state="done")
+            return sent
+
+    sent = asyncio.run(run())
+    assert sent == ["highlight search"]
+    assert len(planner.prompts) >= 2 and "actually do second" in planner.prompts[1]
+
+
+def test_client_speed_scales_settle_timeout():
+    async def run():
+        async with client() as (ws, s):
+            assert s._app_response_timeout() == s.cfg.app_response_timeout_s
+            await send(ws, "client.state", held=[], speed=1.0)
+            await asyncio.sleep(0.05)
+            fast = s._app_response_timeout()
+            await send(ws, "client.state", held=[], speed=0.0)
+            await asyncio.sleep(0.05)
+            careful = s._app_response_timeout()
+            return fast, careful
+
+    fast, careful = asyncio.run(run())
+    assert fast == 0.25 and careful == 1.5
+
+
+def test_live_start_missing_key_emits_error_and_keeps_session_connected(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "live.start", provider="gemini-live:gemini-4-live")
+            state = await until(ws, "live.state", on=False)
+            await send(ws, "input.text.append", text="still alive")
+            cmds = await until(ws, "computer.commands")
+            return state, cmds
+
+    state, cmds = asyncio.run(run())
+    assert "GEMINI_API_KEY" in state["error"]
+    assert len(cmds["cmds"]) >= 1
+
+
+def test_local_decider_fallback_when_openai_key_missing_and_voice_steers(monkeypatch):
+    from freefall.server.session import Session
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    isolated = Session(Config(provider="fake:scripted", decider="openai:gpt-6-luna"))
+    assert isolated._resolve_decider().name == "local"
+
+    ready = asyncio.Event()
+
+    class TwoTurnVoicePlanner(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.prompts = []
+
+        async def stream(self, msgs, *a, **kw):
+            self.prompts.append(msgs[-1].content)
+            if len(self.prompts) == 1:
+                yield "click 4 6\n"
+                await ready.wait()
+                yield "press space\n"
+            else:
+                yield 'done "voice steered"'
+
+    planner = TwoTurnVoicePlanner()
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt = "fake:voice steer"
+            await send(ws, "input.text.append", text="start task")
+            first_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first_cmd)
+            await s.listen(b"\0" * 48000)
+            ready.set()
+            done_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done_cmd["line"] == 'done "voice steered"'
+            await ack(ws, done_cmd)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert len(planner.prompts) >= 2 and "voice steer" in planner.prompts[1]
+
+
+def test_missing_provider_key_and_plan_failure_keep_session_connected(monkeypatch):
+    from freefall.providers.base import ProviderError
+
+    def missing_key(*a, **kw):
+        raise ProviderError("no OpenRouter API key (set OPENROUTER_API_KEY)")
+
+    class FailingProvider(FakeProvider):
+        async def stream(self, msgs, *a, **kw):
+            raise ProviderError("HTTP 429 from openrouter.ai: rate limit")
+            yield  # pragma: no cover
+
+    async def run():
+        async with client() as (ws, s):
+            # 1. Missing API key on task launch emits error without closing WS
+            monkeypatch.setattr("freefall.server.session.get_provider", missing_key)
+            await send(ws, "input.text.append", text="check key")
+            err1 = await until(ws, "error", code="provider")
+
+            # 2. Mid-plan ProviderError classifies safely and keeps WS connected
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FailingProvider())
+            await send(ws, "input.text.append", text="trigger 429")
+            err2 = await until(ws, "error", code="error")
+
+            # 3. Same WS still serves subsequent tasks
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+            await send(ws, "input.text.append", text="recover")
+            cmds = await until(ws, "computer.commands")
+            return err1, err2, cmds
+
+    err1, err2, cmds = asyncio.run(run())
+    assert "API key" in err1["message"]
+    assert "rate limit" in err2["message"].lower()
+    assert len(cmds["cmds"]) >= 1

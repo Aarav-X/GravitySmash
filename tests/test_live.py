@@ -112,7 +112,7 @@ def test_openai_session_update_has_tools_and_vad():
     from freefall.live import TOOLS
 
     s = b.session_update("sys", TOOLS)["session"]
-    assert {t["name"] for t in s["tools"]} == {"act", "find", "check", "say", "task"}
+    assert {t["name"] for t in s["tools"]} == {"act", "find", "annotate", "check", "say", "task"}
     assert s["audio"]["input"]["turn_detection"]["interrupt_response"] is True
     assert b.prefers_crops and b.max_fps <= 1
 
@@ -405,3 +405,111 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_tool_annotate_shapes_colors_and_clear():
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, m):
+            self.sent.append(m)
+
+    async def run():
+        s, _ = local_session()
+        s.ws, s.local = WS(), False
+        await s.live_start()
+        a = s.live
+        circle = await a.tool_annotate(shape="circle", target="Search button", color="blue", text="Click here", ttl_ms=2500)
+        rect = await a.tool_annotate(shape="rect", target=f"@{circle['ref']}", color="#1FA971", ttl_ms=50)
+        arrow_auto = await a.tool_annotate(shape="arrow", target="Search button", text="Here")
+        arrow_two = await a.tool_annotate(shape="arrow", from_target="search field", target="Search button", color="bad color")
+        line_err = await a.tool_annotate(shape="line", target="Search button")
+        line_ok = await a.tool_annotate(shape="line", from_target="search field", target="Search button")
+        text_err = await a.tool_annotate(shape="text", target="Search button", text="   ")
+        text_ok = await a.tool_annotate(shape="text", target="Search button", text="Step 1")
+        bad_shape = await a.tool_annotate(shape="star", target="Search button")
+        cleared = await a.tool_annotate(shape="clear")
+        await s.live_stop()
+        inks = [json.loads(m)["data"] for m in s.ws.sent if isinstance(m, str) and json.loads(m)["type"] == "ink.draw"]
+        return circle, rect, arrow_auto, arrow_two, line_err, line_ok, text_err, text_ok, bad_shape, cleared, inks
+
+    circle, rect, arrow_auto, arrow_two, line_err, line_ok, text_err, text_ok, bad_shape, cleared, inks = asyncio.run(run())
+    assert circle["ok"] and circle["shape"] == "circle"
+    assert rect["ok"] and rect["ref"] == circle["ref"]
+    assert arrow_auto["ok"] and arrow_two["ok"]
+    assert not line_err["ok"] and "from_target" in line_err["error"]
+    assert line_ok["ok"]
+    assert not text_err["ok"] and "requires text" in text_err["error"]
+    assert text_ok["ok"]
+    assert not bad_shape["ok"] and "unsupported shape" in bad_shape["error"]
+    assert cleared["ok"] and cleared["cleared"]
+    assert inks[0]["shape"] == "circle" and inks[0]["color"] == "blue"
+    assert inks[0]["params"]["w"] == 57 + 12 and inks[0]["params"]["h"] == 20 + 12
+    assert inks[1]["ttl_ms"] == 200  # clamped minimum
+    assert 0 <= inks[2]["params"]["x1"] <= 1280 and 0 <= inks[2]["params"]["y1"] <= 831
+    assert inks[2]["params"]["x2"] == 1200 and inks[2]["params"]["y2"] == 568
+    assert "color" not in inks[3]  # invalid color dropped
+    assert inks[3]["params"]["x1"] == 1036 and inks[3]["params"]["x2"] == 1200
+    assert inks[4]["shape"] == "line"
+    assert inks[5]["shape"] == "text" and inks[5]["params"]["text"] == "Step 1"
+    assert inks[-1]["shape"] == "clear"
+
+
+def test_feed_text_wakes_pacing_and_batches_tool_act():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        assert a.frame_gap() == 3.0
+        await a.feed_text("type Jev in search")
+        assert a.frame_gap() == 1.0
+        assert a.backend.sent_texts == ["type Jev in search"]
+
+        calls = []
+        orig_live_act = s.live_act
+
+        async def tracked_live_act(lines):
+            calls.append(list(lines))
+            return await orig_live_act(lines)
+
+        s.live_act = tracked_live_act
+        # First batch: click @"search field" + type + press enter -> single call
+        res1 = await a.tool_act(['click @"search field"', 'type "Jev"', "press enter"])
+        # Fresh lookup after mutating action splits into a new batch
+        res2 = await a.tool_act(['click @"search field"', 'click @"second result"'])
+        await s.live_stop()
+        return calls, res1, res2
+
+    calls, res1, res2 = asyncio.run(run())
+    assert res1["ok"] and len(res1["done"]) == 3
+    assert res2["ok"] and len(res2["done"]) == 2
+    assert len(calls[0]) == 3
+    assert calls[1] == ["click 1036 568"]
+    assert calls[2] == ["click 952 640"]
+
+
+def test_resolver_falls_through_nonempty_ax_without_polling():
+    import time as _time
+    from freefall.live.resolve import Resolver
+
+    queries = 0
+
+    async def ax_query():
+        nonlocal queries
+        queries += 1
+        return FIXTURE
+
+    class StubGrounder:
+        name = "stub"
+
+        async def locate(self, target, frame):
+            return (321, 654)
+
+    frame = Frame(jpeg(), 1280, 831, 0.0)
+    r = Resolver(ax_query, StubGrounder(), lambda: frame)
+    t0 = _time.perf_counter()
+    found = asyncio.run(r.find("missing icon", wait_s=1.5))
+    elapsed = _time.perf_counter() - t0
+    assert found is not None and (found.x, found.y) == (321, 654)
+    assert queries == 1 and elapsed < 0.5
