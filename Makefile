@@ -14,6 +14,7 @@ help:
 	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
 	@echo "make dmg         dist/Freefall.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
+	@echo "make beam        install the optional Beam Eye Tracker SDK in .venv"
 	@echo "make test        Python tests and Swift tests"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
@@ -72,7 +73,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv beam test-all test-brain test-protocol test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -89,6 +90,9 @@ LINUX_TARGET := x86_64-unknown-linux-gnu
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
 	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
+
+beam: $(PY)
+	@if command -v uv >/dev/null 2>&1; then uv pip install --python $(PY) -e '.[beam]'; else $(PY) -m pip install -e '.[beam]'; fi
 
 test-all: test-brain test-macos test-clients
 

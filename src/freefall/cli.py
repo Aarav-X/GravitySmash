@@ -9,7 +9,7 @@ import json
 import os
 import sys
 import time
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from pathlib import Path
 from typing import TextIO
 
@@ -636,10 +636,11 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async(args, cfg: Config, read_gaze=None) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
+    from .brain.gaze import GazeCircle
     from .capture.backends import make_backend
     from .capture.capturer import Capturer
     from .capture.displays import cursor_position, pick_display
@@ -715,6 +716,15 @@ async def _run_async(args, cfg: Config) -> int:
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
+    from .act.mapping import Mapping
+
+    def gaze(frame):
+        try:
+            point = read_gaze()
+        except (OSError, RuntimeError):
+            return None
+        pixel = Mapping.for_frame(frame).to_shot(*point) if point else None
+        return GazeCircle(*pixel, args.gaze_radius) if pixel else None
 
     brain = Brain(
         provider=provider,
@@ -728,6 +738,7 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch=killswitch,
         printer=out,
         cursor=cursor_position,
+        gaze=gaze if read_gaze else None,
         ax_chain=None if sys.platform == "win32" else element_chain,
         config=BrainConfig(
             max_turns=cfg.max_turns,
@@ -927,7 +938,21 @@ def cmd_run(args) -> int:
                 print("aborted")
                 return 2
     try:
-        return asyncio.run(_run_async(args, cfg))
+        with ExitStack() as stack:
+            read_gaze = None
+            if getattr(args, "gaze", None):
+                from .capture.gaze import tracker
+
+                try:
+                    read_gaze = stack.enter_context(tracker(args.gaze))
+                except (ImportError, OSError, RuntimeError, ValueError):
+                    print(
+                        "Cannot open gaze source. Check the Beam installation and make beam, or UDP port 8766.",
+                        file=sys.stderr,
+                    )
+                    return 2
+                print("Gaze sharing on. The planner sees an approximate gaze marker on screenshots.")
+            return asyncio.run(_run_async(args, cfg, read_gaze))
     except KeyboardInterrupt:
         print("\nstopped (Ctrl+C); held keys released")
         return 130
@@ -1105,6 +1130,15 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:google/gemini-3.1-flash-lite")
     r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jev")
     r.add_argument("--text", help="task text")
+    r.add_argument("--gaze", choices=["beam", "udp"], help="mark your gaze on planner screenshots (off by default)")
+    r.add_argument(
+        "--gaze-radius",
+        type=int,
+        choices=range(8, 65),
+        default=16,
+        metavar="PX",
+        help="gaze circle radius in screenshot pixels (8 to 64, default 16)",
+    )
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(

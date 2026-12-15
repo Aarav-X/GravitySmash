@@ -424,6 +424,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     public var display: UInt32
     public var scale: Double
     public var changed_rect: [Int]?  // [x, y, w, h] in frame pixels; [] = unchanged (heartbeat)
+    public var gaze: [Int]?  // [x, y, radius] in frame pixels, [] clears a previous hint
     /// Screen area the frame shows, `[x, y, w, h]` in global points, when it is
     /// a crop (the target app's windows) rather than the whole display.
     public var region: [Double]?
@@ -448,6 +449,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var session: String
     public var brain: String?
+    public var gaze: Bool?
     public var provider: String?
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.

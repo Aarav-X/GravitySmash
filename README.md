@@ -97,6 +97,7 @@ flowchart LR
 - **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
+- **Optional eye tracking.** Look at a control and ask "What does this do?" A magenta ring in the model's image shows your approximate gaze. [Set up Beam or another tracker](#eye-tracking).
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
 - **Voice that stays on your Mac.** `--stt whisper-local` (Settings > Voice > "Voice stays on this Mac") turns speech into text on a local Whisper server on 127.0.0.1; other hosts, redirects and proxies are refused. See [Voice that stays on your Mac](#voice-that-stays-on-your-mac).
 - **Speak your language.** `--stt-language es` (or fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) goes to speech-to-text and tells the planner how to read you; commands stay English.
@@ -180,6 +181,35 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
+
+## Eye tracking
+
+Gaze sharing starts **off**. Freefall draws a small hollow magenta ring on the latest screenshot for the planner (including Guide) and on Live video frames. The center stays clear so the model can read the control. Looking alone never moves the pointer, clicks, or confirms anything. Instant commands such as "click" still use the mouse pointer.
+
+When you say **"open this"** or **"打开这个"**, Freefall asks the model to prefer the item at or closest to the ring's center over the mouse pointer or the first result. For example, look at a post in your X feed to open that post. Say "open this author's profile" to select the author instead. An explicit target like "the first post" takes priority. If two targets are equally plausible, the model should ask which one you mean.
+
+1. Install, open and calibrate [Beam Eye Tracker](https://beam.eyeware.tech/) 2.6.12 or later. Freefall uses Beam's [screen of attention](https://docs.beam.eyeware.tech/2.3.0/features/user_tracking) to handle multiple displays.
+2. Build the current app with `make app`, then run `make beam` in the same checkout. This adds the [Beam Python SDK](https://docs.beam.eyeware.tech/2.3.0/basics/installation) to the local virtual environment. The normal install skips it.
+3. Open **Settings → Eye tracking**, choose **Beam Eye Tracker** and turn on **Share gaze with models**. Changing the source or the sharing switch reconnects the session. If you run the brain separately, update it too.
+4. **Show circle on my screen** adds an optional click-through preview. **Circle diameter** sets the size in model images, from 16 to 128 pixels (default 32). The local preview follows the same setting, scaled to the display. Hiding it keeps the marker in model images. Turn off **Share gaze with models** to stop both.
+5. Put the pointer on the display you want to share before connecting. Try Guide mode, look at a button and ask "What does this button do?" Keep looking there while the model gets the screenshot. Settings shows whether a usable point is available.
+
+For the terminal, use `freefall run --gaze beam --text "Describe what I'm looking at"` or `app/build/freefall-client connect --mode guide --gaze beam --show-gaze --text "What does this button do?"`. The latter connects to a running brain and shows the local preview. Both accept `--gaze-radius 24` for a 48-pixel diameter. These flags apply only to that run.
+
+**Other software or hardware.** Choose **Local UDP** or pass `--gaze udp`. Have a trusted local adapter send a UTF-8 JSON array `[unix_seconds, x, y]` to `127.0.0.1:8766` about 10 times per second and `[]` on tracking loss. Use global desktop coordinates with the origin at the main display's top left and y increasing downwards (Quartz points on macOS, physical pixels for the Windows Python CLI). Negative coordinates are valid on other displays. Samples older than 250 ms are ignored. Any local process can send to this port while selected. For example, a Python adapter can call this function from its tracking callback.
+
+```python
+import json, socket, time
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+
+def on_gaze(x, y, tracked):
+    sample = [time.time(), x, y] if tracked else []
+    sock.sendto(json.dumps(sample).encode(), ("127.0.0.1", 8766))
+```
+
+**Privacy.** The tracker runs on your computer. While connected, the Mac client sends the configured Freefall brain a frame-relative point, including while idle and if the brain is remote. The planner and Live providers get the ring in the image. Freefall sends them no separate eye tracking stream or webcam video. It keeps no gaze log. Tracking loss or a look outside the shared area clears the hint. In Private mode the entire ring must fit inside a captured window and the point must be visible in the selected app. Gaze movement can cause extra Live frames even on a static screen.
 
 ## The macOS app
 
@@ -399,6 +429,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
+| [Gaze](#eye-tracking) (off by default) | A ring on the shared display for the planner and Live model | Only inside the selected app's visible windows |
 | Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 

@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "gaze"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -264,10 +264,16 @@
         "display": {"$ref": "#/$defs/DisplayId"},
         "scale": {"type": "number"},
         "changed_rect": {"type": "array", "items": {"type": "integer"}, "maxItems": 4},
+        "gaze": {
+          "description": "Opt-in gaze circle [x, y, radius] in top-left frame pixels, or [] to clear. Refresh on the same seq while the screen is static. Expires after 750 ms.",
+          "type": "array", "oneOf": [{"maxItems": 0}, {"minItems": 3, "maxItems": 3}],
+          "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 8, "maximum": 64}]
+        },
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
         "windows": {"type": "integer", "minimum": 0}
       },
-      "examples": [{"seq": 17, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": []}]
+      "examples": [{"seq": 17, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": []},
+                   {"seq": 18, "width": 1280, "height": 800, "display": 1, "scale": 2, "gaze": [640, 400, 16]}]
     },
     "LiveStart": {
       "x-events": ["live.start"], "x-direction": "client-to-brain", "x-swift": "LiveStart",
@@ -331,6 +337,7 @@
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
+        "gaze": {"type": "boolean", "description": "The brain accepts gaze hints for this session."},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
