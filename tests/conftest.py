@@ -33,13 +33,9 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_chatgpt_provider.py::test_login_status_runs_only_the_cli": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_mcp_list_that_cannot_be_read_stops_the_launch": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_one_codex_process_serves_many_turns": POSIX_UID,
+    "tests/test_chatgpt_provider.py::test_a_cloned_repo_config_cannot_choose_the_codex_binary": "writes a Windows path into TOML unescaped",
     "tests/test_chatgpt_provider.py::test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app": TMP_PATH,
-    "tests/test_chatgpt_provider.py::test_plugin_servers_seen_without_the_disable_flags_would_break_the_launch": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_relative_empty_and_current_folder_path_entries_never_run": "PATH lookup differs on Windows (the current folder and PATHEXT)",
-    "tests/test_chatgpt_provider.py::test_shell_attempt_from_stub_fails_closed": POSIX_UID,
-    "tests/test_chatgpt_provider.py::test_signed_out_codex_fails_with_the_sign_in_hint": POSIX_UID,
-    "tests/test_chatgpt_provider.py::test_stub_process_round_trip_is_locked_down_on_the_wire": POSIX_UID,
-    "tests/test_chatgpt_provider.py::test_usual_install_folders_win_over_earlier_path_folders": POSIX_UID,
     # tests/test_config_errors.py
     "tests/test_config_errors.py::test_explicit_config_expands_home": "Path.home() on Windows ignores the HOME the test sets",
     # tests/test_data_dir.py
