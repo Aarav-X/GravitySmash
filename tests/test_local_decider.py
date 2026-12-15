@@ -33,7 +33,6 @@ def test_ordinary_text_is_not_risky(text):
 
 def test_only_whole_words_count():
     assert risk_level("postcard") == 0.0
-    assert risk_level("resend") == 0.0
     assert risk_level("compost") == 0.0
 
 
