@@ -39,9 +39,16 @@ The brain and the macOS client will later move to `brain/` and
 | Protocol | | `make test-protocol` (the spec against the brain, the Swift client and the Rust clients) |
 | Everything | | `make test-all` |
 
-Every client test runs on any OS. The OS seams (capture, accessibility,
+The default client tests run on any OS. The OS seams (capture, accessibility,
 input, process identity) have fakes that never capture the real screen or
 touch the real pointer or keyboard.
+
+On Linux with Xvfb installed, include the X11 window list test. It starts its
+own X server and creates disposable windows there.
+
+```
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux -- --include-ignored
+```
 
 Try a client against a local brain with the fakes:
 
@@ -93,8 +100,9 @@ Windows, in order:
 
 Linux, in order:
 
-1. X11: the window list (`_NET_WM_PID` plus the /proc start time), full-screen
-   capture from the root window, Private mode from the target's windows only.
+1. X11: full-screen capture from the root window, Private mode from the target's
+   windows only. `x11::WindowList` provides window IDs and bounds, checks
+   `_NET_WM_PID` against XRes 1.2 and reads the process start time from /proc.
 2. Accessibility over AT-SPI, only the application whose pid is the target,
    then `atspi::to_ax`.
 3. Act without the pointer: Action, EditableText, Component.GrabFocus.

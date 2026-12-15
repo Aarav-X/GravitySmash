@@ -20,6 +20,8 @@
 pub mod atspi;
 pub mod display;
 pub mod proc;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 use freefall_client_core::backend::Backends;
 
