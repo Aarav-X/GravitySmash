@@ -31,7 +31,7 @@ STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 # Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_windows_trusts_no_codex_and_says_why), and the stub runs by shebang.
+# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
 
 
@@ -100,6 +100,29 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=home) == str(exe)
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(tmp_path / "missing")), env={}, home=home) is None
     assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
+
+
+def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
+    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    exe = make_exe(tmp_path / "bin/codex")
+    monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("PATH", str(exe.parent))
+    monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
+
+    def unexpected_status(_):
+        pytest.fail("doctor must not run the CLI")
+
+    assert chatgpt.find_codex() is None
+    assert chatgpt.trusted_executable(exe) is None
+    line, fix = chatgpt_plan_check(Config(provider="fake:demo"), status=unexpected_status)
+    assert "ownership" in line and fix is None
+    cfg = Config(provider="codex:", codex_bin=str(exe))
+    assert chatgpt.find_codex(cfg) is None
+    line, fix = chatgpt_plan_check(cfg, status=unexpected_status)
+    assert "ownership" in line and fix and "provider" in fix
+    with pytest.raises(ProviderError, match="ownership"):
+        collect(get_provider("codex:", cfg))
 
 
 @posix_only
@@ -222,23 +245,6 @@ def test_doctor_reports_presence_and_sign_in_without_tokens(codex, monkeypatch):
     assert "not found" in line and fix is None  # optional when not selected
     line, fix = chatgpt_plan_check(Config(provider="chatgpt:"), find=lambda cfg: None)
     assert fix and "never" not in fix and "Install it yourself" in fix
-
-
-def test_windows_trusts_no_codex_and_says_why(tmp_path, monkeypatch):
-    # Windows has no owner uid or mode bits to check, so no Codex is trusted
-    # there yet: no crash, nothing runs, and the user is told why.
-    exe = make_exe(tmp_path / "bin" / "codex")
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert chatgpt.trusted_executable(exe) is None
-    assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=tmp_path) is None
-    assert chatgpt.find_codex(None, env={"PATH": str(exe.parent)}, home=tmp_path) is None
-    p = get_provider("chatgpt:", Config(codex_bin=str(exe)))
-    with pytest.raises(ProviderError, match="not supported on Windows yet"):
-        collect(p)
-    line, fix = chatgpt_plan_check(Config(provider="chatgpt:", codex_bin=str(exe)))
-    assert "not supported on Windows yet" in fix
-    line, fix = chatgpt_plan_check(Config(provider="fake:x", codex_bin=str(exe)))
-    assert "not found" in line and "not supported on Windows yet" in line and fix is None
 
 
 def test_chatgpt_needs_no_api_key_and_no_model():

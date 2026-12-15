@@ -40,7 +40,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -104,12 +103,6 @@ _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/reque
 SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
 INSTALL_HINT = ("Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
                 "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path.")
-WINDOWS_HINT = ("Freefall could not find a trusted Codex CLI: using your ChatGPT plan is not supported on Windows "
-                "yet, because Freefall cannot yet check who could replace the Codex CLI there. Use another provider.")
-
-
-def install_hint() -> str:
-    return WINDOWS_HINT if sys.platform == "win32" else INSTALL_HINT
 
 
 # ------------------------------------------------------------------ finding the CLI
@@ -128,11 +121,17 @@ def _candidate_dirs(home: Path) -> list[str]:
     return dirs
 
 
+def ownership_issue() -> str | None:
+    """Windows needs a native ownership check before we can trust a CLI."""
+    if not hasattr(os, "getuid"):
+        return ("Freefall could not find a trusted Codex CLI because file ownership checks "
+                "are unavailable on this platform. Choose another provider.")
+    return None
+
+
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
-    if sys.platform == "win32":
-        # ponytail: Windows has no owner uid or mode bits; until an ACL check
-        # exists nothing is trusted, so no Codex is ever found or run there.
+    if ownership_issue():
         return False
     try:
         st = path.stat()
@@ -184,6 +183,8 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
+    if ownership_issue():
+        return None
     env = os.environ if env is None else env
     explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
     if explicit:
@@ -634,7 +635,7 @@ class ChatGPTProvider:
     def _launch(self) -> list[str]:
         if self._argv is None:
             if not self.codex_bin:
-                raise ProviderError(install_hint())
+                raise ProviderError(ownership_issue() or INSTALL_HINT)
             self._argv = launch_argv(self.codex_bin)
         return self._argv
 

@@ -367,9 +367,10 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     codex = (find or chatgpt.find_codex)(cfg)
     selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
     if not codex:
-        why = ("using your ChatGPT plan is not supported on Windows yet" if sys.platform == "win32"
-               else "optional: lets Freefall use your ChatGPT plan, provider chatgpt:")
-        return f"Codex CLI not found ({why})", chatgpt.install_hint() if selected else None
+        if issue := chatgpt.ownership_issue():
+            return "Codex CLI not found (ownership checks unavailable)", issue if selected else None
+        return ("Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
+                chatgpt.INSTALL_HINT if selected else None)
     state = (status or chatgpt.login_status)(codex)
     words = {"chatgpt": "signed in with ChatGPT", "api-key": "signed in with an API key (not a ChatGPT plan)",
              "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
@@ -592,7 +593,7 @@ async def _run_async(args, cfg: Config) -> int:
     print(f"log: {tele.path}")
     tele.close()
     tasks.close()
-    ok = {"done", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
+    ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
 
