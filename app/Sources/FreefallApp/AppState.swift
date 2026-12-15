@@ -48,6 +48,12 @@ struct PendingText: Equatable, ExpressibleByStringLiteral {
     init(stringLiteral value: String) { self.init(text: value) }
 }
 
+/// A selected-region request queued while the session connects.
+struct PendingRegionAsk: Equatable {
+    var text: String
+    var crop: RegionCrop.Rendered
+}
+
 /// History bookkeeping: brain events land on the record of their own run.
 enum TaskBook {
     static func run(session: String?, task: String) -> String { "\(session ?? "")/\(task)" }
@@ -277,7 +283,8 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open
+                || companion.askRegion != oldValue.askRegion {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -358,6 +365,7 @@ final class AppState: ObservableObject {
     /// permission, records nothing, draws nothing on screen and stays silent.
     var quietSessions = false
     var pendingText: [PendingText] = []
+    var pendingRegion: [PendingRegionAsk] = []
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
@@ -536,7 +544,7 @@ final class AppState: ObservableObject {
         wantsLive = false
         if liveWanted {
             setLive(true)  // connects too when needed
-        } else if wanted || !pendingText.isEmpty || demo == .running {
+        } else if wanted || !pendingText.isEmpty || !pendingRegion.isEmpty || demo == .running {
             connect()
         }
     }
@@ -692,6 +700,7 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        pendingRegion.removeAll()
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -748,6 +757,9 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            let queuedRegions = self.pendingRegion
+            self.pendingRegion.removeAll()
+            queuedRegions.forEach { self.session?.sendRegionRequest(text: $0.text, crop: $0.crop) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -813,6 +825,18 @@ final class AppState: ObservableObject {
         draft = ""
     }
 
+    /// Ask about a user-selected crop: sends only the cropped image for this request.
+    func askRegion(_ text: String, crop: RegionCrop.Rendered) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = t.isEmpty ? RegionSelectionModel.defaultQuestion : t
+        if let session, status == .connected, disclosureAccepted {
+            session.sendRegionRequest(text: prompt, crop: crop)
+        } else {
+            pendingRegion.append(PendingRegionAsk(text: prompt, crop: crop))
+            if status != .connecting { connect() }
+        }
+    }
+
     // MARK: - First-run dry run
 
     var demoSaid = ""
@@ -871,6 +895,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        pendingRegion.removeAll()
         session?.userStop()
     }
 

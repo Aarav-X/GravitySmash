@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use crate::RequestRegion;
 use crate::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN, Envelope, Mode, NackScope, ev};
 
 // ------------------------------------------------------------------ client -> brain
@@ -77,6 +78,9 @@ pub struct InputTextAppend {
     /// The explicit Run button: the text names a routine, never a new prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_only: Option<bool>,
+    /// Optional user-selected crop sent as the turn's only frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<RequestRegion>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
