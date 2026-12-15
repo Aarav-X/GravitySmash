@@ -15,6 +15,7 @@ import secrets
 import struct
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -175,13 +176,15 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, *, on_ready: Callable[[int], None] | None = None):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()) as listener:
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            if on_ready is not None:
+                on_ready(port or next(iter(listener.sockets)).getsockname()[1])
             await asyncio.Future()
