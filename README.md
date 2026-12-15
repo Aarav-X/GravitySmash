@@ -179,6 +179,8 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
+Use the label shown in the app when naming a control. For example, Live can match “保存 button” to a button labeled “保存” in the app's accessibility tree.
+
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
 ## The macOS app
