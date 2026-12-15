@@ -13,7 +13,7 @@ import asyncio
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
 from ..act.events import HeldState, OSEvent
@@ -38,7 +38,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
-from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
+from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
@@ -47,6 +47,9 @@ from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+# How long a run or batch that ends on an error, a cancel or a closed
+# connection waits for the move back and release that let go of the mouse.
+LET_GO_TIMEOUT_S = 3.0
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -203,10 +206,12 @@ class CommandSink(Protocol):
 
 
 class Brain:
-    # A line a `point` returns that is denied or fails stops the run: the
-    # lines after the point were planned on it having run. The server's
-    # brain stops or recovers on each line in its own _dispatch.
-    stops_on_refused_point_line = True
+    # A mutating line, or a line a `point` returns, that is denied, declined
+    # or fails stops the run (public #296): the lines after it were planned
+    # on it having run, and a failed `open` would leave queued typing aimed
+    # at the previous app. The server's brain stops or recovers on each line
+    # in its own _dispatch.
+    stops_on_refused_line = True
 
     def __init__(
         self,
@@ -249,6 +254,7 @@ class Brain:
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
+        self._moving_back = False  # the let-go move back is out and has not finished
         self.decider = decider
         self.ring = ring
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
@@ -293,7 +299,7 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
-        self._repeat_blocked = 0
+        self._repeat_blocked: list[str] = []  # display lines for the stuck result
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -603,6 +609,27 @@ class Brain:
         finally:
             self._releasing = False
 
+    async def _let_go_bounded(self, why: str) -> None:
+        """`_let_go_before_exit` within LET_GO_TIMEOUT_S, for a run or a
+        batch that is ending on an error, a cancel or a closed connection.
+        When the move back stalls (a slow client), the release still goes
+        out after it: the client runs lines in order, so it lets go where the
+        move left the pointer, not over the control the drag ended on."""
+        try:
+            await asyncio.wait_for(self._let_go_before_exit(why), LET_GO_TIMEOUT_S)
+        except BaseException:
+            pass  # best effort; held input is released after this either way
+        if self._moving_back:
+            self._moving_back = False
+            try:
+                await asyncio.wait_for(self._release_after_stalled_move(), 1)
+            except BaseException:
+                pass
+
+    async def _release_after_stalled_move(self) -> None:
+        """Send `release mouse` without waiting for it to run. Commands run
+        in this process here, so a move back cannot stall: nothing to do."""
+
     async def _release_where_pressed(self, release: Command, timing: ActionTiming, frame: Frame) -> None:
         """A refused `release mouse` still leaves the button down, and letting
         go where the pointer is (Stop and Esc twice release every held
@@ -624,7 +651,9 @@ class Brain:
             t = ActionTiming(
                 timing.turn, timing.index, f"{c.raw}  [release where pressed]", timing.frame_t, now, now, now, now
             )
+            self._moving_back = c is back  # stays set if the move stalls and is cancelled
             await self._dispatch(c, t, frame, done)
+            self._moving_back = False
             ran = (
                 self.timings
                 and self.timings[-1] is t
@@ -632,7 +661,10 @@ class Brain:
                 and not t.extra.get("error")
             )
             if not ran:
-                self.print(f"  {c.raw} did not run: the mouse button stays down where it is")
+                # Not let go here, where the drag got to: releasing held
+                # input (the executor, or the client's own stop) takes the
+                # button back to where it went down first.
+                self.print(f"  {c.raw} did not run: held input is let go where the button went down")
                 return
 
     def _snap(self, cmd: Command) -> Command:
@@ -681,9 +713,12 @@ class Brain:
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
+            # Close the client's pending check without asking or posting the action.
+            await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
-            self._repeat_blocked += 1
+            timing.extra["repeat_skipped"] = True
+            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
             self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
@@ -698,9 +733,10 @@ class Brain:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
             return
-        if cmd.verb == "note":
-            self.tasks.note(cmd.args["text"])
-        elif cmd.verb == "task":
+        # A note belongs to the task at dispatch, even if the active task
+        # changes while we wait for the client to accept the command.
+        note_task = self.tasks.active() if cmd.verb == "note" else None
+        if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
@@ -729,6 +765,8 @@ class Brain:
         else:
             verdict = await self.gate.finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.fast:
+            timing.extra["risk_backend"] = verdict.backend
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
@@ -748,8 +786,28 @@ class Brain:
             elif mouse and cmd.verb == "hold":
                 self._planned_held.discard("mouse")  # the button never went down
             self._not_run(cmd)  # the planned focus never happened
+            self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
             return
-        res = await self.executor.execute(cmd, frame)
+        res = await self.executor.execute(
+            replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+        )
+        if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
+            # The fast path assumed AX focus. The field refused it, and the
+            # client did not fall back to a click or keys at the element's
+            # centre (`ax_only`). Check the line the normal way (the decider,
+            # and the user if it asks), then send it without the flag.
+            self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
+            self._log("fast_path_fallback", line=cmd.raw)
+            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            verdict = await self.gate.finalize(cmd, await self.gate.assess(cmd, frame, context, allow_fast=False))
+            timing.extra["verdict"] = verdict.action
+            timing.extra["risk_backend"] = verdict.backend
+            if verdict.risk is not None:
+                timing.extra["risk"] = round(verdict.risk, 3)
+            if verdict.action == "deny":
+                res = ExecResult(cmd, error=f"denied: {verdict.reason}")
+            else:
+                res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -766,6 +824,8 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
+        if cmd.verb == "note" and res.error is None:
+            self.tasks.note_for(note_task.id if note_task else None, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
         if res.error:
@@ -774,7 +834,14 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+            self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    def _stop_on_refused(self, cmd: Command, why: str) -> None:
+        # A release counts too: a declined `release mouse` lets go where the
+        # button went down, not where the plan dropped it.
+        if self.stops_on_refused_line and (cmd.verb in MUTATING or cmd.verb == "release"):
+            self.killswitch.trigger(why)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
@@ -803,10 +870,17 @@ class Brain:
             now = self.clock.now()
             t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
             self.print(f"  point -> {line}")
-            await self._dispatch(sub, t, f)
+            try:
+                await self._dispatch(sub, t, f)
+            except Exception:
+                # The pointer lane may swallow it (Dexter's sender does): a
+                # line that raised is a failed line, so the run stops.
+                if self.stops_on_refused_line:
+                    self.killswitch.trigger(f"{line} inside {cmd.raw} failed with an error")
+                raise
             last = self.timings[-1] if self.timings else None
             ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
-            if not ok and self.stops_on_refused_point_line:
+            if not ok and self.stops_on_refused_line:
                 self.killswitch.trigger(f"{line} inside {cmd.raw} was denied or failed")
             return ok
 
@@ -846,7 +920,7 @@ class Brain:
         gate = verdict.action
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
-        if verdict.action == "confirm":
+        if verdict.fast or verdict.action == "confirm":
             gate += f" [{verdict.reason}]"
         evs = " ".join(e.describe() for e in events if e.kind != "sleep")
         if self.cfg.show_events and evs:
@@ -1009,6 +1083,8 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
+                if self.killswitch.stopped:
+                    continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
@@ -1121,7 +1197,8 @@ class Brain:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
-        return n_cmds, stopped
+        # The dispatcher may have stopped after the provider's last chunk.
+        return n_cmds, stopped or self.killswitch.stopped
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -1135,7 +1212,7 @@ class Brain:
         self._turn_actions.append(cmd.as_written)
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
-    def _after_repeat(self, changes0: int | None) -> bool:
+    def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
         True when the turn only tried to repeat itself again (every action
         was skipped): the run is stuck. A repeat counts only when the screen
@@ -1153,8 +1230,9 @@ class Brain:
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
-        if self._repeat_blocked and self._repeat_blocked == len(acts):
-            self._repeat_streak += 1  # the skipped copy counts as the third run
+        if len(self._repeat_blocked) == len(acts):
+            result.status = "stuck"
+            result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
@@ -1293,10 +1371,7 @@ class Brain:
             for w in self._watchers:
                 w.cancel()
             self._watchers = []
-            try:
-                await asyncio.wait_for(self._let_go_before_exit("run ended with an error or a cancel"), 3)
-            except BaseException:
-                pass  # best effort; held input is released below either way
+            await self._let_go_bounded("run ended with an error or a cancel")
             released = self.executor.release_all()
             if released:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
@@ -1338,6 +1413,7 @@ class Brain:
             early = None
             if (
                 self._turn_mutated
+                and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and self.cfg.early_done_threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
@@ -1349,7 +1425,7 @@ class Brain:
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked = [], 0
+            self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
@@ -1404,6 +1480,10 @@ class Brain:
                     result.error = "model said done but step_done returned no verdict"
                     break
                 if p is not None and p < self.cfg.done_threshold:
+                    # Verification already waited for the screen. Count this
+                    # attempt before a retry, including a skipped last turn.
+                    if not self.cfg.dry_run and self._after_repeat(changes0, result):
+                        break
                     if not self.cfg.dry_run and turn < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
@@ -1423,12 +1503,7 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-            if self._after_repeat(changes0):
-                result.status = "stuck"
-                result.error = (
-                    f"the same actions ran {self._repeat_streak} turns in a row without finishing: "
-                    + "; ".join(self._prev_actions)
-                )[:300]
+            if self._after_repeat(changes0, result):
                 break
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.

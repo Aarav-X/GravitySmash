@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
 from freefall import instant, platforms
-from freefall.act import keys
 from freefall.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, system_prompt
 from freefall.commands import parse_line
 from freefall.config import Config
@@ -52,8 +52,6 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
 
 
 def test_session_create_reads_the_platform(monkeypatch):
-    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="darwin"))
-
     async def create(**extra):
         s = Session(Config(provider="fake", decider="fake"))
         try:
@@ -62,9 +60,13 @@ def test_session_create_reads_the_platform(monkeypatch):
         finally:
             s.tasks.close()
 
+    # A Windows client talks to a brain on its own Windows machine.
+    as_brain_host(monkeypatch, "windows")
     platform, planner, gate = asyncio.run(create(platform="windows"))
     assert (platform, planner, gate.platform) == ("windows", "windows", "windows")
     assert {"shift", "forwarddelete"} in gate.confirm_combos
+    # No platform named (older clients): the brain's own OS, here a Mac.
+    as_brain_host(monkeypatch, "macos")
     platform, planner, gate = asyncio.run(create())
     assert (platform, planner, gate.platform) == (None, None, "macos"), "absent: the brain's own OS"
     assert {"shift", "forwarddelete"} not in gate.confirm_combos
@@ -75,38 +77,50 @@ def test_session_create_reads_the_platform(monkeypatch):
     assert PLATFORMS == ("macos", "windows", "linux")
 
 
-def test_gate_uses_the_clients_platform_not_the_brains():
-    mac = SafetyGate(platform="macos")
+def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
+    # Each gate runs in a brain on its client's own OS (a client only talks to
+    # a brain on its own machine, tests/brain_host.py).
+    as_brain_host(monkeypatch, "windows")
     win = SafetyGate(platform="windows")
-    linux = SafetyGate(platform="linux")
     # Only deleting asks (main's policy); locking, Run and closing do not.
     assert win.rule_check(parse_line("press shift+del")).action == "confirm"
-    assert linux.rule_check(parse_line("press shift+del")).action == "confirm"
-    assert mac.rule_check(parse_line("press shift+del")) is None
     for line in ("press alt+f4", "press win+r", "press win+l"):
         assert win.rule_check(parse_line(line)) is None, line
-    # cmd+backspace is {cmd, delete} on every brain host; a Windows brain reads
-    # the word "delete" as forward delete (act/keys.py normalize_key).
+    # cmd+backspace is {cmd, delete}; a Windows brain reads the word "delete"
+    # as forward delete (act/keys.py normalize_key).
     assert win.rule_check(parse_line("press cmd+backspace")).action == "confirm", "macOS rules still hold"
     # A Windows client's typed text goes through the Windows shell deny rules.
     assert win.rule_check(parse_line('type "del /f /s /q *"')).action == "deny"
-    assert mac.rule_check(parse_line('type "del /f /s /q *"')) is None
     # Navigation shortcuts skip the risk check on their own platform only.
     assert not win.needs_risk_check(parse_line("press ctrl+l"))
     assert win.needs_risk_check(parse_line("press cmd+l")), "Win+L is not a navigation shortcut"
+
+    # This brain's own OS reads as macOS; the Linux client's gate follows Linux.
+    as_brain_host(monkeypatch, "linux")
+    assert platforms.local_platform() == "macos"
+    linux = SafetyGate(platform="linux")
+    assert linux.platform == "linux"
+    assert linux.rule_check(parse_line("press shift+del")).action == "confirm"
+
+    as_brain_host(monkeypatch, "macos")
+    mac = SafetyGate(platform="macos")
+    assert mac.rule_check(parse_line("press shift+del")) is None
+    assert mac.rule_check(parse_line('type "del /f /s /q *"')) is None
     assert mac.needs_risk_check(parse_line("press ctrl+l"))
     assert not mac.needs_risk_check(parse_line("press cmd+l"))
     with pytest.raises(ValueError):
         SafetyGate(platform="os2")
 
 
-@pytest.mark.parametrize("brain_os,delete_key", [("darwin", "delete"), ("win32", "forwarddelete"), ("linux", "delete")])
-def test_cmd_backspace_means_mac_delete_on_every_host(monkeypatch, brain_os, delete_key):
-    monkeypatch.setattr(keys, "sys", SimpleNamespace(platform=brain_os))
+@pytest.mark.parametrize(
+    "platform,delete_key", [("macos", "delete"), ("windows", "forwarddelete"), ("linux", "delete")]
+)
+def test_cmd_backspace_means_mac_delete_on_every_host(monkeypatch, platform, delete_key):
+    as_brain_host(monkeypatch, platform)
     assert parse_line("press cmd+delete").args["keys"] == ["cmd", delete_key]
     shortcut = parse_line("press cmd+backspace")
     assert shortcut.args["keys"] == ["cmd", "delete"]
-    assert SafetyGate(platform="windows").rule_check(shortcut).action == "confirm"
+    assert SafetyGate(platform=platform).rule_check(shortcut).action == "confirm"
 
 
 def test_instant_zoom_uses_ctrl_off_macos():
@@ -116,7 +130,9 @@ def test_instant_zoom_uses_ctrl_off_macos():
     assert instant.match("next tab", platform="windows").keys == ("control", "tab")
 
 
-def test_a_windows_session_plans_ctrl_end_to_end():
+def test_a_windows_session_plans_ctrl_end_to_end(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+
     async def run():
         hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
         with socket_dir() as tmp:
