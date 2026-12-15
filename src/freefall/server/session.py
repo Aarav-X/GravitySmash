@@ -5,15 +5,19 @@ import json
 import math
 import struct
 import sys
+import time
 import unicodedata
 import uuid
-from contextlib import AsyncExitStack
+from collections import deque
+from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict
 from io import BytesIO
 
 from PIL import Image
 
 from .. import draw, instant
+from ..app_notes import AppNotes
+from ..audio.local_speech import LocalSpeechError
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -33,11 +37,16 @@ from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
+ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+
+
+class LiveStartError(ValueError):
+    """Live mode did not start, and the client already got a live.state saying why."""
 
 
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
@@ -173,6 +182,11 @@ class Session:
         self.stopping = False
         self.stopped = set()
         self.state = {}
+        self.state_t = 0.0  # monotonic time of the last client.state
+        # When and after which command a line last moved keyboard focus
+        # (SessionBrain); a focus report older than that does not count.
+        self.focus_moved_t = 0.0
+        self.focus_moved_serial = 0
         self.held = set()
         self.status = "Listening"
         self.fresh_after = None
@@ -191,9 +205,19 @@ class Session:
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
+        self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
         self.last_error = None
         self.capabilities = set()
-        self.acted = []  # (t, verb, line) for every acknowledged mutating command
+        # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
+        # only: the lines hold typed text, and benches read just their own run.
+        self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
+        # Per acknowledged mutating command, session-clock marks for benches:
+        # frame_t (the frame it was planned on reached the brain), decided_t
+        # (the brain had the command), posted_t (the client posted the input,
+        # mapped from the client clock), acked_t (the result came back).
+        # Only the newest ACTION_TIMES_KEPT: the lines hold typed text, and a
+        # long session must not keep all of it in memory.
+        self.action_times: deque[dict] = deque(maxlen=ACTION_TIMES_KEPT)
         self.media_seq = 0
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
@@ -312,6 +336,8 @@ class Session:
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
         self.platform = platform
+        if data.get("app_notes") is False:
+            self.app_notes = False
         await self.emit(
             "session.created",
             session=self.id,
@@ -425,6 +451,9 @@ class Session:
                 message=f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
                 f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
             )
+        except LocalSpeechError as exc:
+            self.last_error = str(exc)
+            await self.emit("error", code="audio", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit("error", code="audio", message="Cannot transcribe or start task")
@@ -459,8 +488,16 @@ class Session:
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
                     )
                     return
-                if not self.audio or self.transcription and not self.transcription.done():
-                    raise ValueError("missing audio or busy")
+                # Both are ordinary at the talk keys, not protocol errors: a
+                # tap shorter than the mic's start-up sends no PCM, and a
+                # second utterance can end while the first is transcribing.
+                if self.transcription and not self.transcription.done():
+                    self.audio.clear()  # never prepend it to the next utterance
+                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    return
+                if not self.audio:
+                    await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
+                    return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
@@ -478,7 +515,11 @@ class Session:
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
+                # A report without ax_focus means nothing is focused (or the
+                # client cannot tell): never keep an older focus.
+                self.state.pop("ax_focus", None)
                 self.state.update(d)
+                self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -507,7 +548,10 @@ class Session:
             case "draw.event":
                 self.draw_event(d)
             case "live.start":
-                await self.live_start(d.get("provider"))
+                # The client already has a live.state with the reason; keep the
+                # session open so it can retry. Direct callers (bench) still get it.
+                with suppress(LiveStartError):
+                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -612,6 +656,7 @@ class Session:
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
+            app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
@@ -637,7 +682,10 @@ class Session:
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
-        state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
+        # ax_focus (app text: a name and dialog text) is for the safety gate
+        # only; the planner sees the app through the screenshot and the
+        # element table. drive_consent is not the planner's business either.
+        state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if planning and self.memory:
@@ -856,12 +904,14 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None):
+    async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
+        if provider is not None and not isinstance(provider, str):
+            raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
@@ -873,24 +923,32 @@ class Session:
                 error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
             )
             raise ValueError("live mode is off while voice stays on this Mac")
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        elements = self.elements if self.target_app and not self.local else None
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-        agent = LiveAgent(self, backend, resolver, decider)
+        backend = None
         try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            grounder = None
+            if cfg.grounder:
+                try:
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+                except Exception:
+                    grounder = None
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            decider = get_decider(cfg.decider, cfg)
+            elements = self.elements if self.target_app and not self.local else None
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            agent = LiveAgent(self, backend, resolver, decider, speak=speak)
             await agent.start()
-        except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start") from None
+        except Exception as exc:
+            # Say why (no key, a dead proxy) instead of a bare "cannot start".
+            # redact() scrubs URL credentials and the proxy passwords in use.
+            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+            print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
+            if backend is not None:
+                with suppress(Exception):  # keep the original startup error
+                    await backend.close()
+            name = backend.name if backend is not None else spec
+            await self.emit("live.state", on=False, provider=redact(name), error=reason)
+            raise LiveStartError(reason) from None
         self.live = agent
         self.audio.clear()
         self.audio_overflow = False

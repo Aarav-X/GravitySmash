@@ -17,7 +17,7 @@ from freefall.telemetry import read_run
 from freefall.types import DisplayGeometry, Frame
 
 
-@pytest.mark.parametrize("stage", ["first token", "holding shift", "monitor lost", "single Esc"])
+@pytest.mark.parametrize("stage", ["first token", "holding shift", "dragging", "monitor lost", "single Esc"])
 def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
     async def run():
         stalled = asyncio.Event()
@@ -38,6 +38,10 @@ def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
                 if stage in {"holding shift", "monitor lost"}:
                     yield "hold shift\n"
                     while not recorder.posted:
+                        await asyncio.sleep(0)
+                elif stage == "dragging":
+                    yield "move 10 10\nhold mouse\nmove 80 50\n"
+                    while len(recorder.posted) < 3:
                         await asyncio.sleep(0)
                 stalled.set()
                 await resume.wait()
@@ -80,11 +84,17 @@ def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
                 events = read_run(next(tmp_path.glob("*.jsonl")))
                 assert [e["status"] for e in events if e["type"] == "run_done"] == ["stopped"]
             assert closed.is_set() and not monitors
-            expected = (
-                [("key_down", "shift"), ("key_up", "shift")] if stage in {"holding shift", "monitor lost"} else []
-            )
-            assert [(e.kind, e.key) for e in recorder.posted] == expected
-            assert at_close == [kind for kind, key in expected]
+            if stage == "dragging":
+                assert at_close == ["mouse_move", "mouse_down", "mouse_drag", "mouse_drag", "mouse_up"]
+                start = recorder.posted[0]
+                back, release = recorder.posted[-2:]
+                assert (back.x, back.y) == (release.x, release.y) == (start.x, start.y)
+            else:
+                expected = (
+                    [("key_down", "shift"), ("key_up", "shift")] if stage in {"holding shift", "monitor lost"} else []
+                )
+                assert [(e.kind, e.key) for e in recorder.posted] == expected
+            assert at_close == [e.kind for e in recorder.posted]
         finally:
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
