@@ -1,4 +1,5 @@
 """The optional wake word applies to each completed utterance, including follow-ups."""
+
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -41,8 +42,12 @@ def test_wake_word_applies_to_every_utterance(tmp_path):
     decider = FakeDecider({"addressed_to_agent": 0.95, "intent_complete": 0.95})
     intents, finals = [], []
     pipe = audio.VoicePipeline(
-        stt, decider, partial_every_s=0, require_wake_word=True,
-        on_intent=intents.append, on_final=finals.append,
+        stt,
+        decider,
+        partial_every_s=0,
+        require_wake_word=True,
+        on_intent=intents.append,
+        on_final=finals.append,
     )
     events = asyncio.run(pipe.run(playback(path)))
     assert stt.transcribe.await_count == len(words)
@@ -52,22 +57,29 @@ def test_wake_word_applies_to_every_utterance(tmp_path):
     assert [event.text for event in events if event.text] == finals
 
 
-@pytest.mark.parametrize(("decider", "words"), [
-    (LocalDecider(), "Freefall, see you tomorrow"),
-    (LocalDecider(), "Freefall, Freefall!"),
-    (LocalDecider(), "Freefall, Freefall, see you tomorrow"),
-    (FakeDecider({"addressed_to_agent": 0.1}), "Freefall, open mail"),
-    (SimpleNamespace(decide=AsyncMock(return_value=[])), "Freefall, open mail"),
-    (SimpleNamespace(decide=AsyncMock(side_effect=RuntimeError("private text"))), "Freefall, open mail"),
-    (None, "Freefall, open mail"),
-])
+@pytest.mark.parametrize(
+    ("decider", "words"),
+    [
+        (LocalDecider(), "Freefall, see you tomorrow"),
+        (LocalDecider(), "Freefall, Freefall!"),
+        (LocalDecider(), "Freefall, Freefall, see you tomorrow"),
+        (FakeDecider({"addressed_to_agent": 0.1}), "Freefall, open mail"),
+        (SimpleNamespace(decide=AsyncMock(return_value=[])), "Freefall, open mail"),
+        (SimpleNamespace(decide=AsyncMock(side_effect=RuntimeError("private text"))), "Freefall, open mail"),
+        (None, "Freefall, open mail"),
+    ],
+)
 def test_wake_word_alone_cannot_pass_the_address_check(tmp_path, decider, words):
     path = tmp_path / "side-talk.wav"
     audio.write_wav(path, SPEECH, RATE)  # end of file flushes the last utterance
     stt = SimpleNamespace(transcribe=AsyncMock(return_value=words))
     delivered = []
     pipe = audio.VoicePipeline(
-        stt, decider, require_wake_word=True, on_intent=delivered.append, on_final=delivered.append,
+        stt,
+        decider,
+        require_wake_word=True,
+        on_intent=delivered.append,
+        on_final=delivered.append,
     )
     events = asyncio.run(pipe.run(playback(path)))
     assert not delivered
@@ -89,7 +101,7 @@ def test_wake_word_does_not_keep_transcription_error_details(tmp_path):
     stt = SimpleNamespace(transcribe=AsyncMock(side_effect=RuntimeError("private transcript")))
     pipe = audio.VoicePipeline(stt, LocalDecider(), require_wake_word=True)
     events = asyncio.run(pipe.run(playback(path)))
-    assert [e.kind for e in events] == ["ignored"]
+    assert [(e.kind, e.text) for e in events] == [("stt_error", "RuntimeError")]
     assert "private transcript" not in repr(events)
 
 

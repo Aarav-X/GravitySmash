@@ -7,6 +7,7 @@ addressed to the agent with p >= `act_threshold`, `on_intent(partial)` fires
 and the brain can start. The final transcript is delivered later through
 `on_final` so the brain can correct course.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +19,7 @@ from typing import AsyncIterator, Awaitable, Callable
 from ..decide import base as dq
 from ..decide.base import Decider
 from .stt import STT
+from .utterance import clean_transcript
 from .vad import EnergyVAD
 
 # Recognizers can split or hyphenate the name. Strip repeated calls together.
@@ -36,12 +38,36 @@ INTENT_COMPLETE = dq.Question(
 
 @dataclass
 class VoiceEvent:
-    kind: str  # partial | intent | final | ignored
+    kind: str  # partial | intent | final | ignored | stt_error
     text: str
     t: float  # seconds since pipeline start
     probability: float | None = None
     stt_ms: float = 0.0
     decide_ms: float = 0.0
+
+
+class TranscriptionFailed(RuntimeError):
+    """Speech was heard but could not be transcribed: not the same as silence
+    or speech meant for someone else (public issue #166)."""
+
+
+def stt_failure_reason(exc: BaseException) -> str:
+    """A short reason for a failed transcription: a status code or the kind of
+    failure, never the provider's response text."""
+    import httpx
+
+    if isinstance(exc, httpx.TimeoutException):
+        return "timed out"
+    if isinstance(exc, httpx.ConnectError):
+        return "no server answered"
+    if isinstance(exc, httpx.TransportError):
+        return "network error"
+    text = str(exc)
+    if m := re.search(r"\bHTTP (\d{3})\b", text):
+        return f"HTTP {m.group(1)}"
+    if "no API key" in text:
+        return "no API key"
+    return type(exc).__name__
 
 
 @dataclass
@@ -52,6 +78,8 @@ class VoicePipeline:
     act_threshold: float = 0.7
     min_words_for_intent: int = 4
     events: list[VoiceEvent] = field(default_factory=list)
+    # Reasons of the final transcriptions that failed (stt_failure_reason).
+    stt_failures: list[str] = field(default_factory=list)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
     require_wake_word: bool = False
@@ -92,7 +120,7 @@ class VoicePipeline:
             nonlocal pending_fired
             t0 = time.perf_counter()
             try:
-                text = await self.stt.transcribe(pcm, rate)
+                text = clean_transcript(await self.stt.transcribe(pcm, rate))
             except Exception:
                 return
             stt_ms = (time.perf_counter() - t0) * 1000
@@ -131,7 +159,9 @@ class VoicePipeline:
                         self._fired = False
                     elif ev.kind == "speech" and not self.require_wake_word:
                         # A partial transcript can still gain or lose the wake word.
-                        if time.monotonic() - last_partial >= self.partial_every_s and (pending is None or pending.done()):
+                        if time.monotonic() - last_partial >= self.partial_every_s and (
+                            pending is None or pending.done()
+                        ):
                             last_partial = time.monotonic()
                             pending_fired = False
                             pending = asyncio.create_task(partial(ev.pcm, rate))
@@ -151,10 +181,11 @@ class VoicePipeline:
     async def _final(self, pcm: bytes, rate: int, start: float) -> None:
         t0 = time.perf_counter()
         try:
-            text = await self.stt.transcribe(pcm, rate)
+            text = clean_transcript(await self.stt.transcribe(pcm, rate))
         except Exception as exc:
-            detail = "stt failed" if self.require_wake_word else f"stt failed: {exc}"
-            self.events.append(VoiceEvent("ignored", detail, time.monotonic() - start))
+            reason = stt_failure_reason(exc)
+            self.stt_failures.append(reason)
+            self.events.append(VoiceEvent("stt_error", reason, time.monotonic() - start))
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
