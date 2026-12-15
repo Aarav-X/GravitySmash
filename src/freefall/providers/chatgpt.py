@@ -109,6 +109,8 @@ INSTALL_HINT = ("Freefall could not find a trusted Codex CLI. Install it yoursel
 # Groups whose members can already act as root (macOS): a folder they may write
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
+# The ChatGPT desktop app ships its own Codex CLI.
+CHATGPT_APP_BIN = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
@@ -118,6 +120,7 @@ def _candidate_dirs(home: Path) -> list[str]:
     dirs = [str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", str(home / ".npm-global/bin"),
             str(home / ".bun/bin"), str(home / ".volta/bin"), str(home / ".cargo/bin")]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    dirs.append(CHATGPT_APP_BIN)  # last: a Codex the user installed separately wins
     return dirs
 
 

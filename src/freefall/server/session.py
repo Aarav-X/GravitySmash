@@ -19,10 +19,11 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, blind, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
@@ -597,7 +598,9 @@ class Session:
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
-        except Exception:
+        except Exception as exc:
+            # The client only gets a generic message; the reason goes to the brain log.
+            print(f"live start failed: {redact(f'{type(exc).__name__}: {exc}')[:300]}", flush=True)
             await backend.close()
             await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
             raise ValueError("live session failed to start")
@@ -649,7 +652,8 @@ class Session:
         self.validate_mode(self.mode)
         if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
             return ["denied: " + DryRunOnly.MESSAGE]
-        await self.fresh()
+        if not blind(lines):
+            await self.fresh()
         try:
             return await self.brain().raw(lines)
         finally:

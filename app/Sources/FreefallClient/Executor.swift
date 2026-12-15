@@ -408,6 +408,18 @@ public final class Executor {
         return failed ? "open_failed" : nil
     }
 
+    /// The process showing `target` (Finder for a folder), nil when unknown.
+    /// Replaceable in tests.
+    public var openedPID: (OpenTarget) -> pid_t? = { target in
+        switch target {
+        case .folder:
+            return NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier
+        case .app(let path):
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.resolvingSymlinksInPath() == url }?.processIdentifier
+        }
+    }
+
     /// With a target app, `open` may only bring that app forward.
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
@@ -418,9 +430,10 @@ public final class Executor {
     }
 
     /// `open "name"`: no input events. Dry-run resolves and reports only.
-    /// Background opens without bringing anything forward; drive brings it
-    /// forward. A session with a target app opens only that app. What the
-    /// brain gets back is the kind (app or folder), never another app's name.
+    /// Without a target app the opened app comes forward in every mode: the
+    /// user asked for it, and the next commands and frames must be about it.
+    /// A session with a target app opens only that app, and only drive brings
+    /// it forward. What the brain gets back is the kind (app or folder), never another app's name.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
@@ -439,7 +452,11 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if !held.isEmpty { releaseAll() }  // never carry held input into another app
+        if let err = performOpen(target, mode == .drive || targetApp == nil) { return fail(err) }
+        // Keys and text that follow belong to what was just opened, not to the
+        // app used before.
+        if targetApp == nil { lastPID = openedPID(target) }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
     }
 

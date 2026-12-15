@@ -28,7 +28,7 @@ press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifie
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)
 wait MS                   (max 10000)
-open "App Name"           (launch or bring forward an app, or open a folder)
+open "App Name"           (open an app or folder, or bring it forward, e.g. open "Google Chrome", open "Downloads")
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken/printed to the user, keep it brief)
 note "text"               (remember something for later turns)

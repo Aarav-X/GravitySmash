@@ -34,12 +34,15 @@ public enum ChatGPTPlan {
         public var usable: Bool { self == .chatgpt }
     }
 
+    /// The ChatGPT desktop app ships its own Codex CLI. Searched last of these.
+    static let chatGPTAppBin = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"
+
     /// The usual install folders, searched before PATH so an earlier PATH
     /// folder cannot shadow a normal install. Kept in step with
     /// `_candidate_dirs` in src/freefall/providers/chatgpt.py.
     public static func candidateDirectories(home: String, nvmBins: [String] = []) -> [String] {
         ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.npm-global/bin",
-         "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.cargo/bin"] + nvmBins.sorted(by: >)
+         "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.cargo/bin"] + nvmBins.sorted(by: >) + [chatGPTAppBin]
     }
 
     /// PATH folders that may be searched: absolute only. Empty, relative and

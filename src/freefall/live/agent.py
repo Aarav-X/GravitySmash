@@ -38,6 +38,8 @@ Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    open "Google Chrome"   open "Downloads"
+  open starts an app or folder by its name in Applications, or brings it forward when it runs. Apple's own apps go by their English names, whatever language the user speaks ("Rechner" is "Calculator", "Systemeinstellungen" is "System Settings"). If it is not found, try the full name ("Microsoft Word", not "Word"). It also works when you cannot see the screen. It is the only way to open or switch apps: cmd+space (Spotlight) and cmd+tab do not work here.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -50,7 +52,7 @@ If a tool fails, fix it or tell the user in a few words. If the user corrects yo
 TOOLS = [
     ToolSpec(
         "act",
-        "Run Freefall command lines in order (click @\"target\", type \"text\", press KEY, scroll, wait). Use @\"description\" or a find ref instead of coordinates.",
+        "Run Freefall command lines in order (click @\"target\", type \"text\", press KEY, scroll, wait, open \"App name\"). Use @\"description\" or a find ref instead of coordinates.",
         {
             "type": "object",
             "properties": {"lines": {"type": "array", "items": {"type": "string"}, "description": "One command per item."}},

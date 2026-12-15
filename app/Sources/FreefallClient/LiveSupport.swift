@@ -88,8 +88,12 @@ extension String {
 public final class VoicePlayer {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+    var format: AVAudioFormat { Self.format }
     var started = false
+    /// The speaker of an echo-cancelling mic, while one is open. Playing there
+    /// is what lets the mic subtract the agent's own voice.
+    public var echoCancelled: (() -> AVAudioPlayerNode?)?
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
@@ -103,6 +107,11 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
+        if let speaker = echoCancelled?() {
+            stop()  // never two outputs at once
+            speaker.scheduleBuffer(buf)
+            return
+        }
         if !started {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
@@ -115,6 +124,10 @@ public final class VoicePlayer {
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
+        if let speaker = echoCancelled?() {
+            speaker.stop()
+            speaker.play()
+        }
         guard started else { return }
         node.stop()
         node.play()

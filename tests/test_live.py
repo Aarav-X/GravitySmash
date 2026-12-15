@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from freefall.capture.ring import FrameRing
 from freefall.config import Config
 from freefall.live import make_backend, match_ax
 from freefall.live.agent import voiced
@@ -349,3 +350,56 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_live_and_planner_know_the_open_command():
+    from freefall.brain.prompt import SYSTEM_PROMPT
+    from freefall.commands import Command, parse_line
+    from freefall.live.agent import LIVE_PROMPT
+
+    for prompt in (LIVE_PROMPT, SYSTEM_PROMPT):
+        assert 'open "Google Chrome"' in prompt
+        assert "cmd+space opens Spotlight" not in prompt
+    cmd = parse_line('open "Google Chrome"')
+    assert isinstance(cmd, Command) and cmd.args["text"] == "Google Chrome"
+
+
+def test_live_act_sends_open_to_the_session():
+    from freefall.live.agent import LiveAgent
+
+    async def run():
+        session = Mock()
+        session.ring.newest.return_value = None
+        session.live_act = AsyncMock(return_value=["ok"])
+        agent = LiveAgent(session, Mock(), Mock(), Mock())
+        out = await agent.tool_act(['open "Google Chrome"'])
+        assert out["ok"], out
+        session.live_act.assert_awaited_once_with(['open "Google Chrome"'])
+
+    asyncio.run(run())
+
+
+def test_open_reaches_the_app_without_a_screen_image():
+    """Screen Recording denied: no frame ever arrives, `open` must still work."""
+    async def run():
+        s, _ = local_session()
+        s.local, s.mode, s.modes, s.ring = False, "background", ["background"], FrameRing()
+        s.fresh_after = s.clock.now()  # as after Esc twice
+        s.emit, sent = AsyncMock(), []
+
+        async def request(key, kind, timeout, **data):
+            sent.append((kind, data))
+            return {"ok": True}
+
+        s.request = request
+        out = await asyncio.wait_for(s.live_act(['open "Google Chrome"']), 2)
+        s.fresh_after = None
+        with pytest.raises(ValueError, match="Screen Recording"):
+            await s.live_act(["press cmd+l"])
+        return out, sent
+
+    out, sent = asyncio.run(run())
+    assert out == ['open "Google Chrome" (ok)']
+    assert [k for k, _ in sent] == ["computer.commands"]
+    cmd = sent[0][1]["cmds"][0]
+    assert cmd["line"] == 'open "Google Chrome"' and "frame_seq" not in cmd

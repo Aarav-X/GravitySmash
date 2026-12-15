@@ -111,7 +111,7 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
-    lazy var voice = VoicePlayer()
+    public private(set) lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var stateTimer: Timer?
 

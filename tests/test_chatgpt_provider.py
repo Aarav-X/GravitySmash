@@ -27,6 +27,25 @@ from freefall.server import Hub
 from freefall.server.session import HEADER
 from freefall.types import Frame
 
+@pytest.fixture(autouse=True)
+def no_chatgpt_app(monkeypatch, tmp_path):
+    """The tests must not find the Codex CLI of a ChatGPT app on this Mac."""
+    monkeypatch.setattr(chatgpt, "CHATGPT_APP_BIN", str(tmp_path / "no-chatgpt-app"))
+
+
+def test_the_chatgpt_apps_codex_is_found_last(monkeypatch, tmp_path):
+    app, home = tmp_path / "app-bin", tmp_path / "home"
+    for folder in (app, home / ".local/bin"):
+        folder.mkdir(parents=True)
+        (folder / "codex").write_text("#!/bin/sh\n")
+        (folder / "codex").chmod(0o755)
+    monkeypatch.setattr(chatgpt, "CHATGPT_APP_BIN", str(app))
+    monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda h: [str(h / ".local/bin"), chatgpt.CHATGPT_APP_BIN])
+    assert chatgpt.find_codex(env={"PATH": ""}, home=home) == str(home / ".local/bin/codex")
+    (home / ".local/bin/codex").unlink()
+    assert chatgpt.find_codex(env={"PATH": ""}, home=home) == str(app / "codex")
+
+
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
