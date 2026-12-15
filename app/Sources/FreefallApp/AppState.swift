@@ -55,7 +55,7 @@ final class AppState: ObservableObject {
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky") } }
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
-    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
+    @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy; if showBuddy { overlay.show() } else { overlay.hide() } } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
@@ -273,6 +273,18 @@ final class AppState: ObservableObject {
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.error = { [weak self, weak s] e in
+            guard let self, let s, self.session === s else { return }
+            self.overlay.model.showError(e.message)
+            self.brainNote = e.message
+        }
+        // Safety start stamps the cmd_id; commandDone() consumes it by
+        // WireCommand.cmd_id to measure the confirmation wait. Finished
+        // leaves the entry in place until commandDone removes it.
+        s.events.safety = { [weak self, weak s] ev, finished in
+            guard let self, let s, self.session === s else { return }
+            if !finished { self.confirmStarted[ev.cmd_id] = Date() }
+        }
         s.events.log = { NSLog("Freefall: %@", $0) }
         status = .connecting
         session = s
@@ -339,9 +351,13 @@ final class AppState: ObservableObject {
         if listening { stopListening() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            // Hop to main before seq/sendAudio: sendAudio -> ensureCapture()
+            // mutates session capture state, not safe on the audio thread.
+            DispatchQueue.main.async {
+                guard let self, self.live else { return }
+                self.audioSeq &+= 1
+                self.session?.sendAudio(c, seq: self.audioSeq)
+            }
         }
         do { try mic.start() } catch {
             overlay.model.showError("Microphone unavailable")
@@ -370,9 +386,13 @@ final class AppState: ObservableObject {
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            // Hop to main before seq/sendAudio: sendAudio -> ensureCapture()
+            // mutates session capture state, not safe on the audio thread.
+            DispatchQueue.main.async {
+                guard let self, self.listening else { return }
+                self.audioSeq &+= 1
+                self.session?.sendAudio(c, seq: self.audioSeq)
+            }
         }
         do {
             try mic.start()

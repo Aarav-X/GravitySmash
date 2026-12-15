@@ -54,6 +54,14 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public func close() {
         task?.cancel(with: .normalClosure, reason: nil)
         isOpen = false
+        // Free the session (and with it this delegate) instead of leaving it
+        // alive until the whole connection object is released. A closed
+        // connection is never reconnected: each attempt builds a new
+        // ClientSession/BrainConnection (AppState.openSession), and
+        // ClientSession.start() connects exactly once, so nothing can call
+        // connect() on this invalidated session. Accessing the lazy session
+        // here is harmless even if connect() never ran.
+        session.invalidateAndCancel()
     }
 
     public func send(_ env: Envelope) {

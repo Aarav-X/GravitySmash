@@ -36,6 +36,12 @@ public final class BrainProcess {
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
+        // brain.json names a python to execute on launch, so only trust it
+        // when it was written by the current user: a file owned by anyone
+        // else (or with no readable owner) is ignored, and launch falls
+        // back to the venv next to the app / `uv run`.
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: installURL.path),
+              attrs[.ownerAccountName] as? String == NSUserName() else { return nil }
         guard let d = try? Data(contentsOf: installURL) else { return nil }
         return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
     }
@@ -98,7 +104,16 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
-        var env = ProcessInfo.processInfo.environment
+        // Allowlist, not wholesale inheritance: only variables the brain
+        // needs to run reach the child, so a stale provider key (or any
+        // other secret) sitting in the parent's environment cannot leak
+        // into the brain unless it is explicitly passed in `keys`. Locale
+        // variables (LC_*) ride along with LANG/LANGUAGE.
+        let inherited = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TMPDIR", "SHELL", "TERM"]
+        var env: [String: String] = [:]
+        for (k, v) in ProcessInfo.processInfo.environment where inherited.contains(k) || k.hasPrefix("LC_") {
+            env[k] = v
+        }
         for (k, v) in keys where !v.isEmpty { env[k] = v }
         if !brainToken.isEmpty { env["FREEFALL_BRAIN_TOKEN"] = brainToken }
         env["PYTHONUNBUFFERED"] = "1"

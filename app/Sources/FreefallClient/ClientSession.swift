@@ -162,6 +162,16 @@ public final class ClientSession {
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)
+        // halt's release now runs async on the serial `work` queue. close() is
+        // the dying/session-replacing path (app quit, reconnect), where nothing
+        // would retain the session long enough for a fire-and-forget block, so
+        // wait -- bounded -- for that queue to drain behind the release. The
+        // sentinel is queued after halt's release; on this dedicated serial
+        // queue (never the caller's) the wait cannot deadlock, and the timeout
+        // bounds even a hung in-flight AX/CGEvent call.
+        let drained = DispatchSemaphore(value: 0)
+        work.async { drained.signal() }
+        _ = drained.wait(timeout: .now() + 2)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
@@ -177,7 +187,11 @@ public final class ClientSession {
     }
 
     func opened() {
-        let displays = Displays.all().map(Displays.info)
+        // Advertise only the display capture actually grabs (main display by
+        // default): out-of-frame points for other displays would be rejected
+        // or clamped inconsistently downstream.
+        let captured = capturer?.capturedGeometry ?? Displays.geometry(for: config.capture.displayID)
+        let displays = Displays.all().filter { $0.id == captured.id }.map(Displays.info)
         // Mutual auth: fresh nonce per session.create; the brain must prove
         // it holds the same token (auth_proof in session.created) before we
         // send frames or run commands. No token = legacy, warned once.
@@ -652,6 +666,17 @@ public final class ClientSession {
     }
 
     /// Cancel pending work, release held input, tell the brain.
+    ///
+    /// Non-blocking on the caller (the main/tap paths that invoke Stop): the
+    /// ids, queue, in-flight slot, generation and busy flag are all captured
+    /// and cleared synchronously, so Stop feels instant and Esc is never
+    /// delayed by in-flight AX/CGEvent work. Only the release itself runs
+    /// async on the serial work queue (behind any command already executing
+    /// there, so it cannot race that command's held state), and the NACK is
+    /// sent from main once the release lands. The executors are captured
+    /// directly (not via self) so the release still happens if the session
+    /// is dropped before the block runs; close() additionally bounds the
+    /// drain with a semaphore wait.
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
@@ -659,27 +684,52 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
-        let released = work.sync {
-            simulation.releaseAll()
-            return executor.releaseAll()
-        }
-        guard let scope else { return }
-        if !ids.isEmpty || scope == .escape || !released.isEmpty {
-            send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
-            events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
+        let sim = simulation
+        let exec = executor
+        work.async {
+            let released = sim.releaseAll() + exec.releaseAll()
+            guard let scope else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if !ids.isEmpty || scope == .escape || !released.isEmpty {
+                    self.send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
+                    self.events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
+                }
+            }
         }
     }
 
     /// Release held keys and buttons if the process dies with them down.
+    ///
+    /// Termination signals are delivered via DispatchSourceSignal sources,
+    /// whose handlers run on a dispatch queue -- a safe context for Swift
+    /// and CGEvent posting. The previous raw signal() handlers called
+    /// Swift directly in (async-)signal context, which is unsafe. The
+    /// default action is ignored with signal(SIG_IGN) as DispatchSourceSignal
+    /// requires, otherwise the process would die before delivery; the
+    /// handler releases, then restores SIG_DFL and re-raises, preserving the
+    /// previous exit semantics. Installed once (start() runs per session,
+    /// e.g. on every reconnect): `current` is refreshed every call and the
+    /// atexit handler reads it at exit, but sources/handlers are registered
+    /// only on the first call. Install happens on the start() caller's
+    /// (main) thread before connecting, which is what makes the plain
+    /// static flag sound here.
     func installCrashRelease() {
         ClientSession.current = self
+        guard !Self.crashReleaseInstalled else { return }
+        Self.crashReleaseInstalled = true
         atexit { ClientSession.current?.executor.releaseAll() }
+        let releaseQueue = DispatchQueue(label: "freefall.crash-release")
         for sig in [SIGINT, SIGTERM, SIGHUP] {
-            signal(sig) { s in
+            _ = signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: releaseQueue)
+            source.setEventHandler {
                 ClientSession.current?.executor.releaseAll()
-                signal(s, SIG_DFL)
-                raise(s)
+                _ = signal(sig, SIG_DFL)
+                raise(sig)
             }
+            Self.crashSources.append(source)
+            source.resume()
         }
     }
 
@@ -732,6 +782,11 @@ public final class ClientSession {
         for i in x.indices { diff |= x[i] ^ y[i] }
         return diff == 0
     }
+
+    /// Retained for the process lifetime: a deallocated DispatchSourceSignal
+    /// stops delivering signals.
+    private static var crashSources: [DispatchSourceSignal] = []
+    private static var crashReleaseInstalled = false
 
     nonisolated(unsafe) static weak var current: ClientSession?
 }

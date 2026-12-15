@@ -79,6 +79,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public private(set) var framesSeen = 0
     public private(set) var framesSent = 0
 
+    /// The display this capturer actually captures: once `start()` has
+    /// resolved the stream's display into `fullDisplay`, that geometry;
+    /// before the stream starts, the display named by `options.displayID`
+    /// (which `init` also seeds `fullDisplay` from). Only this display is
+    /// ever grabbed, so only it should be advertised in `session.create`.
+    public var capturedGeometry: DisplayGeometry {
+        stream != nil ? fullDisplay : Displays.geometry(for: options.displayID)
+    }
+
     public init(options: CaptureOptions, clock: SessionClock, onFrame: @escaping (CapturedFrame) -> Void) {
         self.options = options
         self.clock = clock

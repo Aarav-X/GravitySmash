@@ -34,9 +34,19 @@ import Testing
         #expect(!b.running)
     }
 
-    @Test func brainThatExitsIsExplained() {
+    @Test func brainThatExitsIsExplained() throws {
+        // The recorded python must live under a real root's .venv (trust rule);
+        // an immediate-exit script there stands in for a brain that dies.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-fake-root-\(UUID().uuidString)")
+        let binDir = root.appendingPathComponent(".venv/bin")
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try "[project]\nname = \"fake\"\n".write(to: root.appendingPathComponent("pyproject.toml"), atomically: true, encoding: .utf8)
+        let script = binDir.appendingPathComponent("python")
+        try "#!/bin/sh\nexit 1\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        defer { try? FileManager.default.removeItem(at: root) }
         let b = BrainProcess()
-        b.install = BrainLaunch.Install(python: "/usr/bin/false")
+        b.install = BrainLaunch.Install(python: script.path, root: root.path)
         b.bundlePath = "/nonexistent/app/build/Freefall.app"
         b.logURL = scratchLog("exits")
         b.startTimeout = 5

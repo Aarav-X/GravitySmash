@@ -212,6 +212,10 @@ public final class OverlayController {
     }
 
     func step() {
+        // Hidden buddy (AppState showBuddy off): the 60 Hz timer from show()
+        // may still be running, but a visible=false overlay should cost
+        // ~nothing even if hide() was never called.
+        guard model.visible else { return }
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
         // Clicks pass through except over a pill.

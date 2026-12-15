@@ -86,13 +86,26 @@ public enum BrainLaunch {
 
     /// Pick the command: recorded venv Python, then the venv next to the app,
     /// then `uv run` in the repo. `exists` is injected for tests.
+    ///
+    /// Trust rule for the recorded python: brain.json is just a file another
+    /// local process (or user) could have written, so `install.python` is
+    /// only honoured when it lies under `<root>/.venv/` for a root that
+    /// passed the pyproject.toml check below (the install root or the root
+    /// next to the app). A python anywhere else is ignored and selection
+    /// falls through to the roots' own venv pythons, then `uv run`.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String,
                                exists: (String) -> Bool) throws -> Command {
         let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
-        let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
+        func venvPrefix(_ root: String) -> String {
+            root.hasSuffix("/") ? root + ".venv/" : root + "/.venv/"
+        }
+        let trustedPython = install?.python.flatMap { py in
+            roots.contains { py.hasPrefix(venvPrefix($0)) } ? py : nil
+        }
+        let pythons = [trustedPython] + roots.map { $0 + "/.venv/bin/python" }
         if let py = pythons.compactMap({ $0 }).first(where: exists) {
             return Command(executable: py, arguments: serve)
         }
