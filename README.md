@@ -217,7 +217,9 @@ If short push-to-talk clips are transcribed in the wrong language, add an ISO 63
 stt_language = "fr"
 ```
 
-Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
+Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, OpenRouter, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
+
+The default speech-to-text model uses OpenAI when an OpenAI key is available. If it is missing and an OpenRouter key is available, Freefall sends voice audio to OpenRouter using `openai/gpt-4o-mini-transcribe` instead; OpenRouter charges apply. `freefall doctor` shows the active speech-to-text service. An explicitly selected local or other speech-to-text service is unchanged.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 

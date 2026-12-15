@@ -475,17 +475,18 @@ LOCAL_STT_START = (
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
-    from .audio.stt import LOCAL_VENDOR, language_name, probe_local
+    from .audio.stt import LOCAL_VENDOR, effective_stt_spec, language_name, probe_local
 
-    vendor, _ = split_spec(cfg.stt)
+    spec = effective_stt_spec(cfg.stt, cfg)
+    vendor, _ = split_spec(spec)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
-        key = _key_vendor(cfg.stt)
+        key = _key_vendor(spec)
         missing = key is not None and cfg.api_key(key) is None
-        line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
+        line = f"{spec}, audio is {where}{lang}" + (" (key missing)" if missing else "")
         fix = None
         if missing:
             fix = (
@@ -1172,12 +1173,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
+    from .audio.stt import effective_stt_spec
+
     notes = []
+    effective_stt = effective_stt_spec(cfg.stt, cfg)
+    if effective_stt != cfg.stt:
+        notes.append(f"speech-to-text {cfg.stt} has no OpenAI key, using {effective_stt} via OpenRouter")
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
     if (
-        not _vendor_has_key(cfg, cfg.stt)
+        not _vendor_has_key(cfg, effective_stt)
         and _key_vendor(cfg.provider) == "deepseek"
         and _vendor_has_key(cfg, cfg.provider)
     ):
