@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import time
+from contextlib import aclosing
 from pathlib import Path
 
 from . import __version__
@@ -337,7 +338,11 @@ async def _run_async(args, cfg: Config) -> int:
     voice_task = None
     try:
         if args.voice or args.voice_file:
-            task_text = await _voice_start(args, cfg, decider, brain, out)
+            try:
+                task_text = await _voice_start(args, cfg, decider, brain, out)
+            except Exception as exc:
+                out(f"voice input unavailable: {exc}")
+                return 2
             if task_text is None:
                 out("no utterance addressed to the agent; nothing to do")
                 return 1
@@ -401,13 +406,30 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
-    async def run_pipe():
-        await pipe.run(source)
-        if not first.done():
-            first.set_result(None)
+    async def run_pipe() -> None:
+        try:
+            async with aclosing(source):
+                await pipe.run(source)
+        except asyncio.CancelledError:
+            first.cancel()
+            raise
+        except Exception as exc:
+            if not first.done():
+                first.set_exception(exc)
+            elif not first.cancelled():
+                out(f"voice input stopped: {exc}")
+        else:
+            if not first.done():
+                first.set_result(None)
 
-    brain._voice_task = asyncio.create_task(run_pipe())  # type: ignore[attr-defined]
-    return await first
+    worker = asyncio.create_task(run_pipe())
+    brain._voice_task = worker  # type: ignore[attr-defined]
+    try:
+        return await first
+    except asyncio.CancelledError:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
 
 
 def cmd_run(args) -> int:
