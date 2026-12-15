@@ -454,6 +454,38 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
+async def _run_planner(brain, task_text: str, stop: asyncio.Event):
+    """Wake a stalled CLI run on double Esc, even if no more tokens arrive."""
+    from .brain import RunResult
+
+    if not stop.is_set() and not brain.killswitch.stopped:
+        planner = asyncio.create_task(brain.run(task_text))
+        stopped = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait((planner, stopped), return_when=asyncio.FIRST_COMPLETED)
+            if planner.done():
+                return planner.result()
+            # A provider may take time to close its stream. The stop flag
+            # already blocks new input, so release any keys or buttons now.
+            brain.executor.release_all()
+        finally:
+            planner.cancel()
+            stopped.cancel()
+            await asyncio.gather(planner, stopped, return_exceptions=True)
+
+    # A cancelled run never reaches the planner's usual final log entry.
+    timings = brain.timings
+    result = RunResult("stopped", summary=brain.killswitch.reason or "stopped", timings=timings,
+                       turns=max((t.turn for t in timings), default=0),
+                       commands=len({(t.turn, t.index) for t in timings}))
+    if brain.telemetry:
+        for t in timings:
+            brain.telemetry.event("timing", **t.to_dict())
+        brain.telemetry.event("run_done", status=result.status, summary=result.summary,
+                              turns=result.turns, commands=result.commands, error=None)
+    return result
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
@@ -524,14 +556,20 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     monitor = None
+    stop = asyncio.Event()
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
+
+        def on_kill():
+            stop.set()
+            out("KILL SWITCH: Esc x2, stopping")
+
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=(lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")) if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            on_kill=lambda: loop.call_soon_threadsafe(on_kill),
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
@@ -564,7 +602,7 @@ async def _run_async(args, cfg: Config) -> int:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        result = await _run_planner(brain, task_text, stop)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise

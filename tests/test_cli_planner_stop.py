@@ -1,0 +1,106 @@
+"""Drive the CLI monitor with synthetic events. No hooks, desktop or live input."""
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from freefall import cli, providers
+from freefall.act import backend
+from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
+from freefall.act.quartz import DryRunBackend
+from freefall.capture import backends, displays
+from freefall.capture.capturer import Capturer
+from freefall.config import Config
+from freefall.providers.fake import FakeProvider
+from freefall.telemetry import read_run
+from freefall.types import DisplayGeometry, Frame
+
+
+@pytest.mark.parametrize("stage", ["first token", "holding shift", "single Esc"])
+def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
+    async def run():
+        stalled = asyncio.Event()
+        resume = asyncio.Event()
+        closed = asyncio.Event()
+        at_close = []
+        monitors = []
+        provider = FakeProvider()
+        recorder = DryRunBackend()
+        display = DisplayGeometry(1, 0, 0, 640, 480)
+
+        def start(monitor):
+            monitors.append(monitor)
+            return monitor
+
+        async def stream(*args, **kwargs):
+            try:
+                if stage == "holding shift":
+                    yield "hold shift\n"
+                    while not recorder.posted:
+                        await asyncio.sleep(0)
+                stalled.set()
+                await resume.wait()
+                yield 'say "Which row?"\n'
+            finally:
+                at_close.extend(e.kind for e in recorder.posted)
+                closed.set()
+
+        provider.stream = stream
+        monkeypatch.setattr(providers, "get_provider", lambda *_: provider)
+        monkeypatch.setattr(UserInputMonitor, "start", start)
+        monkeypatch.setattr(UserInputMonitor, "stop", lambda monitor: monitors.remove(monitor))
+        monkeypatch.setattr(displays, "pick_display", lambda *_: display)
+        monkeypatch.setattr(displays, "cursor_position", lambda: (10, 10))
+        monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="test"))
+        monkeypatch.setattr(Capturer, "start", lambda c: c.ring.push(Frame(b"test", 640, 480, 0, display=display)))
+        monkeypatch.setattr(backend, "make_input_backend", lambda _: recorder)
+        args = cli.build_parser().parse_args(["run", "--text", "extend selection"])
+        cfg = Config(provider="fake:demo", decider="local", data_dir=str(tmp_path), runs_dir=str(tmp_path))
+        job = asyncio.create_task(cli._run_async(args, cfg))
+        try:
+            await asyncio.wait_for(stalled.wait(), 2)
+            monitor, = monitors
+            monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=1.0)
+            await asyncio.sleep(0)
+            assert not job.done() and not closed.is_set()
+            if stage == "single Esc":
+                resume.set()
+                assert await asyncio.wait_for(job, 1) == 0
+                assert "result: asked" in capsys.readouterr().out
+            else:
+                monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=1.2)
+                assert await asyncio.wait_for(job, 1) == 1
+                assert "result: stopped" in capsys.readouterr().out
+                events = read_run(next(tmp_path.glob("*.jsonl")))
+                assert [e["status"] for e in events if e["type"] == "run_done"] == ["stopped"]
+            assert closed.is_set() and not monitors
+            expected = [("key_down", "shift"), ("key_up", "shift")] if stage == "holding shift" else []
+            assert [(e.kind, e.key) for e in recorder.posted] == expected
+            assert at_close == [kind for kind, key in expected]
+        finally:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_caller_cancellation_still_cancels_the_planner():
+    async def run():
+        started, closed = asyncio.Event(), asyncio.Event()
+
+        async def plan(task):
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+        brain = SimpleNamespace(run=plan, killswitch=SimpleNamespace(stopped=False))
+        job = asyncio.create_task(cli._run_planner(brain, "test", asyncio.Event()))
+        await asyncio.wait_for(started.wait(), 1)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        assert closed.is_set()
+
+    asyncio.run(run())
