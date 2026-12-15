@@ -66,6 +66,7 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        self.spend = {}
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -372,6 +373,7 @@ class Session:
             title=t.title,
             state="stopped" if t.id in self.stopped else t.status,
             notes=self.tasks.notes(t.id),
+            **self.spend.get(t.id, {}),
         )
 
     async def publish_tasks(self):
@@ -421,6 +423,7 @@ class Session:
             telemetry=self.telemetry,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
+                early_done_threshold=None if cfg.daily_budget_usd else 0.8,
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,

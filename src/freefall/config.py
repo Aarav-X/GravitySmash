@@ -63,7 +63,7 @@ CONFIG_PATHS = [
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
-    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
+    "daily_budget_usd", "data_dir", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
@@ -169,6 +169,7 @@ class Config:
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
     # storage
+    daily_budget_usd: float = 0.0  # hosted planner only, zero disables the prompt
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")

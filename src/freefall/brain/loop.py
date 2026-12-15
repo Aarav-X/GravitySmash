@@ -519,6 +519,10 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    async def allow_planner(self, messages, images) -> bool:
+        """Session clients can ask before a request starts, before any dispatch tasks."""
+        return True
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -562,6 +566,8 @@ class Brain:
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
                                guide=self.cfg.guide)
         messages = [Message("system", prompt), Message("user", context)]
+        if not await self.allow_planner(messages, images):
+            return 0, True
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -684,6 +690,9 @@ class Brain:
             self.provider.name, getattr(pt, "input_tokens", None), getattr(pt, "output_tokens", None),
             base_url=getattr(self.provider, "base_url", ""),
         )
+        reported = getattr(pt, "reported_cost_usd", None)
+        if reported is not None:
+            cost = reported
         self._turn_costs.append(cost)
         self._log(
             "turn_done",

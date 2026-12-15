@@ -442,6 +442,9 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     public var task_id: String
     public var state: String
     public var title: String
+    public var planner_usd: Double?
+    public var daily_usd: Double?
+    public var spend_day: String?
     public var notes: [String]?
     public init(taskID: String, state: String, title: String, notes: [String]? = nil) {
         self.task_id = taskID
@@ -460,6 +463,9 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         }
         state = try c.decode(String.self, forKey: .state)
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        planner_usd = try c.decodeIfPresent(Double.self, forKey: .planner_usd)
+        daily_usd = try c.decodeIfPresent(Double.self, forKey: .daily_usd)
+        spend_day = try c.decodeIfPresent(String.self, forKey: .spend_day)
         if let list = try? c.decode([String].self, forKey: .notes) {
             notes = list
         } else if let one = try? c.decode(String.self, forKey: .notes) {

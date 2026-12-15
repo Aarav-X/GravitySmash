@@ -342,6 +342,9 @@
         "task_id": {"type": ["integer", "string"]},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
         "title": {"type": "string"},
+        "planner_usd": {"type": ["number", "null"], "minimum": 0},
+        "daily_usd": {"type": ["number", "null"], "minimum": 0},
+        "spend_day": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]}
       },
       "examples": [{"task_id": 1, "state": "active", "title": "show me a dry run", "notes": []}]

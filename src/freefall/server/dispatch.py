@@ -1,6 +1,10 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import math
 import uuid
+
+from ..pricing import planner_cost_usd
+from ..spend import DailySpend
 from io import BytesIO
 
 from PIL import Image
@@ -236,8 +240,61 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    async def allow_planner(self, messages, images):
+        s = self.executor.s
+        cap = s.cfg.daily_budget_usd
+        if not math.isfinite(cap) or cap < 0:
+            raise ValueError("Invalid daily planner budget")
+        spec = self.provider.name
+        # Conservative allowance for UTF-8 text, image patches and maximum output.
+        # Exact provider tokenization is unknown before sending the request.
+        inputs = sum(len(m.content.encode("utf-8")) + 16 for m in messages)
+        inputs += sum(256 + math.ceil(f.width / 32) * math.ceil(f.height / 32) for f in images)
+        estimate = planner_cost_usd(spec, inputs, self.cfg.max_tokens,
+                                    base_url=getattr(self.provider, "base_url", ""))
+        if estimate == 0:
+            return True
+        self._ticket = self._meter.reserve(estimate, cap)
+        if self._ticket:
+            return True
+        self.executor.release_all()
+        s.state["held"] = []
+        await s.label("Paused")
+        key = uuid.uuid4().hex
+        approved = await s.request(
+            key, "confirm.request", 60, confirm_id=key, countdown_s=60,
+            summary=f"Daily planner budget ${cap:g} may be exceeded or cost is unknown. Allow one turn?",
+        )
+        if approved is not True or s.stopping or self.killswitch.stopped:
+            self.killswitch.trigger("Daily planner budget declined")
+            return False
+        await s.label("Thinking")
+        self._ticket = self._meter.reserve(estimate, cap, approved=True)
+        return True
+
     async def _turn(self, turn):
-        result = await super()._turn(turn)
+        s = self.executor.s
+        self._meter = DailySpend(s.cfg.data_dir)
+        self._ticket = None
+        previous = len(self._turn_costs)
+        try:
+            result = await super()._turn(turn)
+        except BaseException:
+            if self._ticket:
+                self._meter.finish(self._ticket, None)
+            raise
+        if len(self._turn_costs) == previous:
+            return result
+        cost = self._turn_costs[-1]
+        if self._ticket:
+            day, daily = self._meter.finish(self._ticket, cost)
+        else:
+            day, daily = self._meter.current()
+        if s.current is not None:
+            old = s.spend.get(s.current, {}).get("planner_usd", 0.0)
+            total = None if cost is None or old is None else round(old + cost, 9)
+            s.spend[s.current] = dict(planner_usd=total, daily_usd=daily, spend_day=day)
+            await s.publish_tasks()
         await self.report_updates()
         return result
 
