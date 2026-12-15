@@ -19,7 +19,7 @@ from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 from freefall.server.session import HEADER, Session
-from freefall.server.dispatch import WireGate, WireSink, stale
+from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
 
 # Use a shortcut that triggers the real platform's confirmation rule.
@@ -282,25 +282,39 @@ def test_pointer_geometry_has_no_grace_period(size, meta):
         s.tasks.close()
 
 
-def test_moving_crop_rejects_old_click_even_with_identical_jpegs():
+def test_instant_click_rejects_a_crop_that_moves_during_task_update():
     async def run():
-        s = Session(Config(), ws=AsyncMock())
+        s = Session(Config(decider="fake"), ws=AsyncMock())
         s.request = AsyncMock(return_value={"ok": True})
-        s.cmd_id = "c_1"
+
+        async def capture(seq, x):
+            s.media(frame(seq))
+            data = dict(seq=seq, display=7, scale=1, region=[x, 0, 128, 96])
+            await s.receive(json.dumps(dict(type="media.frame.meta", data=data)))
+
+        async def click(x):
+            data = dict(text="click", pointer=dict(x=x, y=5))
+            await s.receive(json.dumps(dict(type="input.text.append", data=data)))
+            await s.job
+
+        async def publish():
+            if s.current:
+                # Same JPEG, first after moving, then at the same position.
+                await capture(s.ring.seq + 1, 400)
+
+        s.publish_tasks = publish
         try:
-            for seq, x in [(17, 20), (18, 400), (19, 400)]:
-                s.media(frame(seq))
-                data = dict(seq=seq, display=7, scale=1, region=[x, 0, 128, 96])
-                await s.receive(json.dumps(dict(type="media.frame.meta", data=data)))
-            old, moved, latest = s.ring.latest(3)
-            assert old.jpeg == moved.jpeg == latest.jpeg
-            sink = WireSink(s)
-            click = parse_line("click 5 5")
-            assert (await sink.execute(click, old)).error == "stale_target"
+            await capture(17, 20)
+            await click(25)
             s.request.assert_not_awaited()
-            assert (await sink.execute(click, moved)).error is None
+            assert (await s.call("tasks"))[0]["state"] == "stopped"
+            events = [json.loads(call.args[0]) for call in s.ws.send.await_args_list]
+            error = next(e["data"] for e in events if e["type"] == "error")
+            assert error["code"] == "instant" and "screen changed" in error["message"]
+            await click(405)
             s.request.assert_awaited_once()
-            assert s.request.await_args.kwargs["cmds"][0]["frame_seq"] == 18
+            cmd = s.request.await_args.kwargs["cmds"][0]
+            assert cmd["frame_seq"] == 18 and cmd["line"] == "click 5 5"
         finally:
             s.tasks.close()
 

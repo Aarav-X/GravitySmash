@@ -554,7 +554,9 @@ class Session:
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
-                await b.raw(lines)
+                # A newer frame can arrive during the update. Keep the frame
+                # whose coordinates instant.plan used so stale() can compare it.
+                await b.raw(lines, frame=frame)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
