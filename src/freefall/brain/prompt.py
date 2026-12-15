@@ -12,6 +12,9 @@ _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
 - Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - Use ctrl+c and ctrl+v for the clipboard. Delete removes the next character, backspace the previous one.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
+_LINUX_SHORTCUTS = """- Prefer keyboard shortcuts: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+w closes a tab, ctrl+c and ctrl+v copy and paste.
+- Never press cmd, super, or win for app or browser shortcuts: on Linux desktops (such as Hyprland/Wayland) Super keys trigger window-manager or workspace bindings instead of app actions.
+- Delete removes the next character, backspace the previous one."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -49,10 +52,15 @@ How to work:
 
 _MAC_PROMPT = _TEMPLATE.format(os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS)
 _WINDOWS_PROMPT = _TEMPLATE.format(os_name="Windows", modifier="ctrl", shortcuts=_WINDOWS_SHORTCUTS)
+_LINUX_PROMPT = _TEMPLATE.format(os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS)
 
 
 def _platform_prompt() -> str:
-    return _WINDOWS_PROMPT if sys.platform == "win32" else _MAC_PROMPT
+    if sys.platform == "win32":
+        return _WINDOWS_PROMPT
+    if sys.platform.startswith("linux"):
+        return _LINUX_PROMPT
+    return _MAC_PROMPT
 
 
 SYSTEM_PROMPT = _platform_prompt()
