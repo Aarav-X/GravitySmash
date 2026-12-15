@@ -67,6 +67,12 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -e ".[dev]"
           echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Linux client build dependencies (PipeWire, GTK4, layer-shell, D-Bus)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang libclang-dev pkg-config \
+            libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev libgtk-4-dev libgtk4-layer-shell-dev
       - name: Rust toolchain (pinned)
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
