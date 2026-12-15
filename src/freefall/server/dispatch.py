@@ -210,7 +210,6 @@ class WireSink(Executor):
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
-            del s.acted[:-1000]  # keep the newest
             s.action_times.append(
                 dict(
                     line=cmd.raw,
