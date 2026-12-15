@@ -517,7 +517,12 @@ def cmd_run(args) -> int:
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this Mac. Esc twice stops it.")
-            if input("Type 'live' to continue: ").strip() != "live":
+            try:
+                answer = input("Type 'live' to continue: ")
+            except EOFError:
+                print("aborted: no terminal to type the confirmation in; use --yes-live to skip it")
+                return 2
+            if answer.strip() != "live":
                 print("aborted")
                 return 2
     try:
