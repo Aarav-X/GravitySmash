@@ -209,6 +209,8 @@ class Bench:
                     return proc, s, fh
                 break
         proc.kill()
+        await proc.wait()
+        fh.close()
         if "no capturable window" in log_path.read_text(errors="replace"):
             raise RuntimeError("FixtureApp is not on screen (another Space?): the client captures nothing, so the bench cannot run")
         raise RuntimeError(f"freefall did not connect or send frames (see {log_path})")
