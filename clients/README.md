@@ -35,6 +35,16 @@ Modes: dry-run (the default), background, guide (explain, point and draw;
 the client refuses every acting command itself) and drive (needs the app's
 consent flow, so the headless binaries refuse it).
 
+Voice: `--voice` records the request instead of `--text` (`--fake --voice`
+plays 1.5 s of a synthesized tone). The OS crate passes its microphone to the
+runner as an `audio::Mic` (start, read, stop, in the device's own rate,
+channels and i16 or f32 samples); `audio::Recorder` turns that into 24 kHz
+mono PCM16 in 40 ms `audio_in` media frames, then the runner sends
+`input.audio.end` and the brain transcribes it. A recording stops when the
+user ends it, the source ends or it reaches the brain's 120 s limit; Esc
+twice drops it (no `input.audio.end`) and stops everything. The Windows
+client has no capture yet, so `--voice` says so there.
+
 ## Linux client
 
 ```
