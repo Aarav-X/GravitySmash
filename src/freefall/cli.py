@@ -111,17 +111,50 @@ async def _ping(spec: str, cfg: Config) -> str:
         return f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
 
 
-async def _local_servers(cfg: Config) -> list[tuple[str, str]]:
+def _is_loopback(url: str) -> bool:
+    import ipaddress
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").strip().lower()
+    if host in {"localhost", "::1"} or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _local_server_status(r, url: str) -> str:
+    if r.status_code != 200:
+        return f"HTTP {r.status_code} ({url})"
+    try:
+        payload = r.json()
+    except Exception:
+        return f"unexpected response ({url})"
+    if not isinstance(payload, dict) or "data" not in payload:
+        return f"unexpected response ({url})"
+    data = payload["data"]
+    if data is None:
+        return f"reachable at {url} (0 models)"
+    if not isinstance(data, list):
+        return f"unexpected response ({url})"
+    return f"reachable at {url} ({len(data)} models)"
+
+
+async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
     out = []
-    async with httpx.AsyncClient(timeout=0.5) as c:
+    async with (
+        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
+        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+    ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             url = cfg.base_url(vendor)
+            c = local_c if _is_loopback(url) else remote_c
             try:
                 r = await c.get(f"{url}/models")
-                n = len(r.json().get("data", [])) if r.status_code == 200 else 0
-                out.append((vendor, f"reachable at {url} ({n} models)"))
+                out.append((vendor, _local_server_status(r, url)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))
     return out
