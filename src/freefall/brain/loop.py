@@ -824,7 +824,7 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
-            self._opened = cmd.args["text"]
+            self._opened = res.opened_app or cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
