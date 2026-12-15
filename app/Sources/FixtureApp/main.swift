@@ -83,6 +83,8 @@ struct FixtureView: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = FixtureModel()
     var window: NSWindow?
+    var latencySeed: UInt64?
+    private var latencyView: LatencyBenchmarkView?
 
     func installMenu() {
         let main = NSMenu()
@@ -109,7 +111,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 340),
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         w.title = "FixtureApp"
-        w.contentView = NSHostingView(rootView: FixtureView(model: model))
+        if let latencySeed {
+            let view = LatencyBenchmarkView(seed: latencySeed)
+            w.contentView = view
+            latencyView = view
+        } else {
+            w.contentView = NSHostingView(rootView: FixtureView(model: model))
+        }
         w.isReleasedWhenClosed = false
         if let screen = NSScreen.main {
             // bottom-right corner of the main screen, away from where people work
@@ -131,7 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationWillTerminate(_ notification: Notification) { log("terminating") }
+    func applicationWillTerminate(_ notification: Notification) {
+        latencyView?.end()
+        log("terminating")
+    }
 
     /// FIXTURE_LOG=1: log every input event the app receives (stderr), so
     /// tests can see what reached it and how.
@@ -151,8 +162,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func log(_ s: String) { FileHandle.standardError.write(Data("FixtureApp: \(s)\n".utf8)) }
 }
 
-let app = NSApplication.shared
 let delegate = AppDelegate()
+if let index = CommandLine.arguments.firstIndex(of: "--latency-bench") {
+    let value = CommandLine.arguments.dropFirst(index + 1).first ?? "42"
+    guard let seed = UInt64(value) else {
+        FileHandle.standardError.write(Data("Usage: FixtureApp --latency-bench [seed]\n".utf8))
+        exit(2)
+    }
+    delegate.latencySeed = seed
+}
+let app = NSApplication.shared
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
