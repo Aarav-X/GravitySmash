@@ -1014,12 +1014,15 @@ final class AppState: ObservableObject {
 
     func clock(_ c: ClockReport) {
         guard let (i, j) = TaskBook.stepIndex(cmd: c.cmd_id, session: brainSession, in: tasks) else { return }
-        tasks[i].steps[j].see = c.obs
-        tasks[i].steps[j].send = c.net
-        tasks[i].steps[j].think = c.inf
-        tasks[i].steps[j].act = c.disp
-        tasks[i].steps[j].app = c.app
-        tasks[i].steps[j].check = c.fb
+        // Publish one complete timing report, including any late feedback.
+        var step = tasks[i].steps[j]
+        step.see = c.obs
+        step.send = c.net
+        step.think = c.inf
+        step.act = c.disp
+        step.app = c.app
+        step.check = c.fb
+        tasks[i].steps[j] = step
         HistoryStore.save(tasks, session: brainSession)
     }
 }
@@ -1053,6 +1056,8 @@ extension Step {
 }
 
 enum HistoryStore {
+    private static let writer = HistoryWriter { try $0.write(to: url, options: .atomic) }
+
     /// Off for `--self-test`: its dry run never reads or joins the user's history.
     static var enabled = true
     static var url: URL {
@@ -1061,13 +1066,16 @@ enum HistoryStore {
         return dir.appendingPathComponent("history.json")
     }
     static func load() -> [TaskRecord] {
-        guard enabled, let d = try? Data(contentsOf: url) else { return [] }
+        guard enabled else { return [] }
+        writer.flush()
+        guard let d = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
     static func save(_ t: [TaskRecord], session: String?) {
         guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+        writer.save(t, session: session)
     }
+    static func flush() { writer.flush() }
 }
 
 /// Permission checks; none of these prompt.
