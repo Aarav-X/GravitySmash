@@ -5,15 +5,13 @@ import asyncio
 import json
 import socket
 import statistics
+import sys
 import time
 from contextlib import asynccontextmanager
 from io import BytesIO
-from tempfile import TemporaryDirectory
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line
@@ -21,6 +19,7 @@ from freefall.config import Config
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
+from ws_test_server import socket_dir, ws_connection
 
 
 # ------------------------------------------------------------------ grammar
@@ -168,22 +167,39 @@ async def until(ws, kind, **fields):
 
 
 class NoNetwork:
-    """Fails and counts any attempt to reach the network (unix sockets pass)."""
+    """Fails and counts any attempt to reach the network (unix sockets pass).
+
+    On Windows only, a connection to a socket this process listens on passes
+    too: it never leaves the process, asyncio builds its self-pipe that way
+    there, and the test server listens on loopback TCP (ws_test_server).
+    The Windows proactor connects with ConnectEx, not socket.connect, so there
+    an asyncio connection to an IP literal is not seen by this guard."""
 
     def __init__(self, monkeypatch):
         self.calls = []
         real_connect = socket.socket.connect
         real_connect_ex = socket.socket.connect_ex
+        real_listen = socket.socket.listen
+        listening = set()
         me = self
 
-        def connect(sock, address):
+        def listen(sock, *args):
+            result = real_listen(sock, *args)
             if sock.family in (socket.AF_INET, socket.AF_INET6):
+                listening.add(sock.getsockname()[:2])
+            return result
+
+        def leaves_process(sock, address):
+            return sock.family in (socket.AF_INET, socket.AF_INET6) and tuple(address[:2]) not in listening
+
+        def connect(sock, address):
+            if leaves_process(sock, address):
                 me.calls.append(("connect", address))
                 raise AssertionError(f"network call to {address}")
             return real_connect(sock, address)
 
         def connect_ex(sock, address):
-            if sock.family in (socket.AF_INET, socket.AF_INET6):
+            if leaves_process(sock, address):
                 me.calls.append(("connect_ex", address))
                 raise AssertionError(f"network call to {address}")
             return real_connect_ex(sock, address)
@@ -196,6 +212,8 @@ class NoNetwork:
             me.calls.append(("model", args[:1]))
             raise AssertionError("a model was built")
 
+        if sys.platform == "win32":
+            monkeypatch.setattr(socket.socket, "listen", listen)
         monkeypatch.setattr(socket.socket, "connect", connect)
         monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
@@ -208,9 +226,8 @@ async def client(mode="dry-run", **cfg):
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
     hub = Hub(config)
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with unix_serve(hub.websocket, path), unix_connect(path, uri="ws://localhost/v1/session") as ws:
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
                 ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True,
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
@@ -228,6 +245,26 @@ async def ack(ws, c, ok=True, error=None):
     if error:
         r["error"] = error
     await send(ws, "computer.command.results", results=[r])
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_no_network_passes_only_this_process_listeners_and_only_on_windows(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    net = NoNetwork(monkeypatch)
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        own = server.getsockname()
+        blocked = [("127.0.0.1", 9), ("127.0.0.2", own[1])]  # a local model server; same port, other host
+        if platform == "win32":
+            with socket.socket() as inside:
+                inside.connect(own)
+        else:
+            blocked.insert(0, own)  # macOS and Linux stay as strict as before
+        for address in blocked:
+            with socket.socket() as outside, pytest.raises(AssertionError, match="network call"):
+                outside.connect(address)
+    assert net.calls == [("connect", a) for a in blocked]
 
 
 def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monkeypatch):
