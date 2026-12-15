@@ -4,11 +4,11 @@ import SwiftUI
 
 struct WatchControls: View {
     @ObservedObject var state: AppState
-    @State private var expanded = false
-    @State private var question = ""
-    @State private var includeTask = false
-    @State private var task = ""
-    @State private var minutes = 30
+    @ViewState private var expanded = false
+    @ViewState private var question = ""
+    @ViewState private var includeTask = false
+    @ViewState private var task = ""
+    @ViewState private var minutes = 30
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
