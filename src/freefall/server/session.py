@@ -65,6 +65,7 @@ class Session:
         self.serial = 0
         self.pending = {}
         self.audio = bytearray()
+        self.audio_error = None
         self.job = None
         self.current = None
         self.stopping = False
@@ -200,21 +201,34 @@ class Session:
         )
         await self.emit("computer.label.updated", label=self.status)
 
+    def discard_audio(self, error: str | None = None) -> None:
+        """A bad chunk invalidates the whole press, including any audio still to come."""
+        self.audio.clear()
+        self.audio_error = error
+
     def media(self, msg):
-        kind, ts, seq = HEADER.unpack_from(msg)
-        if not math.isfinite(ts) or ts < 0:
-            raise ValueError('invalid timestamp')
-        payload = msg[HEADER.size :]
-        if kind == 2 and self.live is not None:
-            if len(payload) % 2:
-                raise ValueError("invalid PCM16")
-            self.live.feed_audio(payload)
+        # Even a truncated header can identify an audio chunk by its first byte.
+        push_to_talk = self.live is None and msg[:1] == b"\x02"
+        if push_to_talk and self.audio_error:
             return
+        try:
+            kind, ts, seq = HEADER.unpack_from(msg)
+            if not math.isfinite(ts) or ts < 0:
+                raise ValueError("invalid timestamp")
+            payload = msg[HEADER.size :]
+            if kind == 2 and len(payload) % 2:
+                raise ValueError("invalid PCM16")
+        except (ValueError, struct.error):
+            if push_to_talk:
+                self.discard_audio("Invalid audio. Please try again.")
+            raise
         if kind == 2:
-            if len(payload) % 2 or len(self.audio) + len(payload) > 24000 * 2 * 120:
-                self.audio.clear()
-                raise ValueError("invalid or oversized PCM16")
-            self.audio.extend(payload)
+            if self.live is not None:
+                self.live.feed_audio(payload)
+            elif len(self.audio) + len(payload) > 24000 * 2 * 120:
+                self.discard_audio("Recording too long. Limit is 2 minutes.")
+            else:
+                self.audio.extend(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -294,6 +308,10 @@ class Session:
                                 if k in d
                             }
                         )
+            case "input.audio.end" if self.audio_error:
+                # The client switches to Thinking on release. Explain why no task started.
+                message, self.audio_error = self.audio_error, None
+                await self.emit("error", code="audio", message=message)
             case "input.audio.end":
                 if (
                     not self.audio
@@ -606,7 +624,7 @@ class Session:
             await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
             raise ValueError("live session failed to start")
         self.live = agent
-        self.audio.clear()
+        self.discard_audio()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
@@ -666,7 +684,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
-        self.audio.clear()
+        self.discard_audio()
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()
