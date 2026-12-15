@@ -1,4 +1,5 @@
 """Exercise monitor selection without reading a real desktop."""
+
 import asyncio
 
 import pytest
@@ -40,8 +41,17 @@ def test_invalid_display_stops_before_capture(command, index, monitors, monkeypa
     monkeypatch.setattr(config, "CONFIG_PATHS", [])
     args = [command, "--display", str(index)]
     if command == "run":
-        args += ["--provider", "fake:demo", "--decider", "local", "--text", "demo", "--no-tap",
-                 "--runs-dir", str(tmp_path)]
+        args += [
+            "--provider",
+            "fake:demo",
+            "--decider",
+            "local",
+            "--text",
+            "demo",
+            "--no-tap",
+            "--runs-dir",
+            str(tmp_path),
+        ]
     assert cli.main(args) == 2
     out, err = capsys.readouterr()
     assert f"--display {index}" in out + err
