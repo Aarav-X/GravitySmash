@@ -1,4 +1,5 @@
 """Gemini speech responses must yield at most one complete request."""
+
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -27,15 +28,19 @@ def transcribe(monkeypatch, response):
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize(("response", "message"), [
-    ({"candidates": [candidate("scroll down", "MAX_TOKENS")]}, "output limit"),
-    ({"candidates": [{"finishReason": "MAX_TOKENS"}]}, "output limit"),
-    ({"candidates": [candidate("scroll down", "SAFETY")]}, "did not complete"),
-    ({"candidates": [candidate("scroll down", "FINISH_REASON_UNSPECIFIED")]}, "did not complete"),
-    ({"promptFeedback": {"blockReason": "SAFETY"}}, "blocked"),
-    ({"candidates": []}, "single transcription"),
-    ({"candidates": [candidate("scroll "), candidate("down")]}, "single transcription"),
-], ids=["truncated", "empty-truncated", "filtered", "unfinished", "blocked", "missing", "alternatives"])
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        ({"candidates": [candidate("scroll down", "MAX_TOKENS")]}, "output limit"),
+        ({"candidates": [{"finishReason": "MAX_TOKENS"}]}, "output limit"),
+        ({"candidates": [candidate("scroll down", "SAFETY")]}, "did not complete"),
+        ({"candidates": [candidate("scroll down", "FINISH_REASON_UNSPECIFIED")]}, "did not complete"),
+        ({"promptFeedback": {"blockReason": "SAFETY"}}, "blocked"),
+        ({"candidates": []}, "single transcription"),
+        ({"candidates": [candidate("scroll "), candidate("down")]}, "single transcription"),
+    ],
+    ids=["truncated", "empty-truncated", "filtered", "unfinished", "blocked", "missing", "alternatives"],
+)
 def test_unsuccessful_or_ambiguous_transcript_is_an_error(monkeypatch, response, message):
     with pytest.raises(RuntimeError, match=message) as error:
         transcribe(monkeypatch, response)
