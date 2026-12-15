@@ -305,7 +305,7 @@ struct OnboardingView: View {
     // MARK: - 2. Model
 
     enum ModelKind { case chatgpt, openai, other, local, demo }
-    static let otherProviders = ["OpenRouter", "Anthropic", "Gemini"]
+    var otherProviders: [String] { ["OpenRouter", "Anthropic", "Gemini"] + (state.customLLM == nil ? [] : [CustomServer.name]) }
 
     var kind: ModelKind {
         switch state.provider {
@@ -323,6 +323,9 @@ struct OnboardingView: View {
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
+        if provider == CustomServer.name {
+            return "Configured in Settings > Models"
+        }
         let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
@@ -376,7 +379,7 @@ struct OnboardingView: View {
                 }
             case .openai, .other:
                 if kind == .other {
-                    OBSegments(label: "Provider", options: Self.otherProviders.map { ($0, $0) },
+                    OBSegments(label: "Provider", options: otherProviders.map { ($0, $0) },
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                 }
                 keyRow
