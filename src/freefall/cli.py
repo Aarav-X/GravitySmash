@@ -548,10 +548,17 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
+    capture_fix = None
+    if sys.platform == "win32":
+        from .capture.backends import windows_capture_issue
+
+        capture_fix = windows_capture_issue(args.capture_backend, cfg.exclude_bundle_ids)
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
     for name, status, why in perms:
+        if name == "Screen capture" and capture_fix:
+            status, why = "unsupported", "see capture settings below"
         print(f"  {name:<17} {status:<14} {why}")
     try:
         from .capture.displays import cursor_position, list_displays
@@ -612,6 +619,8 @@ def cmd_doctor(args) -> int:
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
+    if capture_fix:
+        fixes.append(capture_fix)
     if point_fix:
         fixes.append(point_fix)
     if voice_fix:
