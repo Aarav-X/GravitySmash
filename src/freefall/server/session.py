@@ -32,9 +32,11 @@ from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import redact
 from ..tasks import TaskStore
+from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
+from . import routines
 
 HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
@@ -239,6 +241,7 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -347,6 +350,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"routines": True} if "routines" in self.capabilities else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -508,6 +512,11 @@ class Session:
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
+                required = d.get("routine_only", False)
+                if not isinstance(required, bool) or (
+                    required and (replay or not routines.match(self.routines, d["text"], exact=True))
+                ):
+                    raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
                 await self.start(d["text"], user=not replay)
@@ -536,6 +545,10 @@ class Session:
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
+            case "routines.set":
+                if "routines" not in self.capabilities:
+                    raise ValueError("routines unavailable")
+                self.routines = routines.catalog(d)
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -612,9 +625,12 @@ class Session:
             origin="user" if t.id in self.user_tasks else "model",
         )
 
-    async def publish_tasks(self):
+    async def publish_tasks(self, completed=None, candidate=None):
         for t in self.tasks.list():
-            await self.emit("task.updated", **self.describe(t))
+            data = self.describe(t)
+            if t.id == completed and candidate is not None and data["state"] == "done":
+                data["routine"] = candidate.payload()
+            await self.emit("task.updated", **data)
 
     @property
     def private_capture(self):
@@ -739,10 +755,17 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        routine = None
+        if user and key is None and provider is None:
+            routine = routines.match(self.routines, text)
+            if routine and (
+                not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
+            ):
+                raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if key is None and provider is None:
+        if routine is None and key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
@@ -753,18 +776,24 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True)
+            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        t = self.tasks.activate(key) if key is not None else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.plan(b, t))
+        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+            assert self.target_app is not None  # private_capture requires a target app
+            b.recording = Recording(t.title, self.target_app)
+        self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 
     async def fresh(self):
@@ -773,7 +802,8 @@ class Session:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
-    async def plan(self, b, t):
+    async def plan(self, b, t, routine=None):
+        candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -781,7 +811,18 @@ class Session:
                 await self.fresh()
                 self.planning = b
                 try:
-                    result = await b.run(t.title)
+                    if routine is None:
+                        result = await b.run(t.title)
+                    else:
+                        result = await routines.replay(b, routine)
+                        if result is None:
+                            if self.guard_tripped() or self.stopping:
+                                raise ValueError("capture stopped")
+                            hint = routines.handoff(b, routine)
+                            b = self.planning = self.brain(planning=True)
+                            b.hints.append(hint)
+                            b.private_hints.append(hint)
+                            result = await b.run(routine.request)
                 finally:
                     self.planning = None
             if b.cfg.guide:
@@ -802,6 +843,8 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
+                if getattr(b, "recording", None) is not None:
+                    candidate = b.recording.candidate(result.status)
             else:
                 message = failure_message(result)
                 self.tasks.note(result.summary if result.status == "unverified" and result.summary else message, t.id)
@@ -817,7 +860,7 @@ class Session:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
-        await self.publish_tasks()
+        await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 
     async def task_crashed(self, t, exc: Exception) -> None:

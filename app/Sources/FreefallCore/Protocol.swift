@@ -20,6 +20,7 @@ public enum EventType {
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
+    public static let routinesSet = "routines.set"
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
@@ -369,6 +370,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
+    public var routine_only: Bool? = nil
     public init(text: String, replay: Bool? = nil) {
         self.text = text
         self.replay = replay
@@ -457,6 +459,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 // MARK: - Typed payloads (brain -> client)
 
 public struct SessionCreated: Codable, Equatable, Sendable {
+    public var routines: Bool? = nil
     public var session: String
     public var brain: String?
     public var provider: String?
@@ -579,7 +582,31 @@ public struct InkDraw: Codable, Equatable, Sendable {
 
 public struct SayEvent: Codable, Equatable, Sendable { public var text: String }
 
+public struct RoutineStep: Codable, Equatable, Sendable {
+    public var action: String
+    public var role: String?
+    public var label: String?
+    public var word: Int?
+}
+
+public struct RoutinePlan: Codable, Equatable, Sendable {
+    public var request: String
+    public var target: String
+    public var steps: [RoutineStep]
+}
+
+public struct NamedRoutine: Codable, Equatable, Sendable {
+    public var name: String
+    public var plan: RoutinePlan
+
+    public init(name: String, plan: RoutinePlan) {
+        self.name = name
+        self.plan = plan
+    }
+}
+
 public struct TaskUpdated: Codable, Equatable, Sendable {
+    public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
     public var title: String
@@ -615,6 +642,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }
 
