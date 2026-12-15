@@ -83,37 +83,66 @@ struct PopoverView: View {
             }
             .accessibilityElement(children: .combine)
             Button(action: openSettings) {
-                Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13))
+                    .foregroundStyle(P.ink2)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("Settings")
             .accessibilityLabel("Settings")
         }
     }
 
     var askField: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .bottom, spacing: 8) {
             Button { state.listening ? state.stopListening() : state.startListening() } label: {
                 ZStack {
                     Circle().fill(state.listening ? P.canopy : Color.clear)
                     Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "mic.fill").font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(state.listening ? .white : P.canopy)
                 }
-                .frame(width: 28, height: 28)
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(Freefall.talkShortcut)")
-            TextField("Ask Freefall to do something", text: $state.draft)
+            TextField("Ask Freefall to do something", text: $state.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
+                .lineLimit(1...4)
+                .padding(.vertical, 4)
                 .focused($askFocused)
+                .accessibilityHint("Press Return to send, Shift Return for a new line")
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                    if press.modifiers.contains(.shift) { return .ignored }
+                    let t = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !t.isEmpty else { return .handled }
+                    state.ask(t)
+                    return .handled
+                }
                 .onSubmit { state.ask(state.draft) }
+            if !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button { state.ask(state.draft) } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(P.canopy)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Send")
+                .accessibilityLabel("Send text")
+            }
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
-        .frame(height: 40)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
@@ -139,8 +168,10 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                Text(state.live ? (state.liveDetail ?? "Listening and watching") : (state.liveDetail ?? "Talk while it watches and acts"))
+                    .font(T.caption)
+                    .foregroundStyle(!state.live && state.liveDetail != nil ? P.cutaway : P.ink2)
+                    .lineLimit(2)
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
@@ -152,6 +183,17 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
+            HStack(spacing: 8) {
+                Image(systemName: "rectangle.bottomthird.inset.filled")
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.showDockBar ? P.canopy : P.ink3)
+                Text("Floating bar above Dock").font(T.label).foregroundStyle(P.ink)
+                Spacer()
+                Toggle("", isOn: $state.showDockBar)
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                    .accessibilityLabel("Floating bar above Dock")
+            }
+            .padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
@@ -174,9 +216,10 @@ struct PopoverView: View {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
                                 Text("Stop").font(T.label).foregroundStyle(P.ink)
                             }
-                            .padding(.horizontal, 7).frame(height: 22)
+                            .padding(.horizontal, 9).frame(height: 26)
                             .background(Capsule().fill(P.surface))
                             .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Stop task")

@@ -78,6 +78,9 @@ struct SettingsView: View {
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
+                Toggle("Keep Drop visible while idle", isOn: $state.keepBuddyWhenIdle)
+                    .disabled(!state.showBuddy)
+                Toggle("Show floating Dock bar", isOn: $state.showDockBar)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
             safetySection
@@ -141,8 +144,10 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    ModelSelectorButton(provider: state.provider, model: $state.model) {
+                        state.brainSettingsChanged()
+                    }
+                    .frame(minWidth: 230)
                 }
             }
             ChatGPTPlanRow(state: state)
@@ -306,6 +311,14 @@ struct SettingsView: View {
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
                         : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Live mode")) {
+                Picker("Live backend", selection: $state.liveProvider) {
+                    Text("Gemini Live (gemini-4-live)").tag("gemini-live:gemini-4-live")
+                    Text("OpenAI Realtime (gpt-realtime-2.1)").tag("openai-realtime:gpt-realtime-2.1")
+                }
+                Text("Live mode uses a direct Gemini or OpenAI realtime key (GEMINI_API_KEY or OPENAI_API_KEY). Regular typed and push-to-talk tasks use your provider in Models (including OpenRouter).")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

@@ -14,12 +14,14 @@ struct OnboardingView: View {
     @State var page: Page = .microphone
     @State var replied = false
     @State var keyDraft = KeychainDraft()
+    private let initialPage: Page
     var finish: () -> Void = {}
 
     /// `page` and `replied` set the initial values of the matching @State, so the
     /// screenshot mode (`--shot onboarding*`) can open a specific onboarding page.
     init(state: AppState, page: Page = .microphone, replied: Bool = false, finish: @escaping () -> Void = {}) {
         self.state = state
+        self.initialPage = page
         _page = State(initialValue: page)
         _replied = State(initialValue: replied)
         self.finish = finish
@@ -42,7 +44,10 @@ struct OnboardingView: View {
         .background(P.surface)
         .ignoresSafeArea()
         .animation(Theme.Motion.soft, value: page)
-        .onAppear { perms.poll() }
+        .onAppear {
+            perms.poll()
+            if initialPage == .microphone { skipGrantedPermissions() }
+        }
         .onDisappear { perms.stopPolling() }
         // Back from System Settings: pick up a microphone switch turned on there.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -57,8 +62,10 @@ struct OnboardingView: View {
         }
     }
 
-    var granted: Bool {
-        switch page {
+    var granted: Bool { isPageGranted(page) }
+
+    func isPageGranted(_ p: Page) -> Bool {
+        switch p {
         case .microphone: return mic.status == .authorized
         case .screen: return perms.screen
         case .accessibility: return perms.accessibility
@@ -67,6 +74,17 @@ struct OnboardingView: View {
     }
 
     var grantedPage: Page? { granted ? page : nil }
+
+    func skipGrantedPermissions() {
+        perms.refresh()
+        mic.refresh()
+        var candidate = page
+        while candidate.rawValue <= Page.accessibility.rawValue, isPageGranted(candidate),
+              let nextPage = Page(rawValue: candidate.rawValue + 1) {
+            candidate = nextPage
+        }
+        if candidate != page { page = candidate }
+    }
 
     func next() {
         if let n = Page(rawValue: page.rawValue + 1) { page = n }
@@ -150,21 +168,21 @@ struct OnboardingView: View {
             }
         } else {
             HStack(spacing: 10) {
-                if granted {
-                    Button("Next") { next() }.buttonStyle(PrimaryButton())
-                } else {
-                    // Microphone: ask macOS first (an app appears under Privacy >
-                    // Microphone only after it asked); after a decision, open Settings.
-                    let ask = page == .microphone && mic.status == .notDetermined
-                    Button(ask ? "Allow Microphone" : "Open System Settings") {
-                        if page == .microphone {
-                            Task { await mic.resolve { PermissionsModel.open(c.pane) } }
-                        } else {
-                            PermissionsModel.open(c.pane)
-                        }
+                // Microphone: ask macOS first (an app appears under Privacy >
+                // Microphone only after it asked); after a decision, open Settings.
+                let ask = page == .microphone && mic.status == .notDetermined
+                let actionTitle = granted ? "Open Settings" : (ask ? "Allow Microphone" : "Open System Settings")
+                let runAction = {
+                    if page == .microphone {
+                        Task { await mic.resolve { PermissionsModel.open(c.pane) } }
+                    } else {
+                        PermissionsModel.open(c.pane)
                     }
-                    .buttonStyle(PrimaryButton()).disabled(mic.requesting)
-                    Button("Not now") { next() }.buttonStyle(SecondaryButton()).disabled(mic.requesting)
+                }
+                if granted {
+                    Button(actionTitle, action: runAction).buttonStyle(LinkButton()).disabled(mic.requesting)
+                } else {
+                    Button(actionTitle, action: runAction).buttonStyle(PrimaryButton()).disabled(mic.requesting)
                 }
             }
             .padding(.bottom, 14)
@@ -179,6 +197,25 @@ struct OnboardingView: View {
                 } else {
                     ProgressView().controlSize(.mini)
                     Text(c.waiting).font(T.callout).foregroundStyle(P.ink2)
+                }
+                Spacer()
+                if granted {
+                    Button { next() } label: {
+                        HStack(spacing: 4) {
+                            Text("Continue")
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(PrimaryButton())
+                } else {
+                    Button { next() } label: {
+                        HStack(spacing: 4) {
+                            Text("Next")
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        }
+                    }
+                    .buttonStyle(SecondaryButton())
+                    .disabled(mic.requesting)
                 }
             }
         }
@@ -200,8 +237,10 @@ struct OnboardingView: View {
             }
             .labelsHidden().frame(width: 130)
             .accessibilityLabel("Provider")
-            TextField("Model", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Model")
+            ModelSelectorButton(provider: chosen.name, model: $state.model) {
+                state.brainSettingsChanged()
+            }
+            .accessibilityLabel("Model")
         }
         .padding(.bottom, 8)
         if let account = chosen.keyAccount {
