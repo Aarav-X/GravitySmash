@@ -299,7 +299,7 @@ class NoNetwork:
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", *, capabilities=(), **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
@@ -310,6 +310,7 @@ async def client(mode="dry-run", **cfg):
                 ws,
                 "session.create",
                 mode=mode,
+                capabilities=list(capabilities),
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
@@ -405,6 +406,26 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
             assert "did not run" in err["message"]
             await asyncio.wait_for(s.job, 1)
             assert not any(v == "type" for _, v, _ in s.acted)
+
+    asyncio.run(run())
+
+
+def test_ambiguous_window_asks_for_clarification_without_planning(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive", capabilities=["window.focus"]) as (ws, s):
+            await send(ws, "input.text.append", text="Switch to the summer notes window")
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'open "window: summer notes"'
+            assert command["mode"] == "drive"
+            await ack(ws, command, ok=False, error="window_ambiguous")
+            question = (await until(ws, "say"))["text"]
+            assert "more specific title" in question
+            stopped = await until(ws, "task.updated", state="stopped")
+            assert question in stopped["notes"]
+            await asyncio.wait_for(s.job, 1)
+            assert not s.acted
 
     asyncio.run(run())
 
