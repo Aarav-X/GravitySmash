@@ -57,7 +57,7 @@ struct HistoryView: View {
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            StepGlyph(status: t.historyStatus.glyph)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
@@ -67,6 +67,7 @@ struct HistoryView: View {
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(t.historyStatus.label)
     }
 
     func detail(_ t: TaskRecord) -> some View {

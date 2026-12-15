@@ -35,6 +35,17 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+
+    var historyStatus: (glyph: Step.Status, label: String) {
+        switch state {
+        case "active": return (.active, "In progress")
+        case "queued": return (.todo, "Queued")
+        case "done": return (.done, "Completed")
+        case "stopped": return (.failed, "Stopped")
+        case "interrupted": return (.failed, "Interrupted")
+        default: return (.todo, "Unknown status")
+        }
+    }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
