@@ -12,6 +12,7 @@ from collections import deque
 from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict
 from io import BytesIO
+from typing import Protocol
 
 from PIL import Image
 
@@ -43,6 +44,18 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+
+
+class FrameActivity(Protocol):
+    """One user-visible session job observing changes in the existing capture scope."""
+
+    def changed(self, frame: Frame | None) -> None:
+        """Keep the latest change. None invalidates the previous view after a guard refusal."""
+        ...
+
+    async def stopped(self) -> None:
+        """Acknowledge a user or privacy stop, including a stop before the job first ran."""
+        ...
 
 
 class LiveStartError(ValueError):
@@ -194,6 +207,7 @@ class Session:
         self.transcription = None
         self.display = 0
         self.live = None
+        self.frame_activity: FrameActivity | None = None
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -386,6 +400,8 @@ class Session:
             im.load()
             w, h = im.size
         if self.frame_guard is not None and not self.frame_guard(payload):
+            if self.frame_activity:
+                self.frame_activity.changed(None)
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
             # (the capture region changed) needs fresh window rects.
@@ -403,7 +419,7 @@ class Session:
                     work.close()  # no event loop (unit tests)
             return
         prev = self.ring.newest()
-        self.ring.push(
+        frame = self.ring.push(
             Frame(
                 payload,
                 w,
@@ -414,6 +430,8 @@ class Session:
             ),
             seq=seq,
         )
+        if self.frame_activity and frame.changed:
+            self.frame_activity.changed(frame)
 
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
@@ -724,8 +742,24 @@ class Session:
         del self._history[:-TASK_HISTORY]
 
     def turn_busy(self):
-        """True while a planner task or a Live `act` owns the single turn."""
-        return self.stopping or self.acting or (self.job is not None and not self.job.done())
+        """True while a session job or Live `act` owns the single turn."""
+        return (
+            self.stopping
+            or self.acting
+            or self.frame_activity is not None
+            or (self.job is not None and not self.job.done())
+        )
+
+    def can_start_frame_activity(self) -> bool:
+        return not (
+            self.local
+            or self.turn_busy()
+            or self.live is not None
+            or self.audio
+            or (self.transcription and not self.transcription.done())
+            or self.guard_tripped()
+            or (self.capture_mode == "app" and not self.target_app)
+        )
 
     def idle(self):
         if self.turn_busy():
@@ -909,6 +943,9 @@ class Session:
 
         if self.live is not None or self.guard_tripped():
             return
+        if self.frame_activity:
+            await self.emit("live.state", on=False, error="Stop the current screen activity before starting Live.")
+            return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1058,6 +1095,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        activity, self.frame_activity = self.frame_activity, None
         self.audio.clear()
         self.audio_overflow = False
         if self.live is not None:
@@ -1072,6 +1110,8 @@ class Session:
             self.tasks.done(self.current)
             self.current = None
         self.stopping = False
+        if activity and (notify or self.guard_tripped()):
+            await activity.stopped()
         if notify:
             await self.label("Paused")
             await self.publish_tasks()

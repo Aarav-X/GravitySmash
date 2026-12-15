@@ -49,7 +49,7 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 18] = [
+pub const CLIENT_TO_BRAIN: &[&str] = &[
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -69,7 +69,7 @@ pub const CLIENT_TO_BRAIN: [&str; 18] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: &[&str] = &[
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
