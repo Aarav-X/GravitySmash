@@ -58,8 +58,13 @@ from ..decide.local import BACKS_OUT, LocalDecider, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 
+# A forced recursive rm, however its flags are written: `rm -rf`, `rm -r -f`,
+# `rm -fR`, `rm --recursive --force`, flags after the path (`rm ~ -rf`, GNU
+# reads them anywhere). Both flags must sit in the same shell command, so
+# `rm -r old; ls -f` and plain `rm -r` or `rm -f` are not denied.
+_RM_FORCED_RECURSIVE = r"\brm\b(?=[^;&|\r\n]*\s(?:-[a-z]*r|--recursive\b))(?=[^;&|\r\n]*\s(?:-[a-z]*f|--force\b))"
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    rf"({_RM_FORCED_RECURSIVE}|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{{|"
     r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
