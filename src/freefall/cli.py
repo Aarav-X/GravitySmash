@@ -438,11 +438,15 @@ def cmd_replay(args) -> int:
 
     path = Path(args.run)
     if path.is_dir():
-        files = sorted(path.glob("*.jsonl"))
-        if not files:
+        latest = max(
+            (entry for entry in path.glob("*.jsonl") if entry.is_file()),
+            key=lambda entry: (entry.stat().st_mtime_ns, entry.name),
+            default=None,
+        )
+        if latest is None:
             print(f"no runs in {path}")
             return 1
-        path = files[-1]
+        path = latest
     events = read_run(path)
     timings = []
     print(f"replay {path}")
