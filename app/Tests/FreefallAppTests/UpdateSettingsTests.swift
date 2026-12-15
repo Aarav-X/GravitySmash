@@ -37,3 +37,26 @@ import Testing
                              current: "0.2.0")
     #expect(u.menuTitle == "Check for Updates…" && u.menuEnabled)
 }
+
+@MainActor
+@Test func updateGateDistinguishesIdleListeningFromActiveWork() {
+    let suite = "ai.freefall.app.update-active-tests"
+    guard let store = UserDefaults(suiteName: suite) else { return }
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    let u = UpdateController(state: state, appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"),
+                             current: "0.2.0")
+    state.label = .listening
+    #expect(!u.taskRunning)
+    state.listening = true
+    #expect(u.taskRunning)
+    state.listening = false
+    state.live = true
+    #expect(u.taskRunning)
+    state.live = false
+    state.label = .paused
+    #expect(u.taskRunning)
+    state.label = .idle
+    state.pendingText = ["Answer my question"]
+    #expect(u.taskRunning)
+}
