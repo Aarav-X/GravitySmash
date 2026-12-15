@@ -424,6 +424,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    if cfg.max_edge < 1:
+        raise ConfigError("max_edge must be at least 1 (check FREEFALL_MAX_EDGE or the config file)")
     return cfg
 
 
