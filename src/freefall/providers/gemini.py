@@ -79,6 +79,9 @@ class GeminiProvider:
                 async for ev in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
                     if "error" in ev:
                         raise ProviderError(f"Gemini error: {ev['error'].get('status', 'unknown')}")
+                    block_reason = (ev.get("promptFeedback") or {}).get("blockReason")
+                    if block_reason and block_reason != "BLOCK_REASON_UNSPECIFIED":
+                        raise ProviderError("Gemini blocked the prompt")
                     for cand in ev.get("candidates", []):
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")
