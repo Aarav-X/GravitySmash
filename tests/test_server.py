@@ -75,6 +75,22 @@ async def ack(ws, c, ok=True):
     )
 
 
+def test_review_waits_for_edited_text_and_preserves_release_point():
+    async def run():
+        async with client() as (ws, s):
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+            await send(ws, "input.audio.end", review_id="r1")
+            await until(ws, "input.transcript", review_id="r1", text="search")
+            await s.transcription
+            assert not s.tasks.list()
+            point = {"x": 44, "y": 17}
+            await send(ws, "input.text.append", text="edited request", pointer=point)
+            await until(ws, "task.updated", title="edited request")
+            assert s.request_pointer == point
+
+    asyncio.run(run())
+
+
 def test_streaming_and_audio(monkeypatch):
     ready = asyncio.Event()
 

@@ -219,6 +219,9 @@ final class AppState: ObservableObject {
     }
 
     // Spoken replies (Settings > Voice). Applied to the next session.
+    @Published var reviewVoice = UserDefaults.standard.bool(forKey: "reviewVoice") {
+        didSet { defaults.set(reviewVoice, forKey: "reviewVoice") }
+    }
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
@@ -828,6 +831,11 @@ final class AppState: ObservableObject {
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
+        if reviewVoice && (status != .connected || session?.supportsReview != true) {
+            overlay.model.showError("Review needs a connected, updated brain.")
+            return
+        }
+        session?.cancelReview()
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
@@ -849,7 +857,7 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
-        session?.endAudio()
+        session?.endAudio(review: reviewVoice)
         overlay.model.set(state: .thinking)
     }
 

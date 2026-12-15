@@ -316,6 +316,7 @@ class Session:
             "session.created",
             session=self.id,
             brain="freefall/0.2",
+            audio_review=True,
             provider=self.cfg.provider,
             decider=self.cfg.decider,
             # Speech-to-text runs on this Mac (whisper-local): the app says
@@ -392,7 +393,7 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    async def listen(self, pcm, review_id=None):
         try:
             # Silence is never transcribed (nor sent to a cloud speech service).
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
@@ -407,7 +408,11 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 await self.stop()
                 return
-            if not self.guard_tripped():
+            if self.guard_tripped():
+                return
+            if review_id is not None:
+                await self.emit("input.transcript", text=text, review_id=review_id)
+            else:
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
@@ -464,8 +469,12 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                pcm = bytes(self.audio)
                 self.audio.clear()
+                review_id = d.get("review_id")
+                if "review_id" in d and (not isinstance(review_id, str) or not 1 <= len(review_id) <= 64):
+                    raise ValueError("invalid review id")
+                self.transcription = asyncio.create_task(self.listen(pcm, review_id))
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
                 replay = d.get("replay", False)

@@ -348,6 +348,12 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
+                Toggle("Review before running", isOn: $state.reviewVoice)
+                    .disabled(state.listening)
+                if state.reviewVoice {
+                    Text("After push to talk, choose Edit, Run (Return) or Cancel (Esc) next to the pointer.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice stays on this Mac")
