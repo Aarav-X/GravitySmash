@@ -249,12 +249,6 @@ def install(
     try:
         for name, (remote, size, sha) in model.files.items():
             target, part = folder / name, folder / (name + ".part")
-            # Do not copy a verified file onto itself. It may be open in a
-            # running recognizer and a second copy can need hundreds of MB.
-            if _verified_file(target, size, sha):
-                done += size
-                progress(done / total)
-                continue
 
             # This file's values, bound here (the helper runs within this iteration).
             def save(chunks: Iterable[bytes], part=part, target=target, size=size, sha=sha, done=done) -> bool:
@@ -276,6 +270,13 @@ def install(
                 with path.open("rb") as f:
                     while chunk := f.read(CHUNK):
                         yield chunk
+
+            # Do not copy a verified file onto itself. It may be open in a
+            # running recognizer and a second copy can need hundreds of MB.
+            if _verified_file(target, size, sha):
+                done += size
+                progress(done / total)
+                continue
 
             sources = (d / model.folder / remote for d in (other_copies() if copies is None else copies))
             try:
