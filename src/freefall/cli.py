@@ -287,6 +287,18 @@ def _host_app() -> str:
             "WezTerm": "WezTerm", "ghostty": "Ghostty", "WarpTerminal": "Warp"}.get(term, term or "your terminal app")
 
 
+LOCAL_SERVER_HINTS = {
+    "ollama": "Start it with ollama serve and pull a model, e.g. ollama pull <model>.",
+    "lmstudio": "Open LM Studio, load a model and start its local server (Developer > Start Server).",
+    "vllm": "Start it with vllm serve <model>, or point FREEFALL_VLLM_BASE_URL at the server.",
+}
+
+
+def local_ready(local: list[tuple[str, str]]) -> set[str]:
+    """Local servers that answered /models with at least one model."""
+    return {v for v, s in local if s.startswith("reachable") and not s.endswith("(0 models)")}
+
+
 def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local_up: set[str], cfg: Config,
                  host_app: str = "your terminal app") -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix."""
@@ -305,7 +317,10 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
                      f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'")
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if vendor in LOCAL_SERVER_HINTS and vendor not in local_up:
+        fixes.append(f"The configured model {cfg.provider} runs on a local {vendor} server, which is not "
+                     f"running or lists no models. {LOCAL_SERVER_HINTS[vendor]}")
+    elif not usable and sys.platform == "win32":
         fixes.append("No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
                      "For an offline demo run freefall run --provider fake:demo --text hi")
     elif not usable:
@@ -432,7 +447,7 @@ def cmd_doctor(args) -> int:
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
-    up = {v for v, s in local if s.startswith("reachable")}
+    up = local_ready(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
