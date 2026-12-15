@@ -296,3 +296,18 @@ def test_a_question_after_some_work_still_hands_over():
                                  dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+
+def test_provider_error_redacts_before_truncation(monkeypatch):
+    secret = "synthetic-test-value"
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("401 " + "x" * 286 + secret)
+        yield  # async generator
+
+    brain, provider, *_ = make("")
+    provider.stream = fail
+    result = asyncio.run(brain.run("test"))
+    assert result.status == "error" and "401" in result.error
+    assert "synthetic" not in result.error

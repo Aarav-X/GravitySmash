@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import struct
+import sys
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
@@ -19,6 +20,7 @@ from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -481,6 +483,16 @@ class Session:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
+    async def _plan_failure(self, task_id, code, message, detail=None):
+        if detail:
+            message = f"{message}: {detail}"
+        # History, the client and brain.log get the same single-line reason.
+        message = " ".join(redact(message).split())[:300]
+        self.stopped.add(task_id)
+        self.tasks.note(message, task_id)
+        print(message, file=sys.stderr, flush=True)
+        await self.emit("error", code=code, message=message)
+
     async def plan(self, b, t):
         try:
             await self.publish_tasks()
@@ -492,24 +504,25 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
-            # "asked": the model put a question to the user (spoken as a say
-            # line); the user answers with a new request. Not a failure.
-            if result.status not in ("done", "asked"):
-                self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
         except TimeoutError:
-            message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
-            await self.emit("error", code="timeout", message=message)
-        except Exception:
-            self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+            await self._plan_failure(t.id, "timeout", "Task exceeded its time limit")
+        except Exception as exc:
+            await self._plan_failure(t.id, "task", "Task failed", f"{type(exc).__name__}: {exc}")
+        else:
+            # A question hands control back to the user successfully.
+            if result.status in ("done", "asked"):
+                self.tasks.note(result.summary or result.status, t.id)
+            else:
+                unit = "turn" if result.turns == 1 else "turns"
+                messages = {
+                    "error": "Planner failed",
+                    "max_turns": f"Stopped after {result.turns} {unit} without finishing",
+                    "timeout": "Task exceeded its time limit",
+                    "unverified": "Task ended without verification",
+                    "stopped": "Task stopped",
+                }
+                detail = result.error or (result.summary if result.status == "stopped" else None)
+                await self._plan_failure(t.id, result.status, messages.get(result.status, "Task failed"), detail)
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
