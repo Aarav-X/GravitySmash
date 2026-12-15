@@ -18,6 +18,13 @@ import Testing
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
     }
 
+    @Test func doubaoChecksTheBeijingModelListWithoutSendingUserInput() throws {
+        let r = try #require(KeyCheck.request(provider: "Doubao", key: " example "))
+        #expect(r.url?.absoluteString == "https://ark.cn-beijing.volces.com/api/v3/models")
+        #expect(r.value(forHTTPHeaderField: "Authorization") == "Bearer example")
+        #expect(r.httpMethod == "GET" && r.httpBody == nil)
+    }
+
     @Test func verdicts() async {
         func check(_ status: Int?) async -> KeyCheck.Verdict {
             await KeyCheck.check(provider: "Anthropic", key: "k") { r in

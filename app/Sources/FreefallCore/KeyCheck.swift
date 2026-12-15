@@ -45,6 +45,7 @@ public enum KeyCheck {
             return get("https://api.anthropic.com/v1/models", ["x-api-key": k, "anthropic-version": "2023-06-01"])
         case "Gemini": return get("https://generativelanguage.googleapis.com/v1beta/models", ["x-goog-api-key": k])
         case "OpenRouter": return get("https://openrouter.ai/api/v1/key", ["Authorization": "Bearer \(k)"])
+        case "Doubao": return get("https://ark.cn-beijing.volces.com/api/v3/models", ["Authorization": "Bearer \(k)"])
         case "DeepSeek": return get("https://api.deepseek.com/models", ["Authorization": "Bearer \(k)"])
         default: return nil
         }
