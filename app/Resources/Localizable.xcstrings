@@ -172,6 +172,24 @@
         }
       }
     },
+    "%@ (on this Mac)" : {
+      "comment" : "The argument is the speech recognition model name.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（在这台 Mac 上）"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（在這部 Mac 上）"
+          }
+        }
+      }
+    },
     "%@ API key" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -919,6 +937,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "輔助使用"
+          }
+        }
+      }
+    },
+    "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别准确，支持 99 种语言。在较旧的 Mac 上速度较慢，搭载 Intel 处理器的机型每句约需 10 秒。最多占用 4 GB 内存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識準確，支援 99 種語言。在較舊的 Mac 上速度較慢，搭載 Intel 處理器的機型每句約需 10 秒。最多使用 4 GB 記憶體。"
           }
         }
       }
@@ -3211,6 +3246,23 @@
         }
       }
     },
+    "Fastest, but misses more words. Uses your Mac's language: French, English, German or Spanish." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "速度最快，但漏词较多。根据 Mac 的语言设置使用法语、英语、德语或西班牙语。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "速度最快，但較容易漏字。依照 Mac 的語言設定使用法文、英文、德文或西班牙文。"
+          }
+        }
+      }
+    },
     "Find" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4349,6 +4401,23 @@
         }
       }
     },
+    "In use" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中"
+          }
+        }
+      }
+    },
     "Input mode" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5250,6 +5319,23 @@
         }
       }
     },
+    "Models on this Mac" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 上的模型"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這部 Mac 上的模型"
+          }
+        }
+      }
+    },
     "Modes" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5853,6 +5939,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在這部 Mac 上"
+          }
+        }
+      }
+    },
+    "On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前后端服务不含本地语音识别功能。Freefall.dmg 已包含此功能。如果是用 Python 3.12 或 3.13 从源码安装的，请在 Freefall 文件夹中运行：make app"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前的後端服務不含裝置端語音辨識功能。Freefall.dmg 已包含此功能。如果是使用 Python 3.12 或 3.13 從原始碼安裝，請在 Freefall 檔案夾中執行：make app"
+          }
+        }
+      }
+    },
+    "On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app" : {
+      "comment" : "Safety review: only the .venv folder inside Freefall is named for removal.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地语音识别需要 Python 3.12 或 3.13。请安装 Python 3.13，删除 Freefall 文件夹中的 .venv 文件夹，然后运行：make app"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "裝置端語音辨識需要 Python 3.12 或 3.13。請安裝 Python 3.13，刪除 Freefall 檔案夾中的 .venv 檔案夾，然後執行：make app"
           }
         }
       }
@@ -7209,6 +7330,23 @@
         }
       }
     },
+    "Recommended. Accurate and quick, 25 European languages." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "推荐使用。识别准确、速度快，支持 25 种欧洲语言。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建議使用。辨識準確、速度快，支援 25 種歐洲語言。"
+          }
+        }
+      }
+    },
     "Redo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8404,6 +8542,23 @@
         }
       }
     },
+    "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "体积最小，支持 99 种语言。在搭载 Intel 处理器的 Mac 上，每句约需 2 秒。单独说一个词时识别效果较差。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "容量最小，支援 99 種語言。在搭載 Intel 處理器的 Mac 上，每句約需 2 秒。只說一個詞時辨識效果較差。"
+          }
+        }
+      }
+    },
     "Spanish" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8452,6 +8607,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用所選的聲音朗讀一句範例。無需麥克風。"
+          }
+        }
+      }
+    },
+    "Speech recognition" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音识别"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "語音辨識"
           }
         }
       }
@@ -9095,6 +9267,23 @@
         }
       }
     },
+    "The download stopped. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载已中断。请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下載已中斷。請再試一次。"
+          }
+        }
+      }
+    },
     "The downloaded app is not Freefall (%@), so it was not installed." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9317,6 +9506,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "游標只要稍有移動，任務就會停止。"
+          }
+        }
+      }
+    },
+    "The speech model could not be installed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安装语音识别模型。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法安裝語音辨識模型。"
           }
         }
       }
@@ -9737,6 +9943,23 @@
         }
       }
     },
+    "Understand speech with" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别语音的方式"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "語音辨識方式"
+          }
+        }
+      }
+    },
     "Undo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9802,6 +10025,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用我的 ChatGPT 訂閱方案"
+          }
+        }
+      }
+    },
+    "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model." : {
+      "comment" : "Safety review: audio stays on this Mac, the transcript still goes to the selected model, and Live stays off.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住说话快捷键时使用此模型。语音留在这台 Mac 上，转写的文字仍会发送给你选择的模型。实时模式会向模型串流传送语音，因此使用本地语音识别模型时，实时模式保持关闭。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住說話快速鍵時會使用此模型。語音留在這部 Mac 上，轉錄的文字仍會傳送給你選擇的模型。即時模式會將語音串流傳送給模型，因此使用裝置端語音辨識模型時，即時模式會保持關閉。"
           }
         }
       }
@@ -10398,6 +10639,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "說話快速鍵現為 %@。這部 Mac 上的 macOS 使用 %@ 切換鍵盤輸入方式。可在「設定」>「快速鍵」中更改。"
+          }
+        }
+      }
+    },
+    "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key." : {
+      "comment" : "Safety review: voice goes to a cloud service until a local model is selected.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的语音会发送到云端服务。你也可以从下方下载模型（来自 Hugging Face），在这台 Mac 上将语音转为文字，无需密钥。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的語音會傳送到雲端服務。你也可以在下方下載模型（來自 Hugging Face），在這部 Mac 上將語音轉為文字，不需要金鑰。"
           }
         }
       }

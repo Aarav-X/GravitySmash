@@ -33,7 +33,7 @@ final class SpeechModels: ObservableObject {
         } end: { [weak self] _ in
             self?.working = nil
             switch self?.state(id) {
-            case .downloading: self?.states[id] = .failed("The download stopped. Try again.")
+            case .downloading: self?.states[id] = .failed(String(localized: "The download stopped. Try again."))
             case .ready:
                 done()
             default: break
@@ -109,7 +109,7 @@ struct SpeechRecognitionSection: View {
             Picker("Understand speech with", selection: $state.speechModel) {
                 Text("Cloud").tag("")
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
-                    Text($0.name + " (on this Mac)").tag($0.id)
+                    Text("\($0.name) (on this Mac)").tag($0.id)
                 }
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
@@ -142,7 +142,7 @@ struct SpeechRecognitionSection: View {
                         .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
                     ProgressView(value: p).frame(width: 110)
-                    Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                    Text(verbatim: "\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                     Button("Cancel") { models.cancel() }
                 case .ready:
                     if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
@@ -160,7 +160,7 @@ struct SpeechRecognitionSection: View {
 
     var note: String {
         state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+            ? String(localized: "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key.")
+            : String(localized: "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model.")
     }
 }
