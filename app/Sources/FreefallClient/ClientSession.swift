@@ -20,7 +20,9 @@ public struct SessionConfig {
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
-    public var flyBeforeActing = true
+    /// The companion flies to each pointer or element action. It flies
+    /// alongside the action: the action never waits for it to land.
+    public var flyToTargets = true
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -654,25 +656,17 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        // The Drop flies to the target first; the action fires on landing.
-        var target: CGPoint?
-        if let pt = command.point, let m = mapping {
+        // The action runs now; the Drop flies to the target alongside it.
+        if let pt = command.point, let m = mapping, let o = overlay, config.flyToTargets {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
-            target = CGPoint(x: g.x, y: g.y)
+            o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
-        let run = { [weak self] in
-            guard let self, self.generation == ticket else { return }
-            self.work.async {
-                let out = backend.execute(command, mapping: mapping)
-                DispatchQueue.main.async {
-                    if self.generation == ticket { self.finish(cmd, out) }
-                }
+        work.async { [weak self] in
+            let out = backend.execute(command, mapping: mapping)
+            DispatchQueue.main.async {
+                guard let self, self.generation == ticket else { return }
+                self.finish(cmd, out)
             }
-        }
-        if let o = overlay, let t = target, config.flyBeforeActing {
-            o.model.fly(to: t) { run() }
-        } else {
-            run()
         }
     }
 
@@ -687,21 +681,16 @@ public final class ClientSession {
             return
         }
         let mapping = latest
-        let run = { [weak self] in
-            guard let self, self.generation == ticket else { return }
-            self.work.async {
-                let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
-                DispatchQueue.main.async {
-                    guard self.generation == ticket else { return }
-                    if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
-                    self.finish(cmd, out)
-                }
-            }
+        if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
+            o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
-        if let o = overlay, let c = entry.snapshot.center, config.flyBeforeActing, !command.isShow {
-            o.model.fly(to: CGPoint(x: c.x, y: c.y)) { run() }
-        } else {
-            run()
+        work.async { [weak self] in
+            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+            DispatchQueue.main.async {
+                guard let self, self.generation == ticket else { return }
+                if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
+                self.finish(cmd, out)
+            }
         }
     }
 
