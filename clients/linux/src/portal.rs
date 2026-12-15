@@ -24,7 +24,9 @@
 //! so no other app can appear in such a frame.
 
 use std::collections::HashMap;
-use std::os::fd::OwnedFd as StdOwnedFd;
+use std::ffi::c_void;
+use std::os::fd::{OwnedFd as StdOwnedFd, RawFd};
+use std::os::raw::{c_int, c_long};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -271,17 +273,22 @@ pub fn parse_streams(v: &Value) -> Result<Vec<StreamInfo>, String> {
     Ok(out)
 }
 
-/// Displays as the brain sees them: one per stream, scale 1.0 (the portal
-/// size is in logical points).
+/// Displays as the brain sees them: one per stream, ids from 1 as on X11,
+/// scale 1.0 (the portal size is in logical points).
 pub fn displays_of(streams: &[StreamInfo]) -> Vec<DisplayInfo> {
     streams
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let b = s.bounds();
-            DisplayInfo { id: i as u32, width_pt: b[2], height_pt: b[3], scale: 1.0, origin: [b[0], b[1]] }
+            DisplayInfo { id: i as u32 + 1, width_pt: b[2], height_pt: b[3], scale: 1.0, origin: [b[0], b[1]] }
         })
         .collect()
+}
+
+/// Display id (from 1) to stream index.
+pub fn stream_index(display: u32) -> Option<usize> {
+    usize::try_from(display).ok()?.checked_sub(1)
 }
 
 /// The stream that shows global point (x, y), and the point in that stream's
@@ -708,6 +715,47 @@ fn format_pod(size: Option<(i32, i32)>) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("PipeWire format: {e:?}"))
 }
 
+/// Bytes a frame of `w` x `h` 32-bit pixels at `stride` spans.
+pub fn frame_bytes(w: usize, h: usize, stride: usize) -> Option<usize> {
+    if w == 0 || h == 0 || stride < w.checked_mul(4)? {
+        return None;
+    }
+    stride.checked_mul(h - 1)?.checked_add(w * 4)
+}
+
+const PROT_READ: c_int = 1;
+const MAP_SHARED: c_int = 1;
+
+unsafe extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: c_long) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+}
+
+/// Copy `len` bytes at byte `start` out of an fd-backed buffer (memfd or
+/// DMA-BUF), mapped read-only just for the copy. Refuses a range past the
+/// end of the file, so a short buffer is skipped instead of faulting.
+pub fn copy_from_fd(fd: RawFd, start: usize, len: usize) -> Option<Vec<u8>> {
+    let end = start.checked_add(len)?;
+    if fd < 0 || len == 0 {
+        return None;
+    }
+    let file_len = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?.len();
+    if (end as u64) > file_len {
+        return None;
+    }
+    // SAFETY: a fresh read-only shared mapping of `end` bytes at offset 0,
+    // which the file covers; unmapped before returning.
+    unsafe {
+        let ptr = mmap(std::ptr::null_mut(), end, PROT_READ, MAP_SHARED, fd, 0);
+        if ptr as isize == -1 || ptr.is_null() {
+            return None;
+        }
+        let out = std::slice::from_raw_parts((ptr as *const u8).add(start), len).to_vec();
+        munmap(ptr, end);
+        Some(out)
+    }
+}
+
 struct StreamState {
     slot: Slot,
     info: pipewire::spa::param::video::VideoInfoRaw,
@@ -779,15 +827,24 @@ fn run_pipewire(
                 if chunk.flags().contains(spa::buffer::ChunkFlags::CORRUPTED) {
                     return;
                 }
-                let (offset, len) = (chunk.offset() as usize, chunk.size() as usize);
-                let stride = if chunk.stride() > 0 { chunk.stride() as usize } else { size.width as usize * 4 };
-                let Some(bytes) = d.data() else { return };
-                let Some(pixels) = bytes.get(offset..offset.saturating_add(len)) else { return };
                 let (w, h) = (size.width as usize, size.height as usize);
-                if w == 0 || h == 0 || pixels.len() < stride * (h - 1) + w * 4 {
+                let stride = if chunk.stride() > 0 { chunk.stride() as usize } else { w * 4 };
+                let Some(need) = frame_bytes(w, h, stride) else { return };
+                let offset = chunk.offset() as usize;
+                let (fd, mapoffset, maxsize) = (d.as_raw().fd, d.as_raw().mapoffset, d.as_raw().maxsize as usize);
+                let len = if chunk.size() > 0 { chunk.size() as usize } else { maxsize.saturating_sub(offset) };
+                if len < need {
                     return;
                 }
-                let frame = RawFrame { width: size.width, height: size.height, stride, order, data: pixels.to_vec() };
+                let pixels = if d.type_() == spa::buffer::DataType::MemPtr {
+                    d.data().and_then(|b| b.get(offset..offset.checked_add(need)?)).map(|p| p.to_vec())
+                } else if d.type_() == spa::buffer::DataType::MemFd || d.type_() == spa::buffer::DataType::DmaBuf {
+                    copy_from_fd(fd as RawFd, mapoffset as usize + offset, need)
+                } else {
+                    None
+                };
+                let Some(pixels) = pixels else { return };
+                let frame = RawFrame { width: size.width, height: size.height, stride, order, data: pixels };
                 if let Ok(mut slot) = st.slot.lock() {
                     *slot = Some(frame);
                 }
@@ -802,7 +859,11 @@ fn run_pipewire(
             Err(e) => return fail(e),
         };
         let Some(pod) = spa::pod::Pod::from_bytes(&pod) else { return fail("PipeWire format pod".into()) };
-        let flags = pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS;
+        // No MAP_BUFFERS: PipeWire maps a buffer with the protection its
+        // flags give, and some producers (xdg-desktop-portal-wlr) leave out
+        // READABLE, so that mapping cannot be read. `copy_from_fd` maps
+        // fd-backed buffers read-only itself.
+        let flags = pw::stream::StreamFlags::AUTOCONNECT;
         if let Err(e) = stream.connect(spa::utils::Direction::Input, Some(info.node), flags, &mut [pod]) {
             return fail(format!("PipeWire connect to node {}: {e}", info.node));
         }
@@ -919,7 +980,7 @@ impl Capture for PortalCapture {
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
-        self.streams.get(display as usize).map(StreamInfo::bounds)
+        self.streams.get(stream_index(display)?).map(StreamInfo::bounds)
     }
 
     /// Wayland gives no global window list. A bound window stream reports the
@@ -936,9 +997,10 @@ impl Capture for PortalCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let stream = self.streams.get(display as usize).ok_or_else(|| format!("no display {display}"))?;
+        let index = stream_index(display).ok_or_else(|| format!("no display {display}"))?;
+        let stream = self.streams.get(index).ok_or_else(|| format!("no display {display}"))?;
         let bounds = stream.bounds();
-        let raw = self.latest(display as usize)?;
+        let raw = self.latest(index)?;
         // A stream without a size property shows its frame at 1 point per pixel.
         let bounds = if bounds[2] > 0.0 && bounds[3] > 0.0 {
             bounds
@@ -1151,12 +1213,13 @@ mod tests {
         let streams = parse_streams(&Value::Array(arr)).unwrap();
         assert_eq!(streams[1], StreamInfo { node: 44, position: Some((1920, 0)), size: Some((1280, 1024)), source_type: Some(1) });
         let d = displays_of(&streams);
-        assert_eq!((d[1].id, d[1].width_pt, d[1].origin, d[1].scale), (1, 1280.0, [1920.0, 0.0], 1.0));
+        assert_eq!((d[1].id, d[1].width_pt, d[1].origin, d[1].scale), (2, 1280.0, [1920.0, 0.0], 1.0));
         assert_eq!(locate(&streams, 2000.0, 10.0).unwrap(), (44, 80.0, 10.0));
         assert!(locate(&streams, 5000.0, 10.0).is_err());
         let lone = vec![StreamInfo { node: 7, position: None, size: Some((800, 600)), source_type: None }];
         assert_eq!(locate(&lone, 5.0, 6.0).unwrap(), (7, 5.0, 6.0));
         assert!(parse_streams(&Value::U32(3)).is_err());
+        assert_eq!((stream_index(1), stream_index(0)), (Some(0), None));
     }
 
     #[test]
@@ -1213,6 +1276,25 @@ mod tests {
         assert_eq!(crop_rect([-5.0, -5.0, 2000.0, 2000.0], [0.0, 0.0, 100.0, 50.0], [100, 50]).unwrap(), [0, 0, 100, 50]);
     }
 
+    #[test]
+    fn copies_fd_buffers_without_faulting() {
+        assert_eq!(frame_bytes(1280, 720, 5120), Some(3_686_400));
+        assert_eq!(frame_bytes(4, 2, 20), Some(36));
+        assert_eq!(frame_bytes(4, 2, 8), None);
+        assert_eq!(frame_bytes(0, 2, 8), None);
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("freefall-portal-test-{}", std::process::id()));
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(&(0u8..=99).collect::<Vec<_>>()).unwrap();
+        let f = std::fs::File::open(&path).unwrap();
+        assert_eq!(copy_from_fd(f.as_raw_fd(), 10, 5), Some(vec![10, 11, 12, 13, 14]));
+        // Past the end of the file: skipped, not a SIGBUS.
+        assert_eq!(copy_from_fd(f.as_raw_fd(), 98, 5), None);
+        assert_eq!(copy_from_fd(-1, 0, 5), None);
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// Needs a logged-in Wayland desktop with xdg-desktop-portal and a person
     /// to approve the dialog. Set FREEFALL_PORTAL_PRIVATE=1 for a window
     /// source and FREEFALL_PORTAL_JPEG=/path.jpg to keep the frame.
@@ -1225,9 +1307,9 @@ mod tests {
             cap.bind(TargetBinding { pid: 1, start_time: 1 });
         }
         eprintln!("displays: {:?} windows: {:?}", cap.displays(), cap.windows());
-        let bounds = cap.display_bounds(0).unwrap();
+        let bounds = cap.display_bounds(1).unwrap();
         let plan = CapturePlan { region: bounds, keep: None, windows: None };
-        let f = cap.grab(0, &plan).expect("frame");
+        let f = cap.grab(1, &plan).expect("frame");
         eprintln!("frame {}x{} {} bytes owner {:?}", f.width, f.height, f.jpeg.len(), f.owner);
         assert!(f.jpeg.starts_with(&[0xFF, 0xD8]));
         if let Ok(path) = std::env::var("FREEFALL_PORTAL_JPEG") {
@@ -1239,7 +1321,16 @@ mod tests {
     #[test]
     #[ignore]
     fn live_portal_input() {
-        let mut input = PortalInput::connect().expect("remote desktop");
+        let mut input = match PortalInput::connect() {
+            Ok(i) => i,
+            // wlroots (Sway): no RemoteDesktop portal. The documented answer
+            // is the uinput hint, which is what this desktop should say.
+            Err(e) if e.starts_with(NO_REMOTE_DESKTOP) => {
+                eprintln!("no RemoteDesktop portal, as expected here: {e}");
+                return;
+            }
+            Err(e) => panic!("remote desktop: {e}"),
+        };
         eprintln!("streams: {:?}", input.streams());
         let b = input.streams()[0].bounds();
         let ev = [PlannedEvent::MouseMove { x: b[0] + b[2] / 2.0, y: b[1] + b[3] / 2.0 }];
