@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -19,6 +20,9 @@ from freefall.server import Hub
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
+
+# Use a shortcut that triggers the real platform's confirmation rule.
+DELETE = "press shift+delete" if sys.platform == "win32" else "press cmd+delete"
 
 
 def frame(seq=17, color="white"):
@@ -139,7 +143,7 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks():
             assert all("denied" not in r for r in await work)
             assert not s.held
             # Deleting still asks, and a no is a no.
-            work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             assert "denied" in (await work)[-1]
@@ -151,11 +155,11 @@ def test_confirmations_off_never_asks():
     async def run():
         async with client("background", confirmations=False) as (ws, s):
             assert s.confirmations is False and s.capture_mode == "screen"
-            work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
             command = (await until(ws, "computer.commands"))["cmds"][0]
-            assert command["line"] == "press cmd+delete"
+            assert command["line"] == DELETE
             await ack(ws, command)
-            assert (await work) == ["press cmd+delete (ok)"]
+            assert (await work) == [f"{DELETE} (ok)"]
 
     asyncio.run(run())
 
@@ -169,17 +173,29 @@ def test_consent_confirmation_and_revocation():
             await send(ws, "bad")
             await until(ws, "error")
             await s.call("set_mode", mode="drive")
-            work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             assert "denied" in (await work)[0]
-            work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
             await until(ws, "confirm.request")
             await send(ws, "client.state", drive_consent=False)
             with pytest.raises(ValueError):
                 await work
             await until(ws, "computer.label.updated", label="Paused")
             assert not s.pending
+
+    asyncio.run(run())
+
+
+def test_drive_consent_omitted_from_planner_hints():
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "client.state", drive_consent=False, frontmost_app="Notes")
+            await asyncio.sleep(0.05)
+            hints = "\n".join(s.brain(planning=False).hints)
+            assert "drive_consent" not in hints
+            assert "Notes" in hints
 
     asyncio.run(run())
 
@@ -439,13 +455,13 @@ def test_confirmation_approval_and_task_events(monkeypatch):
     async def run():
         async with client("background") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            work = asyncio.create_task(s.call("act", lines=["press cmd+delete"]))
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
             q = await until(ws, "confirm.request")
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["mode"] == "background" and c["frame_seq"] == 17
             await ack(ws, c)
-            assert (await work) == ["press cmd+delete (ok)"]
+            assert (await work) == [f"{DELETE} (ok)"]
             task = s.tasks.add("one")
             await send(ws, "task.dismiss", task_id=task.id)
             await until(ws, "task.updated", state="stopped")
@@ -494,3 +510,68 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
+    """The app checks the port with a bare connect-and-close; plain HTTP
+    clients send Connection: close. Neither is worth a traceback in
+    brain.log. A malformed request still is."""
+    import logging
+    from pathlib import Path
+    from websockets.asyncio.server import serve as listen
+    from freefall import server
+
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = Keep()
+    log = server.ws_logger()
+    log.addHandler(handler)
+
+    async def run():
+        ready = asyncio.get_running_loop().create_future()
+
+        @asynccontextmanager
+        async def capture_port(*args, **kwargs):
+            async with listen(*args, **kwargs) as listener:
+                ready.set_result(listener.sockets[0].getsockname()[1])
+                yield listener
+
+        monkeypatch.setattr(server, "listen", capture_port)
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        try:
+            port = await asyncio.wait_for(ready, 5)
+
+            async def send(data: bytes) -> None:
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                if data:
+                    writer.write(data)
+                    await writer.drain()
+                    await reader.read(100)
+                writer.close()
+                await writer.wait_closed()
+
+            await send(b"")  # BrainProcess.listening: connect, close
+            await send(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            await asyncio.sleep(0.2)
+            assert [r.getMessage() for r in records] == []
+            await send(b"NOT HTTP\r\n\r\n")  # a broken client, not a probe
+            for _ in range(50):
+                if records:
+                    break
+                await asyncio.sleep(0.02)
+            assert [r.getMessage() for r in records] == ["opening handshake failed"]
+            assert records[0].exc_info is not None
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        with socket_dir() as directory:
+            asyncio.run(run())
+    finally:
+        log.removeHandler(handler)
