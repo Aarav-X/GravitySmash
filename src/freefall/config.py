@@ -218,9 +218,17 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             setattr(cfg, key, value)
 
 
-def _coerce(current: Any, raw: str) -> Any:
+def _coerce(current: Any, raw: str, env_name: str | None = None) -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        value = raw.strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"0", "false", "no", "off"}:
+            return False
+        raise ValueError(
+            f"invalid boolean value for {env_name or 'boolean env var'}: {raw!r} "
+            "(expected 1/0, true/false, yes/no, or on/off)"
+        )
     if isinstance(current, int):
         return int(raw)
     if isinstance(current, float):
@@ -261,10 +269,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     for f in fields(cfg):
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, f"FREEFALL_{f.name.upper()}"))
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     return cfg

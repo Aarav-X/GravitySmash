@@ -79,15 +79,32 @@ class Capturer:
 
     def _run(self) -> None:
         period = 1.0 / max(self.fps, 0.1)
+        # Cap the stretched interval at the gate's heartbeat (public
+        # `heartbeat_s`) so a real change is still seen within that bound.
+        heartbeat = float(getattr(self.gate, "heartbeat_s", 2.0))
+        cap = max(period, min(8 * period, heartbeat))
+        drops = 0
         while not self._stop.is_set():
             start = time.monotonic()
             try:
-                self.capture_once()
+                frame = self.capture_once()
             except Exception as exc:  # keep capturing; surface the last error
                 self.stats["errors"] += 1
                 self.last_error = str(exc)
+                drops = 0
+            else:
+                drops = 0 if frame is not None else drops + 1
             elapsed = time.monotonic() - start
-            self._stop.wait(max(0.0, period - elapsed))
+            if drops >= 28:
+                mult = 8
+            elif drops >= 12:
+                mult = 4
+            elif drops >= 4:
+                mult = 2
+            else:
+                mult = 1
+            wait = min(period * mult, cap)
+            self._stop.wait(max(0.0, wait - elapsed))
 
     def start(self) -> "Capturer":
         if self._thread is not None and self._thread.is_alive():

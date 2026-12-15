@@ -25,11 +25,15 @@ import subprocess
 import tempfile
 import time
 import wave
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .decide.base import Answer, Decider, Question
+from .providers.base import Provider
+from .types import Frame
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
 REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
@@ -112,15 +116,22 @@ class GuardTripped(RuntimeError):
 class CountingDecider:
     """Wraps a decider to count calls and images (for the cost estimate)."""
 
-    def __init__(self, inner, counter: dict):
+    def __init__(self, inner: Decider, counter: dict[str, int]):
         self.inner = inner
-        self.name = getattr(inner, "name", "decider")
+        self.name: str = getattr(inner, "name", "decider")
         self.counter = counter
 
-    async def decide(self, questions, **kw):
+    async def decide(
+        self,
+        questions: list[Question],
+        *,
+        text: str = "",
+        images: Sequence[Frame] = (),
+        state: dict | None = None,
+    ) -> list[Answer]:
         self.counter["calls"] += 1
-        self.counter["images"] += len(kw.get("images") or ())
-        return await self.inner.decide(questions, **kw)
+        self.counter["images"] += len(images or ())
+        return await self.inner.decide(questions, text=text, images=images, state=state)
 
 
 def decision_cost(counter: dict) -> float:
@@ -240,12 +251,19 @@ class Bench:
         r = RunResult(mode, i)
         counter = {"calls": 0, "images": 0}
         orig = session_mod.get_decider
-        session_mod.get_decider = lambda spec, cfg: CountingDecider(orig(spec, cfg), counter)
+
+        def counting_decider(spec: str, config: Config | None = None) -> Decider:
+            return CountingDecider(orig(spec, config), counter)
+
+        session_mod.get_decider = counting_decider
         orig_provider = session_mod.get_provider
         if planner.startswith("fake:fixture"):
             from .providers.fake import FakeProvider
 
-            session_mod.get_provider = lambda spec, cfg: FakeProvider("fixture", script=self.planner_scripts)
+            def fake_provider(spec: str, config: Config | None = None) -> Provider:
+                return FakeProvider("fixture", script=self.planner_scripts)
+
+            session_mod.get_provider = fake_provider
         self.cfg.provider = planner
         await self.fixture_up()
         proc, s, fh = await self.client_up(self.out_dir / f"freefall-{mode}-{i}.log")

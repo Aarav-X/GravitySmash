@@ -182,11 +182,12 @@ def decode(data: Any) -> tuple[str, Any]:
         rows = _field(raw, "rows", list)
         if not 1 <= len(rows) <= MAX_ROWS:
             raise WireError("actions need 1 to 64 rows")
-        parsed = []
+        parsed: list[tuple[float, float, float, float, float]] = []
         for row in rows:
             if not isinstance(row, list) or len(row) != ROW_WIDTH:
                 raise WireError("an action row needs 5 values")
-            parsed.append(tuple(_num({"v": v}, "v") for v in row))
+            vals = [_num({"v": v}, "v") for v in row]
+            parsed.append((vals[0], vals[1], vals[2], vals[3], vals[4]))
         status = raw.get("step_status")
         if status is not None and status not in STEP_STATUSES:
             raise WireError(f"unknown step_status {status!r}")

@@ -66,11 +66,8 @@ jobs:
         run: .venv/bin/python -m pip_audit .
       - name: Python tests
         run: .venv/bin/python -m pytest
-      # Advisory until the baseline burns down: 57 mypy errors in 17 files
-      # under [tool.mypy] in pyproject.toml (measured on a clean tree).
-      # Drop continue-on-error once `mypy src` is clean.
-      - name: Type check (advisory)
-        continue-on-error: true
+      # Gating: `mypy src` is clean and must stay clean.
+      - name: Type check
         run: .venv/bin/python -m mypy src
 
   secrets:
