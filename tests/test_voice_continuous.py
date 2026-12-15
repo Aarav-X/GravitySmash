@@ -1,0 +1,106 @@
+"""Let speech finish while the first planner call is still blocked."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from freefall import audio, cli, providers
+from freefall.brain import Brain
+from freefall.capture import backends, displays
+from freefall.capture.capturer import Capturer
+from freefall.config import Config
+from freefall.providers.fake import FakeProvider
+from freefall.tasks import TaskStore
+from freefall.types import DisplayGeometry, Frame
+
+
+@pytest.mark.parametrize("outcome", ["done", "asked", "error", "timeout", "denied"])
+def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
+    async def run():
+        planning, heard = asyncio.Event(), asyncio.Event()
+        words = ["open calendar", "nice weather", "scroll down", "scroll down"]
+        stt = SimpleNamespace(name="fake", transcribe=AsyncMock(side_effect=words))
+
+        async def chunks(*args, **kwargs):
+            for i in range(len(words)):
+                if i == 1:
+                    await planning.wait()
+                yield b"\x40\x1f" * 1600, 16000
+                yield bytes(16000), 16000
+            heard.set()
+
+        # A second planner turn makes any leaked follow-ups visible in the prompt.
+        first = 'say "Which calendar?"\n' if outcome == "asked" else 'hold shift\nnote "calendar note"\n'
+        provider = FakeProvider(script=[first, 'done "ok"\n'])
+        stream = provider.stream
+        prompts = []
+
+        async def blocked(messages, **kwargs):
+            prompts.append(messages[1].content)
+            planning.set()
+            await heard.wait()
+            if outcome == "error":
+                raise ValueError("planner failed")
+            if outcome == "timeout":
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    # A late success cannot allow the next queued request.
+                    yield 'done "late"\n'
+                    return
+            async for part in stream(messages, **kwargs):
+                yield part
+
+        calls = []
+        original = Brain.run
+
+        async def record(brain, task):
+            assert not brain.gate.held and not brain.confirmed
+            calls.append(("start", task))
+            result = await original(brain, task)
+            calls.append(("end", result.status))
+            return result
+
+        def capture(c):
+            c.ring.push(Frame(b"\xff\xd8jpeg", 640, 480, c.clock.now(), display=c.display))
+            return c
+
+        provider.stream = blocked
+        monkeypatch.setattr(providers, "get_provider", lambda *_: provider)
+        monkeypatch.setattr(Brain, "run", record)
+        monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 640, 480, 1, True))
+        monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
+        monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fake"))
+        monkeypatch.setattr(Capturer, "start", capture)
+        monkeypatch.setattr(audio, "wav_chunks", chunks)
+        monkeypatch.setattr(audio, "make_stt", lambda *_: stt)
+        if outcome == "denied":
+            from freefall.safety.gate import SafetyGate, Verdict
+
+            monkeypatch.setattr(SafetyGate, "finalize", AsyncMock(return_value=Verdict("deny", "declined")))
+        args = cli.build_parser().parse_args(["run", "--continuous", "--voice-file", "fixture.wav", "--no-tap"])
+        cfg = Config(provider="fake:demo", decider="local", data_dir=str(tmp_path), runs_dir=str(tmp_path))
+        if outcome == "timeout":
+            cfg.max_seconds = 0.1
+        rc = await cli._run_async(args, cfg)
+        expected = [words[0]] + (words[2:] if outcome == "done" else [])
+        assert [text for event, text in calls if event == "start"] == expected
+        if outcome not in ("timeout", "denied"):
+            assert calls == [event for text in expected for event in (("start", text), ("end", outcome))]
+        assert rc == (0 if outcome == "done" else 1)
+        assert stt.transcribe.await_count == len(words)
+        assert all("nice weather" not in p and "scroll down" not in p for p in prompts[:2])
+        if outcome == "done":
+            assert len(prompts) == 4
+            assert "calendar note" in prompts[1]
+            assert all("calendar note" not in p and "Task: scroll down" in p for p in prompts[2:])
+        store = TaskStore(tmp_path / "tasks.sqlite")
+        try:
+            assert [t.title for t in store.list()] == expected
+            assert len(store.list("done")) == (3 if outcome == "done" else 0)
+        finally:
+            store.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))

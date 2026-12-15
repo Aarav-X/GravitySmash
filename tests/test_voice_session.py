@@ -1,0 +1,208 @@
+"""Stop a running voice task and discard even a full backlog."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from freefall import audio, cli
+from freefall.audio import session
+from freefall.decide.local import LocalDecider
+from freefall.safety import KillSwitch
+
+SPEECH = b"\x40\x1f" * 1600
+SILENCE = bytes(16000)
+
+
+def start(monkeypatch, chunks, words, run, switch, log, *, file=False, release=None):
+    stt = SimpleNamespace(name="fixture", transcribe=AsyncMock(side_effect=words))
+    monkeypatch.setattr(audio, "make_stt", lambda *_: stt)
+    monkeypatch.setattr(audio, "wav_chunks" if file else "mic_chunks", chunks)
+    args = SimpleNamespace(voice_file="test.wav" if file else None, live=False)
+    return session.run_continuous(
+        args, SimpleNamespace(stt="fake"), LocalDecider(), switch, run, log.append, release_input=release
+    )
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "stop",
+        "spoken French",
+        "escape",
+        "lock",
+        "idle",
+        "disconnect",
+        "eof",
+        "stt",
+        "source cancelled",
+        "cancel",
+    ],
+)
+def test_stop_with_an_active_task_and_full_queue(monkeypatch, ending):
+    async def scenario():
+        running, full = asyncio.Event(), asyncio.Event()
+        audio_closed, task_closed, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        switch, log, started = KillSwitch(), [], []
+        unlocked = True
+        monkeypatch.setattr(session, "desktop_unlocked", lambda: unlocked)
+        words = ["open notes"] + ["scroll down"] * session.MAX_PENDING
+        words.append(RuntimeError("private STT details") if ending == "stt" else "Freefall, stop!")
+        if ending == "spoken French":
+            words[-1] = "Arrête, s’il te plaît."
+
+        async def run(text):
+            started.append(text)
+            running.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                # Even a provider that suppresses cancellation cannot resume the queue.
+                assert released.is_set() and switch.stopped
+                return True
+            finally:
+                task_closed.set()
+
+        async def chunks():
+            nonlocal unlocked
+            try:
+                for i in range(1 + session.MAX_PENDING):
+                    yield SPEECH, 16000
+                    yield SILENCE, 16000
+                    if i == 0:
+                        await running.wait()
+                full.set()
+                if ending == "escape":
+                    switch.on_escape(1)
+                    switch.on_escape(1.2)
+                elif ending == "lock":
+                    unlocked = False
+                elif ending == "idle":
+                    monkeypatch.setattr(session, "IDLE_SECONDS", 0)
+                elif ending == "disconnect":
+                    raise OSError("lost input")
+                elif ending == "source cancelled":
+                    raise asyncio.CancelledError
+                elif ending == "eof":
+                    yield SPEECH, 16000
+                    return
+                elif ending != "cancel":
+                    yield SPEECH, 16000
+                    yield SILENCE, 16000
+                await asyncio.Future()
+            finally:
+                audio_closed.set()
+
+        job = asyncio.create_task(start(monkeypatch, chunks, words, run, switch, log, release=released.set))
+        await full.wait()
+        if ending == "cancel":
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+        else:
+            expected = {"disconnect": 2, "eof": 2, "stt": 3, "source cancelled": 2}
+            assert await job == expected.get(ending, 1)
+        assert audio_closed.is_set() and task_closed.is_set() and released.is_set() and switch.stopped
+        assert started == ["open notes"]
+        assert f"({session.MAX_PENDING} waiting)" in " ".join(log)
+        assert "private STT details" not in " ".join(log)
+        assert log[-1] == "voice listening off"
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_late_transcript_cannot_start_work_or_reopen_a_blocked_source(monkeypatch):
+    async def scenario():
+        switch, log, run = KillSwitch(), [], AsyncMock()
+        monkeypatch.setattr(session, "desktop_unlocked", lambda: True)
+
+        async def late(*args):
+            switch.trigger("monitor stopped")
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return "scroll down"
+
+        async def chunks():
+            yield SPEECH, 16000
+            yield SILENCE, 16000
+            await asyncio.Future()
+
+        assert await start(monkeypatch, chunks, late, run, switch, log) == 1
+        run.assert_not_awaited()
+        assert all("scroll down" not in line for line in log)
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_overflow_drops_only_newest_and_file_drains(monkeypatch):
+    async def scenario():
+        monkeypatch.setattr(session, "MAX_PENDING", 2)
+        running, ready = asyncio.Event(), asyncio.Event()
+        switch, log, started = KillSwitch(), [], []
+        words = ["open notes", "type stop", "scroll down", "close notes"]
+
+        async def run(text):
+            started.append(text)
+            running.set()
+            await ready.wait()
+            return True
+
+        async def chunks(*args, **kwargs):
+            for i in range(len(words)):
+                yield SPEECH, 16000
+                yield SILENCE, 16000
+                if i == 0:
+                    await running.wait()
+            ready.set()
+
+        assert await start(monkeypatch, chunks, words, run, switch, log, file=True) == 0
+        assert started == words[:-1]
+        assert sum("queue full" in line for line in log) == 1
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_long_utterances_are_checked_only_once_and_eof_finishes_the_last(monkeypatch, tmp_path):
+    path = tmp_path / "requests.wav"
+    audio.write_wav(path, (SPEECH * 20 + SILENCE * 2) * 2 + SPEECH * 20, 16000)
+    words = ["open notes", "unrelated conversation", "then scroll down"]
+    stt = SimpleNamespace(name="fixture", transcribe=AsyncMock(side_effect=words))
+    run = AsyncMock(return_value=True)
+    log = []
+    playback = audio.wav_chunks
+    monkeypatch.setattr(audio, "wav_chunks", lambda path, realtime: playback(path, realtime=False))
+    monkeypatch.setattr(audio, "make_stt", lambda *_: stt)
+    args = SimpleNamespace(voice_file=str(path), live=False)
+    cfg = SimpleNamespace(stt="fake", partial_every_s=0)
+    rc = asyncio.run(session.run_continuous(args, cfg, LocalDecider(), KillSwitch(), run, log.append))
+    assert rc == 0 and stt.transcribe.await_count == len(words)
+    assert [call.args[0] for call in run.await_args_list] == [words[0], words[2]]
+    assert "voice ignored" in log and words[1] not in " ".join(log)
+
+
+def test_locked_desktop_never_opens_the_microphone(monkeypatch):
+    monkeypatch.setattr(session, "desktop_unlocked", lambda: False)
+    run = AsyncMock()
+    rc = asyncio.run(start(monkeypatch, lambda: pytest.fail("opened mic"), [], run, KillSwitch(), []))
+    assert rc == 1
+    run.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["--text", "open notes"],
+        ["--voice", "--text", "open notes"],
+        ["--voice", "--voice-file", "fixture.wav"],
+        ["--voice", "--live", "--no-tap"],
+        ["--voice", "--live", "--no-confirm"],
+        ["--voice", "--live", "--stt", "fake:scroll down"],
+        ["--voice", "--live", "--decider", "fake"],
+    ],
+)
+def test_invalid_continuous_options_never_start_capture(monkeypatch, args):
+    monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("started the CLI"))
+    assert cli.main(["run", "--continuous", *args]) == 2

@@ -713,45 +713,48 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
-    gate = SafetyGate(
-        decider,
-        threshold=cfg.risk_threshold,
-        timeout_s=cfg.risk_timeout_s,
-        mode=cfg.risk_check,
-        confirm=terminal_confirm,
-        live=live,
-        confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
-        fast_path=cfg.risk_fast_path,
-    )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
 
-    brain = Brain(
-        provider=provider,
-        decider=decider,
-        ring=ring,
-        executor=executor,
-        gate=gate,
-        clock=clock,
-        telemetry=tele,
-        tasks=tasks,
-        killswitch=killswitch,
-        printer=out,
-        cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
-        config=BrainConfig(
-            max_turns=cfg.max_turns,
-            max_seconds=cfg.max_seconds,
-            max_tokens=cfg.max_tokens,
-            frames_per_turn=cfg.frames_per_turn,
-            app_response_timeout_s=cfg.app_response_timeout_s,
-            coordinate_space=cfg.coordinate_space,
-            language=cfg.stt_language,
-            dry_run=not live,
-            show_events=not args.quiet,
-        ),
-    )
+    def new_brain() -> Brain:
+        # Completed steps, held modifiers and verification belong to one request.
+        gate = SafetyGate(
+            decider,
+            threshold=cfg.risk_threshold,
+            timeout_s=cfg.risk_timeout_s,
+            mode=cfg.risk_check,
+            confirm=terminal_confirm,
+            live=live,
+            confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+            fast_path=cfg.risk_fast_path,
+        )
+        return Brain(
+            provider=provider,
+            decider=decider,
+            ring=ring,
+            executor=executor,
+            gate=gate,
+            clock=clock,
+            telemetry=tele,
+            tasks=tasks,
+            killswitch=killswitch,
+            printer=out,
+            cursor=cursor_position,
+            ax_chain=None if sys.platform == "win32" else element_chain,
+            config=BrainConfig(
+                max_turns=cfg.max_turns,
+                max_seconds=cfg.max_seconds,
+                max_tokens=cfg.max_tokens,
+                frames_per_turn=cfg.frames_per_turn,
+                app_response_timeout_s=cfg.app_response_timeout_s,
+                coordinate_space=cfg.coordinate_space,
+                language=cfg.stt_language,
+                dry_run=not live,
+                show_events=not args.quiet,
+            ),
+        )
 
+    brain = new_brain()
     monitor = None
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
@@ -779,11 +782,47 @@ async def _run_async(args, cfg: Config) -> int:
                 + ("; your input pauses the agent" if live else "")
             )
 
+    async def run_request(text: str) -> bool:
+        nonlocal brain
+        # The input monitor closes over this binding, so it follows the active task.
+        brain = new_brain()
+        if monitor:
+            brain.user_idle = monitor.idle_for
+            if live and monitor.idle_for() < 1.5:
+                brain.interrupt("user input")
+        task = tasks.add(text, activate=True)
+        tele.event("task_start", task_id=task.id)
+        out(f"task #{task.id}: {text}")
+        # Signal stop before cancelling a stalled stream. A provider that
+        # finishes during cancellation must not advance the queue.
+        deadline = asyncio.get_running_loop().call_later(cfg.max_seconds, killswitch.trigger, "voice task timed out")
+        try:
+            result = await brain.run(text)
+        finally:
+            deadline.cancel()
+        if killswitch.stopped:
+            return False
+        out(f"result #{task.id}: {result.status} {result.summary or result.error or ''}".rstrip())
+        if any(t.extra.get("verdict") == "deny" or t.extra.get("error") for t in result.timings):
+            out("voice queue stopped after a denied or failed action")
+            return False
+        if result.status != "done" and (live or result.status != "unverified"):
+            return False
+        tasks.done(task.id)
+        return True
+
     task_text = args.text
     voice_task = None
     try:
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+
+            if getattr(args, "continuous", False):
+                from .audio.session import run_continuous
+
+                return await run_continuous(
+                    args, cfg, decider, killswitch, run_request, out, release_input=executor.release_all
+                )
 
             try:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
@@ -820,6 +859,9 @@ async def _run_async(args, cfg: Config) -> int:
             monitor.stop()
         if voice_task:
             voice_task.cancel()
+            await asyncio.gather(voice_task, return_exceptions=True)
+        tele.close()
+        tasks.close()
         await aclose_all()
 
     if result.status == "unverified":
@@ -845,8 +887,6 @@ async def _run_async(args, cfg: Config) -> int:
         f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
     )
     print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
@@ -917,6 +957,16 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if getattr(args, "continuous", False):
+        if args.text is not None or bool(args.voice) == bool(args.voice_file):
+            print("--continuous needs exactly one of --voice or --voice-file and no --text", file=sys.stderr)
+            return 2
+        if args.live and (args.no_tap or args.no_confirm or not cfg.confirmations or cfg.risk_check == "off"):
+            print("--continuous --live requires the input monitor, risk checks and confirmations", file=sys.stderr)
+            return 2
+        if args.live and any(split_spec(spec)[0] == "fake" for spec in (cfg.stt, cfg.decider)):
+            print("--continuous --live cannot use scripted speech or decisions", file=sys.stderr)
+            return 2
     if args.voice or args.voice_file:
         from .audio import local_speech
 
@@ -1136,6 +1186,11 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    r.add_argument(
+        "--continuous",
+        action="store_true",
+        help="keep listening and run completed voice requests in order until stopped",
+    )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")

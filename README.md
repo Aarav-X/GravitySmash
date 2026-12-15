@@ -143,7 +143,29 @@ freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-Talk instead of typing:
+### Voice requests in the CLI
+
+Use `freefall run --voice --continuous` to give another request while Freefall
+is working. Try “scroll down”, pause for half a second, then say
+“scroll back up”. The microphone stays open. Each finished request is checked
+separately and runs in order. Up to eight requests can wait. If the queue
+fills, Freefall reports that it ignored the newest request.
+
+This is opt-in and starts in dry-run. Add `--live` to control the desktop
+with the usual input monitor, risk checks and confirmations. The terminal
+shows when listening starts and ends. The configured speech provider receives
+each utterance **before** the address check, including background speech.
+Install the `voice` extra for the microphone.
+
+Say **“stop”** on its own, press **Esc twice** with the monitor on, or use
+**Ctrl+C** to stop and discard waiting requests. Listening also stops after
+ten minutes without an accepted request, when the desktop locks or its state
+is unavailable, or if the microphone reports an error. If a task needs clarification,
+fails or cannot be verified in live mode, start a new session. Waiting
+requests are held only in memory. With `--voice-file`, a normal end of the
+recording lets the remaining requests finish.
+
+For a single request, leave out `--continuous`.
 
 ```bash
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone

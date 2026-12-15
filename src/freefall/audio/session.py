@@ -1,0 +1,162 @@
+"""Keep listening while one CLI request owns the desktop."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
+from contextlib import aclosing
+
+from ..config import Config
+from ..decide import Decider
+from ..safety import KillSwitch
+from .desktop import desktop_unlocked
+from .utterance import is_stop
+from .voice import stt_failure_reason
+
+MAX_PENDING = 8
+IDLE_SECONDS = 600
+_STOP = re.compile(r"(?:free[ -]?fall[\s,.:;!?–—]+)?stop(?: listening)?[.!?]*", re.IGNORECASE)
+
+
+async def run_continuous(
+    args,
+    cfg: Config,
+    decider: Decider,
+    switch: KillSwitch,
+    run_request: Callable[[str], Awaitable[bool]],
+    out: Callable[[str], None],
+    *,
+    release_input: Callable[[], object] | None = None,
+) -> int:
+    from . import VoicePipeline, make_stt, mic_chunks, wav_chunks
+
+    loop = asyncio.get_running_loop()
+    pending: asyncio.Queue[str | None] = asyncio.Queue(maxsize=MAX_PENDING)
+    last_request = loop.time()
+    stop_code = 1
+
+    def ready() -> bool:
+        if not switch.stopped:
+            if loop.time() - last_request >= IDLE_SECONDS:
+                switch.trigger("voice session idle")
+            elif (not args.voice_file or args.live) and not desktop_unlocked():
+                switch.trigger("desktop locked or unavailable")
+        return not switch.stopped
+
+    if not ready():
+        out(f"voice stopped: {switch.reason}")
+        return 1
+    try:
+        stt = make_stt(cfg.stt, cfg)
+    except Exception as exc:
+        out(f"voice input unavailable: {exc}")
+        return 2
+
+    class SessionSTT:
+        name = stt.name
+
+        async def transcribe(self, pcm: bytes, rate: int) -> str:
+            nonlocal stop_code
+            if not ready():
+                return ""
+            try:
+                text = (await stt.transcribe(pcm, rate)).strip()
+            except Exception as exc:
+                stop_code = 3
+                switch.trigger(f"speech-to-text failed ({stt_failure_reason(exc)})")
+                return ""
+            # Stop bypasses both the queue and the address check, even if full.
+            if is_stop(text) or _STOP.fullmatch(text):
+                switch.trigger("spoken stop")
+            return text if ready() else ""
+
+    def enqueue(text: str) -> None:
+        nonlocal last_request
+        if not ready():
+            return
+        if pending.full():
+            out("voice queue full, newest request ignored")
+            return
+        pending.put_nowait(text)
+        last_request = loop.time()
+        out(f"voice request queued ({pending.qsize()} waiting)")
+
+    # Only a completed request may pass the address check. An actionable
+    # partial could otherwise cause an unrelated final to skip that check.
+    filters = {}
+    if getattr(args, "require_wake_word", False):
+        filters["require_wake_word"] = True
+        out('Start each request with "Freefall". The check happens after transcription.')
+    pipe = VoicePipeline(SessionSTT(), decider, partial_every_s=float("inf"), on_final=enqueue, **filters)
+    source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+
+    async def chunks():
+        async for pcm, rate in source:
+            if switch.stopped:
+                return
+            yield pcm, rate
+            if switch.stopped:
+                return
+            if pipe.events:
+                if pipe.events[-1].kind == "ignored":
+                    out("voice ignored")
+                pipe.events.clear()  # Do not retain a session-long transcript.
+                await asyncio.sleep(0)  # Give the worker a turn even with buffered audio.
+        if not args.voice_file:
+            raise RuntimeError("microphone stream ended")
+
+    async def listen() -> None:
+        nonlocal stop_code
+        try:
+            async with aclosing(source):
+                await pipe.run(chunks())
+            await pending.put(None)  # Only a clean file ending drains waiting work.
+        except asyncio.CancelledError:
+            if not switch.stopped:
+                stop_code = 2
+                switch.trigger("voice input cancelled")
+            raise
+        except Exception as exc:
+            stop_code = 2
+            switch.trigger(f"voice input failed: {exc}")
+
+    async def execute() -> int:
+        completed = 0
+        while (text := await pending.get()) is not None:
+            if not ready() or not await run_request(text) or switch.stopped:
+                return 1
+            completed += 1
+        if not completed:
+            out("no utterance addressed to the agent; nothing to do")
+        return 0 if completed else 1
+
+    source_name = "WAV file" if args.voice_file else "microphone"
+    out(f'LISTENING continuously ({source_name} -> {stt.name}). Say "stop" or press Ctrl+C to stop.')
+    listener = asyncio.create_task(listen())
+    worker = asyncio.create_task(execute())
+    try:
+        # A silent source or stalled planner may never produce another event.
+        while ready():
+            if worker.done():
+                if worker.cancelled():
+                    out("voice task cancelled")
+                    return 1
+                return worker.result()
+            await asyncio.wait({worker}, timeout=0.05)
+        out(f"voice stopped: {switch.reason}")
+        return stop_code
+    except TimeoutError:
+        out("voice task exceeded its time limit")
+        return 1
+    finally:
+        # A provider may finish successfully while handling cancellation.
+        # Latch stop before it can pick up any more work.
+        if not listener.done() or not worker.done():
+            switch.trigger("voice session closed")
+        if not worker.done() and release_input is not None:
+            release_input()
+        listener.cancel()
+        worker.cancel()
+        await asyncio.gather(listener, worker, return_exceptions=True)
+        out("voice listening off")
