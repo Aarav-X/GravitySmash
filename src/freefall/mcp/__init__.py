@@ -15,9 +15,13 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
+from ..commands import quote
 from ..config import load_config
 from ..server import Session, socket_path
 
+CONNECT_TIMEOUT = 5.0
+READ_TIMEOUT = float(os.getenv("FREEFALL_MCP_READ_TIMEOUT", "300"))  # act/run_task can be slow
+STREAM_LIMIT = 256 << 10  # matches the brain's control server (server/__init__.py)
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
 
@@ -56,6 +60,7 @@ class Decision(BaseModel):
 class Bridge:
     def __init__(self):
         self.local = None
+        self._lock = asyncio.Lock()
 
     async def close(self):
         if self.local:
@@ -71,33 +76,60 @@ class Bridge:
             port, token = int(endpoint["port"]), endpoint["token"]
             if not isinstance(token, str):
                 return None
-            reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5)
+            reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port, limit=STREAM_LIMIT), CONNECT_TIMEOUT)
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
         return reader, writer, token
 
+    async def _exchange(self, reader, writer, request):
+        """One request line out, one JSON line back, with timeouts and a clear error."""
+        try:
+            writer.write(json.dumps(request).encode() + b"\n")
+            await asyncio.wait_for(writer.drain(), CONNECT_TIMEOUT)
+            line = await asyncio.wait_for(reader.readline(), READ_TIMEOUT)
+        except TimeoutError:
+            raise ValueError("brain control socket timed out") from None
+        except (asyncio.LimitOverrunError, ValueError):
+            raise ValueError("brain control reply too large") from None
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+        if not line:
+            raise ValueError("brain closed the control socket without a reply (EOF)")
+        try:
+            response = json.loads(line)
+        except json.JSONDecodeError:
+            raise ValueError("brain sent a malformed control reply") from None
+        if not isinstance(response, dict):
+            raise ValueError("brain sent a malformed control reply")
+        return response
+
     async def call(self, op, **args):
+        async with self._lock:  # one request at a time on the shared connection logic
+            return await self._call(op, **args)
+
+    async def _call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
         if sys.platform == "win32":
             conn = await self._open_windows(path)
         else:
             try:
-                reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_unix_connection(path, limit=STREAM_LIMIT), CONNECT_TIMEOUT
+                )
                 conn = reader, writer, None
-            except (FileNotFoundError, ConnectionRefusedError):
+            except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
                 pass
         if conn is not None:
             reader, writer, token = conn
             request = dict(op=op, **args)
             if token is not None:
                 request["token"] = token
-            try:
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
-            finally:
-                writer.close()
+            response = await self._exchange(reader, writer, request)
             if token is not None and response.get("error") == "unauthorized":
                 response = {}  # endpoint file from an older run: use the local session
             if "error" in response:
@@ -149,12 +181,15 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         decider: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
+        without the app). Poll freefall_task_status with the returned `id`. Drive needs explicit app consent.
+
+        `provider` and `decider` are accepted for backward compatibility but ignored: MCP callers
+        cannot switch the model or the safety decider."""
+        return await bridge.call("run_task", text=text, mode=mode)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
-        """Look up one task by numeric ID, including notes and completion state."""
+        """Look up one task by its numeric `id` (from freefall_run_task or freefall_tasks), including notes and completion state."""
         return await bridge.call("task_status", id=id)
 
     @m.tool()
@@ -172,8 +207,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        text = instruction.replace("\r\n", "\n").replace("\r", "\n")  # the grammar has no \r escape
+        return await bridge.call("act", lines=[f"point {quote(text)}"])
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:

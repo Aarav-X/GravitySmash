@@ -1133,14 +1133,27 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
-                return await self.start(**args, user=False)  # an MCP client, not the user
+                dec = args.get("decider")
+                if (
+                    dec
+                    and split_spec(dec)[0] in ("fake", "local")
+                    and split_spec(self.cfg.decider)[0] not in ("fake", "local")
+                ):
+                    raise ValueError("cannot weaken the safety decider over MCP")
+                if not scripted(args.get("provider")):  # scripted ones stay: the dry-run guard refuses them
+                    args.pop("provider", None)  # an MCP client cannot send the screen to another model
+                previous = self.mode
+                out = await self.start(**args, user=False)  # an MCP client, not the user
+                if self.mode != previous and self.job is not None:  # one task's mode is not the app's
+                    self.job.add_done_callback(lambda _, m=previous: setattr(self, "mode", m))
+                return out
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    return await self.brain(model=NoModel()).raw(args["lines"])  # no planner needed
 
                 self.job = asyncio.create_task(act())
                 try:
