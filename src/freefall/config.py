@@ -371,6 +371,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # TOML, environment variables and quoted CLI arguments reach us without
+    # shell expansion. All storage users should resolve the same home folder.
+    cfg.data_dir = os.path.expanduser(cfg.data_dir)
+    cfg.runs_dir = os.path.expanduser(cfg.runs_dir)
     return cfg
 
 
