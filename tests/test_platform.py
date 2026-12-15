@@ -75,11 +75,7 @@ def test_session_create_reads_the_platform(monkeypatch):
     assert PLATFORMS == ("macos", "windows", "linux")
 
 
-@pytest.mark.parametrize("brain_os", ["darwin", "win32", "linux"])
-def test_gate_uses_the_clients_platform_not_the_brains(brain_os, monkeypatch):
-    for module in (keys, platforms):
-        monkeypatch.setattr(module, "sys", SimpleNamespace(platform=brain_os))
-
+def test_gate_uses_the_clients_platform_not_the_brains():
     mac = SafetyGate(platform="macos")
     win = SafetyGate(platform="windows")
     linux = SafetyGate(platform="linux")
@@ -89,11 +85,9 @@ def test_gate_uses_the_clients_platform_not_the_brains(brain_os, monkeypatch):
     assert mac.rule_check(parse_line("press shift+del")) is None
     for line in ("press alt+f4", "press win+r", "press win+l"):
         assert win.rule_check(parse_line(line)) is None, line
-    # Backspace names the Mac's Delete key on every host. On Windows,
-    # the literal "delete" means forward Delete.
-    mac_delete = parse_line("press cmd+backspace")
-    assert mac_delete.args["keys"] == ["cmd", "delete"]
-    assert win.rule_check(mac_delete).action == "confirm", "macOS rules still hold"
+    # cmd+backspace is {cmd, delete} on every brain host; a Windows brain reads
+    # the word "delete" as forward delete (act/keys.py normalize_key).
+    assert win.rule_check(parse_line("press cmd+backspace")).action == "confirm", "macOS rules still hold"
     # A Windows client's typed text goes through the Windows shell deny rules.
     assert win.rule_check(parse_line('type "del /f /s /q *"')).action == "deny"
     assert mac.rule_check(parse_line('type "del /f /s /q *"')) is None
@@ -104,6 +98,15 @@ def test_gate_uses_the_clients_platform_not_the_brains(brain_os, monkeypatch):
     assert not mac.needs_risk_check(parse_line("press cmd+l"))
     with pytest.raises(ValueError):
         SafetyGate(platform="os2")
+
+
+@pytest.mark.parametrize("brain_os,delete_key", [("darwin", "delete"), ("win32", "forwarddelete"), ("linux", "delete")])
+def test_cmd_backspace_means_mac_delete_on_every_host(monkeypatch, brain_os, delete_key):
+    monkeypatch.setattr(keys, "sys", SimpleNamespace(platform=brain_os))
+    assert parse_line("press cmd+delete").args["keys"] == ["cmd", delete_key]
+    shortcut = parse_line("press cmd+backspace")
+    assert shortcut.args["keys"] == ["cmd", "delete"]
+    assert SafetyGate(platform="windows").rule_check(shortcut).action == "confirm"
 
 
 def test_instant_zoom_uses_ctrl_off_macos():
