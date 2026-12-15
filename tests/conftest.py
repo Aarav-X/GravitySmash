@@ -19,7 +19,6 @@ POSIX_MODES = "checks POSIX file modes (0700 folders, 0600 files); Windows uses 
 TMP_PATH = "hard-codes /tmp, which Windows does not have"
 MAC_KEYS = "confirms a macOS shortcut (cmd+delete); a Windows brain gates Windows key names"
 MAC_ZOOM = "expects the macOS zoom shortcuts (cmd+= and cmd+-); a Windows brain sends Windows key names"
-LOOPBACK = "the no-network guard trips on the Windows event loop's loopback socket pair"
 
 WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     # tests/test_bench_client.py
@@ -69,11 +68,7 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_guide.py::test_instant_commands_are_refused_in_guide": TMP_PATH,
     "tests/test_guide.py::test_where_do_i_search_points_at_the_search_field": TMP_PATH,
     # tests/test_instant.py
-    "tests/test_instant.py::test_again_repeats_the_last_scroll_and_click_uses_the_pointer": LOOPBACK,
-    "tests/test_instant.py::test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network": LOOPBACK,
-    "tests/test_instant.py::test_instant_runs_through_gate_and_mode": LOOPBACK,
     "tests/test_instant.py::test_open_is_a_gated_command": MAC_ZOOM,
-    "tests/test_instant.py::test_spoken_click_lands_at_the_pointer_from_push_to_talk": LOOPBACK,
     "tests/test_instant.py::test_unmatched_text_still_goes_to_the_model": TMP_PATH,
     # tests/test_safety_tasks_capture.py
     "tests/test_safety_tasks_capture.py::test_confirmation_cannot_be_split_or_padded": MAC_KEYS,
