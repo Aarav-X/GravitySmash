@@ -296,6 +296,9 @@ pub struct AxResult {
     pub query_id: String,
     pub app: Option<String>,
     pub elements: Vec<AxElement>,
+    /// Private capture mask, one `[x, y, width, height]` per target window in frame pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<[u32; 4]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
 }

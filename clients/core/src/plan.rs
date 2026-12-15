@@ -15,6 +15,20 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// Convert a clipped capture window as in macOS `maskRects`, rounding
+    /// origins down and sizes up within the frame.
+    pub(crate) fn mask_rect(&self, [x, y, w, h]: [f64; 4]) -> [u32; 4] {
+        let [left, top, width, height] = self.region;
+        let [fw, fh] = self.frame;
+        let sx = f64::from(fw) / width;
+        let sy = f64::from(fh) / height;
+        let px = ((x - left) * sx).floor() as u32;
+        let py = ((y - top) * sy).floor() as u32;
+        let pw = ((w * sx).ceil() as u32).min(fw - px);
+        let ph = ((h * sy).ceil() as u32).min(fh - py);
+        [px, py, pw, ph]
+    }
+
     pub fn to_global(&self, px: i64, py: i64) -> Result<(f64, f64), String> {
         let [w, h] = self.frame;
         if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
@@ -199,6 +213,15 @@ mod tests {
         region: [100.0, 50.0, 640.0, 400.0],
         frame: [1280, 800],
     };
+
+    #[test]
+    fn downscaled_mask_keeps_thin_windows_on_a_display_left_of_the_origin() {
+        let map = Mapping {
+            region: [-3840.0, 0.0, 3840.0, 2160.0],
+            frame: [1280, 720],
+        };
+        assert_eq!(map.mask_rect([-1.0, 8.0, 1.0, 200.0]), [1279, 2, 1, 67]);
+    }
 
     #[test]
     fn maps_frame_pixels_into_the_region() {

@@ -61,6 +61,8 @@ pub struct Client<T: Transport> {
     pub session: Option<String>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
+    /// Only ax.query needs the mask, and it always uses the newest frame.
+    last_keep: Option<Vec<[f64; 4]>>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -91,6 +93,7 @@ impl<T: Transport> Client<T> {
             session: None,
             seq: 0,
             frames: VecDeque::new(),
+            last_keep: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -213,6 +216,7 @@ impl<T: Transport> Client<T> {
                 frame: size,
             },
         ));
+        self.last_keep = plan.keep;
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
@@ -316,12 +320,16 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
+                let (elements, frame, windows) = match (self.binding(), self.frames.back()) {
+                    (Some(target), Some((_, m))) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        let windows = self
+                            .last_keep
+                            .as_ref()
+                            .map(|rects| rects.iter().map(|&r| m.mask_rect(r)).collect());
+                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame), windows)
                     }
-                    _ => (Vec::new(), None),
+                    _ => (Vec::new(), None, None),
                 };
                 let app = match &self.cfg.scope {
                     CaptureScope::Private { name, .. } => Some(name.clone()),
@@ -334,6 +342,7 @@ impl<T: Transport> Client<T> {
                         app,
                         elements,
                         frame,
+                        windows,
                     },
                 )?;
             }
