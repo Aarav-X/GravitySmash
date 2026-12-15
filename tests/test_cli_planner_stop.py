@@ -1,4 +1,5 @@
 """Drive the CLI monitor with synthetic events. No hooks, desktop or live input."""
+
 import asyncio
 from types import SimpleNamespace
 
@@ -59,7 +60,7 @@ def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
         job = asyncio.create_task(cli._run_async(args, cfg))
         try:
             await asyncio.wait_for(stalled.wait(), 2)
-            monitor, = monitors
+            (monitor,) = monitors
             monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=1.0)
             await asyncio.sleep(0)
             assert not job.done() and not closed.is_set()
@@ -79,7 +80,9 @@ def test_stop_stalled_planner(monkeypatch, tmp_path, capsys, stage):
                 events = read_run(next(tmp_path.glob("*.jsonl")))
                 assert [e["status"] for e in events if e["type"] == "run_done"] == ["stopped"]
             assert closed.is_set() and not monitors
-            expected = [("key_down", "shift"), ("key_up", "shift")] if stage in {"holding shift", "monitor lost"} else []
+            expected = (
+                [("key_down", "shift"), ("key_up", "shift")] if stage in {"holding shift", "monitor lost"} else []
+            )
             assert [(e.kind, e.key) for e in recorder.posted] == expected
             assert at_close == [kind for kind, key in expected]
         finally:
