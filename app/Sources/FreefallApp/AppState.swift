@@ -135,25 +135,37 @@ final class AppState: ObservableObject {
 
     // MARK: - Session
 
+    private var connectionAttempt = UUID()
+
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        let attempt = UUID()
+        connectionAttempt = attempt
         session?.close()
         session = nil
+        guard let url = BrainLaunch.sessionURL(brainURL) else {
+            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            return
+        }
         status = .connecting
-        guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
-            openSession()
+        guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
+            brainNote = nil
+            openSession(at: url)
             return
         }
         brainNote = brain.running ? nil : "Starting the brain"
-        brain.ensure(brainURL: brainURL, providerSpec: providerSpec, keys: keychainKeys()) { [weak self] outcome in
-            guard let self else { return }
+        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, keys: keychainKeys()) { [weak self] outcome in
+            guard let self, self.connectionAttempt == attempt else { return }
             switch outcome {
             case .started:
                 self.brainNote = nil
-                self.openSession()
+                self.openSession(at: url)
             case .alreadyRunning:
-                self.brainNote = self.brain.running ? nil : "Using the brain already running at \(self.brainURL)"
-                self.openSession()
+                self.brainNote = self.brain.running ? nil : "Using the brain already running at \(url.absoluteString)"
+                self.openSession(at: url)
             case .failed(let why):
                 self.brainNote = why
                 self.status = .unreachable(why)
@@ -182,10 +194,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openSession() {
+    func openSession(at url: URL) {
         session?.close()
         var cfg = SessionConfig()
-        if let u = URL(string: brainURL) { cfg.brainURL = u }
+        cfg.brainURL = url
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.capture.includeOwnWindows = letModelSeeFreefall
