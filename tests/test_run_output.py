@@ -9,14 +9,24 @@ import pytest
 from freefall import cli, providers
 from freefall.act import backend
 from freefall.act.quartz import DryRunBackend
+from freefall.brain import Printer
 from freefall.capture import backends, displays
 from freefall.capture.capturer import Capturer
+from freefall.clock import SessionClock
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.telemetry import read_run
 from freefall.types import DisplayGeometry, Frame
 
 TEXT = "café 中🙂"
+
+
+def test_printer_escapes_for_a_stream_with_no_encoding():
+    buf = BytesIO()
+    with TextIOWrapper(buf, encoding="ascii") as out:
+        stream = SimpleNamespace(write=out.write, flush=out.flush, encoding=None)
+        Printer(SessionClock(), out=stream).raw("中")
+        assert buf.getvalue().splitlines() == [rb"\u4e2d"]
 
 
 @pytest.mark.parametrize(

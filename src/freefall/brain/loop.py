@@ -163,7 +163,7 @@ class Printer:
             self.out.write(line)
         except UnicodeEncodeError:
             # A redirected Windows stream can use a legacy code page.
-            encoding = self.out.encoding
+            encoding = getattr(self.out, "encoding", None) or "ascii"
             self.out.write(line.encode(encoding, errors="backslashreplace").decode(encoding))
         self.out.flush()
 
