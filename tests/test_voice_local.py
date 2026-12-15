@@ -368,6 +368,21 @@ def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     assert asyncio.run(probe_local("http://10.0.0.1:8178/v1")).startswith("REFUSED")
 
 
+def test_doctor_names_configured_gemini_voice_keys(monkeypatch, offline):
+    for name in ("MY_GEMINI_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = Config(stt="gemini:fixture")
+    cfg.set_key_env("gemini", "MY_GEMINI_KEY")
+
+    line, fix = voice_check(cfg)
+    assert "key missing" in line
+    assert fix and "needs MY_GEMINI_KEY or GEMINI_API_KEY or GOOGLE_API_KEY" in fix
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "synthetic-credential")
+    line, fix = voice_check(cfg)
+    assert "key missing" not in line and "synthetic-credential" not in line and fix is None
+
+
 def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     import freefall.cli as cli
 

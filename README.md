@@ -126,6 +126,7 @@ Grant Screen Recording, Accessibility and Input Monitoring to the terminal you r
 
 ```bash
 freefall doctor
+freefall doctor --key-env gemini=MY_GEMINI_KEY   # check MY_GEMINI_KEY first for Gemini
 ```
 
 Dry run on your real screen. It prints the commands and the OS events they would cause, and injects nothing:
