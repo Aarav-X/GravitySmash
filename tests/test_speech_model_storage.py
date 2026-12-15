@@ -2,7 +2,9 @@
 
 import signal
 import sys
+from pathlib import Path
 
+import httpx
 import pytest
 
 from freefall.audio import local_speech
@@ -29,13 +31,23 @@ def test_install_reports_unusable_model_folder(folder, capsys):
 
 
 def test_install_reports_failed_partial_file_cleanup(folder, monkeypatch, capsys):
-    folder.mkdir(parents=True)
-    first = next(iter(local_speech.MODELS[SPEC].files))
-    (folder / (first + ".part")).mkdir()
+    # Reject the actual incomplete download regardless of its temporary name.
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"incomplete")))
+    monkeypatch.setattr(local_speech.httpx, "Client", lambda **kw: client)
     monkeypatch.setattr(local_speech, "other_copies", lambda: [])
-    monkeypatch.setattr(local_speech.httpx.Client, "stream", lambda *a, **kw: denied())
+    unlink = Path.unlink
+
+    def block_cleanup(path, *args, **kwargs):
+        if path.parent == folder and path.is_file():
+            assert path.read_bytes() == b"incomplete"
+            raise PermissionError("cleanup blocked")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", block_cleanup)
     assert main(["speech-model", "install", SPEC]) == 1
-    assert capsys.readouterr().out.startswith("error Cannot save")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1].startswith("error ") and "cleanup blocked" in lines[-1]
+    assert "ready" not in lines
 
 
 def denied():

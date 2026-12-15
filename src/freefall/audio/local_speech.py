@@ -276,13 +276,16 @@ def install(
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
+            except OSError as exc:
+                raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
             finally:
                 part.unlink(missing_ok=True)
             if not ok:
                 raise LocalSpeechError(f"The downloaded file {name} is not the expected one. Try again.")
             done += size
     except OSError as exc:
-        raise LocalSpeechError(f"Cannot save the speech model: {exc.strerror or exc}") from exc
+        # A failed cleanup in the finally block escapes the download handler.
+        raise LocalSpeechError(f"Cannot finish installing the speech model: {exc.strerror or exc}") from exc
     finally:
         if http is None:
             client.close()
