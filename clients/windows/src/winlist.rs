@@ -128,19 +128,24 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
-fn exe_stem(path: &str) -> &str {
+/// Return the 0.2.0 stem and the case-insensitive stem. A mixed-case
+/// suffix could be part of the name a user already matched in 0.2.0.
+fn exe_stems(path: &str) -> (&str, &str) {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     match file.rsplit_once('.') {
-        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
-        _ => file,
+        Some((stem, "exe" | "EXE")) => (stem, stem),
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => (file, stem),
+        _ => (file, file),
     }
 }
 
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
-    let want = exe_stem(name);
-    !want.is_empty() && exe_stem(image_path).eq_ignore_ascii_case(want)
+    let (old_stem, stem) = exe_stems(image_path);
+    let (old_want, want) = exe_stems(name);
+    (!old_want.is_empty() && old_stem.eq_ignore_ascii_case(old_want))
+        || (!want.is_empty() && stem.eq_ignore_ascii_case(want))
 }
 
 /// Pick the app instance for `--private NAME`: the process of the topmost
@@ -323,7 +328,15 @@ mod tests {
         assert!(exe_matches(r"C:\Apps\笔记.Pro.eXe", "笔记.pro"));
         assert!(!exe_matches("editor.exe.bak", "editor"));
         assert!(!exe_matches("editor.exe.exe", "editor"));
-        assert!(!exe_matches(".ExE", ".ExE"));
+    }
+
+    #[test]
+    fn private_keeps_names_that_matched_before_mixed_case_suffixes_were_stripped() {
+        assert!(exe_matches("a.EXe", "a.EXe.exe"));
+        assert!(exe_matches("a.EXe.exe", "a.EXe"));
+        assert!(exe_matches(".ExE", ".ExE"));
+        assert!(!exe_matches(".exe", ".EXE"));
+        assert!(!exe_matches(".ExE", ""));
     }
 
     #[test]
