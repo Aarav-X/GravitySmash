@@ -11,6 +11,12 @@ One command per line; a line is executed as soon as its newline arrives.
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
                                        folder; the client resolves the name)
+    menu "File > Export as PDF…"      (press an item in the app's menu bar by
+                                       its path; only clients with the `menu`
+                                       capability get it)
+    inspect menu                      (list the app's menus and their items;
+                                       the client's answer is the next turn's
+                                       feedback)
     copy X Y W H        (copy that part of the screenshot to the clipboard as
                          an image; the brain crops the frame, the client only
                          puts the picture on the clipboard)
@@ -62,6 +68,7 @@ VERBS = {
     "point",
     "focus",
     "open",
+    "menu",
     "ink",
     "copy",
 } | INK_VERBS
@@ -84,7 +91,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "menu", "copy"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Rectangles of the screenshot: X Y W H.
 RECT_VERBS = {"inspect", "highlight", "copy"}
@@ -99,15 +106,30 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
-STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
+STRING_VERBS = {"type", "say", "done", "note", "point", "open", "menu"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
+MAX_MENU_CHARS = 200
+MAX_MENU_DEPTH = 6  # menu bar title plus up to five nested items
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
+
+
+def menu_path(text: str) -> list[str] | None:
+    """`File > Export as PDF…` as its items, or None when it is not a path:
+    at least the menu title and one item, at most MAX_MENU_DEPTH, none empty.
+    The client matches each item case-insensitively, ignoring a trailing
+    ellipsis, so the path is kept as written."""
+    if not text.isprintable() or len(text) > MAX_MENU_CHARS:
+        return None
+    parts = [p.strip() for p in text.split(">")]
+    if not 2 <= len(parts) <= MAX_MENU_DEPTH or not all(parts):
+        return None
+    return parts
 
 
 def quote(text: str) -> str:
@@ -423,6 +445,13 @@ def parse_line(
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "open" and not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
             return bad(f"open needs an app or folder name (1-{MAX_OPEN_CHARS} printable chars)")
+        if verb == "menu":
+            path = menu_path(text)
+            if path is None:
+                return bad(
+                    f'menu needs a path: menu "File > Export as PDF…" (2-{MAX_MENU_DEPTH} items, up to {MAX_MENU_CHARS} chars)'
+                )
+            return Command(verb, {"text": text, "path": path}, raw, index)
         return Command(verb, {"text": text}, raw, index)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]
@@ -470,6 +499,10 @@ def parse_line(
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
+
+    if verb == "inspect" and [t.lower() for t in tokens] == ["menu"]:
+        # Internal verb menu_list; the wire line stays `inspect menu`.
+        return Command("menu_list", {}, "inspect menu", index, source=raw if raw != "inspect menu" else None)
 
     if verb == "inspect":
         v = _nums(tokens, 4)

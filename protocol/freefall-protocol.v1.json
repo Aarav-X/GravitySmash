@@ -23,9 +23,20 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible"],
-  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
-  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "menu"],
+  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "menu_not_found", "menu_disabled", "menu_submenu"],
+  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "ax-menu", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
+  "x-menu": {
+    "description": "Pressing an item in the target app's menu bar by its path, sent as an ordinary computer.commands line to clients whose session.create capabilities include menu (the brain refuses the line for any other client and tells the model). The client walks the app's menu bar, matches each item case-insensitively, ignoring a trailing ellipsis (... or \u2026), checks the item is enabled and presses it through accessibility: no pointer or key events, so it works in Background mode. Guide refuses it like any acting line; items whose names send, delete, pay, quit or close always ask first.",
+    "lines": ["menu \"Menu > Item\" | menu \"Menu > Submenu > Item\"   (2-6 items, up to 200 chars)"],
+    "errors": {
+      "menu_not_found": "no item has that name at some level; the error carries the closest names at that level (menu_not_found: File > Export; closest: Export as PDF..., Export...)",
+      "menu_disabled": "the item exists but is greyed out",
+      "menu_submenu": "the path ends at a submenu, not an item; the error lists its items (menu_submenu: File > Export; items: As Text, As PDF...)"
+    },
+    "observed": "via ax-menu; observed.menu is the path as the app names it",
+    "platforms": {"macos": "AXMenuBar of the target app", "windows": "TODO: parsed, refused as bad_command", "linux": "TODO: parsed, refused as bad_command"}
+  },
   "x-draw": {
     "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client implements all of it.",
     "lines": [

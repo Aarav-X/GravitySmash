@@ -53,6 +53,12 @@ public struct ExecOutcome: Sendable {
 ///
 /// Tracks held keys and buttons and releases them on stop, NACK or crash.
 /// Every posted event carries `Freefall.eventTag`.
+/// A refusal with the text the brain gets (`menu_not_found: ...`).
+public struct ExecError: Error, Equatable {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+}
+
 public final class Executor {
     public var mode: InputMode
     /// App name or bundle id to aim background input at; nil = the app under the point.
@@ -186,6 +192,8 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
         if case .open(let name) = cmd { return open(name) }
+        if case .menu(let path) = cmd { return menu(path) }
+        if case .inspectMenu = cmd { return inspectMenu() }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -551,6 +559,77 @@ public final class Executor {
             lastPID = pid
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
+    }
+
+    // MARK: - menu "File > Export…"
+
+    /// A menu item found by its path: the path as the app names it, and how
+    /// to press it. Built from the target app's AXMenuBar; tests use plain values.
+    public struct MenuHit {
+        public var path: [String]
+        public var press: () -> Bool
+        public init(path: [String], press: @escaping () -> Bool) {
+            self.path = path
+            self.press = press
+        }
+    }
+
+    /// Finds `path` in the menu bar of app `pid`: the hit, or the error for
+    /// the brain (menu_not_found with the closest names, menu_disabled).
+    /// Replaceable in tests.
+    public var findMenu: (pid_t, [String]) -> Result<MenuHit, ExecError> = { pid, path in
+        let r = MenuBar.resolve(path, in: AXMenuItem.bar(of: pid))
+        guard case .found(let item, let named) = r else {
+            return .failure(ExecError(MenuBar.error(r) ?? "menu_not_found"))
+        }
+        return .success(MenuHit(path: named) { item.node.perform(kAXPressAction) })
+    }
+
+    /// The target app's menu bar as text (MenuBar.listing). Replaceable in tests.
+    public var listMenus: (pid_t) -> String = { pid in MenuBar.listing(AXMenuItem.bar(of: pid)) }
+
+    /// `inspect menu`: reads the target app's menu bar, presses nothing, in
+    /// every mode but Guide. The names go back as observed.menus.
+    func inspectMenu() -> ExecOutcome {
+        if mode == .guide { return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none") }
+        guard let pid = menuApp?() ?? targetPID(at: nil), pid != ownPID else {
+            return ExecOutcome(ok: false, error: "no_target_app", via: "none")
+        }
+        return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: ["menus": listMenus(pid)])
+    }
+
+    /// The app whose menu bar `menu` reads; nil: the usual target (below).
+    /// Set in tests, where no app is running.
+    public var menuApp: (() -> pid_t?)?
+
+    /// `menu "File > Export…"`: no input events, the item is pressed through
+    /// accessibility, so the pointer and keyboard focus stay where they are
+    /// in every mode. Dry-run resolves the path and reports only. The app is
+    /// the session's target app, else the one last acted in, else the
+    /// frontmost one (never Freefall itself).
+    func menu(_ path: [String]) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        // execute() refuses this first in Guide; kept here too so no path presses a menu.
+        if mode == .guide { return fail(Self.guideRefusal) }
+        guard let pid = menuApp?() ?? targetPID(at: nil), pid != ownPID else { return fail("no_target_app") }
+        let hit: MenuHit
+        switch findMenu(pid, path) {
+        case .success(let h): hit = h
+        case .failure(let e): return fail(e.message)
+        }
+        let observed = ["menu": hit.path.map(MenuBar.short).joined(separator: " > ")]
+        if mode == .dryRun {
+            return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: observed)
+        }
+        if !held.isEmpty && lastPID != pid {
+            releaseAll()
+            return fail("target_changed")
+        }
+        let t = clock.now()
+        guard hit.press() else { return fail("menu_press_failed") }
+        // Keys that follow (a dialog the item opened) go to the same app.
+        if mode == .background { lastPID = pid }
+        return ExecOutcome(ok: true, via: "ax-menu", postedAt: t, observed: observed)
     }
 
     // MARK: - copy X Y W H

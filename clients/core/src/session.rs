@@ -368,6 +368,11 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if matches!(line, Line::Menu { .. }) {
+            // TODO(menu): press menu items on Windows (UI Automation) and Linux
+            // (AT-SPI), then send the `menu` capability.
+            return Err("bad_command: menu items are not supported on this client yet".into());
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }

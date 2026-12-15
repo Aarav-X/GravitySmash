@@ -118,6 +118,18 @@ OPEN_COMMAND_LINE = (
 
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
+# Clients with the `menu` capability press menu bar items by name, which also
+# works in Background mode without moving the pointer.
+MENU_COMMAND_LINE = (
+    'menu "File > Export as PDF…"  (press an item in the app\'s menu bar by its path; works without moving the pointer)\n'
+    "inspect menu              (list the app's menus and their items; the list comes back next turn)\n"
+)
+MENU_HINT = (
+    "- For commands that live in the app's menu bar (Export, Format, View, Window...), prefer "
+    'menu "Menu > Item" over clicking through the menus. If you do not know the exact names, write '
+    "inspect menu first; if a name is wrong, the reply lists the closest ones."
+)
+
 BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
@@ -236,6 +248,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    menu: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -252,6 +265,8 @@ def system_prompt(
     linux. None: the brain's own OS.
     language: the user's spoken language (ISO 639-1, "" = not set): adds a
     hint so requests in that language are read as such.
+    menu: the client presses menu bar items by path (capability `menu`):
+    the prompt lists `menu "File > Export…"`. Never in Guide mode.
     draw: the client draws shapes, cards and ink (capability `draw`); off:
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
@@ -263,6 +278,9 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    if menu and not guide:
+        prompt = prompt.replace("wait MS ", MENU_COMMAND_LINE + "wait MS ", 1)
+        prompt = prompt.replace(_MAC_OPEN_LINES, _MAC_OPEN_LINES + "\n" + MENU_HINT, 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

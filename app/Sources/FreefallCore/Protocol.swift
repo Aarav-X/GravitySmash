@@ -115,7 +115,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// false: the user turned confirmations off; the brain never asks.
     public var confirmations: Bool?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
-    /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
+    /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames),
+    /// "menu" (menu bar items by path).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
@@ -624,7 +625,8 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    /// "menu": presses menu bar items by path (`menu "File > Export…"`).
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "menu"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

@@ -555,6 +555,23 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
 }
 
 #[test]
+fn menu_is_refused_until_this_client_can_press_menu_items() {
+    let menu = |mode: &str| json!([{"cmd_id": "c1", "line": "menu \"File > Save\"", "frame_seq": 1, "mode": mode}]);
+    for (mode, name) in [(Mode::DryRun, "dry-run"), (Mode::Background, "background")] {
+        let (mut c, mut brain, h) = session(mode, true);
+        let r = command(&mut brain, &mut c, menu(name));
+        assert_eq!(r[0]["ok"], json!(false));
+        assert_eq!(
+            r[0]["error"],
+            json!("bad_command: menu items are not supported on this client yet")
+        );
+        assert!(h.posted.borrow().is_empty());
+    }
+    // The brain only sends `menu` to clients that say they can press menus.
+    assert!(!CAPABILITIES.contains(&"menu"));
+}
+
+#[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };

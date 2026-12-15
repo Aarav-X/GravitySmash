@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import FreefallCore
 
 /// Thin, fail-soft wrapper over the Accessibility API. Every call returns nil
 /// or false instead of throwing, so the executor can fall back to events.
@@ -221,5 +222,31 @@ public enum Apps {
             if r.contains(p) { return pid }
         }
         return nil
+    }
+}
+
+/// A menu bar title or menu item of a running app, for `menu "File > …"`
+/// (MenuBar in FreefallCore does the matching). Reads only that app's menus.
+public struct AXMenuItem: MenuNode {
+    public let node: AXNode
+
+    public init(_ node: AXNode) { self.node = node }
+
+    /// The app's menu bar titles (Apple, the app menu, File, Edit...).
+    public static func bar(of pid: pid_t) -> [AXMenuItem] {
+        guard let bar = AXNode.application(pid: pid).node(kAXMenuBarAttribute) else { return [] }
+        return bar.children.filter { $0.role == kAXMenuBarItemRole }.map(AXMenuItem.init)
+    }
+
+    public var menuTitle: String { node.title }
+    public var menuEnabled: Bool { node.enabled }
+
+    /// A title or an item with a submenu holds one AXMenu; its items are the
+    /// next level. Separators have no title and are skipped by the matcher.
+    public var menuChildren: [AXMenuItem] {
+        node.children.flatMap { c -> [AXNode] in
+            c.role == kAXMenuRole ? c.children : (c.role == kAXMenuItemRole ? [c] : [])
+        }
+        .map(AXMenuItem.init)
     }
 }

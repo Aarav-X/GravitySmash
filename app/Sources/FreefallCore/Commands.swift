@@ -11,6 +11,8 @@ import Foundation
 ///     press #N | click #N    type #N "text"    focus #N   (element N of the
 ///                                                         ax.elements table)
 ///     open "Safari" | open "Downloads"   (open an app or a folder, see OpenTarget)
+///     menu "File > Export as PDF…"       (press a menu bar item by its path, see MenuBar)
+///     inspect menu                       (list the app's menus and items for the brain)
 ///     point X Y ["label"] | point #N ["label"]           (show, never act)
 ///     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
 ///     box, ellipse, line, stroke, step, label, card, text, pen, marker,
@@ -50,6 +52,12 @@ public enum Command: Equatable, Sendable {
     /// Open (or bring forward) an app, or open a folder, by name. No OS events,
     /// but it acts: refused in Guide.
     case open(target: String)
+    /// Press a menu bar item of the target app by its path (`File`, `Export
+    /// as PDF…`), through accessibility. No OS events, but it acts: refused in Guide.
+    case menu(path: [String])
+    /// `inspect menu`: read the target app's menu bar and send the names
+    /// back (observed.menus). Reads only; refused in Guide like `menu`.
+    case inspectMenu
     /// Copy that part of the screenshot to the clipboard as a picture. The
     /// brain cuts it from the frame and sends it with the command; the client
     /// only writes the clipboard. No OS events, but it acts: refused in Guide.
@@ -112,6 +120,8 @@ public enum Command: Equatable, Sendable {
         case .typeElement: return "type"
         case .focusElement: return "focus"
         case .open: return "open"
+        case .menu: return "menu"
+        case .inspectMenu: return "inspect"
         case .copyRegion: return "copy"
         case .pointAt, .pointElement: return "point"
         case .draw(let d): return d.shape.rawValue
@@ -120,7 +130,7 @@ public enum Command: Equatable, Sendable {
     }
 
     /// Commands that change the outside world.
-    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "copy"].contains(verb) }
+    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "menu", "copy"].contains(verb) }
 
     /// The screenshot point a pointer command acts on (first point for drag).
     public var point: (x: Int, y: Int)? {
@@ -152,10 +162,12 @@ public enum CommandParser {
     static let inkVerbs: Set<String> = DrawParser.verbs
     static let verbs: Set<String> = Set([
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink", "copy",
+        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "menu", "point", "ink", "copy",
     ]).union(inkVerbs)
     public static let maxElementID = 100_000
     public static let maxOpenChars = 200
+    public static let maxMenuChars = 200
+    public static let maxMenuDepth = 6
     public static let maxLabelChars = 120
     static let verbAliases: [String: String] = [
         "doubleclick": "double", "double_click": "double", "dblclick": "double",
@@ -163,7 +175,19 @@ public enum CommandParser {
         "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
         "finish": "done", "write": "type",
     ].merging(DrawParser.aliases) { a, _ in a }
-    static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
+    static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open", "menu"]
+
+    /// `File > Export as PDF…` as its items, or nil: the menu title and at
+    /// least one item, at most maxMenuDepth, none empty. Same rule as
+    /// `menu_path` in commands.py.
+    public static func menuPath(_ text: String) -> [String]? {
+        let printable = !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        guard printable, text.count <= maxMenuChars else { return nil }
+        let parts = text.split(separator: ">", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (2...maxMenuDepth).contains(parts.count), !parts.contains(where: \.isEmpty) else { return nil }
+        return parts
+    }
 
     static func unquote(_ text: String) -> String {
         let s = text.trimmingCharacters(in: .whitespaces)
@@ -300,6 +324,11 @@ public enum CommandParser {
                     return bad("open needs an app or folder name (1-\(maxOpenChars) printable chars)")
                 }
                 return ok(.open(target: text))
+            case "menu":
+                guard let path = menuPath(text) else {
+                    return bad("menu needs a path: menu \"File > Export as PDF…\" (2-\(maxMenuDepth) items, up to \(maxMenuChars) chars)")
+                }
+                return ok(.menu(path: path))
             case "say": return ok(.say(text: text))
             case "done": return ok(.done(text: text))
             default: return ok(.note(text: text))
@@ -340,6 +369,7 @@ public enum CommandParser {
             if !inBounds(v[0], v[1]) { return bad("scroll point outside screenshot") }
             return ok(.scroll(x: v[0], y: v[1], dx: v[2], dy: v[3]))
         case "inspect":
+            if tokens.map({ $0.lowercased() }) == ["menu"] { return ok(.inspectMenu) }
             guard let v = nums(tokens, 4) else { return bad("inspect needs X Y W H") }
             if v[2] <= 0 || v[3] <= 0 { return bad("inspect needs positive W H") }
             return ok(.inspect(x: v[0], y: v[1], w: v[2], h: v[3]))
