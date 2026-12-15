@@ -14,49 +14,15 @@ and safety gate as text.
 
 from __future__ import annotations
 
-import json
-from typing import Any, AsyncIterator, Sequence
+from typing import AsyncIterator, Sequence
 
-from ..commands import quote
 from ..redact import redact
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
-from .openai_compatible import OpenAICompatibleProvider
+from .openai_compatible import OpenAICompatibleProvider, tool_call_line
 
 BASE_URL = "https://ai-gateway.vercel.sh/v1"
 KEY_ENV = "AI_GATEWAY_API_KEY"
-# Tool arguments that already hold a whole command line.
-_LINE_ARGS = ("line", "command")
-
-
-def _arg(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    if isinstance(value, (int, float)):
-        return str(value)
-    return quote(str(value))
-
-
-def tool_call_line(name: str, arguments: str, tools: Sequence[ToolSpec] = ()) -> str:
-    """One command line for a function call: the verb, then its arguments in
-    the order the tool declares them (numbers bare, text quoted)."""
-    name = name.strip()
-    try:
-        args = json.loads(arguments) if arguments.strip() else {}
-    except json.JSONDecodeError:
-        args = {}
-    if not isinstance(args, dict):
-        args = {}
-    for key in _LINE_ARGS:
-        if isinstance(args.get(key), str) and len(args) == 1:
-            return args[key].strip()
-    spec = next((t for t in tools if t.name == name), None)
-    order = list((spec.parameters.get("properties") or {}) if spec else ())
-    order += [k for k in args if k not in order]
-    parts = [name] + [_arg(args[k]) for k in order if k in args and args[k] is not None]
-    return " ".join(parts)
 
 
 class VercelProvider(OpenAICompatibleProvider):

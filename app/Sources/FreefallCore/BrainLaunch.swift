@@ -50,6 +50,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "OpenCode Go", vendor: "opencode-go", keyAccount: "OPENCODE_API_KEY",
+                 defaultModel: "deepseek-v4.1-flash", keyHint: "OpenCode Go subscription key: opencode.ai/console"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -122,6 +124,7 @@ public enum BrainLaunch {
         for s in secrets where s.count >= 8 { t = t.replacingOccurrences(of: s, with: "[redacted]") }
         let patterns = [(#"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#, "$1 [redacted]"),
                         (#"\bsk-[A-Za-z0-9_\-]{8,}"#, "[redacted]"),
+                        (#"\boc_sk_[A-Za-z0-9_\-]{8,}"#, "[redacted]"),
                         (#"\bAIza[0-9A-Za-z_\-]{30,}"#, "[redacted]"),
                         (#"([?&](?:key|api[_-]?key|access[_-]?token|token)=)[^&\s"']+"#, "$1[redacted]")]
         for (p, r) in patterns {
