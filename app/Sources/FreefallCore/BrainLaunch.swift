@@ -41,6 +41,12 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
+    /// The key Settings > Models > API keys shows: the one the user picked, else the selected model's
+    /// key (so an Anthropic user sees the Anthropic key), else OpenAI's for models that need none.
+    public static func keyAccountToShow(picked: String?, provider name: String) -> String {
+        picked ?? provider(named: name).keyAccount ?? "OPENAI_API_KEY"
+    }
+
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 

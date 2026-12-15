@@ -113,3 +113,18 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
 }
+
+@Suite struct KeyAccountToShowTests {
+    @Test func showsTheSelectedModelsKeyUntilThePickerIsUsed() {
+        #expect(BrainLaunch.keyAccountToShow(picked: nil, provider: "Anthropic") == "ANTHROPIC_API_KEY")
+        #expect(BrainLaunch.keyAccountToShow(picked: nil, provider: "OpenAI") == "OPENAI_API_KEY")
+    }
+
+    @Test func thePickedKeyWinsAndSurvivesAModelChange() {
+        #expect(BrainLaunch.keyAccountToShow(picked: "OPENAI_API_KEY", provider: "Anthropic") == "OPENAI_API_KEY")
+    }
+
+    @Test func modelsWithoutAKeyFallBackToOpenAIForVoice() {
+        #expect(BrainLaunch.keyAccountToShow(picked: nil, provider: "Demo") == "OPENAI_API_KEY")
+    }
+}
