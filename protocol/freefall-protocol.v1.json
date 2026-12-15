@@ -76,7 +76,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "input.transcript", "live.transcript", "live.activity", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -86,7 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputAudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -111,6 +111,7 @@
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
+        {"if": {"properties": {"type": {"const": "input.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AudioTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
@@ -120,8 +121,25 @@
       "description": "The brain always fills id, session and ts.",
       "required": ["type", "id", "session", "ts", "data"]
     },
+    "Pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
+                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+    "InputAudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain", "x-swift": "InputAudioEnd",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"$ref": "#/$defs/Pointer"},
+        "review_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Only when session.created advertises audio_review. Return the transcript without starting a task."}
+      },
+      "examples": [{}, {"review_id": "r1", "pointer": {"x": 1, "y": 2}}]
+    },
+    "AudioTranscript": {
+      "x-events": ["input.transcript"], "x-direction": "brain-to-client", "x-swift": "AudioTranscript",
+      "type": "object", "additionalProperties": false, "required": ["text", "review_id"],
+      "properties": {"text": {"type": "string"}, "review_id": {"type": "string"}},
+      "examples": [{"text": "open notes", "review_id": "r1"}]
+    },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },
@@ -169,6 +187,7 @@
       "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
+        "pointer": {"$ref": "#/$defs/Pointer"},
         "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."}
       },
       "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}]
@@ -245,8 +264,7 @@
       "properties": {
         "held": {"type": "array", "items": {"type": "string"}},
         "frontmost_app": {"type": ["string", "null"]},
-        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
-                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+        "pointer": {"$ref": "#/$defs/Pointer"},
         "drive_consent": {"type": "boolean"},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "properties": {"role": {"type": "string"}, "title": {"type": "string"}}}
@@ -324,6 +342,7 @@
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
+        "audio_review": {"type": "boolean"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}

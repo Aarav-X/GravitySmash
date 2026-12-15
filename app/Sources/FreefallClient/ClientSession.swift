@@ -184,7 +184,13 @@ public final class ClientSession {
 
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
+    public func cancelReview() {
+        pendingReview = nil
+        overlay?.dismissReview()
+    }
+
     func escapePressed() {
+        cancelReview()
         stopSpeaking()
         overlay?.model.clearInk()
         overlay?.drawing.store.clear(byUser: true)
@@ -253,6 +259,7 @@ public final class ClientSession {
     }
 
     public func close() {
+        cancelReview()
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -368,12 +375,33 @@ public final class ClientSession {
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
-    /// Push to talk released. Carries the pointer at that moment, so a spoken
-    /// "click" (an instant command) lands where the user points. Typed text
-    /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio() {
+    public private(set) var supportsReview = false
+    private var pendingReview: (id: String, pointer: ClientState.Point)?
+
+    /// Keep the release point for instant commands even after a click on Run.
+    public func endAudio(review: Bool = false) {
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        let point = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
+        let id = review ? UUID().uuidString : nil
+        pendingReview = id.map { ($0, point) }
+        send(EventType.inputAudioEnd, InputAudioEnd(pointer: point, reviewID: id))
+    }
+
+    private func showReview(_ transcript: AudioTranscript) {
+        guard let pendingReview, pendingReview.id == transcript.review_id, !stopped, let overlay else { return }
+        self.pendingReview = nil
+        overlay.model.set(state: .idle)
+        overlay.review(transcript.text) { [weak self] text in
+            guard let self, self.connection.isOpen, !self.stopped else {
+                self?.overlay?.model.showError("Disconnected. Please try again.")
+                return
+            }
+            var request = InputTextAppend(text: text)
+            request.pointer = pendingReview.pointer
+            self.resumeInput()
+            self.overlay?.model.set(state: .thinking)
+            self.send(EventType.inputTextAppend, request)
+        }
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -586,6 +614,7 @@ public final class ClientSession {
         switch env.type {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
+                supportsReview = c.audio_review == true
                 sessionID = c.session
                 events.connected(c)
             }
@@ -626,6 +655,8 @@ public final class ClientSession {
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
+        case EventType.inputTranscript:
+            if let t = try? env.payload(AudioTranscript.self) { showReview(t) }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
                 if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }

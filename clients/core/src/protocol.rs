@@ -44,6 +44,7 @@ pub mod ev {
     pub const CLOCK_REPORT: &str = "clock.report";
     pub const ERROR: &str = "error";
     pub const LIVE_STATE: &str = "live.state";
+    pub const INPUT_TRANSCRIPT: &str = "input.transcript";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
@@ -69,7 +70,7 @@ pub const CLIENT_TO_BRAIN: [&str; 18] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -82,6 +83,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::CLOCK_REPORT,
     ev::ERROR,
     ev::LIVE_STATE,
+    ev::INPUT_TRANSCRIPT,
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,

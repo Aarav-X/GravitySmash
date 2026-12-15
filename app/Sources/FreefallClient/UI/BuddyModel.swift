@@ -93,6 +93,14 @@ public final class BuddyModel: ObservableObject {
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
+    struct Review: Identifiable {
+        let id = UUID()
+        let text: String
+        let frame: CGRect
+        let tailOnLeft: Bool
+    }
+    @Published var review: Review?
+    var finishReview: ((String?) -> Void)?
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
@@ -121,6 +129,11 @@ public final class BuddyModel: ObservableObject {
     public init() {
         let p = Displays.pointer
         pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
+    }
+
+    func pinForReview(at point: CGPoint) {
+        velocity = .zero
+        pose.tip = point
     }
 
     public static var now: Double { CACurrentMediaTime() }
@@ -274,7 +287,7 @@ public final class BuddyModel: ObservableObject {
                 p.scale = 1
                 clickRipple(at: f.end)
             }
-        } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
+        } else if review == nil && followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
             let k = 120.0, damp = 2 * sqrt(k) * 0.72

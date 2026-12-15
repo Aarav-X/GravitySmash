@@ -26,6 +26,7 @@ public enum EventType {
     public static let drawEvent = "draw.event"
     // brain -> client
     public static let liveState = "live.state"
+    public static let inputTranscript = "input.transcript"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
@@ -291,6 +292,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 /// it never becomes a remembered task or preference. Absent = typed by the user.
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
+    public var pointer: ClientState.Point?
     public var replay: Bool?
     public init(text: String, replay: Bool? = nil) {
         self.text = text
@@ -368,8 +370,23 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 
 // MARK: - Typed payloads (brain -> client)
 
+public struct AudioTranscript: Codable, Equatable, Sendable {
+    public var review_id: String
+    public var text: String
+}
+
+public struct InputAudioEnd: Codable, Equatable, Sendable {
+    public var pointer: ClientState.Point?
+    public var review_id: String?
+    public init(pointer: ClientState.Point, reviewID: String?) {
+        self.pointer = pointer
+        self.review_id = reviewID
+    }
+}
+
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var session: String
+    public var audio_review: Bool?
     public var brain: String?
     public var provider: String?
     public var decider: String?
