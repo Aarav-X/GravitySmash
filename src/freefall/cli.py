@@ -677,6 +677,17 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"capture unavailable: {exc}")
         tele.close()
         return 2
+    killswitch = KillSwitch()
+    exec_backend = make_input_backend(live)
+    executor = Executor(exec_backend, clock, killswitch, live=live)
+    call_soon = asyncio.get_running_loop().call_soon_threadsafe
+
+    def capture_lost() -> None:
+        # Block new input immediately. Release held input on the planner
+        # thread even if the model never sends another token.
+        killswitch.trigger("screen capture failed")
+        call_soon(executor.release_all)
+
     ring = FrameRing(cfg.ring_size)
     capturer = Capturer(
         backend,
@@ -687,6 +698,7 @@ async def _run_async(args, cfg: Config) -> int:
         max_edge=cfg.max_edge,
         jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+        on_capture_lost=capture_lost,
     )
     unit = "px" if sys.platform == "win32" else "pt"
     out(
@@ -695,9 +707,6 @@ async def _run_async(args, cfg: Config) -> int:
     )
     capturer.start()
 
-    killswitch = KillSwitch()
-    exec_backend = make_input_backend(live)
-    executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,

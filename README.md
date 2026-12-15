@@ -136,6 +136,8 @@ freefall run --dry-run --text "search for Jev in the browser" \
 
 When the dry run looks right, go live. Freefall asks you to confirm first. Press **Esc twice** within one second to stop everything; touching the mouse or keyboard pauses the agent.
 
+If screen capture fails after the first frame, `freefall run` stops sending input and releases held keys and mouse buttons. Restore the display and start a new run.
+
 ```bash
 freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
