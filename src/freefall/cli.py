@@ -200,6 +200,15 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     return out
 
 
+LOCAL_SERVERS = {"ollama": ("Ollama", "ollama serve"), "lmstudio": ("LM Studio", "start the server in LM Studio"),
+                 "vllm": ("vLLM", "vllm serve <model>")}
+
+
+def _local_up(local: list[tuple[str, str]]) -> set[str]:
+    """Local servers that answered with at least one model: a server with none cannot run a turn."""
+    return {v for v, s in local if s.startswith("reachable") and not s.endswith("(0 models)")}
+
+
 KEY_ENV_FOR = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY",
                "openrouter": "OPENROUTER_API_KEY"}
 
@@ -321,6 +330,18 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. "
                      f"Set {env} in your environment{hint}.")
+    elif vendor in LOCAL_SERVERS and vendor not in local_up:
+        name, start = LOCAL_SERVERS[vendor]
+        try:
+            where = f" at {cfg.base_url(vendor)}"
+        except ValueError:
+            where = ""
+        alt = next((f"--provider {v}:<model>" for v in LOCAL_SERVERS if v in local_up), None)
+        alt = alt or next((f"--provider {DEFAULT_PING_MODELS[v]}" for v in DEFAULT_PING_MODELS if v in key_vendors),
+                          None)
+        hint = f", or use a model that is ready: {alt}" if alt else ""
+        fixes.append(f"The configured model {cfg.provider} runs on {name}, which is not serving any model{where}. "
+                     f"Start it ({start}) and load a model{hint}.")
     return fixes
 
 
@@ -432,7 +453,7 @@ def cmd_doctor(args) -> int:
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
-    up = {v for v, s in local if s.startswith("reachable")}
+    up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
