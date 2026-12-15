@@ -196,3 +196,20 @@ def test_scripted_sink_refuses_each_line_outside_dry_run():
 def test_cli_refuses_live_with_scripted_model(capsys):
     assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
     assert "dry-run only" in capsys.readouterr().out
+
+
+def test_bench_live_defaults_to_freefall_client(capsys, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import freefall.bench_live as bench_live_mod
+
+    fake_pkg = tmp_path / "repo" / "src" / "freefall" / "bench_live.py"
+    fake_pkg.parent.mkdir(parents=True)
+    fake_pkg.write_text("")
+    monkeypatch.setattr(bench_live_mod, "__file__", str(fake_pkg))
+
+    rc = asyncio.run(bench_live_mod.bench_live(
+        SimpleNamespace(freefall=None, fixture=str(tmp_path / "missing-fixture")),
+        Config(),
+    ))
+    assert rc == 2
+    assert str(tmp_path / "repo" / "app" / "build" / "freefall-client") in capsys.readouterr().out
