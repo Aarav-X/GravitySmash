@@ -10,7 +10,7 @@ from freefall.config import load_config
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    profile = tmp_path / "test profile"
+    profile = tmp_path / "test profile [Zoë]"
     profile.mkdir()
     monkeypatch.setenv("HOME", str(profile))
     monkeypatch.setenv("USERPROFILE", str(profile))
@@ -70,8 +70,8 @@ def test_storage_paths_expand_after_environment_and_argument_overrides(home, tmp
 
 
 def test_replay_expands_a_quoted_log_path(home, capsys):
-    (home / "one.jsonl").write_text('{"type":"run_done","t":1,"status":"done","summary":"example"}\n')
-    assert main(["replay", "~/one.jsonl"]) == 0
+    (home / "one.jsonl").write_text('{"type":"run_done","t":1,"status":"done","summary":"example"}\n', encoding="utf-8")
+    assert main(["replay", str(Path("~") / "one.jsonl")]) == 0
     assert "example" in capsys.readouterr().out
 
 
