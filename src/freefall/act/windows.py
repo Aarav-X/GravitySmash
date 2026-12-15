@@ -32,6 +32,7 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
+MAX_WHEEL_DELTA = 32_767  # Signed 16-bit delta carried by a wheel message.
 
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
@@ -96,7 +97,7 @@ def _key_input(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
 def validate_wheel_lines(dx: int, dy: int) -> None:
     # mouseData is a DWORD, but each wheel message carries a signed 16-bit
     # delta. One line beyond 273 can reverse the direction.
-    if max(abs(dx), abs(dy)) * WHEEL_DELTA > 32767:
+    if max(abs(dx), abs(dy)) * WHEEL_DELTA > MAX_WHEEL_DELTA:
         raise ValueError("scroll distance exceeds the Windows wheel range")
 
 
