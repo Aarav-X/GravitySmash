@@ -305,7 +305,7 @@ struct OnboardingView: View {
     // MARK: - 2. Model
 
     enum ModelKind { case chatgpt, openai, other, local, demo }
-    static let otherProviders = ["OpenRouter", "Anthropic", "Gemini"]
+    static let otherProviders = ["OpenRouter", "Anthropic", "Gemini", "OpenCode Go"]
 
     var kind: ModelKind {
         switch state.provider {
@@ -354,7 +354,7 @@ struct OnboardingView: View {
                 .disabled(kind != .chatgpt && !state.chatgptSignIn.usable)
             OBChoiceCard(icon: "key.fill", title: "OpenAI key", line: "Your own API key, kept in the Keychain.",
                          footnote: dataLine("OpenAI"), selected: kind == .openai) { pick("OpenAI") }
-            OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "OpenRouter, Anthropic or Gemini, with your key.",
+            OBChoiceCard(icon: "square.grid.2x2.fill", title: "Other providers", line: "OpenRouter, Anthropic, Gemini or OpenCode Go, with your key.",
                          footnote: dataLine(otherName), selected: kind == .other) { pick(otherName) }
             OBChoiceCard(icon: "desktopcomputer", title: "Fully local", line: "Ollama on this Mac. No key, no cloud.",
                          footnote: dataLine("Local"), selected: kind == .local) { pick("Local") }

@@ -1,4 +1,4 @@
-"""Vercel AI Gateway provider, live model catalogs and Ollama thinking off.
+"""Vercel AI Gateway and OpenCode providers, live model catalogs and Ollama thinking off.
 
 Every network peer here is a fake HTTP server on 127.0.0.1; any other
 connection fails the test (`offline`)."""
@@ -23,6 +23,7 @@ from freefall.providers.vercel import tool_call_line
 
 KEY = "vck_test0000secret0000value0000"
 OR_KEY = "sk-or-v1-test0000secret0000value"
+OPENCODE_KEY = "oc_sk_test0000secret0000value"
 FRAME = Frame(b"\xff\xd8jpeg", 320, 200, 0.0)
 CLICK = ToolSpec(
     "click",
@@ -251,6 +252,107 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     assert offline == []
 
 
+# ---------------------------------------------------------------- OpenCode
+def test_run_dry_run_with_opencode_go_against_the_fake_gateway(offline, server, monkeypatch, tmp_path, capsys):
+    """Done check: `freefall run --provider opencode-go:<model>` plans in dry
+    run through the fake gateway (tool call turn, then a text turn)."""
+    from test_voice_local import _fake_capture
+
+    turns = iter(
+        [
+            tool_call_events(args='{"x": 40, "y": 50}'),
+            ({"choices": [{"delta": {"content": 'done "clicked Apply"\n'}}]},),
+        ]
+    )
+    server.routes[("POST", "/openai/v1/chat/completions")] = lambda body: sse(*next(turns))
+    monkeypatch.setenv("OPENCODE_API_KEY", OPENCODE_KEY)
+    monkeypatch.setenv("FREEFALL_OPENCODE_GO_BASE_URL", server.url + "/openai/v1")
+    monkeypatch.setattr("freefall.act.backend.live_backend", lambda: pytest.fail("unexpected live input"))
+    conf = tmp_path / "c.toml"
+    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
+    _fake_capture(monkeypatch)
+    code = main(
+        [
+            "run",
+            "--config",
+            str(conf),
+            "--provider",
+            "opencode-go:deepseek-v4.1-flash",
+            "--decider",
+            "local",
+            "--no-tap",
+            "--text",
+            "click Apply",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 0, out
+    assert "dry-run" in out and "cmd 1.1  click 40 50" in out and "would post: mouse_move(40.5,50.5)" in out
+    assert "result: done after 2 turn(s)" in out and "clicked Apply" in out
+    assert len(server.requests) == 2 and OPENCODE_KEY not in out
+    first, second = server.requests
+    assert first["path"] == "/openai/v1/chat/completions" and second["path"] == first["path"]
+    assert first["headers"]["authorization"] == f"Bearer {OPENCODE_KEY}"
+    assert first["headers"]["user-agent"].startswith("freefall/")
+    session = first["headers"]["x-opencode-session"]
+    assert session.startswith("ses_") and second["headers"]["x-opencode-session"] == session
+    assert first["body"]["model"] == "deepseek-v4.1-flash" and first["body"]["stream"] is True
+    assert offline == []
+
+
+def test_opencode_catalog_filters_models_and_capabilities(offline, server, monkeypatch, tmp_path):
+    monkeypatch.delenv("FREEFALL_OPENCODE_BASE_URL", raising=False)
+    monkeypatch.delenv("FREEFALL_OPENCODE_GO_BASE_URL", raising=False)
+    assert catalog.catalog_url("opencode", Config()) == "https://opencode.ai/inference/v1/models"
+    assert catalog.catalog_url("opencode-go", Config()) == "https://opencode.ai/inference/go/v1/models"
+    monkeypatch.setenv("FREEFALL_OPENCODE_GO_BASE_URL", server.url + "/openai/v1")
+    monkeypatch.setenv("FREEFALL_OPENCODE_BASE_URL", server.url + "/openai/v1")
+    monkeypatch.setenv("OPENCODE_API_KEY", OPENCODE_KEY)
+    server.routes[("GET", "/v1/models")] = lambda _: (200, "application/json", json.dumps(OPENCODE_GO_BODY).encode())
+    cfg = Config(data_dir=str(tmp_path))
+    cat = catalog.load("opencode-go", cfg)
+    assert cat.source == "network" and cat.vendor == "opencode-go"
+    assert [m.id for m in cat.models] == [
+        "claude-haiku-5-5",
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "missing-meta",
+        "no-tools-vision",
+    ]
+    qualified = cat.filtered(vision=True, tools=True)
+    assert [m.id for m in qualified] == ["claude-haiku-5-5", "deepseek-v4.1-flash"]
+    flash = next(m for m in qualified if m.id == "deepseek-v4.1-flash")
+    assert flash.name == "DeepSeek V4.1 Flash 1214" and flash.context == 1000000
+    # Keyless GET to the derived catalog URL, even with OPENCODE_API_KEY set.
+    assert len(server.requests) == 1
+    req = server.requests[0]
+    assert req["method"] == "GET" and req["path"] == "/v1/models" and req["body"] is None
+    names = {k.lower() for k in req["headers"]}
+    assert "authorization" not in names and "cookie" not in names and OPENCODE_KEY not in json.dumps(req)
+    # Pay-as-you-go catalog uses its own cache file and the same public shape.
+    payg = catalog.load("opencode", cfg)
+    assert payg.vendor == "opencode" and [m.id for m in payg.filtered(vision=True, tools=True)] == [
+        "claude-haiku-5-5",
+        "deepseek-v4.1-flash",
+    ]
+    assert offline == []
+
+
+def test_models_command_lists_opencode_models(offline, server, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("FREEFALL_OPENCODE_GO_BASE_URL", server.url + "/openai/v1")
+    server.routes[("GET", "/v1/models")] = lambda _: (200, "application/json", json.dumps(OPENCODE_GO_BODY).encode())
+    conf = tmp_path / "c.toml"
+    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n')
+    assert main(["models", "--config", str(conf), "--provider", "opencode-go", "--vision", "--tools", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["vendor"] == "opencode-go" and [m["id"] for m in data["models"]] == [
+        "claude-haiku-5-5",
+        "deepseek-v4.1-flash",
+    ]
+    assert all(m["vision"] and m["tools"] for m in data["models"]) and data["source"] == "network"
+
+
 # ---------------------------------------------------------------- catalogs
 OR_BODY = {
     "data": [
@@ -303,6 +405,62 @@ VERCEL_BODY = {
             "modalities": {"input": ["text", "image"], "output": ["video"]},
         },
         {"id": "xai/grok-vision", "type": "language", "tags": ["vision"], "supported_parameters": ["tools"]},
+    ],
+}
+OPENCODE_GO_BODY = {
+    "object": "list",
+    "data": [
+        {
+            "id": "deepseek-v4.1-flash",
+            "object": "model",
+            "name": "DeepSeek V4.1 Flash 1214",
+            "type": "chat",
+            "modalities": {"input": ["text", "image/jpeg", "image/png"], "output": ["text"]},
+            "capabilities": {"tools": {"supported": True}, "reasoning": {"supported": True}},
+            "limit": {"context": 1000000, "output": 384000},
+        },
+        {
+            "id": "deepseek-v4-pro",
+            "type": "chat",
+            "modalities": {"input": ["text"], "output": ["text"]},
+            "capabilities": {"tools": {"supported": True}},
+            "limit": {"context": 1000000},
+        },
+        {
+            "id": "glm-5.3",
+            "type": "chat",
+            "modalities": {"input": ["text"], "output": ["text"]},
+            "capabilities": {"tools": {"supported": False}},
+            "limit": {"context": 1000000},
+        },
+        {
+            "id": "claude-haiku-5-5",
+            "name": "Claude Haiku 5.5",
+            "type": "chat",
+            "modalities": {"input": ["text", "image/png"], "output": ["text"]},
+            # Boolean capability shape tolerated for forward compatibility.
+            "capabilities": {"tools": True},
+            "limit": {"context": 1000000},
+        },
+        {
+            "id": "no-tools-vision",
+            "type": "chat",
+            "modalities": {"input": ["text", "image/png"], "output": ["text"]},
+            "capabilities": {"tools": {"supported": False}},
+            "limit": {"context": 200000},
+        },
+        {
+            "id": "text-out-image",
+            "type": "chat",
+            "modalities": {"input": ["image/png"], "output": ["image"]},
+            "capabilities": {"tools": {"supported": True}},
+        },
+        {"id": "jev-1.14", "type": "decision", "modalities": {"input": ["text", "image/png"]}},
+        {"id": "text-embedding-3-small", "type": "embedding", "modalities": {"input": ["text"]}},
+        {"id": "gpt-image-2", "type": "image", "modalities": {"input": ["text"], "output": ["image"]}},
+        {"id": "video-model", "type": "video", "modalities": {"input": ["text"]}},
+        # No models.dev metadata: still a chat entry, but no capabilities are guessed.
+        {"id": "missing-meta"},
     ],
 }
 
@@ -469,6 +627,60 @@ def test_vercel_key_shape_is_redacted():
     from freefall.redact import redact
 
     assert redact("bad key vck_AbCdEf0123456789xyz here") == "bad key [redacted] here"
+
+
+def test_opencode_key_shape_is_redacted():
+    from freefall.redact import redact
+
+    assert redact("bad key oc_sk_AbCdEf0123456789xyz here") == "bad key [redacted] here"
+
+
+def test_doctor_lists_the_opencode_keys_by_name_only(monkeypatch, capsys):
+    from freefall import cli
+
+    monkeypatch.setenv("OPENCODE_API_KEY", OPENCODE_KEY)
+    monkeypatch.setattr(cli, "_perm_checks", lambda: [])
+    monkeypatch.setattr(cli, "app_selection", lambda *a, **k: (None, None))
+
+    async def no_local(cfg):
+        return []
+
+    monkeypatch.setattr(cli, "_local_servers", no_local)
+    monkeypatch.setattr(cli, "_port_open", lambda *a: False)
+    monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("off", None))
+    monkeypatch.setattr(cli, "voice_check", lambda cfg: ("fake", None))
+    monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("none", None))
+    monkeypatch.setattr(cli, "load_config", lambda *a, **k: Config(provider="opencode-go:deepseek-v4.1-flash"))
+    assert main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "opencode-go" in out and "opencode " in out
+    assert out.count("found in $OPENCODE_API_KEY") == 2
+    assert "Its key OPENCODE_API_KEY is available here" in out and OPENCODE_KEY not in out
+
+
+def test_app_selection_maps_opencode_go_to_its_key(monkeypatch):
+    from freefall import cli
+
+    monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
+
+    class Run:
+        def __init__(self, provider, saved):
+            self.provider, self.saved, self.calls = provider, saved, []
+
+        def __call__(self, argv):
+            from types import SimpleNamespace
+
+            self.calls.append(argv)
+            if argv[0].endswith("defaults"):
+                return SimpleNamespace(returncode=0, stdout=self.provider + "\n")
+            return SimpleNamespace(returncode=0 if self.saved else 44, stdout="")
+
+    run = Run("OpenCode Go", True)
+    assert cli.app_selection(run) == ("OpenCode Go", True)
+    keychain = run.calls[1]
+    assert keychain[keychain.index("-a") + 1] == "OPENCODE_API_KEY"
+    lines = cli.selected_key_report(Config(provider="opencode-go:deepseek-v4.1-flash"), "OpenCode Go", True)
+    assert "OPENCODE_API_KEY" in lines[0] and "saved in the Keychain" in lines[1]
 
 
 def test_cache_dates_are_utc():

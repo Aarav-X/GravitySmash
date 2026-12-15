@@ -1,13 +1,13 @@
-"""Live model catalogs (OpenRouter, Vercel AI Gateway) filtered to models that
-can drive Freefall: they take images and call tools.
+"""Live model catalogs (OpenRouter, Vercel AI Gateway, OpenCode) filtered to
+models that can drive Freefall: they take images and call tools.
 
 The catalog request is a plain GET of the public model list: no key, no
 cookie, no prompt, no screen. It goes to the same host as the provider
-(`config.base_url(vendor) + "/models"`), with a client of its own so no
-default header of the model clients can ride along. The result is cached in
-the profile folder (`data_dir/catalog/<vendor>.json`) with its fetch date for
-24 hours; when the network fails, the cache is used whatever its age and its
-date is shown.
+(`config.base_url(vendor) + "/models"`, or OpenCode's `/v1/models`), with a
+client of its own so no default header of the model clients can ride along.
+The result is cached in the profile folder (`data_dir/catalog/<vendor>.json`)
+with its fetch date for 24 hours; when the network fails, the cache is used
+whatever its age and its date is shown.
 
 `tested_models.json` (committed next to this file) lists the models that
 passed the Freefall benchmark (item 395); they are marked "tested with
@@ -29,7 +29,7 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+CATALOG_VENDORS = ("openrouter", "vercel", "opencode", "opencode-go")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
 USER_AGENT = "freefall-catalog/1"
@@ -102,7 +102,37 @@ def _vercel(entry: dict[str, Any]) -> Model | None:
     )
 
 
-PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {"openrouter": _openrouter, "vercel": _vercel}
+def _opencode(entry: dict[str, Any]) -> Model | None:
+    """OpenCode inference list: models.dev v2 fields on OpenAI's list shape.
+
+    Only chat models can plan. Images are any `image*` input modality
+    (`image/png`, `image/jpeg` ...); tools come from `capabilities.tools`.
+    """
+    if entry.get("type", "chat") != "chat":
+        return None
+    mods = entry.get("modalities") or {}
+    if "text" not in (mods.get("output") or ["text"]):
+        return None
+    caps = entry.get("capabilities") or {}
+    tools_cap = caps.get("tools")
+    tools = bool(tools_cap.get("supported")) if isinstance(tools_cap, dict) else tools_cap is True
+    inputs = mods.get("input") or []
+    vision = any(isinstance(m, str) and (m == "image" or m.startswith("image/")) for m in inputs)
+    return Model(
+        id=str(entry["id"]),
+        name=str(entry.get("name") or entry["id"]),
+        vision=vision,
+        tools=tools,
+        context=int((entry.get("limit") or {}).get("context") or 0),
+    )
+
+
+PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {
+    "openrouter": _openrouter,
+    "vercel": _vercel,
+    "opencode": _opencode,
+    "opencode-go": _opencode,
+}
 
 
 def parse(vendor: str, body: Any) -> list[Model]:
@@ -136,7 +166,13 @@ def tested_ids(vendor: str, path: Path | None = None) -> set[str]:
 def catalog_url(vendor: str, cfg: Config) -> str:
     if vendor not in CATALOG_VENDORS:
         raise CatalogError(f"no public catalog for {vendor!r}; pick one of: {', '.join(CATALOG_VENDORS)}")
-    return f"{cfg.base_url(vendor)}/models"
+    base = cfg.base_url(vendor)
+    if vendor in ("opencode", "opencode-go"):
+        # Inference root is .../openai/v1; the public catalog is .../v1/models.
+        suffix = "/openai/v1"
+        root = base[: -len(suffix)] if base.endswith(suffix) else base
+        return f"{root}/v1/models"
+    return f"{base}/models"
 
 
 def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:

@@ -7,11 +7,17 @@ import pytest
 from freefall.config import Config, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
-from freefall.providers.base import Message, ProviderError
+from freefall.providers.base import Message, ProviderError, ToolSpec
 from freefall.types import Frame
 
 FRAME = Frame(b"jpg", 4, 2, 0.0)
 MSGS = [Message("system", "sys"), Message("user", "do it")]
+OPENCODE_KEY = "oc_sk_test0000secret0000value"
+CLICK = ToolSpec(
+    "click",
+    "Click at a point",
+    {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["x", "y"]},
+)
 
 
 def sse(events):
@@ -135,6 +141,107 @@ def test_deepseek_stream(mock, monkeypatch):
     assert body["thinking"] == {"type": "disabled"}
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+
+
+def test_opencode_go_stream_headers_tools_and_session(mock, monkeypatch):
+    events = [
+        {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
+        {"choices": [{"delta": {"content": "Clicking Apply."}}]},
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "click", "arguments": '{"x": 120, '},
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "choices": [
+                {
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"y": 340}'}}]},
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        },
+        {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 12}},
+    ]
+
+    seen = mock(lambda r: sse(events))
+    monkeypatch.setenv("OPENCODE_API_KEY", OPENCODE_KEY)
+    p = get_provider("opencode-go:deepseek-v4.1-flash", Config())
+    assert p.name == "opencode-go:deepseek-v4.1-flash"
+    assert p.base_url == "https://opencode.ai/inference/go/openai/v1"
+
+    async def go():
+        first = "".join([t async for t in p.stream(MSGS, images=(FRAME,), tools=(CLICK,), max_tokens=50)])
+        second = "".join([t async for t in p.stream(MSGS, images=(), max_tokens=50)])
+        return first, second
+
+    first, second = asyncio.run(go())
+    assert first == "Clicking Apply.\nclick 120 340\n" and "hidden" not in first
+    assert second == "Clicking Apply.\nclick 120 340\n"
+    assert len(seen) == 2
+    req = seen[0]
+    assert str(req.url) == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    assert req.headers["authorization"] == f"Bearer {OPENCODE_KEY}"
+    assert req.headers["user-agent"].startswith("freefall/")
+    assert req.headers["x-opencode-session"] == p.session_id
+    assert p.session_id.startswith("ses_") and p.session_id == seen[1].headers["x-opencode-session"]
+    body = json.loads(req.content)
+    assert body["model"] == "deepseek-v4.1-flash" and body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["tools"][0]["type"] == "function" and body["tools"][0]["function"]["name"] == "click"
+    assert body["tool_choice"] == "auto"
+    parts = body["messages"][-1]["content"]
+    assert parts[0]["type"] == "image_url" and parts[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert parts[1] == {"type": "text", "text": "do it"}
+    assert p.timing.input_tokens == 900 and p.timing.output_tokens == 12 and p.timing.done_at is not None
+    # A new provider instance is a new conversation with a fresh session id.
+    other = get_provider("opencode-go:deepseek-v4.1-flash", Config())
+    assert other.session_id != p.session_id
+
+
+def test_opencode_defaults_key_and_base_url_override(mock, monkeypatch):
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    seen = mock(lambda r: sse([]))
+    with pytest.raises(ValueError, match="needs a model"):
+        get_provider("opencode-go:", Config())
+    with pytest.raises(ValueError, match="needs a model"):
+        get_provider("opencode:", Config())
+    payg = get_provider("opencode:deepseek-v4.1-flash", Config())
+    assert payg.name == "opencode:deepseek-v4.1-flash"
+    assert payg.base_url == "https://opencode.ai/inference/openai/v1"
+    with pytest.raises(ProviderError, match="OPENCODE_API_KEY"):
+        collect(payg)
+    assert seen == []
+    monkeypatch.setenv("FREEFALL_OPENCODE_GO_BASE_URL", "http://127.0.0.1:9/openai/v1")
+    monkeypatch.setenv("OPENCODE_API_KEY", OPENCODE_KEY)
+    go = get_provider("opencode-go:any-new-model", Config())
+    assert go.base_url == "http://127.0.0.1:9/openai/v1"
+    assert go.model == "any-new-model"
+
+
+def test_opencode_errors_never_carry_the_key(mock, monkeypatch, caplog):
+    echo = {"error": {"message": f"invalid key {OPENCODE_KEY} (Authorization: Bearer {OPENCODE_KEY})", "type": "auth"}}
+    mock(lambda r: httpx.Response(401, json=echo))
+    p = get_provider("opencode-go:deepseek-v4.1-flash", cfg_with(monkeypatch, OPENCODE_API_KEY=OPENCODE_KEY))
+    with pytest.raises(ProviderError) as exc:
+        collect(p)
+    assert OPENCODE_KEY not in str(exc.value) and "401" in str(exc.value)
+    mock(lambda r: sse([{"error": echo["error"]}]))
+    p = get_provider("opencode:deepseek-v4.1-flash", Config())
+    with pytest.raises(ProviderError) as exc:
+        collect(p)
+    assert OPENCODE_KEY not in str(exc.value) and "opencode error" in str(exc.value)
+    assert OPENCODE_KEY not in caplog.text
 
 
 def test_deepseek_needs_its_key(mock, monkeypatch):

@@ -135,6 +135,13 @@ import Testing
             == ["OpenRouter (DeepSeek model)"])
     }
 
+    @Test func openCodeGoIsNamedAsOpenCode() {
+        #expect(Disclosure.company(vendor: "opencode-go") == "OpenCode" && Disclosure.company(vendor: "opencode") == "OpenCode")
+        #expect(Disclosure.recipients(provider: "OpenCode Go", model: "deepseek-v4.1-flash", liveProvider: nil,
+                                      openAIKey: false) == ["OpenCode"])
+        #expect(Disclosure.plannerName(provider: "OpenCode Go", model: "deepseek-v4.1-flash") == "OpenCode")
+    }
+
     /// Turning Live on adds the Live model's company: the accepted set does
     /// not cover it, so the app asks again and names who is new.
     @Test func liveOnAddsGoogleAndAsks() {
