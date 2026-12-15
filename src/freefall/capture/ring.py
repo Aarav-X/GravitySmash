@@ -11,6 +11,8 @@ from ..types import Frame
 
 class FrameRing:
     def __init__(self, size: int = 8):
+        if size <= 0:
+            raise ValueError("FrameRing size must be positive")
         self._frames: deque[Frame] = deque(maxlen=size)
         self._lock = threading.Lock()
         self._seq = 0
