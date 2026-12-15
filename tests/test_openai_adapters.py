@@ -9,7 +9,7 @@ from freefall.decide.base import Question
 from freefall.decide.jev import JevDecider
 from freefall.decide.openai_decisions import OpenAIDecisions
 from freefall.decide.structured import StructuredDecider
-from freefall.providers.base import Frame, Message, ToolSpec
+from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
 from freefall.providers.openai_realtime import OpenAIRealtime
 from freefall.providers.openai_responses import OpenAIResponses
 
@@ -173,3 +173,16 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ["input_audio_buffer.append"] * 2
             + ["input_audio_buffer.commit", "response.create"],
         )
+
+    async def test_responses_missing_key_is_a_provider_error_before_connection(self):
+        with patch.dict("os.environ", {}, clear=True), patch("httpx.AsyncClient") as client:
+            stream = OpenAIResponses().stream([Message("user", "Hello")])
+            with self.assertRaisesRegex(ProviderError, "OPENAI_API_KEY"):
+                await anext(stream)
+            client.assert_not_called()
+
+    async def test_responses_http_error_matches_provider_contract(self):
+        with mock_http(lambda _: httpx.Response(503, json={"error": "service unavailable"})):
+            stream = OpenAIResponses(api_key="fake-test-key").stream([Message("user", "Hello")])
+            with self.assertRaisesRegex(ProviderError, "HTTP 503"):
+                await anext(stream)
