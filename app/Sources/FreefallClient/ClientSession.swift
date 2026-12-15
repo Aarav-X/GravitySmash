@@ -20,7 +20,9 @@ public struct SessionConfig {
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
-    public var flyBeforeActing = true
+    /// With an overlay, the companion flies to each action's target while the
+    /// action runs (it does not wait for the flight).
+    public var flyToTarget = true
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -96,7 +98,15 @@ public final class ClientSession {
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
     private let simulation = Executor(mode: .dryRun)
-    private var generation = UUID()
+    /// Changes on every stop. Commands check it on the executor queue right
+    /// before they run, and `halt` changes it before it waits on that queue,
+    /// so a command queued before a stop never posts input.
+    private var generation: UUID {
+        get { generationLock.withLock { _generation } }
+        set { generationLock.withLock { _generation = newValue } }
+    }
+    private var _generation = UUID()
+    private let generationLock = NSLock()
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
@@ -654,25 +664,23 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        // The Drop flies to the target first; the action fires on landing.
+        // The action runs now; the Drop flies to the target alongside it and
+        // ripples there once the executor reports the action happened.
         var target: CGPoint?
         if let pt = command.point, let m = mapping {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             target = CGPoint(x: g.x, y: g.y)
         }
-        let run = { [weak self] in
+        let landsAt = overlay != nil && config.flyToTarget ? target : nil
+        if let p = landsAt { overlay?.model.fly(to: p, ripple: false) }
+        work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
-            self.work.async {
-                let out = backend.execute(command, mapping: mapping)
-                DispatchQueue.main.async {
-                    if self.generation == ticket { self.finish(cmd, out) }
-                }
+            let out = backend.execute(command, mapping: mapping)
+            DispatchQueue.main.async {
+                guard self.generation == ticket else { return }
+                if out.ok, let p = landsAt { self.overlay?.model.clickRipple(at: p) }
+                self.finish(cmd, out)
             }
-        }
-        if let o = overlay, let t = target, config.flyBeforeActing {
-            o.model.fly(to: t) { run() }
-        } else {
-            run()
         }
     }
 
@@ -687,21 +695,18 @@ public final class ClientSession {
             return
         }
         let mapping = latest
-        let run = { [weak self] in
+        let landsAt = overlay != nil && config.flyToTarget && !command.isShow
+            ? entry.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) } : nil
+        if let p = landsAt { overlay?.model.fly(to: p, ripple: false) }
+        work.async { [weak self] in
             guard let self, self.generation == ticket else { return }
-            self.work.async {
-                let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
-                DispatchQueue.main.async {
-                    guard self.generation == ticket else { return }
-                    if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
-                    self.finish(cmd, out)
-                }
+            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+            DispatchQueue.main.async {
+                guard self.generation == ticket else { return }
+                if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
+                if out.ok, let p = landsAt { self.overlay?.model.clickRipple(at: p) }
+                self.finish(cmd, out)
             }
-        }
-        if let o = overlay, let c = entry.snapshot.center, config.flyBeforeActing, !command.isShow {
-            o.model.fly(to: CGPoint(x: c.x, y: c.y)) { run() }
-        } else {
-            run()
         }
     }
 

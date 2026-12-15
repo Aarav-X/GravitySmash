@@ -109,6 +109,7 @@ public final class BuddyModel: ObservableObject {
     public var onConfirm: ((String, Bool) -> Void)?
 
     var flight: Flight?
+    var rippleOnLanding = true
     var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
     var lastAdvance: Double = 0
@@ -200,10 +201,13 @@ public final class BuddyModel: ObservableObject {
         holdUntil = Self.now + hold + (flight?.duration ?? 0)
     }
 
-    /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
-    public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
+    /// Fly the tip to a global point; `then` runs 50 ms after landing.
+    /// `ripple: false` when the caller shows the click itself (an action that
+    /// runs during the flight ripples when the executor reports it).
+    public func fly(to target: CGPoint, ripple: Bool = true, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
+        rippleOnLanding = ripple
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
@@ -246,7 +250,7 @@ public final class BuddyModel: ObservableObject {
                 p.trail = []
                 p.tilt = 0
                 p.scale = 1
-                clickRipple(at: f.end)
+                if rippleOnLanding { clickRipple(at: f.end) }
             }
         } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
