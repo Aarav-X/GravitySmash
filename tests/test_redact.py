@@ -148,3 +148,31 @@ def test_unknown_authorization_scheme_never_leaves_its_token(scheme):
     out = redact(f"upstream said Authorization: {scheme} {token} (401)")
     assert token not in out
     assert MARK in out
+
+
+@pytest.mark.parametrize("secret", [
+    "ghp_" + "A" * 36,                          # GitHub classic PAT
+    "github_pat_" + "A" * 22 + "_" + "B" * 59,  # GitHub fine-grained PAT
+    "GOCSPX-" + "A" * 28,                       # Google OAuth client secret
+    "AKIA" + "A" * 16,                          # AWS access key id
+    "xoxb-" + "1" * 12 + "-" + "a" * 24,        # Slack bot token
+    "glpat-" + "A" * 20,                        # GitLab PAT
+    "npm_" + "A" * 36,                          # npm token
+    "pypi-" + "A" * 50,                         # PyPI token
+    "dckr_pat_" + "A" * 27,                     # Docker Hub token
+])
+def test_distinctive_credential_shapes_are_scrubbed(secret):
+    # Synthetic shapes, assembled at runtime like the keys above, so no
+    # literal token-shaped string sits in the source for secret scanners.
+    out = redact(f"upstream said bad credential {secret} (401)")
+    assert secret not in out
+    assert "upstream said bad credential" in out and "(401)" in out
+    assert MARK in out
+
+
+def test_url_userinfo_password_is_scrubbed():
+    out = redact("fetch failed for https://user:password123@example.com/path?x=1")
+    assert "password123" not in out
+    assert out == f"fetch failed for https://user:{MARK}@example.com/path?x=1"
+    # URLs without a password stay untouched.
+    assert redact("see https://example.com/path") == "see https://example.com/path"
