@@ -60,7 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.behavior = .transient
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
+            state: state,
+            openSettings: { [weak self] in self?.show("settings") },
+            openHistory: { [weak self] in self?.show("history") },
+            openOnboarding: { [weak self] in self?.show("onboarding") }))
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.hideWhenIdle = !state.keepBuddyWhenIdle
@@ -159,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === windows["onboarding"] {
+            windows["onboarding"] = nil
             state.onboardingVisible = false
             if state.status == .off && state.disclosureAccepted { state.connect() }
         }

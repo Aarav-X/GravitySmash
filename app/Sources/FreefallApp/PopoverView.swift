@@ -7,12 +7,29 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
+    var openOnboarding: () -> Void = {}
+    @StateObject private var perms = PermissionsModel()
+    @StateObject private var mic = MicrophonePermission()
+    @State private var showPermissions = false
     @FocusState var askFocused: Bool
+
+    private var grantedPermissionsCount: Int {
+        (mic.status == .authorized ? 1 : 0) + (perms.screen ? 1 : 0) + (perms.accessibility ? 1 : 0)
+    }
+
+    private var allPermissionsGranted: Bool { grantedPermissionsCount == 3 }
+
+    private func refreshPermissions() {
+        perms.refresh()
+        mic.refresh()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
-            if let note = state.brainNote, state.status != .connected {
+            if state.status == .off {
+                setupBanner.padding(.horizontal, 14).padding(.bottom, 10)
+            } else if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
             if state.status == .connected {
@@ -21,6 +38,8 @@ struct PopoverView: View {
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+            Divider().overlay(P.hairline)
+            permissionsSection.padding(.horizontal, 14).padding(.vertical, 10)
             if let t = state.current {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
@@ -32,6 +51,101 @@ struct PopoverView: View {
         }
         .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .onAppear {
+            refreshPermissions()
+            if !allPermissionsGranted { showPermissions = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+        }
+    }
+
+    /// Recovery banner when Freefall is idle/disconnected so users are never stranded.
+    var setupBanner: some View {
+        let needsSetup = !state.onboarded || !state.disclosureAccepted
+        return HStack(spacing: 8) {
+            Circle().fill(P.hold).frame(width: 6, height: 6)
+            Text(needsSetup ? "Finish setup to connect the brain." : "Brain is not connected.")
+                .font(T.callout)
+                .foregroundStyle(P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(needsSetup ? "Complete setup" : "Connect") {
+                if needsSetup { openOnboarding() } else { state.connect() }
+            }
+            .buttonStyle(LinkButton())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Live permissions checklist with one-click reprompt and setup recovery.
+    var permissionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(Theme.Motion.snappy) { showPermissions.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(allPermissionsGranted ? P.landed : P.hold)
+                        .frame(width: 6, height: 6)
+                    Text("Permissions")
+                        .font(T.label)
+                        .foregroundStyle(P.ink)
+                    Spacer()
+                    Text(allPermissionsGranted ? "All granted" : "\(3 - grantedPermissionsCount) needed")
+                        .font(T.caption)
+                        .foregroundStyle(allPermissionsGranted ? P.ink3 : P.hold)
+                    Image(systemName: showPermissions ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Permissions, \(grantedPermissionsCount) of 3 granted")
+
+            if showPermissions {
+                VStack(alignment: .leading, spacing: 6) {
+                    permissionRow("Microphone", granted: mic.status == .authorized, pane: "Privacy_Microphone")
+                    permissionRow("Screen Recording", granted: perms.screen, pane: "Privacy_ScreenCapture")
+                    permissionRow("Accessibility", granted: perms.accessibility, pane: "Privacy_Accessibility")
+                    HStack(spacing: 12) {
+                        Button("Recheck") { refreshPermissions() }
+                            .buttonStyle(LinkButton())
+                        Button("Run setup", action: openOnboarding)
+                            .buttonStyle(LinkButton())
+                        Spacer()
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    func permissionRow(_ title: String, granted: Bool, pane: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(granted ? P.landed : P.hold)
+            Text(title)
+                .font(T.callout)
+                .foregroundStyle(P.ink)
+            Spacer()
+            if granted {
+                Text("Granted")
+                    .font(T.caption)
+                    .foregroundStyle(P.ink3)
+            } else {
+                Button("Allow") { PermissionsModel.open(pane) }
+                    .buttonStyle(LinkButton())
+                    .accessibilityLabel("Allow \(title)")
+            }
+        }
+        .frame(height: 22)
     }
 
     var statusText: (String, Color) {
@@ -283,6 +397,7 @@ struct PopoverView: View {
         HStack(spacing: 14) {
             Button("History", action: openHistory).buttonStyle(LinkButton())
             Button("Settings", action: openSettings).buttonStyle(LinkButton())
+            Button("Setup", action: openOnboarding).buttonStyle(LinkButton())
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
