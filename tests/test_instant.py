@@ -18,7 +18,7 @@ from freefall.commands import Command, Rejected, parse_line
 from freefall.config import Config
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
-from freefall.server.session import HEADER
+from freefall.server.session import HEADER, NoModel, Session
 from ws_test_server import socket_dir, ws_connection
 
 
@@ -457,3 +457,455 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+# ------------------------------------------------------------------ undo
+@pytest.mark.parametrize("text", ["undo", "undo that", "take that back", "Please undo that.", "take that back!"])
+@pytest.mark.parametrize("plat, chord", [("macos", "cmd+z"), ("linux", "control+z"), ("windows", "control+z")])
+def test_undo_phrases_plan_the_platform_shortcut(text, plat, chord):
+    m = instant.match(text, platform=plat)
+    assert m is not None and m.kind == "undo"
+    line = instant.plan(m, 640, 400)[0]
+    assert line == "press " + chord
+    assert not SafetyGate(platform=plat).needs_risk_check(parse_line(line, width=640, height=400))
+
+
+@pytest.mark.parametrize(
+    "plat, combo, risky",
+    [
+        ("macos", "press cmd+z", False),
+        ("macos", "press control+z", True),
+        ("linux", "press control+z", False),
+        ("windows", "press control+z", False),
+    ],
+)
+def test_undo_shortcut_risk_check_follows_the_client_platform(plat, combo, risky):
+    gate = SafetyGate(platform=plat)
+    assert gate.needs_risk_check(parse_line(combo, width=640, height=400)) is risky
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["undo the last thing", "undo my last email", "take back that", "undoing", "undo that and open Safari"],
+)
+def test_undo_like_tasks_go_to_the_model(text):
+    assert instant.match(text) is None
+
+
+class FakeClient:
+    """A client double for session logic without sockets: acknowledges every command."""
+
+    def __init__(self):
+        self.session = None
+        self.commands = []
+        self.say = []
+        self.via = "pid-events"  # observed.via reported in every acknowledgement
+        self.ok = True
+
+    async def send(self, msg):
+        event = json.loads(msg)
+        if event["type"] == "say":
+            self.say.append(event["data"]["text"])
+        elif event["type"] == "computer.commands":
+            for cmd in event["data"]["cmds"]:
+                self.commands.append(cmd)
+                reply = {"ok": self.ok}
+                if self.via is not None:
+                    reply["observed"] = {"via": self.via}
+                self.session.resolve(cmd["cmd_id"], reply)
+
+
+def new_session(mode="background", target_app="FixtureApp", frontmost=None, monkeypatch=None, with_frame=True, platform="macos"):
+    def no_model(*args, **kwargs):
+        raise AssertionError("a model was built for an instant command")
+
+    if monkeypatch is not None:
+        monkeypatch.setattr("freefall.server.session.get_provider", no_model)
+    ws = FakeClient()
+    s = Session(Config(provider="openai:gpt-6-luna", decider="local"), ws=ws)
+    ws.session = s
+    s.mode = mode
+    s.modes = {"dry-run", "background", "drive", "guide"}
+    s.consent = True
+    s.platform = platform
+    s.target_app = target_app
+    s.capture_mode = "app" if target_app else "screen"
+    if frontmost:
+        s.state["frontmost_app"] = frontmost
+    if with_frame:
+        s.media(frame())
+    return s, ws
+
+
+async def run_text(s, text):
+    await s.start(text)
+    await asyncio.wait_for(s.job, 2)
+
+
+def test_undo_after_typing_targets_the_bound_app_even_when_another_app_is_in_front(monkeypatch):
+    chord = "press cmd+z"
+
+    async def run():
+        s, ws = new_session("background", "FixtureApp", frontmost="Notes", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert ws.commands[-1]["line"] == 'type "hello"' and ws.commands[-1]["mode"] == "background"
+        assert s.journal[-1]["verb"] == "type" and s.journal[-1]["app"] == "FixtureApp"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"] == chord and ws.commands[-1]["mode"] == "background"
+        assert s.journal == []
+        # Nothing left to take back: a spoken reply, no command.
+        before = len(ws.commands)
+        await run_text(s, "undo")
+        assert ws.say[-1] == "Nothing to undo yet."
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+    asyncio.run(run())
+
+
+def test_undo_after_another_action_says_so_and_does_nothing(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        await run_text(s, "scroll down")
+        assert s.journal[-1]["verb"] == "scroll"
+        before = len(ws.commands)
+        await run_text(s, "take that back")
+        assert "I cannot undo that" in ws.say[-1] and "scroll" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+        assert s.journal[-1]["verb"] == "scroll"
+
+    asyncio.run(run())
+
+
+def test_unbound_session_refuses_to_undo_in_a_different_app(monkeypatch):
+    chord = "press cmd+z"
+
+    async def run():
+        s, ws = new_session("drive", None, frontmost="Mail", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] == "Mail"
+        s.state["frontmost_app"] = "Notes"
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "Mail" in ws.say[-1] and "Notes" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+        # Back in Mail it works.
+        s.state["frontmost_app"] = "Mail"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"] == chord and ws.commands[-1]["mode"] == "drive"
+        assert s.journal == []
+
+    asyncio.run(run())
+
+
+def test_unbound_session_refuses_to_undo_when_an_app_is_unknown(monkeypatch):
+    async def run():
+        # No client.state report yet: the edit's app is unknown.
+        s, ws = new_session("drive", None, monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] is None
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "got the last edit" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+        assert len(s.journal) == 1
+
+        # The edit went to Mail, but the frontmost app is unknown now.
+        s.state["frontmost_app"] = "Mail"
+        await run_text(s, "type hi")
+        assert s.journal[-1]["app"] == "Mail"
+        s.state["frontmost_app"] = None
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "in front now" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+        assert s.journal[-1]["app"] == "Mail"
+
+    asyncio.run(run())
+
+
+def test_undo_refuses_typing_that_contained_a_line_break(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        s.confirmations = False  # the user already accepted the gate's multiline confirmation
+        b = s.brain(model=NoModel())
+        await b.raw(['type "hello\\nworld"'])  # a model line typed with an escaped newline
+        assert s.journal[-1]["verb"] == "type" and s.journal[-1]["undoable"] is False
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "line break" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+        assert len(s.journal) == 1
+
+    asyncio.run(run())
+
+
+def test_dry_run_typing_is_not_journaled_and_dry_run_undo_keeps_the_journal(monkeypatch):
+    async def run():
+        # Typing planned in dry-run posted nothing, so there is nothing to take back.
+        s, ws = new_session("dry-run", "FixtureApp", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert ws.commands[-1]["line"] == 'type "hello"' and ws.commands[-1]["mode"] == "dry-run"
+        assert s.journal == []
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert ws.say[-1] == "Nothing to undo yet."
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+        # A real edit undone while in dry-run only plans the press: the entry stays.
+        s.mode = "background"
+        await run_text(s, "type hello")
+        assert s.journal[-1]["verb"] == "type"
+        s.mode = "dry-run"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"].startswith("press ") and ws.commands[-1]["mode"] == "dry-run"
+        assert len(s.journal) == 1
+        s.mode = "background"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"].startswith("press ") and ws.commands[-1]["mode"] == "background"
+        assert s.journal == []
+
+    asyncio.run(run())
+
+
+def test_drive_undo_follows_the_frontmost_app_even_when_bound_to_a_target(monkeypatch):
+    chord = "press cmd+z"
+
+    async def run():
+        # Drive posts system input: even with a bound target app the edit went
+        # to the app in front, so undo must land there too.
+        s, ws = new_session("drive", "FixtureApp", frontmost="Notes", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] == "Notes"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"] == chord and ws.commands[-1]["mode"] == "drive"
+        assert s.journal == []
+
+        # Private mode hides the frontmost app when another app is in front: in
+        # drive the edit's app is unknown, so undo refuses (fail closed).
+        s.state["frontmost_app"] = None
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] is None
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "got the last edit" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+        # Background stays bound to FixtureApp: known even with the frontmost
+        # app hidden, so undo runs there.
+        s.journal.clear()
+        s.mode = "background"
+        await run_text(s, "type hi")
+        assert s.journal[-1]["app"] == "FixtureApp"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"] == chord and ws.commands[-1]["mode"] == "background"
+        assert s.journal == []
+
+    asyncio.run(run())
+
+
+def test_undo_refuses_typing_written_straight_into_the_field(monkeypatch):
+    async def run():
+        # The AX value path writes the field directly: the app's own undo does
+        # not reliably take that back, so undo refuses and sends no key.
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        ws.via = "ax-value"
+        await run_text(s, "type hello")
+        assert s.journal[-1]["undoable"] is False
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "straight into the field" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+        # AX insert (selected text) is not the AX value path: undo still runs.
+        ws.via = "ax-insert"
+        await run_text(s, "type hi")
+        assert s.journal[-1]["undoable"] is True
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"].startswith("press ")
+        assert s.journal == []
+
+    asyncio.run(run())
+
+
+def test_undo_only_works_within_the_time_window(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        s.journal[-1]["t"] -= 46  # older than the 45 s window
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "seconds ago" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+        # A fresh edit inside the window still works.
+        await run_text(s, "type hi")
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"].startswith("press ")
+        assert s.journal == []
+
+    asyncio.run(run())
+
+
+def test_undo_takes_back_one_step_only(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        await run_text(s, "type first")
+        await run_text(s, "type second")
+        # Starting a new acting line invalidates the older entry up front.
+        assert len(s.journal) == 1 and s.journal[-1]["line"] == 'type "second"'
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"].startswith("press ")
+        assert s.journal == []  # no walking back to "type first"
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert ws.say[-1] == "Nothing to undo yet."
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+    asyncio.run(run())
+
+
+def test_drive_undo_after_element_typing_needs_the_target_in_front(monkeypatch):
+    from types import SimpleNamespace
+    chord = "press cmd+z"
+
+    async def run():
+        s, ws = new_session("drive", "FixtureApp", frontmost="Notes", monkeypatch=monkeypatch)
+        s.note_action(SimpleNamespace(verb="el_type", args={"text": "hello"}, raw='type #3 "hello"'), "ax-insert")
+        assert s.journal[-1]["app"] == "FixtureApp"
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "FixtureApp" in ws.say[-1] and "Notes" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+        s.state["frontmost_app"] = "FixtureApp"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"] == chord and s.journal == []
+
+    asyncio.run(run())
+
+
+def test_client_state_without_frontmost_app_clears_the_old_name(monkeypatch):
+    async def run():
+        s, ws = new_session("drive", None, frontmost="Mail", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] == "Mail"
+        # A Private-mode report omits frontmost_app when another app is in front.
+        await s.receive(json.dumps({"type": "client.state", "data": {"held": []}}))
+        assert s.state.get("frontmost_app") is None
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "in front now" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+    asyncio.run(run())
+
+
+def test_unbound_background_typing_records_no_recipient(monkeypatch):
+    async def run():
+        s, ws = new_session("background", None, frontmost="Mail", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] is None
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "got the last edit" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+    asyncio.run(run())
+
+
+def test_dry_run_undo_after_a_drive_edit_uses_the_recorded_mode(monkeypatch):
+    async def run():
+        s, ws = new_session("drive", "FixtureApp", frontmost="Notes", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert s.journal[-1]["app"] == "Notes"
+        s.mode = "dry-run"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"].startswith("press ") and ws.commands[-1]["mode"] == "dry-run"
+        assert len(s.journal) == 1  # dry-run only plans; the entry stays
+
+    asyncio.run(run())
+
+
+def test_a_failed_ack_does_not_leave_an_edit_undoable(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        ws.ok = False  # unacknowledged: the action may still have posted
+        await run_text(s, "scroll down")
+        assert s.journal == []
+        ws.ok = True
+        await run_text(s, "undo that")
+        assert ws.say[-1] == "Nothing to undo yet."
+
+        # A failed undo acknowledgement also consumes the entry, so the
+        # shortcut is never pressed twice.
+        await run_text(s, "type hi")
+        assert s.journal
+        ws.ok = False
+        await run_text(s, "undo that")
+        assert s.journal == []
+        ws.ok = True
+        await run_text(s, "undo that")
+        assert ws.say[-1] == "Nothing to undo yet."
+
+    asyncio.run(run())
+
+
+def test_undo_before_the_first_frame_waits_for_one(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", with_frame=False, monkeypatch=monkeypatch)
+        await s.start("undo that")
+        s.media(frame())
+        await asyncio.wait_for(s.job, 2)
+        assert ws.say[-1] == "Nothing to undo yet."
+
+    asyncio.run(run())
+
+
+def test_user_takeover_nack_clears_the_journal(monkeypatch):
+    async def run():
+        s, ws = new_session("drive", "FixtureApp", frontmost="FixtureApp", monkeypatch=monkeypatch)
+        await run_text(s, "type hello")
+        assert len(s.journal) == 1
+        # The user takes over (typed or moved the pointer into the session):
+        # an older edit must not be undone across their input.
+        await s.receive(json.dumps({"type": "computer.input.nack",
+                                    "data": {"scope": "user-input", "cmd_ids": [], "released": []}}))
+        assert s.journal == []
+        # The takeover asks for a fresh frame before any further acting line.
+        await asyncio.sleep(0.05)  # let the monotonic clock pass the stop time
+        s.media(frame(seq=18))
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert ws.say[-1] == "Nothing to undo yet."
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+    asyncio.run(run())
+
+
+def test_undo_refuses_typing_when_the_client_did_not_report_via(monkeypatch):
+    async def run():
+        s, ws = new_session("background", "FixtureApp", monkeypatch=monkeypatch)
+        ws.via = None  # no observed.via in the acknowledgement
+        await run_text(s, "type hello")
+        assert s.journal[-1]["undoable"] is False
+        before = len(ws.commands)
+        await run_text(s, "undo that")
+        assert "did not report how the text was entered" in ws.say[-1]
+        assert [c for c in ws.commands[before:] if not c["line"].startswith("say ")] == []
+
+    asyncio.run(run())
+
+
+def test_drive_undo_matches_a_bundle_id_target_with_its_display_name(monkeypatch):
+    from types import SimpleNamespace
+    chord = "press cmd+z"
+
+    async def run():
+        s, ws = new_session("drive", "com.apple.TextEdit", frontmost="TextEdit", monkeypatch=monkeypatch)
+        s.note_action(SimpleNamespace(verb="el_type", args={"text": "hello"}, raw='type #3 "hello"'), "ax-insert")
+        assert s.journal[-1]["app"] == "com.apple.TextEdit"
+        await run_text(s, "undo that")
+        assert ws.commands[-1]["line"] == chord and s.journal == []
+
+    asyncio.run(run())
+

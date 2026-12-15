@@ -204,9 +204,16 @@ class WireSink(Executor):
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         decided = s.clock.now()
         await s.label("Working")
+        if cmd.verb in MUTATING and s.mode != "dry-run":
+            # A failed or cancelled acknowledgement does not prove nothing was
+            # posted, so an older edit must not stay undoable once a new acting
+            # line starts (an undo press also consumes its entry up front).
+            s.journal.clear()
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        observed = reply.get("observed")
+        via = observed.get("via") if isinstance(observed, dict) else None
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -219,6 +226,8 @@ class WireSink(Executor):
                     acked_t=acked,
                 )
             )
+            if not s.undoing and s.mode != "dry-run":
+                s.note_action(cmd, via if isinstance(via, str) else None)
         if cmd.verb == "copy" and s.mode != "dry-run" and not self.clipboard_said:
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
