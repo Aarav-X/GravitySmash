@@ -32,8 +32,8 @@ def context_with(app_notes):
 
 # ------------------------------------------------------------------ store
 def test_notes_are_saved_per_app_and_found_by_name(store):
-    store.add("Mail", MAIL_NOTE)
-    store.add("mail.app", "Never send without asking")  # same app
+    assert store.add("Mail", MAIL_NOTE) == ("Mail", [MAIL_NOTE])
+    assert store.add("mail.app", "Never send without asking")[0] == "Mail"  # same app, stored name
     store.add("Slack", "Reply in the thread")
     assert store.for_app("MAIL") == ("Mail", [MAIL_NOTE, "Never send without asking"])
     assert store.for_app("Mail.exe")[0] == "Mail"
@@ -229,6 +229,14 @@ def test_cli_adds_lists_removes_and_clears_notes(cli, tmp_path):
     assert cli("clear")[0] == 0
     assert "no app notes yet" in cli()[1]
     assert not (tmp_path / "data" / "app-notes.json").exists()
+
+
+def test_cli_names_the_app_as_stored_not_as_typed(cli):
+    cli("add", "Mail", MAIL_NOTE)
+    code, out, _ = cli("add", "mail.app", "Never send without asking")
+    assert code == 0 and out.strip() == "Mail: 2 of 5 notes"
+    code, out, _ = cli("remove", "MAIL")
+    assert code == 0 and out.strip() == "removed the notes for Mail"
 
 
 def test_cli_reports_a_refused_note(cli):

@@ -1190,13 +1190,14 @@ def cmd_notes(args) -> int:
     try:
         match args.notes_cmd or "list":
             case "add":
-                lines = store.add(args.app, args.text)
-                print(f"{args.app.strip()}: {len(lines)} of {MAX_LINES} notes")
+                app, lines = store.add(args.app, args.text)
+                print(f"{app}: {len(lines)} of {MAX_LINES} notes")
             case "remove":
-                if not store.remove(args.app):
+                app = store.remove(args.app)
+                if app is None:
                     print(f"no notes for {args.app.strip()}")
                     return 1
-                print(f"removed the notes for {args.app.strip()}")
+                print(f"removed the notes for {app}")
             case "clear":
                 store.clear()
                 print("removed all app notes")

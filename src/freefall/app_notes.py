@@ -124,8 +124,9 @@ class AppNotes:
             json.dump({"version": 1, "apps": notes}, fh, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
 
-    def add(self, app: str, line: str) -> list[str]:
-        """Append one note for `app`; returns that app's notes."""
+    def add(self, app: str, line: str) -> tuple[str, list[str]]:
+        """Append one note for `app`; returns the app's stored name (as first
+        added, so "mail.app" adds to "Mail") and its notes."""
         app, line = _check_app(app), _check_line(line)
         notes = self._read()
         stored = next((a for a in notes if app_key(a) == app_key(app)), None)
@@ -137,17 +138,18 @@ class AppNotes:
             raise AppNotesError(f"{stored} already has {MAX_LINES} notes; remove some first")
         notes[stored].append(line)
         self._write(notes)
-        return notes[stored]
+        return stored, notes[stored]
 
-    def remove(self, app: str) -> bool:
-        """Forget every note for `app`; False when it had none."""
+    def remove(self, app: str) -> str | None:
+        """Forget every note for `app`; returns its stored name, or None when
+        it had none."""
         notes = self._read()
         stored = next((a for a in notes if app_key(a) == app_key(app)), None) if app_key(app) else None
         if stored is None:
-            return False
+            return None
         del notes[stored]
         self._write(notes)
-        return True
+        return stored
 
     def clear(self) -> None:
         """Delete the notes file (all apps)."""
