@@ -76,6 +76,20 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
 
 
+def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    assert any("deepseek:asr" in n for n in serve_notes(cfg)) and cfg.stt == "deepseek:asr"
+    other = Config(provider="fake:demo", decider="local")  # voice never goes to a vendor the app did not name
+    serve_notes(other)
+    assert other.stt == Config().stt
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
+
+
 def test_serve_says_where_the_key_came_from(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)

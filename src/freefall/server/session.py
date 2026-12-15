@@ -12,7 +12,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import MissingSTTKey, make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -265,6 +265,12 @@ class Session:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
             if text.strip() and not self.guard_tripped():
                 await self.start(text)
+        except MissingSTTKey as exc:
+            self.last_error = str(exc)
+            await self.emit(
+                "error", code="audio",
+                message=f"Voice needs an API key for {exc.vendor_label}. You can still type.",
+            )
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(

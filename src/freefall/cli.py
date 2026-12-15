@@ -795,7 +795,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
-    r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
+    r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe or deepseek:asr")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -860,6 +860,12 @@ def serve_notes(cfg: Config) -> list[str]:
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
+    if (not _vendor_has_key(cfg, cfg.stt) and _key_vendor(cfg.provider) == "deepseek"
+            and _vendor_has_key(cfg, cfg.provider)):
+        # Only when DeepSeek is the planner: it already gets the screen, so
+        # voice never goes to a company the app did not name.
+        notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
+        cfg.stt = "deepseek:asr"
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):

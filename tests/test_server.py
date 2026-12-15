@@ -575,3 +575,22 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+
+
+@pytest.mark.parametrize("stt, label", [
+    ("openai:gpt-4o-mini-transcribe", "OpenAI"),
+    ("groq:whisper-large-v3-turbo", "Groq"),
+    ("gemini:gemini-3.5-flash-lite", "Gemini"),
+    ("deepseek:asr", "DeepSeek"),
+])
+def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label):
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt = stt
+            monkeypatch.setattr(Config, "api_key", lambda self, vendor: None)
+            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            await send(ws, "input.audio.end")
+            message = (await until(ws, "error", code="audio"))["message"]
+            assert message == f"Voice needs an API key for {label}. You can still type."
+
+    asyncio.run(run())
