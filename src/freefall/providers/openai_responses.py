@@ -7,6 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
+from ._http import _sse_lines
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
@@ -60,7 +61,7 @@ class OpenAIResponses:
                 self.timing.mark_headers()
                 if not response.is_success:
                     raise ProviderError(f"OpenAI Responses: HTTP {response.status_code}")
-                async for line in response.aiter_lines():
+                async for line in _sse_lines(response):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
