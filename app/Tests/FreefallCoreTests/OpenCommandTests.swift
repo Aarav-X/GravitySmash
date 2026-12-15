@@ -109,6 +109,8 @@ import Testing
         #expect(resolve("mail.google.com/mail/u/0") == .url("https://mail.google.com/mail/u/0"))
         #expect(resolve("https://example.org/x?y=1") == .url("https://example.org/x?y=1"))
         #expect(resolve("http://localhost:3000") == .url("http://localhost:3000"))
+        #expect(resolve("localhost:3000/app") == .url("http://localhost:3000/app"))  // dev servers: http
+        #expect(resolve("https://localhost:8443") == .url("https://localhost:8443"))
         #expect(resolve("file:///etc/passwd") == nil)
         #expect(resolve("javascript:alert(1)") == nil)
         #expect(resolve("slack://open") == nil)

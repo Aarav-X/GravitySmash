@@ -92,6 +92,18 @@ def looks_like_web(name: str) -> bool:
     return bool(_WEB.match(n)) and not n.lower().endswith(".app")
 
 
+def opened_an_app(name: str, observed: dict | None) -> bool:
+    """Did `open "name"` open an app or folder (so the front app is worth
+    checking), not a web page? The client says what it opened; the name is
+    only a fallback ("zoom.us" and "draw.io" look like sites but are apps)."""
+    kind = (observed or {}).get("open")
+    if kind in ("app", "folder"):
+        return True
+    if kind == "url":
+        return False
+    return not looks_like_web(name)
+
+
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
     Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
@@ -400,7 +412,7 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
-        if cmd.verb == "open" and res.error is None and not looks_like_web(cmd.args["text"]):
+        if cmd.verb == "open" and res.error is None and opened_an_app(cmd.args["text"], res.observed):
             # A web page opens in a browser, not in an app called "gmail.com":
             # keep checking for the app opened before it, if any.
             self._opened = cmd.args["text"]

@@ -35,7 +35,9 @@ public enum OpenTarget: Equatable, Sendable {
         } else {
             // "readme.txt" or "report.pdf" is a file someone named, not a site.
             if !n.contains("/"), let ext = low.split(separator: ".").last, fileExtensions.contains(String(ext)) { return nil }
-            full = "https://" + n
+            // A local dev server rarely speaks https.
+            let local = low == "localhost" || low.hasPrefix("localhost:") || low.hasPrefix("localhost/")
+            full = (local ? "http://" : "https://") + n
         }
         guard let c = URLComponents(string: full), let scheme = c.scheme?.lowercased(),
               scheme == "https" || scheme == "http", c.user == nil, c.password == nil,
