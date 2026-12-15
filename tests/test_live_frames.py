@@ -1,4 +1,5 @@
 """Offline replays of Live's frame pump with a virtual clock."""
+
 import asyncio
 from types import SimpleNamespace
 
