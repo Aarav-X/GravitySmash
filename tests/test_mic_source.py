@@ -66,6 +66,43 @@ def test_stopped_mic_wakes_voice_startup_without_flushing_a_fragment(mic, speaki
     asyncio.run(run(), debug=True)
 
 
+@pytest.mark.parametrize("overflow_at", [0, 4, 24, None], ids=["first", "mid-speech", "last-silence", "clean"])
+def test_mic_overflow_cannot_join_fragments_into_a_request(mic, monkeypatch, overflow_at):
+    stt = audio.FakeSTT("search")
+    monkeypatch.setattr(audio, "make_stt", lambda *_: stt)
+
+    async def run():
+        finals = []
+        brain = SimpleNamespace(add_utterance=finals.append)
+        args = SimpleNamespace(voice_file=None)
+        cfg = Config(stt="fake:search", partial_every_s=10)
+        task = asyncio.create_task(_voice_start(args, cfg, None, brain, lambda _: None))
+        await asyncio.wait_for(mic.opened.wait(), 1)
+
+        def capture():
+            # The device keeps delivering blocks after reporting missing samples.
+            # Eight voiced blocks followed by 510 ms of silence close the utterance.
+            for i in range(25):
+                pcm = b"\x00\x20" * 480 if i < 8 else bytes(960)
+                mic.feed(pcm, 480, None, SimpleNamespace(input_overflow=i == overflow_at))
+
+        try:
+            await asyncio.to_thread(capture)
+            if overflow_at is None:
+                assert await asyncio.wait_for(task, 1) == "search"
+                assert stt.calls == 1 and finals == ["search"]
+            else:
+                with pytest.raises(RuntimeError, match="microphone dropped audio"):
+                    await asyncio.wait_for(task, 1)
+                assert stt.calls == 0 and not finals
+                assert mic.closed and brain._voice_task.done()
+        finally:
+            brain._voice_task.cancel()
+            await asyncio.gather(brain._voice_task, return_exceptions=True)
+
+    asyncio.run(run(), debug=True)
+
+
 def test_mic_delivers_audio_and_cancels_while_waiting_for_more(mic):
     async def run():
         source = audio.mic_chunks()
