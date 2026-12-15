@@ -249,6 +249,7 @@ class Brain:
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
+        self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
@@ -691,7 +692,7 @@ class Brain:
             await self._point(cmd, timing, frame)
             return
         if cmd.verb == "note":
-            self.tasks.note(cmd.args["text"])
+            self.tasks.note(cmd.args["text"], self.note_task_id)
         elif cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
@@ -850,9 +851,13 @@ class Brain:
         op = cmd.args["op"]
         if op == "add":
             t = self.tasks.add(cmd.args["text"])
+            if self.note_task_id is not None and t.status == "active":
+                self.note_task_id = t.id
             self.feedback.append(f"task #{t.id} added ({t.status})")
         elif op == "activate":
             ok = self.tasks.activate(cmd.args["id"])
+            if self.note_task_id is not None and ok:
+                self.note_task_id = ok.id
             self.feedback.append(f"task #{cmd.args['id']} {'activated' if ok else 'not found'}")
         elif op == "done":
             ok = self.tasks.done(cmd.args["id"])
@@ -929,7 +934,7 @@ class Brain:
             ):
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
-        a = self.tasks.active()
+        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -939,7 +944,7 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id if a else None),
+            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
@@ -1288,7 +1293,11 @@ class Brain:
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
-            self.tasks.add(task, activate=True)
+            if self.note_task_id is None:
+                self.tasks.add(task, activate=True)
+            else:
+                # Another CLI job may have taken and released the active slot.
+                self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
             return RunResult("error", error="no frames captured (Screen Recording permission?)")

@@ -792,11 +792,19 @@ async def _run_async(args, cfg: Config) -> int:
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
+        # The database outlives this process. A new request owns its notes,
+        # even if a previous command left an unfinished task active.
+        request = tasks.add(task_text, activate=True)
+        brain.note_task_id = request.id
         out(f"task: {task_text}")
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
+    else:
+        # The planner can activate another task or finish this one explicitly.
+        if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
+            tasks.done(request.id)
     finally:
         executor.release_all()
         capturer.stop()
