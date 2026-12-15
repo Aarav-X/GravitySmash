@@ -38,10 +38,14 @@ Write-Host "1/4 client (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
-$env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-Remove-Item Env:RUSTFLAGS
+$PreviousRustFlags = $env:RUSTFLAGS
+try {
+  $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+} finally {
+  $env:RUSTFLAGS = $PreviousRustFlags
+}
 Copy-Item (Join-Path $Root "clients\target\release\freefall-windows.exe") (Join-Path $Stage "bin")
 
 Write-Host "2/4 standalone Python, checked"
