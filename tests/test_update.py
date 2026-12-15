@@ -221,10 +221,10 @@ def test_download_verifies_and_writes_only_into_folder(gh, feed_dir, key, tmp_pa
     assert Path(out["path"]) == out_dir / "Freefall-macOS.dmg"
     assert Path(out["path"]).read_bytes() == DMG
     assert seen[-1] == len(DMG)
-    # Check the requested mode everywhere. Only POSIX reports it through stat().
+    # Check the requested mode even where stat cannot report it.
     mkdir.assert_any_call(out_dir, mode=0o700, parents=True, exist_ok=True)
-    if os.name == "posix":
-        assert out_dir.stat().st_mode & 0o777 == 0o700
+    if sys.platform != "win32":  # POSIX modes; Windows reports 0o777 for any folder
+        assert oct(out_dir.stat().st_mode & 0o777) == "0o700"
     new = set(tmp_path.rglob("*")) - before
     assert all(p == out_dir.parent or out_dir in p.parents or p == out_dir for p in new), new
     assert sorted(p.name for p in out_dir.iterdir()) == ["Freefall-macOS.dmg"]
