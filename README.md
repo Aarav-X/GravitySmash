@@ -323,9 +323,9 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-**Doubao in mainland China.** Choose **Doubao** in Settings > Models and save a Beijing Ark key with access to [Seed 2.2 Turbo](https://console.volcengine.com/ark/region:cn-beijing/model/detail?name=doubao-seed-2-2-turbo). Ark receives screenshots, task context and any audio clips you send for transcription. If the default OpenAI transcription key is missing, the app and `freefall serve` use the selected Ark model for push to talk. Local Whisper and other transcription choices are preserved. The [Ark Responses API](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh) accepts complete recordings and returns text. Live voice uses a separate backend.
+**Doubao in mainland China.** Choose **Doubao** in Settings > Models and save a Beijing Ark key with access to [Seed 2.2 Turbo](https://console.volcengine.com/ark/region:cn-beijing/model/detail?name=doubao-seed-2-2-turbo). Ark receives screenshots and task context. With an Ark key and no OpenAI key, the app and `freefall serve` also send push-to-talk recordings to the selected Ark model when `stt` equals the default `openai:gpt-4o-mini-transcribe`. Local Whisper and other `stt` values stay unchanged. The [Ark Responses API](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh) takes audio clips and returns text. Live voice uses a separate backend.
 
-For the CLI, set `ARK_API_KEY` in your shell and try a dry run on a non-sensitive screen. Add `--stt "$model" --voice` in place of `--text ...` for microphone input.
+For the CLI, set `ARK_API_KEY` in your shell and try a dry run on a non-sensitive screen. To send microphone audio to Ark, replace `--text ...` with `--stt "$model" --voice`. The CLI can send partial clips as you speak.
 
 ```bash
 model=ark:doubao-seed-2-2-turbo-261215

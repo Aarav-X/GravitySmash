@@ -363,7 +363,7 @@ class ArkTranscription:
             {"role": "user", "content": [{"type": "input_audio", "audio_url": f"data:audio/wav;base64,{audio}"}]},
         ]
         # Only a completed response may turn into a desktop task.
-        return "".join([part async for part in self.provider.responses(items, 2048)]).strip()
+        return "".join([part async for part in self.provider.responses(items, 2048, transcript=True)]).strip()
 
 
 class FakeSTT:

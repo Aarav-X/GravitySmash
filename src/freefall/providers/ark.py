@@ -14,6 +14,31 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .openai_responses import inputs
 
 
+def _matches_transcript(response: dict, transcript: str, text_done: bool) -> bool:
+    """A missing delta can reverse an instruction. Require at least one matching final text."""
+    if "output" not in response:
+        return text_done
+    output = response["output"]
+    if not isinstance(output, list):
+        return False
+    parts = []
+    for item in output:
+        if not isinstance(item, dict):
+            return False
+        if item.get("type") == "reasoning":
+            continue
+        if item.get("type") != "message" or item.get("status", "completed") != "completed":
+            return False
+        content = item.get("content")
+        if not isinstance(content, list):
+            return False
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "output_text" or not isinstance(part.get("text"), str):
+                return False
+            parts.append(part["text"])
+    return "".join(parts) == transcript
+
+
 class ArkProvider:
     supports_images = True
     supports_audio_in = False  # Audio clips use the separate STT path.
@@ -37,10 +62,13 @@ class ArkProvider:
         async for text in self.responses(inputs(messages, images), max_tokens):
             yield text
 
-    async def responses(self, items: list[dict], max_tokens: int) -> AsyncIterator[str]:
+    async def responses(self, items: list[dict], max_tokens: int, *, transcript: bool = False) -> AsyncIterator[str]:
         if not self._key:
             raise ProviderError("missing ARK_API_KEY for Doubao")
-        self.timing = StreamTiming()
+        # The structured decider can have several risk checks in flight.
+        timing = self.timing = StreamTiming()
+        parts: list[str] = []
+        text_done = False
         payload = {
             "model": self.model,
             "input": items,
@@ -54,32 +82,58 @@ class ArkProvider:
                 f"{self.base_url}/responses",
                 headers={"Authorization": f"Bearer {self._key}"},
                 payload=payload,
-                timing=self.timing,
+                timing=timing,
                 base_url=self.base_url,
             ):
                 kind = event.get("type")
                 if kind == "response.output_text.delta":
                     delta = event.get("delta")
-                    if isinstance(delta, str) and delta:
-                        self.timing.mark_token()
-                        yield delta
-                elif kind == "response.completed":
-                    response = event.get("response") or {}
-                    if response.get("status") != "completed" or self.timing.first_token_at is None:
+                    if not isinstance(delta, str) or text_done:
                         break
-                    self.timing.mark_done()
-                    usage = response.get("usage") or {}
-                    self.timing.input_tokens = usage.get("input_tokens")
-                    self.timing.output_tokens = usage.get("output_tokens")
+                    if delta:
+                        timing.mark_token()
+                        if transcript:
+                            parts.append(delta)
+                        else:
+                            yield delta
+                elif transcript and kind == "response.output_text.done" and "text" in event:
+                    if event["text"] != "".join(parts):
+                        break
+                    text_done = True
+                elif kind == "response.completed":
+                    response = event.get("response")
+                    if not isinstance(response, dict) or response.get("status") != "completed" or response.get("error"):
+                        break
+                    usage = response.get("usage")
+                    if usage is not None and not isinstance(usage, dict):
+                        break
+                    counts = [(usage or {}).get(k) for k in ("input_tokens", "output_tokens")]
+                    if any(n is not None and (type(n) is not int or n < 0) for n in counts):
+                        break  # only validated counts enter the local timing log
+                    text = "".join(parts)
+                    if timing.first_token_at is None or (
+                        transcript and not _matches_transcript(response, text, text_done)
+                    ):
+                        break
+                    timing.input_tokens, timing.output_tokens = counts
+                    timing.mark_done()
+                    if transcript:
+                        yield text
                     return
-                elif kind in ("error", "response.failed", "response.incomplete", "response.refusal.done"):
+                elif kind in (
+                    "error",
+                    "response.failed",
+                    "response.incomplete",
+                    "response.refusal.delta",
+                    "response.refusal.done",
+                ):
                     break
         except ProviderError as exc:
             # Even a short error from an upstream gateway can echo part of the input.
             code = re.match(r"HTTP (\d{3})\b", str(exc))
             raise ProviderError(f"Ark HTTP {code[1]}" if code else "Ark request failed") from None
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Ark transport failed ({type(exc).__name__})") from None
+        except httpx.HTTPError:
+            raise ProviderError("Ark transport failed") from None
         raise ProviderError("Ark did not return a complete response")
 
 

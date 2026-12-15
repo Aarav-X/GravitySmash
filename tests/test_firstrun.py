@@ -356,11 +356,14 @@ def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
 
 def test_ark_push_to_talk_requires_selected_planner_and_unconfigured_default(monkeypatch):
     _clear_keys(monkeypatch)
+    cfg = Config(provider="ark:seed")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
     monkeypatch.setenv("ARK_API_KEY", "test-key")
     cfg = Config(provider="ark:seed")
     serve_notes(cfg)
     assert cfg.stt == "ark:seed"
-    for other in ("whisper-local", "gemini:other", "openai-compatible:custom"):
+    for other in ("whisper-local", "whisper-local:custom", "gemini:other", "openai-compatible:custom"):
         cfg = Config(provider="ark:seed", stt=other)
         serve_notes(cfg)
         assert cfg.stt == other
