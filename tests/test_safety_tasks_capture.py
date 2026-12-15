@@ -53,10 +53,10 @@ def test_safe_commands_skip_decider():
     assert d.calls == []
 
 
-def test_slow_decider_falls_back_to_local_heuristic():
+def test_slow_decider_times_out_to_confirm_not_silent_allow():
     gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05)
     v = run(gate.check(parse_line('type "send the payment now"')))
-    assert v.backend.startswith("local") and v.action == "confirm"
+    assert v.action == "confirm" and "decider unavailable" in v.reason
 
 
 def test_live_confirmation_callback():

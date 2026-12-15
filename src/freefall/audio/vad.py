@@ -7,11 +7,15 @@ from dataclasses import dataclass, field
 
 
 def rms_dbfs(pcm: bytes) -> float:
+    # Approximate: RMS over every 4th sample (strided memoryview of the
+    # array) instead of every sample in pure Python. For speech-energy
+    # gating (30 ms chunks, hundreds of samples) the estimate is ample.
     s = array.array("h")
     s.frombytes(pcm[: len(pcm) // 2 * 2])
     if not s:
         return -120.0
-    acc = sum(x * x for x in s) / len(s)
+    sampled = memoryview(s)[::4]
+    acc = sum(x * x for x in sampled) / len(sampled)
     if acc <= 0:
         return -120.0
     return 20 * math.log10(math.sqrt(acc) / 32768.0)

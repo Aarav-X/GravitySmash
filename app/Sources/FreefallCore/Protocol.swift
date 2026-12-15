@@ -102,9 +102,12 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var target_app: String?
     /// Optional features this client implements: "ax.query", "live", "voice.out".
     public var capabilities: [String]?
+    /// Hex nonce for brain mutual auth: the brain answers `auth_proof` =
+    /// HMAC-SHA256(brain token, these nonce bytes). Absent in legacy mode.
+    public var auth_nonce: String?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
-                capabilities: [String]? = Freefall.capabilities) {
+                capabilities: [String]? = Freefall.capabilities, authNonce: String? = nil) {
         self.client = client
         self.displays = displays
         self.modes = mode == .dryRun ? ["dry-run"] : ["dry-run", mode.rawValue]
@@ -112,6 +115,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.input_backend = inputBackend
         self.target_app = targetApp
         self.capabilities = capabilities
+        self.auth_nonce = authNonce
     }
 }
 
@@ -303,6 +307,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     public var provider: String?
     public var decider: String?
+    /// HMAC-SHA256(brain token, session.create auth_nonce bytes), hex. Only
+    /// present when a brain token is configured and the nonce was valid hex.
+    public var auth_proof: String?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

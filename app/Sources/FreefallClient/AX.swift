@@ -8,8 +8,42 @@ public struct AXNode: CustomStringConvertible {
 
     public init(_ element: AXUIElement) { self.element = element }
 
-    public static func application(pid: pid_t) -> AXNode { AXNode(AXUIElementCreateApplication(pid)) }
-    public static var systemWide: AXNode { AXNode(AXUIElementCreateSystemWide()) }
+    /// Per-message AX timeout (seconds) set on application elements: a hung
+    /// target app must fail soft (nil/false) instead of stalling the executor
+    /// queue for the system default (~6 s) per call.
+    public static let messagingTimeoutSeconds: Float = 1.0
+    /// Elapsed-time budget for tree walks, checked every 256 nodes alongside
+    /// the existing node-count bound.
+    public static let walkBudgetSeconds: Double = 2.0
+
+    private static let timeoutLock = NSLock()
+    private static var timeoutPids: Set<pid_t> = []
+
+    /// Set the messaging timeout once per pid (cached); pid 0 (system-wide)
+    /// is set on every access since it has no stable identity here.
+    static func applyMessagingTimeout(to element: AXUIElement, pid: pid_t) {
+        if pid == 0 {
+            _ = AXUIElementSetMessagingTimeout(element, messagingTimeoutSeconds)
+            return
+        }
+        timeoutLock.lock()
+        defer { timeoutLock.unlock() }
+        guard !timeoutPids.contains(pid) else { return }
+        if AXUIElementSetMessagingTimeout(element, messagingTimeoutSeconds) == .success {
+            timeoutPids.insert(pid)
+        }
+    }
+
+    public static func application(pid: pid_t) -> AXNode {
+        let element = AXUIElementCreateApplication(pid)
+        applyMessagingTimeout(to: element, pid: pid)
+        return AXNode(element)
+    }
+    public static var systemWide: AXNode {
+        let element = AXUIElementCreateSystemWide()
+        applyMessagingTimeout(to: element, pid: 0)
+        return AXNode(element)
+    }
 
     public func attr(_ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
@@ -134,8 +168,10 @@ public struct AXNode: CustomStringConvertible {
         let roots = hit.map { $0.role == "AXApplication" ? allWindows : [$0] } ?? allWindows
         var stack = roots.filter { $0.frame?.contains(p) ?? false }
         var seen = 0
+        let deadline = CFAbsoluteTimeGetCurrent() + Self.walkBudgetSeconds
         while let n = stack.popLast(), seen < 3000 {
             seen += 1
+            if seen % 256 == 0, CFAbsoluteTimeGetCurrent() > deadline { break }
             guard let f = n.frame, f.contains(p) else { continue }
             let area = f.width * f.height
             if best == nil || area <= best!.1 { best = (n, area) }
@@ -148,8 +184,10 @@ public struct AXNode: CustomStringConvertible {
     public func first(maxNodes: Int = 4000, where match: (AXNode) -> Bool) -> AXNode? {
         var stack = [self]
         var seen = 0
+        let deadline = CFAbsoluteTimeGetCurrent() + Self.walkBudgetSeconds
         while let n = stack.popLast(), seen < maxNodes {
             seen += 1
+            if seen % 256 == 0, CFAbsoluteTimeGetCurrent() > deadline { return nil }
             if match(n) { return n }
             stack.append(contentsOf: n.children.reversed())
         }

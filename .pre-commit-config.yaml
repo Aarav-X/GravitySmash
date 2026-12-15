@@ -1,0 +1,21 @@
+# Local gates, run with: pre-commit run --all-files
+# NOTE: ruff currently reports known errors in the tree (being fixed by the
+# integrator), so the ruff hook will fail until those land. That is intended
+# gating -- no excludes are added here to hide them.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.12.4
+    hooks:
+      - id: ruff
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

@@ -18,6 +18,8 @@ public final class UserInputTap {
 
     public init(clock: SessionClock) { self.clock = clock }
 
+    deinit { stop() }
+
     public static let mask: CGEventMask = {
         let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                                     .leftMouseUp, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
@@ -56,6 +58,10 @@ public final class UserInputTap {
     /// returns false (and sets `error`) when the system refuses.
     @discardableResult
     public func start() -> Bool {
+        // Tear down any previous tap first: installing a second one would
+        // leave the old source on the run loop and double-report events.
+        stop()
+        error = nil
         let ref = Unmanaged.passUnretained(self).toOpaque()
         let cb: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
@@ -74,8 +80,14 @@ public final class UserInputTap {
             return false
         }
         tap = t
-        source = CFMachPortCreateRunLoopSource(nil, t, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        guard let s = CFMachPortCreateRunLoopSource(nil, t, 0) else {
+            CGEvent.tapEnable(tap: t, enable: false)
+            tap = nil
+            error = "cannot create the input tap run-loop source"
+            return false
+        }
+        source = s
+        CFRunLoopAddSource(CFRunLoopGetMain(), s, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
         return true
     }

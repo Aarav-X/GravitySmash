@@ -51,12 +51,17 @@ class VoicePipeline:
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
-    async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
+    async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float, bool]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
         same call and return the smaller of the two probabilities, so we only
-        act early once the request itself is already clear."""
+        act early once the request itself is already clear.
+
+        Returns (probability, decide_ms, failed). `failed` distinguishes a
+        decider that errored/timed out or gave no probability (fail closed:
+        not addressed) from no decider configured at all (accepted, p=1.0).
+        """
         if self.decider is None:
-            return 1.0, 0.0
+            return 1.0, 0.0, False
         questions = [dq.addressed_to_agent()]
         if partial:
             questions.append(INTENT_COMPLETE)
@@ -64,9 +69,13 @@ class VoicePipeline:
         try:
             answers = await asyncio.wait_for(self.decider.decide(questions, text=text), 5.0)
             probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
-        except Exception:
-            return None, (time.perf_counter() - t0) * 1000
+            ms = (time.perf_counter() - t0) * 1000
+            if not probs:
+                return None, ms, True
+            return min(probs), ms, False
+        except Exception as exc:
+            self._decider_error = f"{type(exc).__name__}: {exc}"
+            return None, (time.perf_counter() - t0) * 1000, True
 
     async def _emit(self, cb, text: str) -> None:
         if cb is None:
@@ -94,8 +103,8 @@ class VoicePipeline:
             self.events.append(ev)
             if self._fired or len(text.split()) < self.min_words_for_intent:
                 return
-            p, dms = await self._addressed(text, partial=True)
-            if p is not None and p >= self.act_threshold and not self._fired:
+            p, dms, failed = await self._addressed(text, partial=True)
+            if not failed and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, stt_ms, dms))
                 await self._emit(self.on_intent, text)
@@ -132,8 +141,14 @@ class VoicePipeline:
         if not text:
             return
         fired = self._fired
-        p, dms = (1.0, 0.0) if fired else await self._addressed(text)
-        kind = "final" if (p is None or p >= 0.5) else "ignored"
+        if fired or self.decider is None:
+            p, dms, failed = 1.0, 0.0, False
+        else:
+            p, dms, failed = await self._addressed(text)
+        # Fail closed: a decider error/unknown (p is None with a decider
+        # configured) is NOT treated as addressed. No decider configured
+        # keeps the historical accept-everything behaviour above.
+        kind = "final" if (not failed and p is not None and p >= 0.5) else "ignored"
         self.events.append(VoiceEvent(kind, text, time.monotonic() - start, p, stt_ms, dms))
         if kind == "final":
             if not self._fired:  # re-check: a partial may have fired meanwhile

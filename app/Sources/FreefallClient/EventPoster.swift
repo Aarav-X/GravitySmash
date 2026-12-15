@@ -18,19 +18,28 @@ public protocol EventPoster: AnyObject {
 public enum PostError: Error, CustomStringConvertible, Equatable {
     case createFailed(String)
     case noPostAccess
+    case noWindowAtPoint
     public var description: String {
         switch self {
         case .createFailed(let k): return "could not create \(k) event"
         case .noPostAccess: return "no permission to post events (Accessibility)"
+        case .noWindowAtPoint: return "no target window at that point"
         }
     }
 }
 
 /// Records events instead of posting them (dry-run and tests).
 public final class RecordingPoster: EventPoster {
+    /// Retained-entry cap: a long dry-run session must not grow `log` forever.
+    public static let maximumLogEntries = 500
     public private(set) var log: [(OSEvent, PostTarget)] = []
     public init() {}
-    public func post(_ e: OSEvent, to target: PostTarget) throws { log.append((e, target)) }
+    public func post(_ e: OSEvent, to target: PostTarget) throws {
+        log.append((e, target))
+        if log.count > Self.maximumLogEntries {
+            log.removeFirst(log.count - Self.maximumLogEntries)
+        }
+    }
     public func clear() { log.removeAll() }
 }
 
@@ -53,12 +62,14 @@ public final class CGEventPoster: EventPoster {
     static let windowUnderPointer = CGEventField(rawValue: 91)!
     static let windowThatCanHandle = CGEventField(rawValue: 92)!
 
-    /// The target app's on-screen window under `p`, else its frontmost normal window.
+    /// The target app's on-screen window under `p`, or nil when no window
+    /// of that app contains the point. There is no frontmost-window fallback:
+    /// routing a click in a gap to some other window would act somewhere the
+    /// caller never aimed.
     public static func windowID(pid: pid_t, at p: CGPoint) -> CGWindowID? {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        var fallback: CGWindowID?
         for w in info {
             guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
                 let id = w[kCGWindowNumber as String] as? CGWindowID,
@@ -66,9 +77,8 @@ public final class CGEventPoster: EventPoster {
             else { continue }
             let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
             if r.contains(p) { return id }
-            if fallback == nil { fallback = id }
         }
-        return fallback
+        return nil
     }
 
     func tag(_ ev: CGEvent, flags: UInt64) {
@@ -118,9 +128,12 @@ public final class CGEventPoster: EventPoster {
             if e.kind == .mouseDown || e.kind == .mouseUp {
                 ev.setIntegerValueField(.mouseEventClickState, value: Int64(e.clickState))
             }
-            if case .process(let pid) = target, let wid = Self.windowID(pid: pid, at: point) {
+            if case .process(let pid) = target {
                 // Events posted to a process skip the window server's hit test;
-                // without a window number AppKit cannot route the click.
+                // without a window number AppKit cannot route the click. When
+                // no target window contains the point there is nowhere honest
+                // to route it, so fail instead of guessing a window.
+                guard let wid = Self.windowID(pid: pid, at: point) else { throw PostError.noWindowAtPoint }
                 ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
                 ev.setIntegerValueField(Self.windowThatCanHandle, value: Int64(wid))
             }

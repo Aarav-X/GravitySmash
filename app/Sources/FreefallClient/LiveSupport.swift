@@ -41,8 +41,10 @@ public enum AXSearch {
         var out: [AXElementInfo] = []
         var stack = root.allWindows
         var seen = 0
+        let deadline = CFAbsoluteTimeGetCurrent() + AXNode.walkBudgetSeconds
         while let n = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
+            if seen % 256 == 0, CFAbsoluteTimeGetCurrent() > deadline { break }
             let role = n.role
             if isSecure(role: role, subrole: n.subrole) { continue }  // and nothing under it
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
@@ -83,9 +85,19 @@ public final class VoicePlayer {
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
+    var attached = false
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
+
+    /// Attach and connect the player node exactly once: attaching again
+    /// after a failed `engine.start()` (or after `stop()`) is an exception.
+    func ensureAttached() {
+        guard !attached else { return }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        attached = true
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -96,9 +108,8 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
+        ensureAttached()
         if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
             do { try engine.start() } catch { return }
             node.play()
             started = true
@@ -113,6 +124,9 @@ public final class VoicePlayer {
         node.play()
     }
 
+    /// Stop playback, drop every scheduled buffer (`node.stop()` clears
+    /// them), and stop the engine. The node stays attached, so the next
+    /// `play` only restarts the engine.
     public func stop() {
         guard started else { return }
         node.stop()

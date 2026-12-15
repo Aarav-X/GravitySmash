@@ -1,0 +1,122 @@
+# Release build: on a v* tag (or manual dispatch), build Freefall.app in
+# release configuration on macOS and upload it (zipped) as a workflow artifact.
+# Actions are pinned by commit, matching ci.yml.
+#
+# Signing is optional and driven entirely by the FREEFALL_SIGN_ID secret:
+# app/scripts/bundle.sh reads only that variable (bundle.sh:6,16) -- when it
+# is set bundle.sh codesigns with hardened runtime + secure timestamp
+# (bundle.sh:33-34), otherwise it ad-hoc signs (bundle.sh:35-36,55-57) and
+# this workflow still uploads the artifact with a warning.
+# NOTE: bundle.sh only passes the identity name to codesign; the Developer ID
+# certificate itself must already be present in the runner keychain (e.g. a
+# self-hosted signing runner). Importing certs is maintainer setup, not done
+# here, and no secret values are ever printed.
+#
+# Notarization is likewise optional (bundle.sh:10-11 keeps it a separate
+# manual step): when FREEFALL_SIGN_ID, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD
+# and APPLE_TEAM_ID secrets are all set, the app is submitted with
+# `xcrun notarytool submit --wait` and stapled. Manual dispatch with
+# dry_run=true always skips notarization.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and upload only; skip notarization even if secrets are set"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and upload Freefall.app (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # scripts/install.sh with no --debug flag is the release path:
+      # install.sh:4-5 documents it, install.sh:22 only forces
+      # FREEFALL_CONFIG=debug for --debug, and install.sh:83 then calls
+      # app/scripts/bundle.sh, which defaults CONFIG to release
+      # (bundle.sh:15). No flags are invented here.
+      - name: Build release (scripts/install.sh)
+        env:
+          FREEFALL_SIGN_ID: ${{ secrets.FREEFALL_SIGN_ID }}
+        run: scripts/install.sh
+
+      - name: Signing status
+        env:
+          FREEFALL_SIGN_ID: ${{ secrets.FREEFALL_SIGN_ID }}
+        run: |
+          if [ -z "$FREEFALL_SIGN_ID" ]; then
+            echo "::warning::FREEFALL_SIGN_ID secret is not set: Freefall.app was ad-hoc signed and is not notarized. Set the secret (and the Apple notarization secrets) for a signed release."
+          else
+            echo "FREEFALL_SIGN_ID is set: Developer ID signing was requested from bundle.sh."
+          fi
+
+      # Optional notarization (bundle.sh never uploads; bundle.sh:10-11).
+      # Runs only when signing identity + all Apple secrets are present and
+      # this is not a dry run; otherwise it is a no-op and the unsigned
+      # artifact below is still uploaded. Secret values are never printed.
+      - name: Notarize (only when signing + Apple secrets are set)
+        env:
+          FREEFALL_SIGN_ID: ${{ secrets.FREEFALL_SIGN_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -eu
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::dry_run=true: skipping notarization."
+            exit 0
+          fi
+          if [ -z "$FREEFALL_SIGN_ID" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::warning::Notarization skipped: set FREEFALL_SIGN_ID, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID secrets to notarize this release."
+            exit 0
+          fi
+          NOTARY_ZIP="$RUNNER_TEMP/Freefall-notary.zip"
+          ditto -c -k --keepParent "app/build/Freefall.app" "$NOTARY_ZIP"
+          xcrun notarytool submit "$NOTARY_ZIP" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "app/build/Freefall.app"
+          xcrun stapler validate "app/build/Freefall.app"
+
+      - name: Zip Freefall.app
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -eu
+          test -d "app/build/Freefall.app"
+          case "$GITHUB_REF_NAME" in
+            v*) VERSION="$GITHUB_REF_NAME" ;;
+            *) VERSION="dev-$(printf %s "$GITHUB_SHA" | cut -c1-7)" ;;
+          esac
+          if [ "$DRY_RUN" = "true" ]; then
+            VERSION="$VERSION-dry-run"
+          fi
+          mkdir -p dist
+          ditto -c -k --keepParent "app/build/Freefall.app" "dist/Freefall-$VERSION.zip"
+          echo "ARTIFACT_NAME=Freefall-$VERSION" >> "$GITHUB_ENV"
+          echo "ARTIFACT_PATH=dist/Freefall-$VERSION.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.ARTIFACT_PATH }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90

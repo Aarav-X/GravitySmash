@@ -77,16 +77,18 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        # Ask first (super), then report exactly one finished event carrying
+        # the final action, so the client never sees a premature outcome.
+        final = await super().finalize(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
-            outcome="block" if v.action == "deny" else v.action,
-            risk=v.risk,
-            reason=v.reason,
+            outcome="block" if final.action == "deny" else final.action,
+            risk=final.risk,
+            reason=final.reason,
         )
-        return await super().finalize(cmd, v)
+        return final
 
 
 class DryRunOnly(ValueError):
@@ -152,15 +154,34 @@ class WireSink(Executor):
 
 
 class SessionBrain(Brain):
+    def _finish_timing_if_skipped(self, timing):
+        # Brain._dispatch returns early (without finishing) when an interrupt
+        # races in between the check above and its own; finish it here so a
+        # timing entry always exists for every dispatched command.
+        if timing.extra.get("verdict") is None and not any(
+            t is timing for t in self.timings
+        ):
+            timing.extra["verdict"] = "skipped"
+            if timing.dispatched_t is None:
+                timing.dispatched_t = self.clock.now()
+            self._finish_timing(timing)
+
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb == "point":
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
-            return await Brain._dispatch(self, cmd, timing, frame, assessment)
+            await Brain._dispatch(self, cmd, timing, frame, assessment)
+            self._finish_timing_if_skipped(timing)
+            return
         s = self.executor.s
         if self.interrupted.is_set() or self.killswitch.stopped:
             if assessment:
                 assessment.cancel()
+            # Always finish the timing so callers never index a stale entry.
+            timing.extra["verdict"] = "skipped"
+            if timing.dispatched_t is None:
+                timing.dispatched_t = self.clock.now()
+            self._finish_timing(timing)
             return
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
@@ -168,6 +189,7 @@ class SessionBrain(Brain):
         s.cmd_id = f"c_{s.serial:012d}"
         await s.emit("computer.safety.started", cmd_id=s.cmd_id)
         await super()._dispatch(cmd, timing, frame, assessment)
+        self._finish_timing_if_skipped(timing)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         error = timing.extra.get("error")
@@ -229,9 +251,10 @@ class SessionBrain(Brain):
         self.task = "Direct commands"
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()
-            await self._dispatch(
-                cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame
-            )
-            if self.interrupted.is_set() or self.timings[-1].extra["verdict"] == "deny":
+            timing = ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t)
+            await self._dispatch(cmd, timing, frame)
+            # Judge the timing just dispatched, not whatever is last in
+            # self.timings (a skipped command finishes its own entry).
+            if self.interrupted.is_set() or timing.extra.get("verdict") == "deny":
                 break
         return self.confirmed

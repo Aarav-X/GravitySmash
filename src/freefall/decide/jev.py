@@ -1,13 +1,27 @@
 """Opt-in TypeSafe System One adapter. No network access until decide()."""
 
-import base64
 import os
 from time import perf_counter
 from uuid import uuid4
 
 import httpx
 
+from ..providers import _http
 from .structured import answers, levels, validate
+
+# Re-exported (like decide.openai_decisions.client) so tests can patch it.
+client = _http.client
+_original_pooled_client = _http.client
+# Split timeout passed per-request: _http.client() takes no timeout override.
+_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
+
+
+def _pooled_client(base_url=""):
+    # A wholesale _http.client monkeypatch (tests) wins; otherwise a
+    # module-local `client` patch honoured here, else the pooled client.
+    if _http.client is not _original_pooled_client:
+        return _http.client(base_url)
+    return client(base_url)
 
 
 class JevDecider:
@@ -42,25 +56,29 @@ class JevDecider:
                 str(uuid4()): {
                     "type": "image",
                     "format": "jpg",
-                    "data_base64": base64.b64encode(f.jpeg).decode("ascii"),
+                    "data_base64": f.b64(),
                 }
                 for f in images
             }
             evidence["frames"] = list(assets)
             body["assets"] = assets
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"{self.base_url}/systemone",
-                json=body,
-                headers={"Authorization": f"Bearer {key}"},
-            )
-            response.raise_for_status()
-            rows = []
-            for name, row in response.json()["answers"].items():
-                if row["type"] == "noul":
-                    row = {"type": "predicate", "probability": row["noul"]}
-                rows.append(dict(row, name=name))
-            return answers(questions, rows, self.name, start)
+        # Pooled client: warm TLS reused across calls, never closed here.
+        # Auth stays per-request; timeout split is passed per-request
+        # because _http.client() accepts no timeout override. The 30s read
+        # cap preserves this adapter's previous timeout=30 behaviour.
+        response = await _pooled_client(self.base_url).post(
+            f"{self.base_url}/systemone",
+            json=body,
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=_TIMEOUT,
+        )
+        response.raise_for_status()
+        rows = []
+        for name, row in response.json()["answers"].items():
+            if row["type"] == "noul":
+                row = {"type": "predicate", "probability": row["noul"]}
+            rows.append(dict(row, name=name))
+        return answers(questions, rows, self.name, start)
 
 
 def create(model, config):

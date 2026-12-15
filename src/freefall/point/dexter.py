@@ -40,10 +40,51 @@ STEP_TIMEOUT_S = 10.0
 OPEN_TIMEOUT_S = 10.0
 CURSOR = [(0, 0), (0, 17), (4, 13), (7, 20), (10, 19), (7, 12), (12, 12)]
 PRESSES = ("click", "double", "drag", "scroll")
+LINES_QUEUE_MAXSIZE = 64
+MAX_LINES_PER_SESSION = 2048
+
+
+def _offer_line(queue: "asyncio.Queue", line: str) -> str:
+    """Offer one decided line to the bounded sender queue.
+
+    Returns "queued", "coalesced" (a move replaced the oldest queued move),
+    "dropped" (an incoming move had nowhere to go), or "overflow" (a
+    non-move line arrived while the queue was full of non-moves).
+    The drain-and-restore below is synchronous, so the sender task cannot
+    consume a line halfway through it.
+    """
+    try:
+        queue.put_nowait(line)
+        return "queued"
+    except asyncio.QueueFull:
+        pass
+    is_move = line.split()[:1] == ["move"]
+    items: list = []
+    while not queue.empty():
+        items.append(queue.get_nowait())
+    if is_move:
+        for i, item in enumerate(items):
+            if isinstance(item, str) and item.split()[:1] == ["move"]:
+                del items[i]
+                break
+        else:
+            for item in items:
+                queue.put_nowait(item)
+            return "dropped"
+    for item in items:
+        queue.put_nowait(item)
+    if is_move:
+        queue.put_nowait(line)
+        return "coalesced"
+    return "overflow"
 
 
 class PointerError(ValueError):
     """Bad pointer config or a dexter-server this client cannot use."""
+
+
+class _DeadlineExceeded(PointerError):
+    """The overall point() deadline (setup + warmup + play) ran out."""
 
 
 @dataclass
@@ -102,9 +143,16 @@ def is_loopback(host: str | None) -> bool:
         return False  # any other name may resolve off this Mac
 
 
-async def probe(url: str, key: str | None = None, timeout: float = 3.0, connect: Callable | None = None) -> str:
-    """One config handshake, no frames. Returns a plain status line."""
-    pointer = DexterPointer(url, key=key, connect=connect)
+async def probe(url: str, key: str | None = None, timeout: float = 3.0, connect: Callable | None = None,
+              allow_cleartext: bool = True) -> str:
+    """One config handshake, no frames. Returns a plain status line.
+
+    No frames are sent, so the cleartext-remote refusal does not apply to a
+    probe by default; callers that probe a configured pointer have already
+    gated the URL through pointer_url(). Pass allow_cleartext=False to
+    enforce the DexterPointer rule here too.
+    """
+    pointer = DexterPointer(url, key=key, connect=connect, allow_cleartext=allow_cleartext)
     t0 = time.perf_counter()
     try:
         ws = await asyncio.wait_for(pointer._open(), timeout)
@@ -172,8 +220,17 @@ class DexterPointer:
     def __init__(self, url: str, *, key: str | None = None, max_seconds: float = 20.0,
                  guard: Callable[[bytes], None] | None = None, draw_cursor: bool = True,
                  package_version: str = "freefall", connect: Callable | None = None,
-                 max_presses: int = 2, max_scrolls: int = 10):
+                 max_presses: int = 2, max_scrolls: int = 10, allow_cleartext: bool = False,
+                 lines_queue_maxsize: int = LINES_QUEUE_MAXSIZE,
+                 max_lines_per_session: int = MAX_LINES_PER_SESSION):
         self.url = check_url(url)
+        self.allow_cleartext = allow_cleartext
+        if cleartext_remote(self.url) and not allow_cleartext:
+            raise PointerError(
+                "dexter url would send app frames to another host unencrypted; "
+                "use wss://, an SSH tunnel to a loopback port, or allow_cleartext=True")
+        self.lines_queue_maxsize = lines_queue_maxsize
+        self.max_lines_per_session = max_lines_per_session
         self.key = key
         self.max_seconds = max_seconds
         self.max_presses = max_presses  # clicks, double clicks, right clicks, drags per instruction
@@ -213,13 +270,22 @@ class DexterPointer:
                              open_timeout=OPEN_TIMEOUT_S, proxy=None)
 
     @staticmethod
-    async def _expect(ws, kinds: set[str], timeout: float):
-        deadline = time.monotonic() + timeout
+    async def _expect(ws, kinds: set[str], timeout: float, deadline: float | None = None):
+        own_deadline = time.monotonic() + timeout
+        overall = own_deadline if deadline is None else min(own_deadline, deadline)
         while True:
-            left = deadline - time.monotonic()
+            left = overall - time.monotonic()
             if left <= 0:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise _DeadlineExceeded(f"dexter-server deadline exceeded waiting for {'/'.join(sorted(kinds))}")
                 raise PointerError(f"no {'/'.join(sorted(kinds))} from dexter-server in {timeout:.0f} s")
-            kind, value = wire.decode(await asyncio.wait_for(ws.recv(), left))
+            try:
+                raw = await asyncio.wait_for(ws.recv(), left)
+            except (TimeoutError, asyncio.TimeoutError):
+                if deadline is not None and time.monotonic() >= deadline - 1e-9:
+                    raise _DeadlineExceeded(f"dexter-server deadline exceeded waiting for {'/'.join(sorted(kinds))}") from None
+                raise PointerError(f"no {'/'.join(sorted(kinds))} from dexter-server in {timeout:.0f} s") from None
+            kind, value = wire.decode(raw)
             if kind in kinds:
                 return kind, value
             if kind not in ("obs_ack", "keepalive", "actions"):
@@ -238,6 +304,10 @@ class DexterPointer:
         if not instruction.strip():
             return PointResult("error", "empty instruction")
         t_start = time.perf_counter()
+        # One overall deadline from entry: setup, warmup and play all share
+        # the pointer_max_seconds budget, so a stalled warmup cannot spend
+        # WARMUP_TIMEOUT_S before the play timer even starts.
+        deadline = time.monotonic() + self.max_seconds
         frame = frames.newest()
         if frame is None:
             return PointResult("error", "no frame")
@@ -246,11 +316,15 @@ class DexterPointer:
         except Exception as exc:
             return PointResult("error", f"frame guard: {exc}")
         try:
-            ws = await self._open()
+            ws = await asyncio.wait_for(self._open(), timeout=max(0.01, deadline - time.monotonic()))
+        except (TimeoutError, asyncio.TimeoutError):
+            return PointResult("timeout", f"no done after {self.max_seconds:.0f} s")
         except Exception as exc:
             return PointResult("error", f"cannot reach dexter-server at {self.url}: {type(exc).__name__}")
         try:
-            return await self._session(ws, instruction, frames, frame, img, dispatch, should_stop, t_start)
+            return await self._session(ws, instruction, frames, frame, img, dispatch, should_stop, t_start, deadline)
+        except _DeadlineExceeded:
+            return PointResult("timeout", f"no done after {self.max_seconds:.0f} s")
         except (PointerError, wire.WireError) as exc:
             return PointResult("error", str(exc)[:300])
         except (OSError, TimeoutError) as exc:
@@ -263,9 +337,11 @@ class DexterPointer:
             except Exception:
                 pass
 
-    async def _session(self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start) -> PointResult:
+    async def _session(self, ws, instruction, frames, frame, img, dispatch, should_stop, t_start, deadline=None) -> PointResult:
+        if deadline is None:
+            deadline = time.monotonic() + self.max_seconds
         await ws.send(wire.config(self.package_version))
-        _, cfg = await self._expect(ws, {"server_config"}, OPEN_TIMEOUT_S)
+        _, cfg = await self._expect(ws, {"server_config"}, OPEN_TIMEOUT_S, deadline)
         if not cfg.image_on_every_capture or cfg.combine != "play_steps":
             raise PointerError("this dexter-server does not serve a step model")
         size = (frame.width, frame.height)
@@ -273,10 +349,10 @@ class DexterPointer:
         box = lit_bbox(img)
         wanted = Rect(box[0], box[1], box[2] - box[0], box[3] - box[1]) if box else display
         await ws.send(wire.view(display, wanted))
-        kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S)
+        kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S, deadline)
         if kind == "view_refused" and wanted != display:
             await ws.send(wire.view(display, display))
-            kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S)
+            kind, value = await self._expect(ws, {"view_set", "view_refused"}, OPEN_TIMEOUT_S, deadline)
         if kind == "view_refused":
             raise PointerError(f"dexter-server refused the {size[0]}x{size[1]} frame: {value}")
         capture: Rect = value
@@ -284,27 +360,31 @@ class DexterPointer:
             raise PointerError(f"dexter-server set a view {capture} outside the {size[0]}x{size[1]} frame")
         lane = Lane(capture, cursor=(capture.x + capture.w // 2, capture.y + capture.h // 2))
         await ws.send(wire.warmup(self._encode(img, capture, lane.cursor)))
-        await self._expect(ws, {"warmup_done"}, WARMUP_TIMEOUT_S)
+        await self._expect(ws, {"warmup_done"}, WARMUP_TIMEOUT_S, deadline)
         sid = "ff_" + uuid.uuid4().hex[:20]
         await ws.send(wire.session("session_begin", sid))
-        await self._expect(ws, {"session_ready"}, OPEN_TIMEOUT_S)
+        await self._expect(ws, {"session_ready"}, OPEN_TIMEOUT_S, deadline)
         result = PointResult("timeout", capture=capture)
         result.setup_ms = (time.perf_counter() - t_start) * 1000
         try:
-            await self._play(ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result)
+            await self._play(ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result, deadline)
         finally:
             result.lines = list(lane.sent)
             try:
-                await ws.send(wire.session("session_end", sid))
-                await self._expect(ws, {"session_ended"}, 2.0)
+                remaining = deadline - time.monotonic()
+                if remaining > 0.05:
+                    await ws.send(wire.session("session_end", sid))
+                    await self._expect(ws, {"session_ended"}, min(2.0, remaining), deadline)
             except Exception:
                 pass
         return result
 
-    async def _play(self, ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result):
+    async def _play(self, ws, sid, cfg, instruction, frames, frame, img, lane, dispatch, should_stop, result, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + self.max_seconds
         hz = cfg.control_hz
         steps = _Steps(cfg.request_stride)
-        queue: asyncio.Queue = asyncio.Queue()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=self.lines_queue_maxsize)
         failed: list[str] = []
         requested_at: dict[int, float] = {}
         state = [0.5, 0.5, 0.0, 0.0, 0.0]
@@ -314,6 +394,7 @@ class DexterPointer:
         ending: list[str] = []
         used = {False: 0, True: 0}  # click-like presses, scrolls
         dropped: list[str] = []
+        lines_received = [0]  # flood guard: total lines generated this session
 
         def drop(reason: str) -> None:
             """End with an error and send none of the lines still queued."""
@@ -325,10 +406,19 @@ class DexterPointer:
         def frame_now() -> int:
             return int((time.perf_counter() - t0) * hz)
 
+        closing = asyncio.Event()  # set in finally: drain (clean) or drop+cancel
+
         async def sender() -> None:
             # In order, one at a time: each line waits for the gate and the client.
+            # The short get() poll lets a closing sender notice an empty queue
+            # without needing a sentinel that may not fit in a full queue.
             while True:
-                line = await queue.get()
+                if dropped or (closing.is_set() and queue.empty()):
+                    return
+                try:
+                    line = await asyncio.wait_for(queue.get(), timeout=0.05)
+                except (TimeoutError, asyncio.TimeoutError):
+                    continue
                 if line is None or dropped:
                     return
                 try:
@@ -365,6 +455,12 @@ class DexterPointer:
                     return
                 g = classify(value.rows, lane.held, cfg.button_threshold, cfg.scroll_threshold, cfg.scroll_gain)
                 for line in lane.lines(g):
+                    lines_received[0] += 1
+                    if lines_received[0] > self.max_lines_per_session:
+                        drop(f"line limit ({self.max_lines_per_session}) reached")
+                        if not ending:
+                            ending.append("error")
+                        return
                     verb = line.split()[0]
                     used[verb == "scroll"] += verb in PRESSES
                     if used[False] > self.max_presses or used[True] > self.max_scrolls:
@@ -373,7 +469,11 @@ class DexterPointer:
                         result.detail = f"press limit ({self.max_presses} clicks, {self.max_scrolls} scrolls) reached"
                         ending.append("stopped")
                         return
-                    queue.put_nowait(line)
+                    if _offer_line(queue, line) == "overflow":
+                        drop("line queue full")
+                        if not ending:
+                            ending.append("error")
+                        return
 
         await ws.send(wire.instruction(sid, instruction, 0))
         send_task = asyncio.create_task(sender())
@@ -397,7 +497,7 @@ class DexterPointer:
                 if should_stop():
                     result.status, result.detail = "stopped", "interrupted"
                     break
-                if time.perf_counter() - t0 > self.max_seconds:
+                if time.monotonic() >= deadline:
                     result.status, result.detail = "timeout", f"no done after {self.max_seconds:.0f} s"
                     break
                 fid = frame_now()
@@ -435,13 +535,31 @@ class DexterPointer:
                 state[4] = 0.0  # a scroll is reported once
         finally:
             recv_task.cancel()
-            queue.put_nowait(None)
             await asyncio.gather(recv_task, return_exceptions=True)
-            # Let lines already decided finish: they are short and gated.
-            try:
-                await asyncio.wait_for(send_task, STEP_TIMEOUT_S)
-            except (TimeoutError, asyncio.TimeoutError):
+            clean = result.status in ("done", "pressed") and not dropped and not failed
+            closing.set()
+            if clean:
+                # Let lines already decided finish, but only within the
+                # remaining overall budget (and never past STEP_TIMEOUT_S).
+                remaining = deadline - time.monotonic()
+                drain_s = min(STEP_TIMEOUT_S, remaining) if remaining > 0 else 0.0
+                try:
+                    await asyncio.wait_for(send_task, timeout=drain_s)
+                except (TimeoutError, asyncio.TimeoutError):
+                    send_task.cancel()
+                    await asyncio.gather(send_task, return_exceptions=True)
+                except Exception:
+                    await asyncio.gather(send_task, return_exceptions=True)
+            else:
+                # Timeout / error / stop: drop queued lines at once and cancel
+                # the sender, then await it so no task outlives this result.
+                while not queue.empty():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
                 send_task.cancel()
+                await asyncio.gather(send_task, return_exceptions=True)
             if failed and result.status not in ("stopped", "error"):
                 result.status, result.detail = "stopped", f"command not run: {failed[0]}"
 

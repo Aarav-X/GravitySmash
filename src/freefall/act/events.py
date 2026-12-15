@@ -69,10 +69,32 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
-def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
-    """Translate one command. Mutates `held` for hold/release."""
+def plan_events(cmd: Command, mapping: Mapping | None = None, held=None, held_snapshot=None) -> list[OSEvent]:
+    """Translate one command. Mutates `held` for hold/release.
+
+    `held_snapshot` is the keys already held before this command (e.g. from
+    a prior `hold`); `press` skips down/up for those keys so it does not
+    release a held modifier, while still carrying their flags. Backward
+    compat: `held` may be a HeldState (historical 3rd arg), an iterable of
+    held key names, or omitted/None; when `held_snapshot` is omitted it
+    defaults to the keys in `held` at entry.
+    """
+    snapshot_keys: list[str] = []
+    if held_snapshot is not None:
+        snapshot_keys = list(held_snapshot.keys) if isinstance(held_snapshot, HeldState) else list(held_snapshot)
+    if held is None:
+        held_state = HeldState()
+    elif isinstance(held, HeldState):
+        held_state = held
+    else:
+        if held_snapshot is None:
+            snapshot_keys = list(held)
+        held_state = HeldState(keys=list(held))
+    if held_snapshot is None and isinstance(held, HeldState):
+        snapshot_keys = list(held.keys)
+    held = held_state
     a = cmd.args
-    f = held.flags
+    f = held.flags | flags_for([k for k in snapshot_keys if k in MODIFIERS])
     v = cmd.verb
     if v in {"move", "click", "double", "scroll", "drag"} and mapping is None:
         raise ValueError("pointer command without a frame mapping")
@@ -125,18 +147,24 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
 
     if v == "press":
         keys = a["keys"]
+        already = set(snapshot_keys)
         mods = [k for k in keys if k in MODIFIERS]
         mains = [k for k in keys if k not in MODIFIERS] or []
+        # Modifiers already held (e.g. via `hold shift`) stay down: skip
+        # their down/up but keep their flags on the main-key events.
+        pressed_mods = [m for m in mods if m not in already]
         flags = f | flags_for(mods)
         evs = []
         acc = f
-        for m in mods:
+        for m in pressed_mods:
             acc |= flags_for([m])
             evs.append(OSEvent("key_down", keycode=KEY_CODES[m], key=m, flags=acc))
         for k in mains:
+            if k in already:
+                continue
             evs.append(OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=flags))
             evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=flags))
-        for m in reversed(mods):
+        for m in reversed(pressed_mods):
             acc &= ~flags_for([m]) | f
             evs.append(OSEvent("key_up", keycode=KEY_CODES[m], key=m, flags=acc))
         return evs

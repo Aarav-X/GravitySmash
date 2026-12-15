@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import os
 import sys
 import time
@@ -308,7 +309,7 @@ async def _run_async(args, cfg: Config) -> int:
     decider = get_decider(decider_spec, cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event("session", version=__version__, live=live, provider=provider.name, decider=decider_spec,
-               config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}})
+               config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls", "brain_token"}})
 
     try:
         display = pick_display(cfg.display)
@@ -339,6 +340,7 @@ async def _run_async(args, cfg: Config) -> int:
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=element_chain,
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
+                           max_total_tokens=cfg.max_total_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
                            dry_run=not live, show_events=not args.quiet),
@@ -353,6 +355,7 @@ async def _run_async(args, cfg: Config) -> int:
             on_user_input=(lambda kind: brain.interrupt(f"user {kind}")) if live else None,
             on_kill=lambda: out("KILL SWITCH: Esc x2, stopping"),
         ).start()
+        monitor.set_event_loop(asyncio.get_running_loop())
         brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
@@ -625,10 +628,49 @@ def serve_notes(cfg: Config) -> list[str]:
     return notes
 
 
+def is_loopback_host(host) -> bool:
+    """Loopback bind hosts only, mirroring point.dexter.is_loopback."""
+    if not host:
+        return False
+    if str(host).lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(str(host)).is_loopback
+    except ValueError:
+        return False  # any other name may resolve off this machine
+
+
+def serve_refusal(host, cfg) -> str | None:
+    """Error line when `serve` must refuse this bind, else None.
+
+    A non-loopback bind needs a brain token of at least 32 characters
+    (FREEFALL_BRAIN_TOKEN); loopback may run legacy unauthenticated.
+    """
+    if is_loopback_host(host):
+        return None
+    if len(str(getattr(cfg, "brain_token", "") or "").strip()) >= 32:
+        return None
+    return (
+        f"refusing to serve on non-loopback host {host!r} without a brain token "
+        "of at least 32 characters (set FREEFALL_BRAIN_TOKEN)"
+    )
+
+
 def cmd_serve(args):
     from .server import serve
 
     cfg = _config_from_args(args)
+    refusal = serve_refusal(args.host, cfg)
+    if refusal:
+        print(f"error: {refusal}", file=sys.stderr, flush=True)
+        return 2
+    if not str(cfg.brain_token or "").strip():
+        print(
+            "warning: no FREEFALL_BRAIN_TOKEN set; serving UNAUTHENTICATED on a "
+            "loopback bind only. Anyone who can reach this port can drive this "
+            "brain. Set FREEFALL_BRAIN_TOKEN to require authentication.",
+            file=sys.stderr, flush=True,
+        )
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     for note in serve_notes(cfg):

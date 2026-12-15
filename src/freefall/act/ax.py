@@ -7,6 +7,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Per-element AX messaging timeout (seconds): an unresponsive app must not
+# hang element_chain/press indefinitely.
+AX_TIMEOUT_S = 1.0
+
+
+def _set_timeout(AS, elem) -> None:
+    """Set the messaging timeout on an AX element handle, if supported."""
+    if elem is None:
+        return
+    fn = getattr(AS, "AXUIElementSetMessagingTimeout", None)
+    if fn is None:
+        return
+    try:
+        fn(elem, AX_TIMEOUT_S)
+    except Exception:
+        pass
+
 
 @dataclass
 class AXElement:
@@ -35,6 +52,7 @@ def _attr(AS, elem, name):
 
 
 def _describe(AS, elem) -> AXElement:
+    _set_timeout(AS, elem)
     out = AXElement(ref=elem)
     for field, attr in (("role", "AXRole"), ("title", "AXTitle"), ("description", "AXDescription"), ("value", "AXValue")):
         v = _attr(AS, elem, attr)
@@ -64,7 +82,9 @@ def element_chain(gx: float, gy: float, depth: int = 4) -> list[AXElement]:
         return []
     try:
         system = AS.AXUIElementCreateSystemWide()
+        _set_timeout(AS, system)
         err, elem = AS.AXUIElementCopyElementAtPosition(system, gx, gy, None)
+        _set_timeout(AS, elem)
     except Exception:
         return []
     if err != 0 or elem is None:
@@ -87,6 +107,7 @@ def press(element: AXElement) -> bool:
     try:
         import ApplicationServices as AS
 
+        _set_timeout(AS, element.ref)
         return AS.AXUIElementPerformAction(element.ref, "AXPress") == 0
     except Exception:
         return False

@@ -14,6 +14,7 @@ OUR_TAG = 0x05C7D1FE  # "freefall" marker in kCGEventSourceUserData
 
 class QuartzBackend:
     name = "quartz"
+    simple = False  # post() may sleep (unicode typing); executor runs it off-loop
 
     def __init__(self) -> None:
         import Quartz as Q
@@ -115,6 +116,7 @@ class DryRunBackend:
     """Records events instead of posting them. Injects nothing."""
 
     name = "dry-run"
+    simple = True  # cheap sync append; executor fast-paths it on-loop
 
     def __init__(self) -> None:
         self.posted: list[OSEvent] = []

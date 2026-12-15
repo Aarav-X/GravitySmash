@@ -5,6 +5,9 @@ import FreefallCore
 /// envelopes, binary frames are media. Callbacks arrive on the main queue.
 public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public let url: URL
+    /// Shared secret sent as `Authorization: Bearer <token>` on the upgrade.
+    /// Empty = legacy mode (no header; the brain then only serves loopback).
+    public var authToken = ""
     public var onEvent: ((Envelope) -> Void)?
     public var onMedia: ((MediaFrame) -> Void)?
     public var onOpen: (() -> Void)?
@@ -17,8 +20,31 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public init(url: URL) { self.url = url }
 
+    public init(url: URL, token: String) {
+        self.url = url
+        self.authToken = token
+    }
+
+    /// Loopback hosts only: 127.0.0.1, ::1, localhost (mirrors the brain side).
+    static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased(), !host.isEmpty else { return false }
+        return host == "127.0.0.1" || host == "::1" || host == "localhost"
+    }
+
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        // Cleartext ws:// may only ever reach this Mac: frames and commands
+        // would cross the network unencrypted. wss:// is unaffected.
+        if url.scheme?.lowercased() == "ws", !Self.isLoopbackHost(url.host) {
+            let why = "refusing cleartext ws:// to a non-loopback host (\(url.host ?? "?")): use wss:// or a loopback brain"
+            NSLog("Freefall: %@", why)
+            DispatchQueue.main.async { [weak self] in self?.onClose?(why) }
+            return
+        }
+        var request = URLRequest(url: url)
+        if !authToken.isEmpty {
+            request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        }
+        let t = session.webSocketTask(with: request)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()

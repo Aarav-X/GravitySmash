@@ -1,6 +1,8 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+import hashlib
+import hmac
 import json
 import math
 import struct
@@ -22,6 +24,81 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
+MAX_FRAME_PIXELS = 16000000
+# JPEG Start-Of-Frame markers (SOF0-15 minus DHT/JPG/DAC): carry h/w.
+_SOF_MARKERS = frozenset(
+    (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF)
+)
+_HEXDIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def brain_auth_proof(token, nonce_hex):
+    """HMAC-SHA256(token, nonce bytes) as hex, or None for a malformed nonce.
+
+    Key is the token string encoded UTF-8 (not hex-decoded), matching the
+    Swift client's CryptoKit computation. A valid nonce is non-empty hex
+    of at most 128 chars; anything else (spaces included) is malformed.
+    """
+    if not token or not isinstance(nonce_hex, str):
+        return None
+    if not nonce_hex or len(nonce_hex) > 128 or len(nonce_hex) % 2:
+        return None
+    if any(c not in _HEXDIGITS for c in nonce_hex):
+        return None
+    try:
+        nonce = bytes.fromhex(nonce_hex)
+    except ValueError:
+        return None
+    return hmac.new(str(token).encode("utf-8"), nonce, hashlib.sha256).hexdigest()
+
+
+def _sane_dims(width, height) -> bool:
+    return (
+        type(width) is int
+        and type(height) is int
+        and width > 0
+        and height > 0
+        and width * height <= MAX_FRAME_PIXELS
+    )
+
+
+def _jpeg_dimensions(payload):
+    """(width, height) from the first JPEG SOF segment, without decoding.
+
+    Scans marker segments only. Returns None when the payload is not a
+    JPEG or no SOF appears before the scan data / end of the payload.
+    """
+    if len(payload) < 4 or payload[0] != 0xFF or payload[1] != 0xD8:
+        return None
+    i = 2
+    while i + 1 < len(payload):
+        if payload[i] != 0xFF:
+            return None
+        marker = payload[i + 1]
+        while marker == 0xFF:  # padding bytes before the marker code
+            i += 1
+            if i + 1 >= len(payload):
+                return None
+            marker = payload[i + 1]
+        i += 2
+        if marker in (0xD9, 0xDA):  # EOI / Start-Of-Scan before any SOF
+            return None
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # standalone, no length
+            continue
+        if i + 1 >= len(payload):
+            return None
+        seglen = (payload[i] << 8) | payload[i + 1]  # includes its own 2 bytes
+        if seglen < 2:
+            return None
+        if marker in _SOF_MARKERS:
+            # After the length: precision(1), height(2), width(2).
+            if seglen < 7 or i + 6 >= len(payload):
+                return None
+            height = (payload[i + 3] << 8) | payload[i + 4]
+            width = (payload[i + 5] << 8) | payload[i + 6]
+            return (width, height)
+        i += seglen
+    return None
 
 
 class Session:
@@ -59,6 +136,10 @@ class Session:
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
         self.media_seq = 0
+        # Client-supplied frame dims by seq, from media.frame.meta (which the
+        # Swift client sends right after the binary frame; kept so a meta-first
+        # client can supply dims before its frame, and to patch ring frames).
+        self._pending_dims = {}
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
@@ -71,7 +152,9 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
-        if self.ws is not None:
+        if self.ws is None:
+            return
+        try:
             await self.ws.send(
                 json.dumps(
                     dict(
@@ -84,6 +167,8 @@ class Session:
                     allow_nan=False,
                 )
             )
+        except Exception:
+            pass  # socket closed mid-cleanup; emitting must never abort shutdown
 
     async def emit_media(self, kind, payload):
         """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
@@ -144,13 +229,16 @@ class Session:
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
         self.target_app = target if isinstance(target, str) and target.strip() else None
-        await self.emit(
-            "session.created",
+        created = dict(
             session=self.id,
             brain="freefall/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
         )
+        proof = brain_auth_proof(getattr(self.cfg, "brain_token", ""), data.get("auth_nonce"))
+        if proof:
+            created["auth_proof"] = proof
+        await self.emit("session.created", **created)
         await self.emit("computer.label.updated", label=self.status)
 
     def media(self, msg):
@@ -171,15 +259,28 @@ class Session:
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
-        try:
-            image = Image.open(BytesIO(payload), formats=["JPEG"])
-        except Image.DecompressionBombError as exc:
-            raise ValueError("frame too large") from exc
-        with image as im:
-            if im.width * im.height > 16000000:
+        # Dimensions without decoding: client meta first (when it arrived
+        # before the frame and is sane), then the JPEG SOF segment, then PIL
+        # as the fallback. The 16MP cap is enforced before any frame is kept.
+        dims = self._pending_dims.pop(seq, None)
+        if dims is None or not _sane_dims(*dims):
+            sof = _jpeg_dimensions(payload)
+            if sof is not None and sof[0] > 0 and sof[1] > 0 and sof[0] * sof[1] > MAX_FRAME_PIXELS:
                 raise ValueError("frame too large")
-            im.load()
-            w, h = im.size
+            if sof is not None and _sane_dims(*sof):
+                dims = sof
+        if dims is None or not _sane_dims(*dims):
+            try:
+                image = Image.open(BytesIO(payload), formats=["JPEG"])
+            except Image.DecompressionBombError as exc:
+                raise ValueError("frame too large") from exc
+            with image as im:
+                if im.width * im.height > MAX_FRAME_PIXELS:
+                    raise ValueError("frame too large")
+                im.load()
+                w, h = im.size
+        else:
+            w, h = dims
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -205,7 +306,7 @@ class Session:
                 h,
                 self.clock.now(),
                 changed=not prev or prev.jpeg != payload,
-                meta={"client_ts": ts, "display": self.display},
+                meta={"client_ts": ts, "display": self.display, "width": w, "height": h},
             ),
             seq=seq,
         )
@@ -238,15 +339,24 @@ class Session:
                     type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF
                 )):
                     raise ValueError("invalid frame metadata")
+                dims = (d.get("width"), d.get("height"))
+                if _sane_dims(*dims):
+                    # Meta normally follows the binary frame: remember it for a
+                    # meta-first client and patch the ring frame already pushed.
+                    self._pending_dims[d["seq"]] = dims
+                    while len(self._pending_dims) > 256:
+                        self._pending_dims.pop(next(iter(self._pending_dims)))
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
-                        f.meta.update(
-                            {
-                                k: d[k]
-                                for k in ("display", "scale", "changed_rect", "region", "windows")
-                                if k in d
-                            }
-                        )
+                        extra = {
+                            k: d[k]
+                            for k in ("display", "scale", "changed_rect", "region", "windows")
+                            if k in d
+                        }
+                        if _sane_dims(*dims):
+                            f.width, f.height = dims
+                            extra["width"], extra["height"] = dims
+                        f.meta.update(extra)
             case "input.audio.end":
                 if (
                     not self.audio
@@ -354,6 +464,7 @@ class Session:
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
+                max_total_tokens=cfg.max_total_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
@@ -437,7 +548,7 @@ class Session:
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        agent = LiveAgent(self, backend, resolver, decider, token_budget=cfg.live_token_budget)
         try:
             await agent.start()
         except Exception:
@@ -449,11 +560,22 @@ class Session:
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self):
-        agent, self.live = self.live, None
-        if agent is not None:
-            await agent.close()
-            await self.emit("live.state", on=False, provider=agent.backend.name)
+    async def live_stop(self, agent=None):
+        # agent=... : that specific agent ended on its own (backend closed or a
+        # pump failed). Clear the slot only if it still points at it, so a stale
+        # agent finishing late cannot kill a newer live session; with no agent,
+        # stop whichever session is current.
+        target = agent if agent is not None else self.live
+        if target is None:
+            return
+        current = self.live is target
+        if current:
+            self.live = None
+        try:
+            await target.close()
+        finally:
+            if current:
+                await self.emit("live.state", on=False, provider=target.backend.name)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

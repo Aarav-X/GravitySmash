@@ -61,9 +61,39 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    frame_seq: int | None = None  # ring seq of the frame this was found on
+    found_at: float | None = None  # time.monotonic() when found
 
     def as_dict(self) -> dict[str, Any]:
-        return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+        out: dict[str, Any] = {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+        if self.frame_seq is not None:
+            out["frame_seq"] = self.frame_seq
+        if self.found_at is not None:
+            out["found_at"] = self.found_at
+        return out
+
+    def is_fresh(self, current_seq: int | None = None, ttl_s: float | None = None, *, now: float | None = None) -> bool:
+        return is_fresh(self, current_seq, ttl_s, now=now)
+
+
+def is_fresh(found: Found, current_seq: int | None = None, ttl_s: float | None = None, *, now: float | None = None) -> bool:
+    """Whether a Found still describes the current frame.
+
+    A criterion the caller supplies but the Found cannot answer (no
+    frame_seq for a seq check, no found_at for a TTL check) counts as
+    stale: freshness must be provable, not assumed. With no criteria at
+    all, anything is fresh.
+    """
+    if current_seq is not None:
+        if found.frame_seq is None or found.frame_seq != current_seq:
+            return False
+    if ttl_s is not None:
+        if found.found_at is None:
+            return False
+        t = time.monotonic() if now is None else now
+        if t - found.found_at > ttl_s:
+            return False
+    return True
 
 
 def candidate_text(c: dict) -> str:
@@ -201,9 +231,20 @@ class Resolver:
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+        seq: int | None = None
+        if self.frame is not None:
+            try:
+                fr = self.frame()
+            except Exception:
+                fr = None
+            seq = getattr(fr, "seq", None) if fr is not None else None
+        if seq is None:
+            seq = c.get("frame_seq", c.get("seq"))
         return Found(
             int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2), describe(c), via,
             (time.perf_counter() - t0) * 1000, score, c.get("role", ""),
+            frame_seq=int(seq) if isinstance(seq, int) and not isinstance(seq, bool) else None,
+            found_at=time.monotonic(),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -265,6 +306,7 @@ class Resolver:
                 pt = None
             if pt:
                 self.stats["grounder"] += 1
-                return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7)
+                return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7,
+                             frame_seq=getattr(frame, "seq", None), found_at=time.monotonic())
         self.stats["miss"] += 1
         return None

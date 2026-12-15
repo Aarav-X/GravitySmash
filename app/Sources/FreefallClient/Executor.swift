@@ -56,7 +56,31 @@ public final class Executor {
     public var targetApp: String?
     public let poster: EventPoster
     public let clock: SessionClock
-    public private(set) var held = HeldState()
+    public private(set) var held = HeldState() {
+        didSet { syncHeldMirror() }
+    }
+    /// Lock-protected mirror of `held.names` for readers on other threads
+    /// (the input tap's `agentBusy`); `held` itself is only touched on the
+    /// executor's calling thread.
+    private let heldLock = NSLock()
+    private var heldMirror: [String] = []
+
+    /// Snapshot of held key/button names, safe to read from any thread.
+    public var heldSnapshot: [String] {
+        heldLock.lock()
+        defer { heldLock.unlock() }
+        return heldMirror
+    }
+
+    /// `heldSnapshot` as a function, for call sites that prefer it.
+    public func heldKeysSnapshot() -> [String] { heldSnapshot }
+
+    private func syncHeldMirror() {
+        let names = held.names
+        heldLock.lock()
+        heldMirror = names
+        heldLock.unlock()
+    }
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
@@ -209,6 +233,7 @@ public final class Executor {
                 case .mouseUp: held.button = nil
                 default: break
                 }
+                syncHeldMirror()
             }
         } catch {
             releaseAll()
@@ -240,6 +265,19 @@ public final class Executor {
         }
         lastPID = pid
         let app = AXNode.application(pid: pid)
+
+        // Background mode with a target app gets the same covered-window
+        // refusal as drive mode: a point under another app's window (or in a
+        // gap) must not be acted on just because events go to the pid.
+        if targetApp != nil, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
+            guard let stack = windowStack() else { return fail("no_target_app") }
+            if let off = CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation()) {
+                let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
+                var out = fail(msg.error)
+                out.localNote = msg.localNote
+                return out
+            }
+        }
 
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
@@ -292,14 +330,34 @@ public final class Executor {
 
     /// Insert text into the focused text element of the app.
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
-        let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
+        // Re-read focus before typing: AX insertion must not land in whatever
+        // gained focus since the last click. A refusal returns a failure
+        // outcome (not nil), so the caller does not fall back to pid events
+        // and type into the wrong field anyway. With no recorded expectation
+        // the app's current text field is trusted unless it is secure; when
+        // the focused element is nil or not a text field the previously
+        // focused field is still used, as before, because some apps report
+        // no focused element through AX.
+        let current = app.focused
+        if let current, current.isSecure {
+            return ExecOutcome(ok: false, error: "secure_field_focused: refusing to type into a password field", via: "none", planned: planned)
+        }
+        if let expected = lastFocused, expected.pid == app.pid, let current, current.isText,
+           !CFEqual(current.element, expected.element) {
+            return ExecOutcome(ok: false, error: "focus_changed: refusing to type into a different field than the one focused", via: "none", planned: planned)
+        }
+        let candidates = [current, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
         guard let field = candidates.first else { return nil }
+        if field.isSecure {
+            return ExecOutcome(ok: false, error: "secure_field_focused: refusing to type into a password field", via: "none", planned: planned)
+        }
         let before = field.value ?? ""
         let t = clock.now()
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text as CFString) {
             let after = field.value ?? ""
             if after != before, after.contains(text) {
+                lastFocused = field
                 var obs = field.summary
                 if !field.isSecure { obs["value"] = after }
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
@@ -309,6 +367,7 @@ public final class Executor {
         if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, (before + text) as CFString) {
             let after = field.value ?? ""
             if after == before + text {
+                lastFocused = field
                 var obs = field.summary
                 if !field.isSecure { obs["value"] = after }
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
@@ -341,6 +400,7 @@ public final class Executor {
         let names = held.names
         guard !names.isEmpty else { return [] }
         let evs = EventPlanner.releaseAll(&held)
+        syncHeldMirror()  // an inout mutation does not fire `held`'s didSet
         switch mode {
         case .dryRun: break
         case .drive: for e in evs { try? poster.post(e, to: .system) }

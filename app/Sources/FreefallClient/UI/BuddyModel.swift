@@ -125,7 +125,12 @@ public final class BuddyModel: ObservableObject {
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
         stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
-        if s != .waiting { confirm = nil }
+        if s != .waiting, let c = confirm {
+            // Never silently drop a pending confirmation: the brain is blocked
+            // awaiting its reply. Answer "no" (fail-safe) before clearing.
+            confirm = nil
+            onConfirm?(c.id, false)
+        }
     }
 
     public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }
@@ -176,6 +181,14 @@ public final class BuddyModel: ObservableObject {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
         }
+    }
+
+    /// Resume every queued landing callback now (stop pressed): a stranded
+    /// continuation would hang whoever awaits flyAndLand forever.
+    public func cancelLanding() {
+        let pending = landing
+        landing.removeAll()
+        pending.forEach { $0.1() }
     }
 
     public func clickRipple(at p: CGPoint) { ripple = (p, Self.now) }

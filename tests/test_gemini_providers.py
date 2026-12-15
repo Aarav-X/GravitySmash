@@ -352,7 +352,8 @@ def test_computer_use_stream_sse_and_request_shape():
                                         }
                                     },
                                 ]
-                            }
+                            },
+                            "finishReason": "STOP",
                         }
                     ],
                     "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 45},

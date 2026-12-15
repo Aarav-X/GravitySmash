@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import AsyncIterator, Sequence
 
-from ._http import sse_json
+from ._http import error_detail, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
@@ -71,22 +71,50 @@ class GeminiProvider:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
+
+        def _has_finish(ev) -> bool:
+            if not isinstance(ev, dict):
+                return False
+            cands = ev.get("candidates")
+            if not isinstance(cands, list):
+                return False
+            return any(isinstance(c, dict) and c.get("finishReason") for c in cands)
+
         while True:
             self.timing = StreamTiming()
             payload = build_payload(messages, images, max_tokens, self.thinking)
             yielded = False
             try:
-                async for ev in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
-                    if "error" in ev:
-                        raise ProviderError(f"Gemini error: {ev['error'].get('status', 'unknown')}")
-                    for cand in ev.get("candidates", []):
-                        for part in cand.get("content", {}).get("parts", []):
+                async for ev in sse_json(
+                    url,
+                    headers=headers,
+                    payload=payload,
+                    timing=self.timing,
+                    base_url=self.base_url,
+                    require_terminal=True,
+                    terminal_seen=_has_finish,
+                    strict_json=True,
+                ):
+                    if not isinstance(ev, dict):
+                        continue
+                    if "error" in ev and ev.get("error") is not None:
+                        detail = error_detail(ev.get("error"), "status", "message", "code")
+                        raise ProviderError(f"Gemini error: {detail[:200]}")
+                    cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
+                    for cand in cands:
+                        if not isinstance(cand, dict):
+                            continue
+                        content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
+                        parts = content.get("parts") if isinstance(content.get("parts"), list) else []
+                        for part in parts:
+                            if not isinstance(part, dict):
+                                continue
                             text = part.get("text")
                             if text and not part.get("thought"):
                                 self.timing.mark_token()
                                 yielded = True
                                 yield text
-                    usage = ev.get("usageMetadata")
+                    usage = ev.get("usageMetadata") if isinstance(ev.get("usageMetadata"), dict) else None
                     if usage:
                         self.timing.input_tokens = usage.get("promptTokenCount")
                         self.timing.output_tokens = usage.get("candidatesTokenCount")

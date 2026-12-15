@@ -105,6 +105,13 @@ class SCKBackend:
             raise CaptureError(f"capture failed: {error}")
         return _cgimage_to_pil(image)
 
+    def close(self) -> None:
+        # Nothing native to release: SCK grabs are one-shot and the cached
+        # filter is just a Python-held reference the next grab recreates.
+        self._filter = None
+        self._filter_display = None
+        self._filter_at = 0.0
+
 
 class MSSBackend:
     name = "mss"
@@ -114,7 +121,20 @@ class MSSBackend:
 
         self._mss = mss.mss()
 
+    def close(self) -> None:
+        mss = getattr(self, "_mss", None)
+        self._mss = None
+        if mss is not None:
+            try:
+                mss.close()
+            except Exception:
+                pass
+
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
+        if getattr(self, "_mss", None) is None:  # reopen after close()
+            import mss
+
+            self._mss = mss.mss()
         region = {
             "left": int(display.x),
             "top": int(display.y),

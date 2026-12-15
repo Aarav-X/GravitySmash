@@ -1,5 +1,6 @@
-# Every push and pull request: one-command install on a clean Mac, Python
-# tests, Swift tests and build, and a secret scan. Actions are pinned by commit.
+# Every push and pull request: one-command install on a clean Mac, Swift
+# tests and build, a secret scan, and (on Linux) ruff + pip-audit + Python
+# tests on 3.11-3.13 from uv.lock. Actions are pinned by commit.
 name: CI
 
 on:
@@ -41,6 +42,36 @@ jobs:
         run: swift build
       - name: Doctor runs
         run: make doctor
+
+  lint-audit-test:
+    name: Lint, audit and test (Linux, Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install uv (pinned)
+        run: python -m pip install uv==0.12.13
+      - name: Install from lockfile
+        run: uv sync --frozen --extra dev --python "$(which python)"
+      - name: Ruff
+        run: .venv/bin/ruff check src tests
+      - name: Dependency audit
+        run: .venv/bin/python -m pip_audit .
+      - name: Python tests
+        run: .venv/bin/python -m pytest
+      # Advisory until the baseline burns down: 58 mypy errors in 17 files
+      # under [tool.mypy] in pyproject.toml (measured on a clean tree).
+      # Drop continue-on-error once `mypy src` is clean.
+      - name: Type check (advisory)
+        continue-on-error: true
+        run: .venv/bin/python -m mypy src
 
   secrets:
     name: Secret scan (gitleaks)

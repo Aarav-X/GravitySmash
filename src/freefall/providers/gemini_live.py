@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import random
 import ssl
 import time
 from dataclasses import dataclass, field
@@ -54,6 +55,18 @@ def _decode_ws_message(raw: str | bytes | bytearray) -> dict[str, Any]:
     return data
 
 
+def error_text(error: Any) -> str:
+    """Safe text for a Gemini Live `error` payload (dict, str, or missing)."""
+    if isinstance(error, str):
+        return error or "unknown"
+    if isinstance(error, Mapping):
+        value = error.get("status") or error.get("code") or error.get("message") or error.get("type")
+        return str(value) if value is not None else "unknown"
+    if error is None:
+        return "unknown"
+    return str(error)
+
+
 @dataclass
 class LiveSessionConfig:
     """Configuration for a Gemini Live API session."""
@@ -80,6 +93,11 @@ class LiveSessionConfig:
     proactive_video: bool = False
     max_reconnects: int = 3
     recv_timeout_s: float = DEFAULT_RECV_TIMEOUT_S
+    # Rotation budget window: rotations are counted over a sliding burst
+    # window (reset after a successful recv); see GeminiLiveSession._rotate.
+    max_rotation_window_s: float = 600.0
+    rotation_backoff_base_s: float = 0.25
+    rotation_backoff_cap_s: float = 5.0
 
     def clamped_min_frame_interval(self) -> float:
         fps = min(max(self.max_fps, 0.05), MAX_VIDEO_FPS)
@@ -212,6 +230,12 @@ class GeminiLiveSession:
         on_input_transcription: Callable[[str], None] | None = None,
         on_interrupt: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        recv_timeout_s: float | None = None,
+        max_reconnects: int | None = None,
+        max_rotation_window_s: float | None = None,
+        rotation_backoff_base_s: float | None = None,
+        rotation_backoff_cap_s: float | None = None,
+        sleep: Callable[[float], Any] | None = None,
     ) -> None:
         self.model = model.removeprefix("models/")
         self._key = api_key
@@ -233,6 +257,88 @@ class GeminiLiveSession:
         self._cancel_event = asyncio.Event()
         self._closed = False
         self.last_send_at: float | None = None
+        # Rotation budget / timeout overrides (None -> fall back to config).
+        self._recv_timeout_s = recv_timeout_s
+        self._max_reconnects = max_reconnects
+        self._max_rotation_window_s = max_rotation_window_s
+        self._rotation_backoff_base_s = rotation_backoff_base_s
+        self._rotation_backoff_cap_s = rotation_backoff_cap_s
+        self._rotation_sleep = sleep
+        self._rotation_window_start: float | None = None
+        self._rotations_in_window = 0
+
+    # -- budget / timeout attributes (session override wins over config) --
+    @property
+    def recv_timeout_s(self) -> float:
+        return self._recv_timeout_s if self._recv_timeout_s is not None else self.config.recv_timeout_s
+
+    @recv_timeout_s.setter
+    def recv_timeout_s(self, value: float | None) -> None:
+        self._recv_timeout_s = value
+
+    @property
+    def max_reconnects(self) -> int:
+        return self._max_reconnects if self._max_reconnects is not None else self.config.max_reconnects
+
+    @max_reconnects.setter
+    def max_reconnects(self, value: int | None) -> None:
+        self._max_reconnects = value
+
+    @property
+    def max_rotation_window_s(self) -> float:
+        if self._max_rotation_window_s is not None:
+            return self._max_rotation_window_s
+        return getattr(self.config, "max_rotation_window_s", 600.0)
+
+    @max_rotation_window_s.setter
+    def max_rotation_window_s(self, value: float | None) -> None:
+        self._max_rotation_window_s = value
+
+    # Alias: the rotation window under its shorter name.
+    rotation_window_s = max_rotation_window_s
+
+    @property
+    def rotation_backoff_base_s(self) -> float:
+        if self._rotation_backoff_base_s is not None:
+            return self._rotation_backoff_base_s
+        return getattr(self.config, "rotation_backoff_base_s", 0.25)
+
+    @rotation_backoff_base_s.setter
+    def rotation_backoff_base_s(self, value: float | None) -> None:
+        self._rotation_backoff_base_s = value
+
+    @property
+    def rotation_backoff_cap_s(self) -> float:
+        if self._rotation_backoff_cap_s is not None:
+            return self._rotation_backoff_cap_s
+        return getattr(self.config, "rotation_backoff_cap_s", 5.0)
+
+    @rotation_backoff_cap_s.setter
+    def rotation_backoff_cap_s(self, value: float | None) -> None:
+        self._rotation_backoff_cap_s = value
+
+    @property
+    def sleep(self) -> Callable[[float], Any]:  # injectable rotation sleep
+        return self._rotation_sleep if self._rotation_sleep is not None else asyncio.sleep
+
+    @sleep.setter
+    def sleep(self, value: Callable[[float], Any] | None) -> None:
+        self._rotation_sleep = value
+
+    def _reset_rotation_window(self) -> None:
+        self._rotation_window_start = None
+        self._rotations_in_window = 0
+
+    def _rotation_delay(self, attempt: int) -> float:
+        base = max(0.0, self.rotation_backoff_base_s)
+        cap = max(base, self.rotation_backoff_cap_s)
+        delay = min(cap, base * (2 ** attempt)) if base else 0.0
+        jitter_fn = getattr(self, "_backoff_jitter", None)
+        if callable(jitter_fn):
+            delay += max(0.0, float(jitter_fn(delay)))
+        else:
+            delay += random.uniform(0.0, delay * 0.25)
+        return min(max(delay, 0.0), cap + (delay * 0.25 if delay > cap else 0.0)) if cap else delay
 
     async def __aenter__(self) -> GeminiLiveSession:
         await self.connect()
@@ -251,20 +357,33 @@ class GeminiLiveSession:
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
         )
-        self._ws = await self._ws_cm.__aenter__()
-        if timing is not None:
-            timing.mark_headers()
+        try:
+            self._ws = await self._ws_cm.__aenter__()
+            if timing is not None:
+                timing.mark_headers()
 
-        setup_msg = build_setup_message(
-            self.model,
-            self.config,
-            system_instruction=self.system_instruction,
-            tools=self.tools,
-            max_tokens=self.max_tokens,
-            resumption_handle=self.state.valid_handle(self._clock()),
-        )
-        await self._send_json(setup_msg)
-        await self._await_setup_complete()
+            setup_msg = build_setup_message(
+                self.model,
+                self.config,
+                system_instruction=self.system_instruction,
+                tools=self.tools,
+                max_tokens=self.max_tokens,
+                resumption_handle=self.state.valid_handle(self._clock()),
+            )
+            await self._send_json(setup_msg)
+            await self._await_setup_complete()
+        except BaseException:
+            # Never leave a half-open socket assigned after a failed setup:
+            # callers (_rotate) treat connect failure as "no live socket".
+            cm = self._ws_cm
+            self._ws_cm = None
+            self._ws = None
+            if cm is not None:
+                try:
+                    await cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            raise
 
     async def _await_setup_complete(self) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
@@ -274,8 +393,7 @@ class GeminiLiveSession:
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live setup error: {status}")
+                raise ProviderError(f"Gemini Live setup error: {error_text(msg.get('error'))}")
             if "setupComplete" in msg or "setup_complete" in msg:
                 return
 
@@ -294,7 +412,7 @@ class GeminiLiveSession:
         """Reconnect using the latest valid session resumption handle."""
         if not self.config.enable_session_resumption:
             return False
-        if self.state.reconnect_count >= self.config.max_reconnects:
+        if self.state.reconnect_count >= self.max_reconnects:
             return False
         if not self.state.valid_handle(self._clock()):
             return False
@@ -335,17 +453,39 @@ class GeminiLiveSession:
             if ws is None:
                 raise ProviderError("Gemini Live WebSocket is not connected")
             try:
-                raw = await ws.recv()
+                raw = await asyncio.wait_for(ws.recv(), timeout=self.recv_timeout_s)
+            except (asyncio.TimeoutError, TimeoutError) as exc:
+                raise ProviderError("Gemini Live receive timed out") from exc
             except ConnectionClosed as exc:
                 if not self._closed and self.state.valid_handle(self._clock()) and await self._rotate():
                     continue
                 raise ProviderError(f"Gemini Live WebSocket closed (code={exc.code})") from exc
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
+            self._reset_rotation_window()
             return msg
 
     async def _rotate(self) -> bool:
-        """Open a new socket with the resumption handle (no reconnect budget)."""
+        """Open a new socket with the resumption handle, within budget.
+
+        Budget: at most `max_reconnects` rotations inside one
+        `max_rotation_window_s` burst window. The window counts consecutive
+        rotations with no successful recv in between (a successful
+        `recv_message` resets it), so a healthy always-on session that
+        rotates every ~10 minutes is not starved by the cumulative
+        `state.reconnect_count`, while a socket that drops in a tight loop
+        backs off exponentially (base/cap on the config, jittered) and then
+        stops instead of reconnecting forever.
+        """
+        now = self._clock()
+        window_s = self.max_rotation_window_s
+        if self._rotation_window_start is None or (window_s and window_s > 0 and now - self._rotation_window_start > window_s):
+            self._rotation_window_start = now
+            self._rotations_in_window = 0
+        if self._rotations_in_window >= self.max_reconnects:
+            return False
+        attempt = self._rotations_in_window
+        self._rotations_in_window += 1
         cm = self._ws_cm
         self._ws_cm = None
         self._ws = None
@@ -356,6 +496,9 @@ class GeminiLiveSession:
                 pass
         self.state.reconnect_count += 1
         self.state.go_away_received = False
+        delay = self._rotation_delay(attempt)
+        if delay > 0:
+            await self.sleep(delay)
         try:
             await self.connect()
         except Exception:
@@ -489,7 +632,7 @@ class GeminiLiveSession:
                 cancel_task = asyncio.create_task(self._cancel_event.wait())
                 done, pending = await asyncio.wait(
                     {recv_task, cancel_task},
-                    timeout=self.config.recv_timeout_s,
+                    timeout=self.recv_timeout_s,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 for task in pending:
@@ -512,8 +655,7 @@ class GeminiLiveSession:
             self._handle_control_fields(msg)
 
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live error: {status}")
+                raise ProviderError(f"Gemini Live error: {error_text(msg.get('error'))}")
 
             usage = msg.get("usageMetadata") or msg.get("usage_metadata")
             if isinstance(usage, Mapping) and timing is not None:

@@ -66,6 +66,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var gate = FrameGate()
     var seq: UInt32 = 0
     var lastSent: Double = -1
+    /// Last heartbeat-reusable JPEG: re-emitted verbatim for an unchanged
+    /// heartbeat frame instead of masking/re-encoding identical pixels.
+    var lastSentJPEG: Data?
+    var lastSentJPEGWidth = 0
+    var lastSentJPEGHeight = 0
+    var lastSentJPEGArea: DisplayGeometry?
+    var lastSentJPEGWindowBounds: [[Double]]?
+    var lastSentJPEGWindowCount: Int?
     let ci = CIContext(options: [.cacheIntermediates: false])
     var display: DisplayGeometry
     public private(set) var framesSeen = 0
@@ -326,35 +334,67 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area)
+            emit(pb, width: w, height: h, changed: changed ?? [], area: area, heartbeat: changed == nil)
         }
     }
 
     func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry) {
         guard clock.now() - lastSent >= options.heartbeat else { return }
-        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area)
+        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, heartbeat: true)
     }
 
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry) {
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, heartbeat: Bool = false) {
         guard !stopped else { return }
-        let jpeg: Data?
-        var windows: Int?
+        // Bound target process and its window rectangles are resolved once,
+        // up front: they are the cache signature for masked (target-app)
+        // frames, and must be re-checked even on a heartbeat.
+        var targetID: ProcessIdentity?
+        var targetBounds: [(x: Double, y: Double, w: Double, h: Double)]?
         if options.targetApp != nil {
             // Target-app capture: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id) else { return }
-            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: Self.windowBounds(pid: id.pid),
+            targetID = id
+            targetBounds = Self.windowBounds(pid: id.pid)
+        }
+        // Heartbeat with an unchanged frame (the gate reported no change, or
+        // the stream is idle): the last encoded JPEG is still exact for this
+        // size/area (and, for target capture, these window rectangles), so
+        // re-send it -- fresh seq/ts via send() -- instead of masking and
+        // re-encoding identical pixels.
+        if heartbeat, let cached = lastSentJPEG, lastSentJPEGWidth == width,
+           lastSentJPEGHeight == height, lastSentJPEGArea == area {
+            let bounds = targetBounds?.map { [$0.x, $0.y, $0.w, $0.h] }
+            if bounds == lastSentJPEGWindowBounds {
+                guard !stopped else { return }
+                send(cached, width: width, height: height, changed: changed, area: area,
+                     windows: lastSentJPEGWindowCount)
+                return
+            }
+        }
+        let jpeg: Data?
+        var windows: Int?
+        var windowBounds: [[Double]]?
+        if let id = targetID, let bounds = targetBounds {
+            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: bounds,
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
             windows = out.windows
             jpeg = out.jpeg
+            windowBounds = bounds.map { [$0.x, $0.y, $0.w, $0.h] }
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
             jpeg = Self.jpeg(pb, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
+        lastSentJPEG = jpeg
+        lastSentJPEGWidth = width
+        lastSentJPEGHeight = height
+        lastSentJPEGArea = area
+        lastSentJPEGWindowBounds = windowBounds
+        lastSentJPEGWindowCount = windows
         send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows)
     }
 

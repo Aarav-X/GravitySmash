@@ -25,7 +25,7 @@ public final class BrainProcess {
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/Freefall")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir.appendingPathComponent("brain.log")
     }
 
@@ -67,7 +67,7 @@ public final class BrainProcess {
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec changed. Calls `done` on the main queue.
-    public func ensure(brainURL: String, providerSpec: String, keys: [String: String],
+    public func ensure(brainURL: String, providerSpec: String, keys: [String: String], brainToken: String = "",
                        done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
@@ -80,12 +80,12 @@ public final class BrainProcess {
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
                 return
             }
-            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, keys: keys)
+            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, keys: keys, brainToken: brainToken)
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
-    func start(host: String, port: Int, providerSpec: String, keys: [String: String]) -> Outcome {
+    func start(host: String, port: Int, providerSpec: String, keys: [String: String], brainToken: String = "") -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -100,10 +100,11 @@ public final class BrainProcess {
         p.arguments = cmd.arguments
         var env = ProcessInfo.processInfo.environment
         for (k, v) in keys where !v.isEmpty { env[k] = v }
+        if !brainToken.isEmpty { env["FREEFALL_BRAIN_TOKEN"] = brainToken }
         env["PYTHONUNBUFFERED"] = "1"
         p.environment = env
         let log = logURL
-        FileManager.default.createFile(atPath: log.path, contents: nil)
+        FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         if let h = try? FileHandle(forWritingTo: log) {
             p.standardOutput = h
             p.standardError = h

@@ -38,6 +38,8 @@ class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
+    max_total_tokens: int = 0  # cumulative planner tokens per run; 0 = unlimited
+    max_commands_per_turn: int = 16
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
@@ -64,6 +66,7 @@ class RunResult:
     timings: list[ActionTiming] = field(default_factory=list)
     error: str | None = None
     verified_p: float | None = None  # step_done probability when the model said done
+    tokens: int = 0  # planner input+output tokens spent this run
 
 
 class Printer:
@@ -184,6 +187,8 @@ class Brain:
         t0 = time.perf_counter()
         try:
             answers = await asyncio.wait_for(self.decider.decide(questions, text=text, images=list(images)), 8.0)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
             self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
@@ -218,7 +223,7 @@ class Brain:
                 self.hints.append(f"Element under the cursor: {labels[0][0]}")
             return
         answers = await self._decide(
-            [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
+            [dq.target([lbl for lbl, _ in labels])], text=f"User said: {utterance}", images=[frame]
         )
         if not answers or answers[0].choice is None:
             return
@@ -235,6 +240,12 @@ class Brain:
     async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> None:
         if self.killswitch.stopped or self.interrupted.is_set():
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            if assessment is not None:
+                assessment.cancel()
+            return
+        if self._done_summary is not None and cmd.verb != "done":
+            # `done` is terminal: commands queued after it in this turn never run.
+            self.confirmed.append(f"{cmd.as_written} (skipped: after done)")
             if assessment is not None:
                 assessment.cancel()
             return
@@ -447,6 +458,10 @@ class Brain:
         parser = LineParser(width=frame.width, height=frame.height, space=self.space)
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
+        parsed_count = 0
+        done_queued = False
+        truncated = False
+        stream_completed = False
         watchers: list[asyncio.Task] = []
 
         async def dispatcher() -> None:
@@ -474,17 +489,38 @@ class Brain:
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
-        timing_obj = None
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds
+            nonlocal n_cmds, parsed_count, done_queued, truncated
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
+            cap = getattr(self.cfg, "max_commands_per_turn", None)
+
+            def _truncated(p) -> None:
+                nonlocal truncated
+                if not truncated:
+                    truncated = True
+                    self.print(f"command cap ({cap}/turn) reached; ignoring extra line: {p.raw}")
+                    self.feedback.append(f"Command cap reached ({cap} per turn); extra lines this turn were ignored.")
+                    self._log("commands_truncated", turn=turn, cap=cap, raw=p.raw)
+
             for p in parsed:
+                parsed_count += 1
+                if cap is not None and parsed_count > cap:
+                    _truncated(p)
+                    continue
                 if isinstance(p, Rejected):
+                    if done_queued:
+                        self._log("after_done", turn=turn, raw=p.raw)
+                        continue
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    continue
+                if done_queued or self._done_summary is not None:
+                    # `done` is terminal for this turn: stop queueing.
+                    self.print(f"ignored after done: {p.raw}")
+                    self._log("after_done", turn=turn, raw=p.raw)
                     continue
                 n_cmds += 1
                 t = ActionTiming(
@@ -502,6 +538,8 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))
+                if p.verb == "done":
+                    done_queued = True
 
         try:
             async for chunk in stream:
@@ -519,7 +557,9 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
-                handle(parser.flush(), self.clock.now(), line_start)
+                stream_completed = True
+                if stream_completed:
+                    handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -535,6 +575,12 @@ class Brain:
         finally:
             if replan_task:
                 replan_task.cancel()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(asyncio.gather(replan_task, return_exceptions=True)), timeout=2.0
+                    )
+                except BaseException:
+                    pass
             aclose = getattr(stream, "aclose", None)
             if stopped and aclose:
                 try:
@@ -549,6 +595,8 @@ class Brain:
             "turn_done",
             turn=turn,
             commands=n_cmds,
+            parsed=parsed_count,
+            truncated=truncated,
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
@@ -573,9 +621,9 @@ class Brain:
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
+            checked_seq = f.seq
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
-            checked_seq = f.seq
             if self._small_change(f, base):
                 continue  # a caret, a counter, the pointer: not a stale plan
             plan = "; ".join(self.confirmed[-6:]) or self.task
@@ -641,6 +689,54 @@ class Brain:
 
     # -------------------------------------------------------------------- run
     async def run(self, task: str) -> RunResult:
+        """Run a task; watcher/turn cleanup and release_all run even on cancellation."""
+        self._run_cleaned = False
+        self._active_turn_task = None
+        try:
+            return await self._run_inner(task)
+        finally:
+            if not self._run_cleaned:
+                self._run_cleaned = True
+                await self._cleanup_run()
+
+    async def _cleanup_run(self) -> None:
+        turn_task = getattr(self, "_active_turn_task", None)
+        if turn_task is not None and not turn_task.done():
+            turn_task.cancel()
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(asyncio.gather(turn_task, return_exceptions=True)), timeout=2.0
+                )
+            except BaseException:
+                pass
+        watchers = list(self._watchers)
+        self._watchers = []
+        for w in watchers:
+            w.cancel()
+        if watchers:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(asyncio.gather(*watchers, return_exceptions=True)), timeout=2.0
+                )
+            except BaseException:
+                pass
+
+        async def _release() -> list:
+            return self.executor.release_all()
+
+        try:
+            released = await asyncio.wait_for(
+                asyncio.shield(asyncio.ensure_future(_release())), timeout=2.0
+            )
+        except BaseException:
+            released = []
+        if released:
+            try:
+                self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+            except Exception:
+                pass
+
+    async def _run_inner(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
@@ -653,6 +749,7 @@ class Brain:
         else:
             await self.ground_target(task, first)
         result = RunResult("max_turns")
+        tokens_used = 0
         turn = 0
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
@@ -671,6 +768,12 @@ class Brain:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
+                if self.killswitch.stopped:
+                    result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                    break
+                if self.clock.now() - start > self.cfg.max_seconds:
+                    result.status = "timeout"
+                    break
             turn += 1
             early = None
             if (
@@ -685,30 +788,56 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             turn_task = asyncio.create_task(self._turn(turn))
-            if early is not None:
-                try:
-                    p = await early
-                except BaseException:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    raise
-                if p is not None and p >= self.cfg.early_done_threshold:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
-                    self._hold = None
-                    self._log("early_done", turn=turn, p=p)
-                    result.status, result.verified_p = "done", p
-                    result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
-                    turn -= 1  # that planner turn was abandoned before it acted
-                    break
-                self._hold.set()
-                self._hold = None
+            self._active_turn_task = turn_task
+            remaining = self.cfg.max_seconds - (self.clock.now() - start)
+            if remaining <= 0:
+                turn_task.cancel()
+                await asyncio.gather(turn_task, return_exceptions=True)
+                self._active_turn_task = None
+                result.status = "timeout"
+                break
             try:
-                n, stopped = await turn_task
+                async with asyncio.timeout(remaining):
+                    if early is not None:
+                        try:
+                            p = await early
+                        except BaseException:
+                            turn_task.cancel()
+                            await asyncio.gather(turn_task, return_exceptions=True)
+                            raise
+                        if p is not None and p >= self.cfg.early_done_threshold:
+                            turn_task.cancel()
+                            await asyncio.gather(turn_task, return_exceptions=True)
+                            self._hold = None
+                            self._log("early_done", turn=turn, p=p)
+                            result.status, result.verified_p = "done", p
+                            result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
+                            turn -= 1  # that planner turn was abandoned before it acted
+                            break
+                        self._hold.set()
+                        self._hold = None
+                    n, stopped = await turn_task
+            except TimeoutError:
+                if not turn_task.done():
+                    turn_task.cancel()
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.shield(asyncio.gather(turn_task, return_exceptions=True)), timeout=2.0
+                        )
+                    except BaseException:
+                        pass
+                self._active_turn_task = None
+                result.status = "timeout"
+                break
             except Exception as exc:
+                self._active_turn_task = None
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
+            self._active_turn_task = None
             result.commands += n
+            _pt = getattr(self.provider, "timing", None)
+            tokens_used += (getattr(_pt, "input_tokens", None) or 0) + (getattr(_pt, "output_tokens", None) or 0)
+            result.tokens = tokens_used
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
@@ -734,8 +863,15 @@ class Brain:
                     break
                 result.status, result.summary = "done", summary
                 break
+            if self.cfg.max_total_tokens and tokens_used > self.cfg.max_total_tokens:
+                result.status = "budget"
+                result.error = (f"token budget exceeded: {tokens_used} > "
+                                f"{self.cfg.max_total_tokens} planner tokens")
+                self.print(result.error)
+                break
             # Let the screen react before the next observation.
             await self._settle()
+        self._run_cleaned = True
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
@@ -748,7 +884,7 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
-        self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
+        self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, tokens=result.tokens, error=result.error)
         return result
 
 

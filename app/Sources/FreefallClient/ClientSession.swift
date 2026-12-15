@@ -1,6 +1,8 @@
 import AppKit
+import CryptoKit
 import Foundation
 import FreefallCore
+import Security
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
@@ -12,7 +14,22 @@ public struct SessionConfig {
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
-    public var flyBeforeActing = true
+    /// Shared secret with the brain (Authorization Bearer + HMAC proof).
+    /// Empty = legacy unauthenticated mode: frames/commands proceed (with a
+    /// warning logged) exactly as before mutual auth existed.
+    public var brainToken = ""
+    /// Settings > Safety: when false, brain confirmation requests are
+    /// auto-approved without asking (the user opted out of the friction).
+    /// When true (default), the overlay pill decides; timeout denies.
+    public var confirmRisky = true
+    /// Settings countdown cap in seconds; 0 = use the brain's, capped at 10.
+    public var confirmCountdownS: Double = 0
+    /// Stop screen capture after this many idle seconds (no task, not live,
+    /// nothing queued); 0 = capture for the whole session (legacy).
+    public var idleCaptureStopS: Double = 30
+    /// False (default): commands execute on takeoff and the overlay flight is
+    /// cosmetic only. True: the action waits for the Drop to land.
+    public var flyBeforeActing = false
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -56,6 +73,13 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    // Mutual auth state: nonce sent in session.create and the proof we expect
+    // back, until session.created verifies it. Tokenless = always ready.
+    var expectedAuthProof: String?
+    var brainAuthenticated = false
+    var warnedLegacyAuth = false
+    var loggedAuthDrop = false
+    var authReady: Bool { config.brainToken.isEmpty || brainAuthenticated }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
@@ -63,6 +87,9 @@ public final class ClientSession {
     var latest: Mapping?
     private let simulation = Executor(mode: .dryRun)
     private var generation = UUID()
+    var lastWorkT: Double = 0
+    var voiceStarted = false
+    var displayObserver: NSObjectProtocol?
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
@@ -85,7 +112,7 @@ public final class ClientSession {
         self.config = config
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
-        connection = BrainConnection(url: config.brainURL)
+        connection = BrainConnection(url: config.brainURL, token: config.brainToken)
         history = FrameHistory(staleMs: config.staleMs)
     }
 
@@ -96,6 +123,7 @@ public final class ClientSession {
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
             guard let self, m.kind == .voice, self.config.speakLive, !self.stopped else { return }
+            self.voiceStarted = true
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -107,7 +135,7 @@ public final class ClientSession {
         let interrupts = config.interruptsOnInput
         t.agentBusy = { [weak self] in
             guard let self, interrupts else { return false }
-            return self.busy || !self.executor.held.isEmpty
+            return self.busy || !self.executor.heldSnapshot.isEmpty
         }
         t.onDecision = { [weak self] d, _ in
             DispatchQueue.main.async { self?.userInput(d) }
@@ -139,13 +167,35 @@ public final class ClientSession {
         capturing = true  // no more retries
         capturer?.stop()
         tap?.stop()
+        if voiceStarted { voice.stop() }
+        if let displayObserver {
+            NotificationCenter.default.removeObserver(displayObserver)
+            self.displayObserver = nil
+        }
         stateTimer?.invalidate()
         connection.close()
     }
 
     func opened() {
         let displays = Displays.all().map(Displays.info)
-        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp)
+        // Mutual auth: fresh nonce per session.create; the brain must prove
+        // it holds the same token (auth_proof in session.created) before we
+        // send frames or run commands. No token = legacy, warned once.
+        var authNonce: String?
+        if config.brainToken.isEmpty {
+            expectedAuthProof = nil
+            brainAuthenticated = false
+            if !warnedLegacyAuth {
+                warnedLegacyAuth = true
+                events.log("warning: no brain token configured; legacy unauthenticated mode (loopback only)")
+            }
+        } else {
+            authNonce = Self.randomHex(byteCount: 16)
+            expectedAuthProof = authNonce.flatMap { Self.authProof(token: config.brainToken, nonceHex: $0) }
+            brainAuthenticated = false
+            loggedAuthDrop = false
+        }
+        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp, authNonce: authNonce)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -153,7 +203,10 @@ public final class ClientSession {
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
-        if config.captureEnabled { startCapture() }
+        // Capture is lazy (privacy): it starts on first task/live/audio work
+        // via ensureCapture(), not merely because a session opened.
+        lastWorkT = clock.now()
+        watchDisplayChanges()
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
     }
 
@@ -181,6 +234,41 @@ public final class ClientSession {
         watchTargetApp()
     }
 
+    /// Start capture on demand (first task/live/audio work), and restart it
+    /// after an idle stop. No-op when capture is disabled or already running.
+    func ensureCapture() {
+        lastWorkT = clock.now()
+        guard config.captureEnabled, !capturing else { return }
+        if capturer != nil { capturer?.stop() }
+        startCapture()
+    }
+
+    /// Display reconfiguration/resolution changes freeze capture geometry at
+    /// start; restart capture so the mapping is rebuilt fresh.
+    func watchDisplayChanges() {
+        guard displayObserver == nil else { return }
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.capturing else { return }
+            self.capturer?.stop()
+            self.capturing = false
+            self.events.log("display changed; restarting capture")
+            self.ensureCapture()
+        }
+    }
+
+    /// Idle-capture stop, called from publishState (0.5 s timer): with no
+    /// task running, not live, nothing queued and no recent work, stop the
+    /// stream instead of capturing (and sending frames) forever.
+    func stopCaptureIfIdle() {
+        guard config.idleCaptureStopS > 0, capturing, !busy, queue.isEmpty, inFlight == nil, live == nil else { return }
+        guard clock.now() - lastWorkT > config.idleCaptureStopS else { return }
+        capturer?.stop()
+        capturing = false
+        events.log("capture idle-stopped (no task/live work)")
+    }
+
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
@@ -195,9 +283,8 @@ public final class ClientSession {
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let self, self.connection.isOpen, !self.capturing else { return }
-                self.capturer?.stop()
                 self.events.log("capture: retrying target app")
-                self.startCapture()
+                self.ensureCapture()
             }
         }
         appObservers = [
@@ -226,22 +313,28 @@ public final class ClientSession {
 
     public func sendText(_ text: String) {
         resumeInput()
+        ensureCapture()
         send(EventType.inputTextAppend, ["text": text])
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
+        ensureCapture()
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
     public func endAudio() { connection.send(Envelope(type: EventType.inputAudioEnd, session: sessionID, ts: clock.now(), data: [:])) }
 
-    public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
+    public func taskAction(_ type: String, id: String) {
+        ensureCapture()
+        send(type, ["task_id": id])
+    }
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
         stopped = false
         tap?.resetKillSwitch()
+        ensureCapture()
         send(EventType.liveStart, LiveStart(provider: provider))
     }
 
@@ -272,6 +365,13 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
+        guard authReady else {
+            if !loggedAuthDrop {
+                loggedAuthDrop = true
+                events.log("dropping frames until the brain proves its token (session.created auth_proof)")
+            }
+            return
+        }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -291,13 +391,14 @@ public final class ClientSession {
     }
 
     func publishState() {
+        stopCaptureIfIdle()
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.targetApp != nil, targetPID: targetPID)
-        let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
+        let s = ClientState(held: executor.heldSnapshot, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -314,10 +415,34 @@ public final class ClientSession {
     // MARK: - Incoming
 
     func handle(_ env: Envelope) {
+        // Brain-initiated work counts as activity: (re)start capture so fresh
+        // frames exist for it. Pure notifications (labels/clocks) do not
+        // resurrect an idle-stopped stream.
+        switch env.type {
+        case EventType.commands, EventType.liveState, EventType.axQuery, EventType.taskUpdated:
+            ensureCapture()
+        default:
+            break
+        }
         switch env.type {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                // With a token the brain must prove it holds it before this
+                // session may stream frames or run commands. Fail closed:
+                // a missing/wrong proof leaves the gate shut (frames are
+                // dropped in sendFrame, commands ack-failed in pump).
+                if !config.brainToken.isEmpty {
+                    if let proof = c.auth_proof, let expected = expectedAuthProof,
+                       Self.constantTimeEqual(proof, expected) {
+                        brainAuthenticated = true
+                        events.log("brain authenticated (auth proof verified)")
+                    } else {
+                        brainAuthenticated = false
+                        events.log("brain auth proof missing or wrong; not trusting this session")
+                        return
+                    }
+                }
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -384,8 +509,15 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        if !config.confirmRisky {
+            // Settings opted out of confirmation friction: approve w/o asking.
+            events.log("confirmation auto-approved (Confirm risky is off in Settings)")
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: true))
+            return
+        }
         if let o = overlay {
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
+            let cap = config.confirmCountdownS > 0 ? config.confirmCountdownS : 10
+            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, cap))
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
@@ -412,6 +544,13 @@ public final class ClientSession {
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
+        guard authReady else {
+            // Drop-with-log: never execute for an unproven brain, but still
+            // ack-fail so the brain's pending command resolves instead of hanging.
+            events.log("dropping command until the brain proves its token: \(cmd.cmd_id)")
+            finish(cmd, ExecOutcome(ok: false, error: "brain_unauthenticated", via: "none"))
+            return
+        }
         guard let backend = backend(for: cmd) else {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
             return
@@ -452,8 +591,13 @@ public final class ClientSession {
                 }
             }
         }
-        if let o = overlay, let t = target, config.flyBeforeActing {
-            o.model.fly(to: t) { run() }
+        if let o = overlay, let t = target {
+            if config.flyBeforeActing {
+                o.model.fly(to: t) { run() }
+            } else {
+                o.model.fly(to: t)  // cosmetic only: act on takeoff, still animate
+                run()
+            }
         } else {
             run()
         }
@@ -503,6 +647,7 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
+        overlay?.model.cancelLanding()
         halt(nack: .escape)
     }
 
@@ -536,6 +681,56 @@ public final class ClientSession {
                 raise(s)
             }
         }
+    }
+
+    // MARK: - Brain mutual auth helpers
+
+    /// `byteCount` cryptographically random bytes as lowercase hex, or nil.
+    static func randomHex(byteCount: Int) -> String? {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        guard SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes) == errSecSuccess else { return nil }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func hexData(_ hex: String) -> Data? {
+        func digit(_ c: Character) -> UInt8? {
+            guard let v = c.asciiValue else { return nil }
+            switch v {
+            case 48...57: return v - 48          // 0-9
+            case 97...102: return v - 97 + 10    // a-f
+            case 65...70: return v - 65 + 10     // A-F
+            default: return nil
+            }
+        }
+        let chars = Array(hex)
+        guard !chars.isEmpty, chars.count % 2 == 0 else { return nil }
+        var out = Data(capacity: chars.count / 2)
+        var i = 0
+        while i < chars.count {
+            guard let hi = digit(chars[i]), let lo = digit(chars[i + 1]) else { return nil }
+            out.append(hi * 16 + lo)
+            i += 2
+        }
+        return out
+    }
+
+    /// HMAC-SHA256(key = token UTF-8 bytes, message = nonce bytes), hex.
+    /// Matches the brain's brain_auth_proof exactly (token is NOT hex-decoded).
+    static func authProof(token: String, nonceHex: String) -> String? {
+        guard let nonce = hexData(nonceHex) else { return nil }
+        let key = SymmetricKey(data: Data(token.utf8))
+        let mac = HMAC<SHA256>.authenticationCode(for: nonce, key: key)
+        return mac.withUnsafeBytes { raw in
+            raw.map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        var diff: UInt8 = 0
+        for i in x.indices { diff |= x[i] ^ y[i] }
+        return diff == 0
     }
 
     nonisolated(unsafe) static weak var current: ClientSession?

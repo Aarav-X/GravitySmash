@@ -3,8 +3,10 @@
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
 2. Always-confirm rules (key combos that delete or quit).
-3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails.
+3. Decider `risk` score for mutating commands, with a timeout. If the decider
+   is slow or fails, the command is NOT silently allowed: it becomes
+   confirm-required ("decider unavailable"). The offline heuristic is only
+   used when the configured decider IS that local heuristic.
 A low risk score never overrides rules 1-2.
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
@@ -14,7 +16,10 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import queue as _thread_queue
 import re
+import sys
+import threading
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -30,6 +35,16 @@ DENY_TEXT = re.compile(
     r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
+
+
+def normalize_for_deny(text: str) -> str:
+    """Undo shell obfuscations for the deny check only (never the executed text)."""
+    out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
+    # Backslash escapes before alphanumerics are undone by the shell (s\udo -> sudo).
+    out = re.sub(r"\\(?=[A-Za-z0-9])", "", out)
+    return out
+
+
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
     {"cmd", "shift", "delete"},
@@ -89,8 +104,13 @@ class SafetyGate:
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb == "type" and DENY_TEXT.search(cmd.args["text"]):
-            return Verdict("deny", "dangerous shell text")
+        if cmd.verb == "type":
+            text = cmd.args["text"]
+            if DENY_TEXT.search(normalize_for_deny(text)):
+                return Verdict("deny", "dangerous shell text")
+            if "\n" in text or "\r" in text:
+                # Typing this presses Return mid-text in whatever app is focused.
+                return Verdict("confirm", "multiline type presses Return")
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
             return Verdict("confirm", "persistent input or drag")
         if cmd.verb == "press":
@@ -112,6 +132,9 @@ class SafetyGate:
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
 
+    def _decider_is_local(self) -> bool:
+        return isinstance(self.decider, LocalDecider) or getattr(self.decider, "name", "") == "local"
+
     async def risk(self, cmd: Command, frame: Frame | None, context: str) -> tuple[float | None, float, str]:
         question = q.risk(self.levels)
         text = f"Proposed action: {cmd.raw}\n{context}".strip()
@@ -126,11 +149,26 @@ class SafetyGate:
                 )
                 backend = getattr(self.decider, "name", "decider")
             except Exception as exc:
+                if not self._decider_is_local():
+                    # Fail closed: a decider failure must not silently allow.
+                    ms = (time.perf_counter() - t0) * 1000
+                    return None, ms, f"decider unavailable ({type(exc).__name__})"
                 backend = f"local (decider failed: {type(exc).__name__})"
+        else:
+            # No decider configured: fail closed, do not fall back silently.
+            ms = (time.perf_counter() - t0) * 1000
+            return None, ms, "decider unavailable (none configured)"
         if answers is None:
-            answers = await self.fallback.decide([question], text=text)
+            # Only reachable when the configured decider IS the local heuristic.
+            try:
+                answers = await self.fallback.decide([question], text=text)
+            except Exception as exc:
+                ms = (time.perf_counter() - t0) * 1000
+                return None, ms, f"decider unavailable ({type(exc).__name__})"
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
+        if not answers:
+            return None, ms, "decider unavailable (empty response)"
         return normalized_score(answers[0], self.levels), ms, backend
 
     async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
@@ -141,7 +179,9 @@ class SafetyGate:
             return v
         if v is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)
-            if score is not None and score >= self.threshold:
+            if score is None:
+                v = Verdict("confirm", "decider unavailable", None, ms, backend)
+            elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
@@ -183,10 +223,84 @@ class SafetyGate:
         return v
 
 
-async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
+# --- terminal confirm input -------------------------------------------------
+# A single daemon reader thread owns stdin for the process lifetime. It feeds
+# the currently-pending prompt's asyncio.Queue via call_soon_threadsafe, so a
+# timed-out prompt never leaves a thread blocked in input() that could steal
+# the next prompt's answer (the old wait_for(to_thread(input)) leak).
+# Answers are consumed FIFO. A line typed after its prompt timed out lands in
+# _stdin_pending; a new prompt drains that stale backlog best-effort before
+# waiting, so a late answer cannot answer the next prompt.
+
+
+def _default_stdin_line() -> str:
+    return sys.stdin.readline()
+
+
+_stdin_line_source = _default_stdin_line
+_stdin_pending: _thread_queue.Queue[str] = _thread_queue.Queue()
+_stdin_lock = threading.Lock()
+_stdin_thread: threading.Thread | None = None
+_stdin_active: tuple | None = None  # (loop, asyncio.Queue) of the pending prompt
+
+
+def _stdin_reader_loop() -> None:
+    while True:
+        try:
+            line = _stdin_line_source()
+        except Exception:
+            return
+        if not line:  # EOF (real stdin) or an exhausted fake source
+            return
+        with _stdin_lock:
+            active = _stdin_active
+        if active is not None:
+            loop, queue = active
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, line)
+                    continue
+                except RuntimeError:
+                    pass
+        _stdin_pending.put(line)
+
+
+def _ensure_stdin_reader() -> None:
+    global _stdin_thread
+    with _stdin_lock:
+        if _stdin_thread is None or not _stdin_thread.is_alive():
+            _stdin_thread = threading.Thread(
+                target=_stdin_reader_loop, name="freefall-stdin-reader", daemon=True
+            )
+            _stdin_thread.start()
+
+
+def _drain_stale_stdin_lines() -> None:
+    while True:
+        try:
+            _stdin_pending.get_nowait()
+        except _thread_queue.Empty:
+            return
+
+
+async def terminal_confirm(cmd: Command, verdict: Verdict, *, timeout_s: float = 60) -> bool:
+    global _stdin_active
     prompt = f"\n[confirm] {cmd.raw}  ({verdict.reason}). Run it? [y/N] "
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[str] = asyncio.Queue()
+    # Best-effort: discard answers left over from an earlier, timed-out prompt.
+    _drain_stale_stdin_lines()
+    with _stdin_lock:
+        _stdin_active = (loop, queue)
     try:
-        answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
-    except Exception:
-        return False
-    return answer.strip().lower() in {"y", "yes"}
+        print(prompt, end="", flush=True)
+        _ensure_stdin_reader()
+        try:
+            answer = await asyncio.wait_for(queue.get(), timeout=timeout_s)
+        except Exception:
+            return False
+        return answer.strip().lower() in {"y", "yes"}
+    finally:
+        with _stdin_lock:
+            if _stdin_active is not None and _stdin_active[1] is queue:
+                _stdin_active = None

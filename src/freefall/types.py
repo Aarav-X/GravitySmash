@@ -49,16 +49,32 @@ class Frame:
     diff: float = 0.0  # change score vs previous kept frame (0..255)
     label: str = ""  # e.g. "screen 1 of 2 (cursor here)"
     meta: dict[str, Any] = field(default_factory=dict)
+    # Lazily-filled b64/data_url caches, keyed on the identity of `jpeg`
+    # (bytes are immutable, so an identical object means identical content).
+    # Excluded from repr/eq so caching never changes a Frame's value semantics.
+    _b64_cache: str | None = field(default=None, repr=False, compare=False)
+    _b64_source: bytes | None = field(default=None, repr=False, compare=False)
+    _data_url_cache: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def mime(self) -> str:
         return "image/jpeg"
 
     def b64(self) -> str:
-        return base64.b64encode(self.jpeg).decode("ascii")
+        if self._b64_cache is not None and self._b64_source is self.jpeg:
+            return self._b64_cache
+        encoded = base64.b64encode(self.jpeg).decode("ascii")
+        self._b64_cache = encoded
+        self._b64_source = self.jpeg
+        self._data_url_cache = None
+        return encoded
 
     def data_url(self) -> str:
-        return f"data:image/jpeg;base64,{self.b64()}"
+        if self._data_url_cache is not None and self._b64_source is self.jpeg:
+            return self._data_url_cache
+        url = f"data:image/jpeg;base64,{self.b64()}"
+        self._data_url_cache = url
+        return url
 
 
 @dataclass

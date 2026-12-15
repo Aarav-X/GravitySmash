@@ -57,7 +57,6 @@ final class AppState: ObservableObject {
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
 
@@ -87,6 +86,8 @@ final class AppState: ObservableObject {
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
+    var reconnectAttempt = 0
+    var reconnectTask: Task<Void, Never>?
 
     init() {
         let d = UserDefaults.standard
@@ -99,7 +100,6 @@ final class AppState: ObservableObject {
         countdown = d.object(forKey: "countdown") as? Int ?? 3
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
-        speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         onboarded = d.bool(forKey: "onboarded")
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
@@ -112,6 +112,24 @@ final class AppState: ObservableObject {
     /// What the session gets: Demo forces dry run whatever the mode switch says.
     var effectiveMode: InputMode {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+    }
+
+    /// Per-install shared secret with the brain, in the Keychain (account
+    /// "brain-token"): loaded once, generated (32 random bytes, hex) and
+    /// saved on first use. A failed save is ignored for this launch: the
+    /// in-memory value still matches the token handed to the brain/session.
+    /// Never shown in the UI and never written to a file.
+    lazy var brainToken: String = AppState.loadOrCreateBrainToken()
+
+    static func loadOrCreateBrainToken() -> String {
+        if let existing = KeychainStore.read(account: "brain-token"), !existing.isEmpty {
+            return existing
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return "" }
+        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        _ = KeychainStore.save(token, account: "brain-token")
+        return token
     }
 
     /// Keychain keys handed to the brain we start, as environment variables of that process only.
@@ -139,13 +157,15 @@ final class AppState: ObservableObject {
     func connect() {
         session?.close()
         session = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
             openSession()
             return
         }
         brainNote = brain.running ? nil : "Starting the brain"
-        brain.ensure(brainURL: brainURL, providerSpec: providerSpec, keys: keychainKeys()) { [weak self] outcome in
+        brain.ensure(brainURL: brainURL, providerSpec: providerSpec, keys: keychainKeys(), brainToken: brainToken) { [weak self] outcome in
             guard let self else { return }
             switch outcome {
             case .started:
@@ -176,9 +196,36 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        // A brain that is gone ends its running task: mark it stopped rather
+        // than leaving a phantom "active" task in the popover forever.
+        var changed = false
+        for i in tasks.indices where tasks[i].state == "active" {
+            tasks[i].state = "stopped"
+            tasks[i].ended = tasks[i].ended ?? Date()
+            changed = true
+        }
+        if changed { trimTasks(); HistoryStore.save(tasks) }
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
+        }
+    }
+
+    /// Reconnect with exponential backoff (1s, 2s, 4s ... capped 30s) after an
+    /// unexpected disconnect. Intentional closes (mode switch, restart) never
+    /// reach here: their disconnected callbacks fail the identity guard.
+    func scheduleReconnect() {
+        guard reconnectTask == nil else { return }
+        let delay = min(pow(2.0, Double(reconnectAttempt)), 30.0)
+        reconnectAttempt += 1
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            await MainActor.run {
+                guard let self else { return }
+                guard let pending = self.reconnectTask, !pending.isCancelled else { return }
+                self.reconnectTask = nil
+                if case .unreachable = self.status { self.connect() }
+            }
         }
     }
 
@@ -191,10 +238,16 @@ final class AppState: ObservableObject {
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
+        cfg.brainToken = brainToken
+        cfg.confirmRisky = confirmRisky
+        cfg.confirmCountdownS = Double(countdown)
         let s = ClientSession(config: cfg, overlay: overlay)
         s.events.connected = { [weak self, weak s] _ in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            self.reconnectAttempt = 0
+            self.reconnectTask?.cancel()
+            self.reconnectTask = nil
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
@@ -205,7 +258,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
             self.failPending(why)
-            if self.live { self.endLive(notify: false) }
+            // Keep `live` as the desired state across a reconnect: the
+            // connected handler restarts Live on the new session. (A liveState
+            // "off" from the brain is what clears it for good.)
+            self.scheduleReconnect()
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -337,6 +393,13 @@ final class AppState: ObservableObject {
 
     // MARK: - Task bookkeeping
 
+    /// Keep memory bounded like the on-disk cap (200), never dropping the
+    /// running task.
+    func trimTasks() {
+        guard tasks.count > 200 else { return }
+        tasks = tasks.enumerated().filter { $0.element.state == "active" || $0.offset < 200 }.map { $0.element }
+    }
+
     func taskUpdated(_ t: TaskUpdated) {
         if let i = tasks.firstIndex(where: { $0.id == t.task_id }) {
             tasks[i].state = t.state
@@ -346,7 +409,7 @@ final class AppState: ObservableObject {
         } else {
             tasks.insert(TaskRecord(id: t.task_id, title: t.title, state: t.state, started: Date(), mode: effectiveMode.rawValue, notes: t.notes ?? []), at: 0)
         }
-        HistoryStore.save(tasks)
+        trimTasks(); HistoryStore.save(tasks)
         demoProgress(t)
     }
 
@@ -366,7 +429,7 @@ final class AppState: ObservableObject {
                 tasks[i].steps[j].act = c.disp
                 tasks[i].steps[j].app = c.app
                 tasks[i].steps[j].check = c.fb
-                HistoryStore.save(tasks)
+                trimTasks(); HistoryStore.save(tasks)
                 return
             }
         }
@@ -397,7 +460,7 @@ extension Step {
 enum HistoryStore {
     static var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir.appendingPathComponent("history.json")
     }
     static func load() -> [TaskRecord] {
@@ -405,7 +468,39 @@ enum HistoryStore {
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
     static func save(_ t: [TaskRecord]) {
-        if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
+        // Redact typed text before it rests on disk: history keeps the shape
+        // ("Typed <12 chars>") but not what was typed (passwords, codes).
+        let redacted = t.prefix(200).map { task -> TaskRecord in
+            var task = task
+            task.steps = task.steps.map { step -> Step in
+                var step = step
+                step.text = redactedText(step.text)
+                step.line = redactedLine(step.line)
+                return step
+            }
+            return task
+        }
+        if let d = try? JSONEncoder().encode(redacted) {
+            try? d.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    /// `Typed "secret"` -> `Typed <12 chars>`; anything else verbatim.
+    static func redactedText(_ text: String) -> String {
+        let prefix = "Typed \""
+        guard text.hasPrefix(prefix), text.hasSuffix("\"") else { return text }
+        let inner = text.dropFirst(prefix.count).dropLast()
+        return "Typed <\(inner.count) chars>"
+    }
+
+    /// Command grammar `type "..."` -> `type <N chars>`; anything else verbatim.
+    static func redactedLine(_ line: String) -> String {
+        let prefix = "type \""
+        guard line.hasPrefix(prefix) else { return line }
+        let rest = line.dropFirst(prefix.count)
+        guard let end = rest.firstIndex(of: "\"") else { return line }
+        return "type <\(rest[..<end].count) chars>"
     }
 }
 

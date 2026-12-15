@@ -18,8 +18,11 @@ classifiers = [
 # Exact pins on purpose: this tool injects input into your Mac, so the
 # dependency set is fixed and reviewed. Bump deliberately.
 dependencies = [
-  # MCP SDK and its additional runtime dependencies
-  "mcp==1.26.0",
+  # MCP SDK and its additional runtime dependencies.
+  # 1.30.0 is the last 1.x release and fixes the CVEs in 1.26.0 (pip-audit).
+  # Migrating to mcp 2.x (FastMCP moves) is a separate, deliberate change.
+  "mcp==1.30.0",
+  "pywin32==312; sys_platform == 'win32'",
   "annotated-types==0.8.0",
   "attrs==26.1.0",
   "cffi==2.1.1",
@@ -68,7 +71,17 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
-dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0"]
+dev = [
+  "pytest==9.2.0",
+  "iniconfig==2.3.1",
+  "packaging==26.4",
+  "pluggy==1.7.0",
+  "pygments==2.21.0",
+  "colorama==0.4.6; sys_platform == 'win32'",
+  "ruff==0.17.7",
+  "mypy==2.4.1",
+  "pip-audit==2.10.1",
+]
 
 [project.scripts]
 freefall = "freefall.cli:main"
@@ -79,3 +92,17 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+# E501 stays off for now: the tree inherited hundreds of long lines when
+# lint was introduced (798 at 88 cols). Re-enable it once they are wrapped;
+# the remaining E/F/W errors are the gate.
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true

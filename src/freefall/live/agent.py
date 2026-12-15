@@ -23,7 +23,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Command, Rejected, parse_line
+from ..commands import POINTER, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
@@ -117,22 +117,41 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
-def diff_box(prev: Image.Image | None, cur: Image.Image, threshold: int = 24) -> tuple[float, tuple[int, int, int, int] | None]:
-    """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
-    if prev is None or prev.size != cur.size:
-        return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
+def gray_thumb(img: Image.Image, width: int = 160) -> Image.Image:
+    """The small grayscale thumbnail diff_box compares (one conversion)."""
+    h = max(1, round(img.height * width / img.width))
+    return img.convert("L").resize((width, h))
+
+
+def _diff_thumbs(a: Image.Image, b: Image.Image, cur_w: int, cur_h: int, threshold: int = 24) -> tuple[float, tuple[int, int, int, int] | None]:
     d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
     box = d.getbbox()
     if box is None:
         return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
+    sx, sy = cur_w / a.width, cur_h / a.height
     full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
-    frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
+    frac = (box[2] - box[0]) * (box[3] - box[1]) / (a.width * a.height)
     return frac, full
+
+
+def diff_box(prev: Image.Image | None, cur: Image.Image, threshold: int = 24, *, prev_thumb: Image.Image | None = None, cur_thumb: Image.Image | None = None) -> tuple[float, tuple[int, int, int, int] | None]:
+    """(changed fraction 0..1, bounding box in `cur` pixels) between frames.
+
+    `prev_thumb`/`cur_thumb` may supply gray_thumb(prev)/gray_thumb(cur)
+    computed by the caller, so the frame pump converts the new frame to a
+    thumbnail only once and reuses the previous frame's thumbnail."""
+    if prev is None and prev_thumb is None:
+        return 1.0, (0, 0, cur.width, cur.height)
+    if prev is not None and prev.size != cur.size:
+        return 1.0, (0, 0, cur.width, cur.height)
+    expected = (160, max(1, round(cur.height * 160 / cur.width)))
+    b = cur_thumb if cur_thumb is not None and cur_thumb.size == expected else gray_thumb(cur)
+    a = prev_thumb if prev_thumb is not None and prev_thumb.size == b.size else (
+        gray_thumb(prev) if prev is not None else None
+    )
+    if a is None or a.size != b.size:
+        return 1.0, (0, 0, cur.width, cur.height)
+    return _diff_thumbs(a, b, cur.width, cur.height, threshold)
 
 
 class LiveAgent:
@@ -147,6 +166,7 @@ class LiveAgent:
         keepalive_s: float = 60.0,
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
+        token_budget: int = 0,
     ):
         self.s = session
         self.backend = backend
@@ -158,6 +178,10 @@ class LiveAgent:
         # speaks or the agent acts, one frame per `idle_gap_s` otherwise.
         self.idle_gap_s = idle_gap_s
         self.busy_hold_s = busy_hold_s
+        self.token_budget = token_budget  # 0 = unlimited; usage + decision tokens
+        self._shutdown_started = False
+        self._close_started = False
+        self._ref_n = 0
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -171,6 +195,9 @@ class LiveAgent:
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
+        # Grayscale thumbnail of the last sent frame (`prev` in _frames), so
+        # each pump iteration converts only the new frame, not both.
+        self._prev_thumb: Image.Image | None = None
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -181,14 +208,74 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+        for t in self.loops:
+            t.add_done_callback(self._loop_done)
 
     async def close(self) -> None:
+        if self._close_started:
+            return
+        self._close_started = True
         self.closed = True
         self.cancel_tools()
+        if self.tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*list(self.tasks), return_exceptions=True), timeout=5
+                )
+            except Exception:
+                pass
         for t in self.loops:
             t.cancel()
         await asyncio.gather(*self.loops, return_exceptions=True)
         await self.backend.close()
+
+    def _loop_done(self, task: asyncio.Task) -> None:
+        # A pump task dying (backend socket/error race) must not leave the
+        # session looking live forever: fail the whole live session loudly.
+        if task.cancelled() or self.closed or self._shutdown_started:
+            return
+        exc = task.exception()
+        if exc is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = asyncio.get_event_loop()
+            loop.create_task(
+                self._shutdown_failed(f"live pump failed: {type(exc).__name__}: {exc}"[:200])
+            )
+
+    async def _shutdown_failed(self, error: str) -> None:
+        if self._shutdown_started:
+            return
+        self._shutdown_started = True
+        self.metrics.errors.append(error[:200])
+        self._trim(self.metrics.errors, 100)
+        try:
+            await self.s.emit("live.state", on=False, provider=self.backend.name, error=error)
+        except Exception:
+            pass
+        try:
+            await self.s.live_stop(agent=self)
+        except Exception:
+            await self.close()
+
+    def _over_budget(self) -> bool:
+        if not self.token_budget:
+            return False
+        return self.metrics.usage.total() + self.metrics.decision_tokens >= self.token_budget
+
+    @staticmethod
+    def _trim(seq: list, maxlen: int = 500) -> None:
+        if len(seq) > maxlen:
+            del seq[: len(seq) - maxlen]
+
+    def _ref_stale(self, f: Found) -> bool:
+        # Provably stale only: >60 s old, or found >50 frames ago. Unstamped
+        # refs (older paths/fakes) are trusted rather than unusable.
+        newest = self.s.ring.newest()
+        if f.found_at is not None and time.monotonic() - f.found_at > 60:
+            return True
+        return bool(newest is not None and f.frame_seq is not None and newest.seq - f.frame_seq > 50)
 
     def cancel_tools(self) -> None:
         for t in list(self.tasks):
@@ -237,12 +324,19 @@ class LiveAgent:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
             last_seq = f.seq
+            if self._over_budget():
+                asyncio.create_task(self._shutdown_failed("live token budget exceeded"))
+                return
             try:
                 with Image.open(BytesIO(f.jpeg)) as im:
                     img = im.convert("RGB")
             except Exception:
                 continue
-            frac, box = diff_box(prev, img)
+            cur_thumb = gray_thumb(img)
+            frac, box = diff_box(
+                prev, img,
+                prev_thumb=getattr(self, "_prev_thumb", None), cur_thumb=cur_thumb,
+            )
             if box is None:
                 self.metrics.frames_skipped += 1
                 continue
@@ -254,6 +348,7 @@ class LiveAgent:
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
+                self._prev_thumb = cur_thumb
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
@@ -266,16 +361,25 @@ class LiveAgent:
         return Frame(buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])), note
 
     async def _events(self) -> None:
-        async for ev in self.backend.events():
-            try:
-                await self._on_event(ev)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                await self.s.emit("live.state", on=False, provider=self.backend.name, error="live session closed")
-                return
+        try:
+            async for ev in self.backend.events():
+                try:
+                    await self._on_event(ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                    self._trim(self.metrics.errors, 100)
+                if ev.kind == "closed":
+                    await self.s.emit("live.state", on=False, provider=self.backend.name, error="live session closed")
+                    # Clear Session.live (via live_stop) so live can restart.
+                    asyncio.create_task(self._shutdown_failed("live session closed"))
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if not self.closed:
+                asyncio.create_task(self._shutdown_failed(f"{type(exc).__name__}: {exc}"[:200]))
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
@@ -294,6 +398,7 @@ class LiveAgent:
             await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
+            self._trim(self.metrics.speech_events)
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
@@ -310,6 +415,7 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            self._trim(self.metrics.errors, 100)
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -330,6 +436,8 @@ class LiveAgent:
         self.last_tool_t = done
         self.metrics.tool_calls.append({"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))})
         self.trace.append({"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result})
+        self._trim(self.metrics.tool_calls)
+        self._trim(self.trace)
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
@@ -339,7 +447,12 @@ class LiveAgent:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        for k in [k for k, f in self.refs.items() if self._ref_stale(f)]:
+            self.refs.pop(k, None)
+        while len(self.refs) >= 200:
+            self.refs.pop(next(iter(self.refs)))
+        self._ref_n += 1
+        key = f"t{self._ref_n}"
         self.refs[key] = found
         return key
 
@@ -364,6 +477,8 @@ class LiveAgent:
                 f = self.refs.get(m.group(3))
                 if f is None:
                     return None, f"unknown ref {m.group(3)}"
+                if self._ref_stale(f):
+                    return None, f"ref {m.group(3)} is stale (the screen moved on); find it again"
             return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
         frame = self.s.ring.newest()
         p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
@@ -373,16 +488,18 @@ class LiveAgent:
             return None, f"not a command: {line!r}"
         if p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
-            near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
+            near = any(not self._ref_stale(f) and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
             if not near:
                 return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
         return line, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
-            lines = [l for l in lines.splitlines() if l.strip()]
+            lines = [ln for ln in lines.splitlines() if ln.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        if len(lines) > 12:
+            return {"ok": False, "error": f"too many lines ({len(lines)}); max 12 per act call; split into multiple act calls", "done": []}
         done: list[str] = []
         async with self.act_lock:
             for line in lines[:12]:

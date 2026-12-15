@@ -13,3 +13,10 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+
+# Analysis-tool output (not source)
+.archify/
+graphify-out/
+.graphify_*
+.archify_dir.txt
+brain.log

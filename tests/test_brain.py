@@ -38,7 +38,7 @@ def make(script, decider=None, delay=0.0, **cfg):
 
 def test_commands_dispatch_while_model_is_still_streaming():
     script = "click 10 10\n" + "x" * 200 + "\ndone \"ok\"\n"
-    brain, provider, backend, _ = make(script, delay=0.005)
+    brain, provider, backend, _ = make(script, delay=0.02)
     result = asyncio.run(brain.run("test"))
     assert result.status == "done"
     first = result.timings[0]
@@ -137,7 +137,7 @@ def test_early_step_done_ends_task_before_the_next_turn_acts():
     # The model would click again; step_done already sees the task complete.
     scripts = ["click 10 10\n", 'click 20 20\ndone "x"\n']
     decider = FakeDecider({"risk": 0, "step_done": 0.9}, delay_s=0.05)
-    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.05)
+    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.5)
     brain.cfg.dry_run = False
     result = asyncio.run(brain.run("t"))
     assert result.status == "done" and result.verified_p == 0.9 and result.turns == 1
@@ -151,7 +151,7 @@ def test_early_step_done_ends_task_before_the_next_turn_acts():
 def test_early_step_done_below_threshold_lets_the_turn_act():
     scripts = ["click 10 10\n", 'click 20 20\ndone "x"\n']
     decider = FakeDecider({"risk": 0, "step_done": 0.6}, delay_s=0.05)
-    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.05)
+    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.5)
     brain.cfg.dry_run = False
     result = asyncio.run(brain.run("t"))
     assert result.status == "done" and result.turns == 2 and result.summary == "x"

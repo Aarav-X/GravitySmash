@@ -90,13 +90,32 @@ class Capturer:
             self._stop.wait(max(0.0, period - elapsed))
 
     def start(self) -> "Capturer":
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, name="freefall-capture", daemon=True)
-            self._thread.start()
+        if self._thread is not None and self._thread.is_alive():
+            if not self._stop.is_set():
+                return self  # already running
+            # Previous run is finishing (stop requested): join it before
+            # recreating the stop event, so two capture threads never run.
+            self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                return self
+        elif self._thread is not None:
+            self._thread.join(timeout=2.0)
+        # Recreate (not just clear) the stop event: safe now that any
+        # previous thread is joined/dead, and makes start-after-stop work.
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="freefall-capture", daemon=True)
+        self._thread.start()
         return self
 
     def stop(self) -> None:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2.0)
-            self._thread = None
+            if not self._thread.is_alive():
+                self._thread = None
+        close = getattr(self.backend, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass

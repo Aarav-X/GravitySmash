@@ -39,20 +39,56 @@ class Executor:
             return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            res.events = plan_events(cmd, mapping, deepcopy(self.held), held_snapshot=list(self.held.keys))
         except Exception as exc:
             res.error = str(exc)
             return res
+        # Keys/button held before this command (via `hold`) are not this
+        # command's to release: on error we release only what this command
+        # transiently pressed, never double-releasing the pre-held ones.
+        pre_keys = list(self.held.keys)
+        pre_button = self.held.button
         try:
             await self._post_events(res)
         except BaseException:
-            self.release_all()
+            try:
+                await self._release_transient(pre_keys, pre_button)
+            except BaseException:
+                pass
             raise
         if res.error:
-            self.release_all()
+            await self._release_transient(pre_keys, pre_button)
         res.posted_t = self.clock.now()
         res.injected = self.live and res.error is None
         return res
+
+    async def _post(self, ev: OSEvent) -> None:
+        # Sync backends (Quartz sleeps while typing) must not block the
+        # event loop: run them in a thread and await, preserving order.
+        # Backends marked `simple` (DryRunBackend/test fakes) fast-path sync.
+        if getattr(self.backend, "simple", False):
+            self.backend.post(ev)
+        else:
+            await asyncio.to_thread(self.backend.post, ev)
+
+    async def _release_transient(self, pre_keys: list[str], pre_button: str | None) -> list[OSEvent]:
+        """Release keys/button pressed by the failed command only."""
+        transient_keys = [k for k in self.held.keys if k not in pre_keys]
+        transient_button = self.held.button if pre_button is None else None
+        if not transient_keys and not transient_button:
+            return []
+        evs = release_all(HeldState(keys=list(transient_keys), button=transient_button))
+        for k in transient_keys:
+            if k in self.held.keys:
+                self.held.keys.remove(k)
+        if transient_button is not None and self.held.button == transient_button:
+            self.held.button = None
+        for ev in evs:
+            try:
+                await self._post(ev)
+            except Exception:
+                pass
+        return evs
 
     async def _post_events(self, res: ExecResult) -> None:
         prev: OSEvent | None = None
@@ -68,7 +104,7 @@ class Executor:
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
-            self.backend.post(ev)
+            await self._post(ev)
             if ev.kind == "key_down" and ev.key not in self.held.keys:
                 self.held.keys.append(ev.key)
             elif ev.kind == "key_up" and ev.key in self.held.keys:

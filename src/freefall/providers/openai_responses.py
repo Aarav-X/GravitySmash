@@ -1,13 +1,30 @@
 """Stream text commands from the OpenAI Responses SSE endpoint."""
 
-import base64
 import json
 import os
 from dataclasses import asdict
 
+import base64
+
 import httpx
 
+from . import _http
 from .base import Frame, Message, ProviderError, StreamTiming
+
+# Re-exported (like decide.openai_decisions.client) so tests can patch it.
+client = _http.client
+_original_pooled_client = _http.client
+# Split timeout passed per-request: _http.client() takes no timeout override,
+# and its DEFAULT_TIMEOUT is exactly this split (connect/read/write/pool).
+_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+
+
+def _pooled_client(base_url=""):
+    # A wholesale _http.client monkeypatch (tests) wins; otherwise a
+    # module-local `client` patch honoured here, else the pooled client.
+    if _http.client is not _original_pooled_client:
+        return _http.client(base_url)
+    return client(base_url)
 
 
 def image_part(frame: Frame):
@@ -52,41 +69,45 @@ class OpenAIResponses:
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
         key = self.api_key or os.environ["OPENAI_API_KEY"]
-        async with httpx.AsyncClient(timeout=60) as client:
-            async with client.stream(
-                "POST",
-                f"{self.base_url}/responses",
-                headers={"Authorization": f"Bearer {key}"},
-                json=body,
-            ) as response:
-                self.timing.mark_headers()
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        self.timing.mark_done()
-                        return
-                    event = json.loads(data)
-                    kind = event["type"]
-                    if kind == "response.output_text.delta":
-                        self.timing.mark_token()
-                        yield event["delta"]
-                    elif kind == "response.completed":
-                        self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
-                        self.timing.input_tokens = usage.get("input_tokens")
-                        self.timing.output_tokens = usage.get("output_tokens")
-                        return
-                    elif kind in (
-                        "error",
-                        "response.failed",
-                        "response.incomplete",
-                        "response.refusal.done",
-                    ):
-                        raise ProviderError(f"OpenAI Responses: {kind}")
-                raise ProviderError("Responses stream ended prematurely")
+        # Pooled client: warm TLS reused across turns, never closed here.
+        # Auth stays per-request. The timeout split is passed per-request
+        # because _http.client() accepts no timeout override.
+        pooled = _pooled_client(self.base_url)
+        async with pooled.stream(
+            "POST",
+            f"{self.base_url}/responses",
+            headers={"Authorization": f"Bearer {key}"},
+            json=body,
+            timeout=_TIMEOUT,
+        ) as response:
+            self.timing.mark_headers()
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    self.timing.mark_done()
+                    return
+                event = json.loads(data)
+                kind = event["type"]
+                if kind == "response.output_text.delta":
+                    self.timing.mark_token()
+                    yield event["delta"]
+                elif kind == "response.completed":
+                    self.timing.mark_done()
+                    usage = event["response"].get("usage") or {}
+                    self.timing.input_tokens = usage.get("input_tokens")
+                    self.timing.output_tokens = usage.get("output_tokens")
+                    return
+                elif kind in (
+                    "error",
+                    "response.failed",
+                    "response.incomplete",
+                    "response.refusal.done",
+                ):
+                    raise ProviderError(f"OpenAI Responses: {kind}")
+            raise ProviderError("Responses stream ended prematurely")
 
 
 def create(model, config):

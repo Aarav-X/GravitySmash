@@ -15,7 +15,7 @@ from typing import Any, AsyncIterator, Mapping, Sequence
 
 from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
-from ._http import sse_json
+from ._http import error_detail, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 DEFAULT_MODEL = "gemini-4-neon"
@@ -472,10 +472,29 @@ class GeminiComputerUseProvider:
                 return None
             return format_say(combined) + "\n"
 
-        async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
-            if "error" in event:
-                status = event["error"].get("status") or event["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Computer Use error: {status}")
+        def _has_finish(ev) -> bool:
+            if not isinstance(ev, dict):
+                return False
+            cands = ev.get("candidates")
+            if not isinstance(cands, (list, tuple)):
+                return False
+            return any(isinstance(c, dict) and c.get("finishReason") for c in cands)
+
+        async for event in sse_json(
+            url,
+            headers=headers,
+            payload=payload,
+            timing=self.timing,
+            base_url=self.base_url,
+            require_terminal=True,
+            terminal_seen=_has_finish,
+            strict_json=True,
+        ):
+            if not isinstance(event, dict):
+                continue
+            if "error" in event and event.get("error") is not None:
+                detail = error_detail(event.get("error"), "status", "code", "message")
+                raise ProviderError(f"Gemini Computer Use error: {detail[:200]}")
 
             usage = event.get("usageMetadata")
             if isinstance(usage, Mapping):
@@ -484,9 +503,15 @@ class GeminiComputerUseProvider:
                 if usage.get("candidatesTokenCount") is not None:
                     self.timing.output_tokens = usage.get("candidatesTokenCount")
 
-            for cand in event.get("candidates", ()):
-                parts = cand.get("content", {}).get("parts", ())
+            cands = event.get("candidates") if isinstance(event.get("candidates"), (list, tuple)) else ()
+            for cand in cands:
+                if not isinstance(cand, dict):
+                    continue
+                content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
+                parts = content.get("parts") if isinstance(content.get("parts"), (list, tuple)) else ()
                 for part in parts:
+                    if not isinstance(part, dict):
+                        continue
                     if part.get("thought"):
                         continue
                     fc = part.get("functionCall") or part.get("function_call")

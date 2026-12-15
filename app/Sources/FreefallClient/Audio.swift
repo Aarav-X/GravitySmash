@@ -35,6 +35,10 @@ public final class PCMConverter {
 public struct PCMChunker {
     public let samplesPerChunk: Int
     var pending: [Int16] = []
+    /// Index of the first unconsumed sample in `pending`: consumed chunks are
+    /// skipped by advancing this instead of shifting the array every chunk.
+    var offset = 0
+    var available: Int { pending.count - offset }
 
     public init(chunkMs: Int = 40, sampleRate: Int = 24_000) {
         precondition((20...40).contains(chunkMs), "chunks are 20-40 ms")
@@ -45,18 +49,31 @@ public struct PCMChunker {
     public mutating func push(_ samples: [Int16]) -> [Data] {
         pending += samples
         var out: [Data] = []
-        while pending.count >= samplesPerChunk {
-            let chunk = pending.prefix(samplesPerChunk)
-            pending.removeFirst(samplesPerChunk)
+        while available >= samplesPerChunk {
+            let chunk = pending[offset..<(offset + samplesPerChunk)]
+            offset += samplesPerChunk
             out.append(Self.littleEndian(Array(chunk)))
+        }
+        if offset == pending.count {
+            pending.removeAll()
+            offset = 0
+        } else if offset >= 8192 {
+            pending.removeFirst(offset)
+            offset = 0
         }
         return out
     }
 
     public mutating func flush() -> Data? {
-        guard !pending.isEmpty else { return nil }
-        defer { pending.removeAll() }
-        return Self.littleEndian(pending)
+        guard available > 0 else {
+            pending.removeAll()
+            offset = 0
+            return nil
+        }
+        let tail = Array(pending[offset...])
+        pending.removeAll()
+        offset = 0
+        return Self.littleEndian(tail)
     }
 
     public static func littleEndian(_ s: [Int16]) -> Data {
@@ -107,7 +124,18 @@ public final class MicStreamer {
         let fmt = input.outputFormat(forBus: 0)
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            // A failed start must not leave the tap installed: the next
+            // `start()` would install over it (and can throw). Clean up the
+            // same way `stop()` does, then rethrow the original error.
+            input.removeTap(onBus: 0)
+            engine.stop()
+            converter = nil
+            running = false
+            throw error
+        }
         running = true
     }
 

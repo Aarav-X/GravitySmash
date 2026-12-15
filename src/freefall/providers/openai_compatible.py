@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import AsyncIterator, Sequence
 
 from ..commands import model_space
-from ._http import sse_json
+from ._http import error_detail, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
@@ -66,23 +66,40 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+
+        def _has_finish(ev) -> bool:
+            if not isinstance(ev, dict):
+                return False
+            choices = ev.get("choices")
+            if not isinstance(choices, list):
+                return False
+            return any(isinstance(c, dict) and c.get("finish_reason") for c in choices)
+
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
             payload=self.payload(messages, images, max_tokens),
             timing=self.timing,
             base_url=self.base_url,
+            require_terminal=True,
+            terminal_seen=_has_finish,
+            strict_json=True,
         ):
-            if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
+            if not isinstance(ev, dict):
+                continue
+            if "error" in ev and ev.get("error") is not None:
+                msg = error_detail(ev.get("error"), "message", "type", "code", default="")
                 raise ProviderError(f"{self.vendor} error: {msg[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+            choices = ev.get("choices") if isinstance(ev.get("choices"), list) else []
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                text = delta.get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
-            usage = ev.get("usage")
+            usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else None
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")

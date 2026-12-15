@@ -69,10 +69,26 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
     loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue()
+    q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
+    q.dropped_chunks = 0  # oldest-first drops when the consumer stalls
+
+    def _put(data: bytes) -> None:  # runs on the loop thread
+        if q.full():
+            try:
+                q.get_nowait()  # drop oldest
+            except asyncio.QueueEmpty:
+                pass
+            q.dropped_chunks += 1
+        try:
+            q.put_nowait(data)
+        except asyncio.QueueFull:
+            q.dropped_chunks += 1
 
     def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
-        loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
+        try:
+            loop.call_soon_threadsafe(_put, bytes(indata))
+        except RuntimeError:
+            pass  # loop closed while the mic callback was in flight
 
     blocksize = rate * chunk_ms // 1000
     with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):

@@ -18,7 +18,7 @@ from ..providers.gemini_live import (
     ProviderError,
 )
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage
+from .base import LiveEvent, Usage, error_text
 
 
 def usage_from(meta: dict[str, Any]) -> Usage:
@@ -62,6 +62,10 @@ class GeminiLiveBackend:
         proactive_video: bool = False,
         thinking_level: str | None = None,
         media_resolution: str | None = "MEDIA_RESOLUTION_LOW",
+        max_reconnects: int = 1_000_000,
+        max_rotation_window_s: float = 600.0,
+        rotation_backoff_base_s: float = 0.25,
+        rotation_backoff_cap_s: float = 5.0,
     ):
         if not api_key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
@@ -69,13 +73,24 @@ class GeminiLiveBackend:
         self.name = f"gemini-live:{self.model}"
         self._key = api_key
         self.base_url = base_url
+        # Rotation intent: effectively always rotate (1M budget), but the
+        # provider now enforces that budget with a window + backoff instead
+        # of reconnecting in a tight loop. The session consults these
+        # attributes (mirrored onto the session in connect()).
+        self.max_reconnects = max_reconnects
+        self.max_rotation_window_s = max_rotation_window_s
+        self.rotation_backoff_base_s = rotation_backoff_base_s
+        self.rotation_backoff_cap_s = rotation_backoff_cap_s
         self.config = LiveSessionConfig(
             input_audio_transcription=True,
             silence_duration_ms=silence_ms,
             proactive_video=proactive_video,
             thinking_level=thinking_level,
             media_resolution=media_resolution,
-            max_reconnects=1_000_000,
+            max_reconnects=max_reconnects,
+            max_rotation_window_s=max_rotation_window_s,
+            rotation_backoff_base_s=rotation_backoff_base_s,
+            rotation_backoff_cap_s=rotation_backoff_cap_s,
         )
         self.session: GeminiLiveSession | None = None
         self.frames_sent = 0
@@ -89,6 +104,11 @@ class GeminiLiveBackend:
             system_instruction=system,
             tools=tools,
         )
+        # Mirror the budget onto the session instance the rotation consults.
+        self.session.max_reconnects = self.config.max_reconnects
+        self.session.max_rotation_window_s = self.config.max_rotation_window_s
+        self.session.rotation_backoff_base_s = self.config.rotation_backoff_base_s
+        self.session.rotation_backoff_cap_s = self.config.rotation_backoff_cap_s
         await self.session.connect()
 
     @property
@@ -126,9 +146,12 @@ class GeminiLiveBackend:
                 yield LiveEvent("error", text=str(exc))
                 yield LiveEvent("closed")
                 return
+            except Exception as exc:  # malformed payloads etc: never raise out
+                yield LiveEvent("error", text=f"{type(exc).__name__}: {exc}"[:200])
+                yield LiveEvent("closed")
+                return
             if "error" in msg:
-                err = msg["error"]
-                yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
+                yield LiveEvent("error", text=error_text(msg.get("error")))
                 continue
             call = msg.get("toolCall")
             if isinstance(call, dict):

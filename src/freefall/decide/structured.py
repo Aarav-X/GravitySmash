@@ -77,6 +77,39 @@ For choice add choice (exact option) and probabilities (object mapping every opt
 to a number from 0 to 1). For score add score (number from 0 to levels minus 1)."""
 
 
+def _complete_json_object(raw):
+    """First complete top-level JSON object in `raw`, or None if not arrived yet.
+
+    Brace counting skips braces inside strings (honouring \" escapes), so a
+    `}` inside a string value does not end the object early.
+    """
+    start = raw.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(raw)):
+        ch = raw[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return raw[start : i + 1]
+    return None
+
+
 class StructuredDecider:
     def __init__(self, provider: Provider):
         self.provider = provider
@@ -104,13 +137,34 @@ class StructuredDecider:
             ],
         }
         messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
-        chunks = [
-            chunk
-            async for chunk in self.provider.stream(
-                messages, images=images, max_tokens=max(800, 128 * len(questions))
-            )
-        ]
-        raw = "".join(chunks).strip()
+        # Stop as soon as one complete JSON object has arrived instead of
+        # buffering the stream to EOF/[DONE]: the answers object is the
+        # whole contract, and trailing provider events add only latency.
+        # A balanced-but-invalid object keeps reading so the EOF path below
+        # reports it exactly as before (whole-reply json.loads).
+        stream = self.provider.stream(
+            messages, images=images, max_tokens=max(800, 128 * len(questions))
+        )
+        raw = ""
+        try:
+            async for chunk in stream:
+                raw += chunk
+                candidate = _complete_json_object(raw)
+                if candidate is None:
+                    continue
+                try:
+                    parsed = json.loads(candidate)
+                except ValueError:
+                    continue
+                return answers(questions, parsed["answers"], self.name, start)
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception:
+                    pass
+        raw = raw.strip()
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw[3:-3].removeprefix("json").strip()
         return answers(questions, json.loads(raw)["answers"], self.name, start)

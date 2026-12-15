@@ -92,6 +92,26 @@ def _unquote(text: str) -> str:
     return s
 
 
+def _unterminated_quote(text: str) -> bool:
+    """True when `text` starts with a quote that never closes on this line."""
+    s = text.strip()
+    if len(s) == 1:
+        return s in "\"'"
+    if len(s) < 2 or s[0] not in "\"'":
+        return False
+    quote = s[0]
+    i = 1
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return False
+        i += 1
+    return True
+
+
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
     s = _PREFIX.sub("", s, count=1)
@@ -142,6 +162,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return 0 <= x < width and 0 <= y < height
 
     if verb in STRING_VERBS:
+        _rest_nc = rest[1:].strip() if rest.startswith(":") else rest
+        if _unterminated_quote(_rest_nc):
+            return bad("unterminated quoted string")
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
         if not quoted and m.group(1)[0].isupper():
             return None  # "Type the query into..." is prose, not a command
@@ -247,6 +270,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         sub, _, tail = rest.partition(" ")
         sub = sub.lower()
         if sub == "add":
+            if _unterminated_quote(tail):
+                return bad("unterminated quoted string")
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")

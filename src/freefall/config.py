@@ -70,9 +70,18 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
+    # Shared secret between the Swift client and this brain, from
+    # FREEFALL_BRAIN_TOKEN (the env loop in load_config maps the field name).
+    # Empty = legacy unauthenticated mode (loopback binds only; see serve).
+    # Never logged: public_dict redacts it and telemetry excludes it.
+    brain_token: str = ""
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Cumulative planner input+output token budget per run; 0 = unlimited.
+    # Live mode has its own budget (usage + decision tokens).
+    max_total_tokens: int = 0
+    live_token_budget: int = 0  # 0 = unlimited
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -141,7 +150,10 @@ class Config:
 
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        if out.get("brain_token"):
+            out["brain_token"] = "<redacted>"
+        return out
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> None:

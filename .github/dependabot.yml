@@ -1,0 +1,26 @@
+# Weekly dependency updates. Pins in pyproject.toml are exact (==), so
+# Dependabot proposes one deliberate bump at a time. After merging a pip PR,
+# run `uv lock` and commit the refreshed uv.lock (Dependabot does not
+# regenerate it), or the frozen install in CI will refuse to sync.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps"
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "deps"
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

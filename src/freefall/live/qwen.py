@@ -18,12 +18,16 @@ differences handled here:
 Function calling on the realtime Omni models was not confirmed in the docs we
 read. If the model never calls tools, use Gemini Live or OpenAI Realtime.
 See the Live mode section of the README.
+
+Event/error handling is inherited from OpenAIRealtimeBackend.events(): error
+payloads go through live.base.error_text (str, dict, or missing all safe) and
+generator failures become error+closed events instead of raising.
 """
 from __future__ import annotations
 
 import base64
 
-from ..types import Frame, ToolSpec
+from ..types import Frame
 from .openai import OpenAIRealtimeBackend
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"

@@ -87,6 +87,18 @@ class LiveBackend(Protocol):
     async def close(self) -> None: ...
 
 
+def error_text(error: Any) -> str:
+    """Safe text for a backend `error` payload (str, dict, or missing)."""
+    if isinstance(error, str):
+        return error or "unknown"
+    if isinstance(error, dict):
+        value = error.get("code") or error.get("message") or error.get("status") or error.get("type")
+        return str(value) if value is not None else "unknown"
+    if error is None:
+        return "unknown"
+    return str(error)
+
+
 def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:
     """Linear resample of mono PCM16LE. Cheap and good enough for speech."""
     if src == dst or not pcm:
@@ -96,6 +108,14 @@ def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:
     a = array.array("h")
     a.frombytes(pcm[: len(pcm) // 2 * 2])
     n = len(a)
+    # Fast path: integer-ratio downsample. With src == k*dst the linear
+    # interpolation below lands exactly on input samples (fractional part
+    # zero), so taking every k-th sample is identical, just without the
+    # per-sample Python loop.
+    if dst > 0 and src > dst and src % dst == 0 and n:
+        k = src // dst
+        m = max(1, int(n * dst / src))
+        return a[::k][:m].tobytes()
     m = max(1, int(n * dst / src))
     out = array.array("h", bytes(2 * m))
     ratio = src / dst
