@@ -296,6 +296,15 @@ public final class ClientSession {
         send(EventType.inputTextAppend, ["text": text])
     }
 
+    /// Words heard on this Mac (push to talk). Carries the pointer at release
+    /// like `endAudio`, so a spoken "click" lands where the user points.
+    public func sendSpoken(_ text: String, pointer p: CGPoint) {
+        resumeInput()
+        send(EventType.inputTextAppend, SpokenText(text: text, pointer: ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())))
+    }
+
+    struct SpokenText: Encodable { let text: String; let pointer: ClientState.Point }
+
     public func sendAudio(_ chunk: Data, seq: UInt32) {
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }

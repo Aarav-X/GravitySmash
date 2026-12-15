@@ -275,6 +275,11 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Turn speech into text on this Mac", isOn: $state.hearOnMac)
+                Text(state.hearOnMac
+                     ? "Your recording stays on this Mac; only the words go to the brain. Works with any model, no key needed."
+                     : "The brain sends your recording to its speech-to-text service (OpenAI by default, which needs an OpenAI key).")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)

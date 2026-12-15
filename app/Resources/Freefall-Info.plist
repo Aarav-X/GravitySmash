@@ -36,6 +36,8 @@
 	<string>Freefall looks at your screen so it can see what you ask about and check its own work.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Freefall listens while you hold the talk key so you can ask for things with your voice.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Freefall turns what you say into text on this Mac, so voice works with any model and no transcription key.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Freefall uses Apple Events to control apps on your Mac when you ask it to.</string>
 	<key>NSAccessibilityUsageDescription</key>

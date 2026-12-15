@@ -126,8 +126,11 @@
     "InputTextAppend": {
       "x-events": ["input.text.append"], "x-direction": "client-to-brain",
       "type": "object", "required": ["text"], "additionalProperties": false,
-      "properties": {"text": {"type": "string"}},
-      "examples": [{"text": "show me a dry run"}]
+      "properties": {"text": {"type": "string"},
+        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
+          "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+          "description": "Spoken words transcribed on the client: the pointer when the talk keys were released, as in input.audio.end. Typed text carries none."}},
+      "examples": [{"text": "show me a dry run"}, {"text": "click", "pointer": {"x": 600, "y": 400}}]
     },
     "CommandResults": {
       "x-events": ["computer.command.results"], "x-direction": "client-to-brain", "x-swift": "CommandResults",

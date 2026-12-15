@@ -164,6 +164,10 @@ final class AppState: ObservableObject {
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
+    /// Push to talk turns speech into text on this Mac (Settings > Voice), so
+    /// voice works with any model and no transcription key. Off: the brain
+    /// transcribes the recording with its own speech-to-text service.
+    @Published var hearOnMac: Bool { didSet { defaults.set(hearOnMac, forKey: "hearOnMac") } }
 
     var speechSettings: SpeechSettings {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
@@ -198,6 +202,9 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
+    let transcriber = LocalTranscriber()
+    var recordingOnMac = false
+    var closingMic = false  // the short tail after the talk keys come up
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -226,6 +233,7 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        hearOnMac = d.object(forKey: "hearOnMac") as? Bool ?? true
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -575,31 +583,72 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, !closingMic else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
+        let onMac = hearOnMac
+        if onMac {
+            if LocalTranscriber.undecided {
+                LocalTranscriber.requestPermission { _ in }
+                overlay.model.showError("Allow Speech Recognition, then talk")
+                return
+            }
+            do { try transcriber.start() } catch {
+                overlay.model.showError(LocalTranscriber.allowed ? "Speech recognition unavailable" : "Allow Speech Recognition")
+                return
+            }
+        }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
+            if onMac { self.transcriber.append(c); return }
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
         do {
             try mic.start()
             listening = true
+            recordingOnMac = onMac
             overlay.model.set(state: .listening)
         } catch {
+            if onMac { transcriber.cancel() }
             overlay.model.showError("Microphone unavailable")
         }
     }
 
     func stopListening() {
         guard listening, !live else { return }
-        mic.stop()
         listening = false
-        session?.endAudio()
         overlay.model.set(state: .thinking)
+        guard recordingOnMac else {
+            mic.stop()  // hands over the last chunk first
+            session?.endAudio()
+            return
+        }
+        recordingOnMac = false
+        let pointer = Displays.pointer
+        // Keys often come up while the last word is still being said: keep
+        // the mic open a moment longer so it is not cut off.
+        closingMic = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            self.mic.stop()
+            self.closingMic = false
+            self.finishHeard(pointer: pointer)
+        }
+    }
+
+    private func finishHeard(pointer: CGPoint) {
+        transcriber.finish { [weak self] text in
+            guard let self else { return }
+            guard !text.isEmpty else { self.overlay.model.showError("Didn't catch that"); return }
+            if let session = self.session, self.status == .connected, self.disclosureAccepted {
+                session.sendSpoken(text, pointer: pointer)
+            } else {
+                self.ask(text)  // sent once the brain is up
+            }
+        }
     }
 
     // MARK: - Task bookkeeping
