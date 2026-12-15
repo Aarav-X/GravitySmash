@@ -1,4 +1,5 @@
 """Keep later speech in the transcript without replacing the first request."""
+
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,9 +17,15 @@ FULL = "open the calendar for me on Wednesday"
 NEXT = "scroll down"
 
 
-@pytest.mark.parametrize("started,final", [
-    ("complete", FIRST), ("partial", FULL), ("partial", ""), ("fast final", FULL),
-])
+@pytest.mark.parametrize(
+    "started,final",
+    [
+        ("complete", FIRST),
+        ("partial", FULL),
+        ("partial", ""),
+        ("fast final", FULL),
+    ],
+)
 def test_follow_up_does_not_replace_the_running_task(monkeypatch, started, final):
     async def run():
         running = asyncio.Event()

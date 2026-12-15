@@ -1,4 +1,5 @@
 """Exercise the CLI's stop path without installing hooks or opening a real device."""
+
 import asyncio
 from types import SimpleNamespace
 
@@ -55,7 +56,7 @@ def test_stop_during_voice_startup(monkeypatch, tmp_path, capsys, when):
         job = asyncio.create_task(cli._run_async(args, cfg))
         try:
             await asyncio.wait_for(started.wait(), 2)
-            monitor, = monitors
+            (monitor,) = monitors
             if when == "monitor lost":
                 monitor.killswitch.trigger("input monitor stopped")
             else:
