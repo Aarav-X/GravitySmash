@@ -130,6 +130,7 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
+- **Hands-free with DeepSeek.** DeepSeek has no realtime voice API, so `deepseek:hands-free` works one sentence at a time: say "Freefall" and what you want, and after a short pause it becomes a normal task for your model. "Freefall, stop" ends the task. Pick another wake word in Settings > Voice; **Test** there shows how speech-to-text writes it, and one click accepts that spelling too. The app uses it when DeepSeek is your model and no Gemini key is saved. To find the wake word, everything said near the microphone goes to DeepSeek while Live is on; sentences without it are dropped and never shown or stored by Freefall.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
@@ -340,6 +341,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 |---|---|---|
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| DeepSeek, in hands-free Live | Everything the microphone picks up; the screen with each task | While Live is on |
 | DeepSeek, if it is your model and no OpenAI key is saved | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
 

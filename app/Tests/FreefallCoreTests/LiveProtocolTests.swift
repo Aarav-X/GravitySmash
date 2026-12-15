@@ -42,6 +42,30 @@ import Testing
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
     }
 
+    @Test func deepSeekGetsHandsFreeOnlyWithoutARealtimeKey() {
+        let none: (String) -> Bool = { _ in false }
+        #expect(LiveProviders.forApp(nil, provider: "DeepSeek", hasKey: none) == "deepseek:hands-free")
+        #expect(LiveProviders.forApp(nil, provider: "DeepSeek", hasKey: { $0 == "GEMINI_API_KEY" }) == LiveProviders.appDefault)
+        // Another model's company never hears the user without being named.
+        #expect(LiveProviders.forApp(nil, provider: "OpenAI", hasKey: { $0 == "DEEPSEEK_API_KEY" }) == LiveProviders.appDefault)
+        #expect(BrainLaunch.brainKeyAccounts(provider: "DeepSeek", liveProvider: LiveProviders.handsFree)
+            == ["DEEPSEEK_API_KEY", "OPENAI_API_KEY"])
+        #expect(Disclosure.recipients(provider: "DeepSeek", liveProvider: LiveProviders.handsFree, openAIKey: false) == ["DeepSeek"])
+    }
+
+    @Test func wakeWordsAreCleanedAndBounded() {
+        #expect(WakeWord.clean("  Marcel\n") == "Marcel")
+        #expect(WakeWord.clean(" 12 ") == "Freefall")
+        #expect(WakeWord.spelling("Marselle.") == "Marselle")
+        #expect(WakeWord.spelling("Marselle, ouvre mes mails.") == "Marselle")
+        #expect(WakeWord.spelling("\u{9A6C}\u{585E}\u{5C14}\u{3002}") == "\u{9A6C}\u{585E}\u{5C14}")
+        #expect(WakeWord.spelling("On se voit demain à midi") == nil)
+        #expect(WakeWord.words("Marcel", spellings: ["Marselle"]) == ["Marcel", "Marselle"])
+        #expect(WakeWord.adding("marselle", to: ["Marselle"]) == ["Marselle"])
+        let many = (1...30).reduce([String]()) { WakeWord.adding("a\($1)", to: $0) }
+        #expect(WakeWord.words("Marcel", spellings: many).count == 12 && many.last == "a30")
+    }
+
     @Test func sessionCreateAdvertisesLiveCapabilities() throws {
         let c = SessionCreate(displays: [], mode: .background, inputBackend: "pid-events")
         #expect(c.capabilities == ["ax.query", "ax.elements", "live", "voice.out"])

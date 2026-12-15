@@ -337,7 +337,7 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                await self.live_start(d.get("provider"), d.get("wake_words"), d.get("wake_test") is True)
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -583,14 +583,19 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+    async def live_start(self, provider=None, wake_words=None, wake_test=False):
+        from ..live import LiveAgent, ProviderGrounder, Resolver, handsfree, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
         spec = provider or cfg.live_provider
         try:
+            if handsfree.is_hands_free(spec):
+                agent = handsfree.create(self, cfg, wake_words, wake_test)
+                await agent.start()
+                await self.live_started(agent)
+                return
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
         except ProviderError as exc:
             # No key for the Live model. Say so and keep the session open.
@@ -612,9 +617,12 @@ class Session:
             await backend.close()
             await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
             raise ValueError("live session failed to start")
+        await self.live_started(agent)
+
+    async def live_started(self, agent):
         self.live = agent
         self.audio.clear()
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+        await self.emit("live.state", on=True, provider=agent.backend.name, fps=agent.backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
     async def live_stop(self, notify=True):

@@ -50,15 +50,19 @@ public enum BrainLaunch {
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
-        let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
-                       "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
-                       "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keyAccount, liveKeyAccount(liveProvider), "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
+    }
+
+    /// The Keychain account a Live provider needs; nil for an unknown one.
+    public static func liveKeyAccount(_ spec: String) -> String? {
+        let vendor = spec.split(separator: ":").first.map { $0.lowercased() } ?? ""
+        return ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
+                "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
+                "openai": "OPENAI_API_KEY", "deepseek": "DEEPSEEK_API_KEY"][vendor]
     }
 
     /// Environment for the brain the app starts: the app's own environment,

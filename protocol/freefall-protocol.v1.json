@@ -202,8 +202,12 @@
     "LiveStart": {
       "x-events": ["live.start"], "x-direction": "client-to-brain", "x-swift": "LiveStart",
       "type": "object", "additionalProperties": false,
-      "properties": {"provider": {"type": ["string", "null"]}},
-      "examples": [{}]
+      "properties": {
+        "provider": {"type": ["string", "null"]},
+        "wake_words": {"description": "Hands-free listening: the wake word, then other spellings of it.", "type": "array", "maxItems": 12, "items": {"type": "string", "maxLength": 40}},
+        "wake_test": {"description": "Hands-free listening: report the first utterance as heard, start no task, then end.", "type": "boolean"}
+      },
+      "examples": [{}, {"provider": "deepseek:hands-free", "wake_words": ["Marcel", "Marselle"], "wake_test": true}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
@@ -379,7 +383,7 @@
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",
       "type": "object", "required": ["role", "text"], "additionalProperties": false,
-      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}},
+      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}, "wake": {"description": "In a wake word test: the text starts with the wake word.", "type": "boolean"}},
       "examples": [{"role": "agent", "text": "Opening the search field", "final": false}]
     },
     "LiveActivity": {

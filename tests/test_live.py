@@ -15,6 +15,7 @@ from freefall.live.agent import voiced
 from freefall.live.base import Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
+from freefall.live.handsfree import after_wake_word
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
 from freefall.server.session import Session
@@ -374,3 +375,150 @@ def test_missing_voice_keys_are_reported_and_keep_the_session(monkeypatch):
     assert live is None
     assert sent["live.state"]["on"] is False and "GEMINI_API_KEY" in sent["live.state"]["error"]
     assert "OpenAI key" in sent["error"]["message"]
+
+
+@pytest.mark.parametrize("heard, request_", [
+    # As DeepSeek wrote French and English voices saying "Freefall, ..."
+    ("Fréfale, ouvre mes mails.", "ouvre mes mails."),
+    ("Freefall ouvre mes mails.", "ouvre mes mails."),
+    ("Frival, stop.", "stop."),
+    ("Effraie fal. Clique sur Enregistrer.", "Clique sur Enregistrer."),
+    ("Dis frifal, écrit bonjour à Paul.", "écrit bonjour à Paul."),
+    ("Difréfale écrit bonjour à Paul.", "écrit bonjour à Paul."),
+    ("Hey, free fall! Open Safari", "Open Safari"),
+    ("Fréssal.", ""),
+    ("On a parlé de Fréfal hier avec Paul.", None),
+    ("Frivole, cette robe.", None),
+    ("Il fait frais, fallait prévenir.", None),
+    ("Frais fallacieux", None),
+    ("Ouvre mes mails.", None),
+    ("", None),
+])
+def test_wake_word(heard, request_):
+    assert after_wake_word(heard) == request_
+
+
+@pytest.mark.parametrize("names, heard, request_", [
+    (["Marcel"], "Marcel, ouvre Safari.", "ouvre Safari."),
+    (["Marcel"], "Dis Marcelle, ouvre Safari.", "ouvre Safari."),
+    (["Marcel"], "Marche un peu.", None),
+    (["Marcel"], "J'ai vu Marcel hier.", None),
+    (["Marcel"], "Freefall, ouvre Safari.", None),  # a chosen name replaces the default
+    (["Jarvis"], "Jar vis. Ouvre Safari.", "Ouvre Safari."),
+    (["Zoé"], "Zoé ouvre Safari", "ouvre Safari"),
+    (["Zoé"], "Zone libre", None),  # short names must match exactly
+    (["Friday", "Fraïdé"], "Fraidé, ouvre Safari.", "ouvre Safari."),  # a saved spelling
+    (["Mon Assistant"], "Mon assistant, stop", "stop"),
+])
+def test_chosen_wake_word(names, heard, request_):
+    assert after_wake_word(heard, names) == request_
+
+
+class HandsFreeWS:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, m):
+        self.sent.append(json.loads(m))
+
+    def of(self, kind):
+        return [m["data"] for m in self.sent if m["type"] == kind]
+
+
+def hands_free(monkeypatch, heard, *, start=None):
+    """A session in hands-free Live; each item of `heard` is one transcript."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    s, _ = local_session()
+    s.ws = HandsFreeWS()
+    s.started = []
+
+    async def started(text):
+        s.started.append(text)
+        if start:
+            await start(s)
+
+    async def transcribe(pcm, rate):
+        r = heard.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    s.start = started
+    return s, transcribe
+
+
+async def speak(s, times):
+    for _ in range(times):
+        for chunk in (tone(0.6), silence(0.9)):
+            for i in range(0, len(chunk), 1920):
+                s.media(bytes([2]) + b"\0" * 12 + chunk[i : i + 1920])
+        await asyncio.sleep(0.05)
+
+
+def test_hands_free_only_acts_after_the_wake_word(monkeypatch):
+    async def run():
+        s, stt = hands_free(monkeypatch, ["Mon secret est Rosebud.", "Frifal, ouvre mes mails.", "Fréfale.", "Écris bonjour.", "Et voilà."])
+        await s.live_start("deepseek:hands-free")
+        s.live.stt.transcribe = stt
+        await speak(s, 5)
+        await s.live_stop()
+        return s
+
+    s = asyncio.run(run())
+    assert s.started == ["ouvre mes mails.", "Écris bonjour."]
+    assert s.live is None and [m["on"] for m in s.ws.of("live.state")] == [True, False]
+    assert "Rosebud" not in json.dumps(s.ws.sent)  # never shown
+    assert "voilà" not in json.dumps(s.ws.sent, ensure_ascii=False)  # armed for one utterance
+
+
+def test_hands_free_stop_and_busy(monkeypatch):
+    async def run():
+        async def long_job(s):
+            s.job = asyncio.create_task(asyncio.sleep(60))
+
+        s, stt = hands_free(monkeypatch, ["Freefall, ouvre mes mails.", "Freefall, ouvre Safari.", "Arrête !"], start=long_job)
+        await s.live_start("deepseek:hands-free")
+        s.live.stt.transcribe = stt
+        await speak(s, 2)
+        busy = not s.job.done()
+        await speak(s, 1)
+        alive = s.live is not None
+        await s.live_stop()
+        return s, busy, alive
+
+    s, busy, alive = asyncio.run(run())
+    assert busy and s.started == ["ouvre mes mails."]
+    assert s.job.cancelled() and alive  # the task ends, listening goes on
+
+
+def test_hands_free_ends_after_repeated_stt_failures_and_without_a_key(monkeypatch):
+    async def run():
+        s, stt = hands_free(monkeypatch, [RuntimeError("STT HTTP 402")] * 3)
+        await s.live_start("deepseek:hands-free")
+        s.live.stt.transcribe = stt
+        await speak(s, 3)
+        ended = s.live is None
+        monkeypatch.delenv("DEEPSEEK_API_KEY")
+        await s.live_start("deepseek:hands-free")
+        return s, ended
+
+    s, ended = asyncio.run(run())
+    states = s.ws.of("live.state")
+    assert ended and s.live is None and [m["on"] for m in states] == [True, False, False]
+    assert "cannot transcribe" in states[1]["error"] and "DEEPSEEK_API_KEY" in states[2]["error"]
+
+
+def test_wake_word_test_reports_what_was_heard_and_starts_nothing(monkeypatch):
+    async def run():
+        s, stt = hands_free(monkeypatch, ["", "Marselle."])
+        await s.receive(json.dumps({"type": "live.start", "data": {
+            "provider": "deepseek:hands-free", "wake_words": ["Marcel"], "wake_test": True}}))
+        s.live.stt.transcribe = stt
+        await speak(s, 2)
+        with pytest.raises(ValueError):
+            await s.live_start("deepseek:hands-free", ["x"] * 13)
+        return s
+
+    s = asyncio.run(run())
+    assert s.ws.of("live.transcript") == [{"role": "user", "text": "Marselle.", "final": True, "wake": False}]
+    assert s.live is None and s.started == [] and s.ws.of("live.state")[-1]["on"] is False

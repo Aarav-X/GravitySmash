@@ -106,6 +106,14 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Hands-free listening: the word that starts a request (Settings > Voice)
+    /// and other spellings speech-to-text gives it, saved from a test.
+    @Published var wakeWord: String { didSet { defaults.set(wakeWord, forKey: "wakeWord") } }
+    @Published var wakeSpellings: [String] { didSet { defaults.set(wakeSpellings, forKey: "wakeSpellings") } }
+    @Published var wakeTest: WakeTest = .idle
+
+    enum WakeTest: Equatable { case idle, listening, heard(String, matches: Bool), failed(String) }
+
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// The first-run dry run: nil = not run, else what happened.
@@ -121,6 +129,7 @@ final class AppState: ObservableObject {
     var session: ClientSession?
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
+    private var wakeTestTimeout: DispatchWorkItem?
     var confirmStarted: [String: Date] = [:]
 
     init() {
@@ -141,6 +150,8 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         disclosureAccepted = d.bool(forKey: "disclosureAccepted")
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        wakeWord = WakeWord.clean(d.string(forKey: "wakeWord") ?? "")
+        wakeSpellings = d.stringArray(forKey: "wakeSpellings") ?? []
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -152,13 +163,22 @@ final class AppState: ObservableObject {
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
+    /// What the Live switch starts, given the model and the saved keys.
+    var liveSpec: String {
+        LiveProviders.forApp(liveProvider, provider: provider, hasKey: { KeychainStore.has(account: $0) })
+    }
+
+    var liveHint: String {
+        liveSpec == LiveProviders.handsFree ? "Hands-free: say \u{201C}\(wakeWord), \u{2026}\u{201D}" : "Talk while it watches and acts"
+    }
+
     // MARK: - What leaves the Mac
 
     /// Who receives data: the model's company, the Live model's (when Live is
     /// on, or always for the first-run screen), and OpenAI when its key is
     /// saved (speech-to-text and the safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? liveSpec : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"))
     }
 
@@ -169,7 +189,7 @@ final class AppState: ObservableObject {
 
     /// Something is going out right now: a task or a confirmation, push to
     /// talk, or Live. Otherwise frames stay with the brain on this Mac.
-    var isSharingNow: Bool { live || listening || label != .idle }
+    var isSharingNow: Bool { live || listening || wakeTest == .listening || label != .idle }
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
@@ -213,7 +233,7 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: liveSpec)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -327,7 +347,7 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
-            if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
+            if self.live { self.startLive(s) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -335,11 +355,23 @@ final class AppState: ObservableObject {
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
+            self.endWakeTest(.failed("Freefall lost its brain. Try again."), notify: false)
+        }
+        s.events.liveTranscript = { [weak self, weak s] t in
+            guard let self, let s, self.session === s, self.wakeTest == .listening, t.role == "user" else { return }
+            self.endWakeTest(.heard(t.text, matches: t.wake ?? false), notify: false)
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on {
+                self.endWakeTest(.failed(l.error ?? "Heard nothing. Try again."), notify: false)
+                self.endLive(notify: false)
+                self.liveDetail = l.error  // stays under the switch: why Live went off
+            } else if l.provider == LiveProviders.handsFree {
+                self.liveDetail = self.liveHint
+            } else {
+                self.liveDetail = l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
@@ -424,7 +456,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on == live { return }
+        if on == live || wakeTest == .listening { return }
         if !on { endLive(notify: true); return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if listening { stopListening() }
@@ -440,8 +472,65 @@ final class AppState: ObservableObject {
         }
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { startLive(session) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+    }
+
+    private func startLive(_ s: ClientSession) {
+        let handsFree = liveSpec == LiveProviders.handsFree
+        s.startLive(provider: liveSpec, wakeWords: handsFree ? WakeWord.words(wakeWord, spellings: wakeSpellings) : nil)
+    }
+
+    /// A new name starts without the old one's spellings.
+    func setWakeWord(_ name: String) {
+        let name = WakeWord.clean(name)
+        guard name != wakeWord else { return }
+        wakeWord = name
+        wakeSpellings = []
+        wakeTest = .idle
+        if live { endLive(notify: true) }  // the brain reads the name when Live starts
+    }
+
+    func addWakeSpelling(_ spelling: String) {
+        wakeSpellings = WakeWord.adding(spelling, to: wakeSpellings)
+        wakeTest = .idle
+    }
+
+    /// Say the wake word once and see how speech-to-text writes it. Starts no task.
+    func startWakeTest() {
+        guard wakeTest != .listening, !live, !listening else { return }
+        guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        guard let session, status == .connected else {
+            wakeTest = .failed("Freefall is not connected yet. Try again in a moment.")
+            connect()
+            return
+        }
+        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        mic.onChunk = { [weak self] c in
+            guard let self else { return }
+            self.audioSeq &+= 1
+            self.session?.sendAudio(c, seq: self.audioSeq)
+        }
+        do { try mic.start() } catch {
+            wakeTest = .failed("Microphone unavailable")
+            return
+        }
+        wakeTest = .listening
+        session.startLive(provider: LiveProviders.handsFree, wakeWords: WakeWord.words(wakeWord, spellings: wakeSpellings), wakeTest: true)
+        wakeTestTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in self?.endWakeTest(.failed("Heard nothing. Try again."), notify: true) }
+        wakeTestTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timeout)
+    }
+
+    func endWakeTest(_ result: WakeTest, notify: Bool) {
+        guard wakeTest == .listening else { return }
+        wakeTestTimeout?.cancel()
+        wakeTest = result
+        mic.stop()
+        if notify { session?.stopLive() }
+        overlay.model.setMicLevel(0)
+        overlay.model.set(state: .idle)
     }
 
     func endLive(notify: Bool) {
@@ -457,7 +546,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening, !live else { return }
+        guard !listening, !live, wakeTest != .listening else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()

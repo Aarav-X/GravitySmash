@@ -130,6 +130,37 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
 /// the offline fake stay reachable from `freefall-client` for development only.
+/// The wake word of hands-free listening and the spellings saved from a test.
+public enum WakeWord {
+    public static let standard = "Freefall"
+    public static let maxLength = 40
+    static let maxWords = 12  // what the brain accepts
+
+    public static func clean(_ name: String) -> String {
+        let t = name.components(separatedBy: .controlCharacters).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.contains(where: \.isLetter) ? String(t.prefix(maxLength)) : standard
+    }
+
+    /// What was heard, as a spelling to save: the part before the first comma
+    /// or full stop ("Marselle, open Safari"). Nil when that is not a name.
+    public static func spelling(_ heard: String) -> String? {
+        let first = heard.components(separatedBy: CharacterSet(charactersIn: ",.;:!?\u{3002}\u{FF0C}")).first { $0.contains(where: \.isLetter) } ?? ""
+        let t = first.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard t.contains(where: \.isLetter), t.count <= maxLength, t.split(separator: " ").count <= 3 else { return nil }
+        return t
+    }
+
+    public static func words(_ name: String, spellings: [String]) -> [String] {
+        Array(([clean(name)] + spellings).prefix(maxWords))
+    }
+
+    /// `spellings` with `new` added; the oldest one goes when the list is full.
+    public static func adding(_ new: String, to spellings: [String]) -> [String] {
+        guard !spellings.contains(where: { $0.caseInsensitiveCompare(new) == .orderedSame }) else { return spellings }
+        return Array((spellings + [new]).suffix(maxWords - 1))
+    }
+}
+
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
     public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
@@ -140,11 +171,32 @@ public enum LiveProviders {
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
     }
+
+    /// DeepSeek has no realtime voice model: the brain transcribes one
+    /// utterance at a time and acts on those that start with "Freefall".
+    public static let handsFree = "deepseek:hands-free"
+
+    /// What Live starts: the realtime model, or hands-free listening when
+    /// DeepSeek is the model and the realtime model's key is not saved.
+    public static func forApp(_ spec: String?, provider: String, hasKey: (String) -> Bool) -> String {
+        let realtime = forApp(spec)
+        guard BrainLaunch.provider(named: provider).vendor == "deepseek",
+              let account = BrainLaunch.liveKeyAccount(realtime), !hasKey(account) else { return realtime }
+        return handsFree
+    }
 }
 
 public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
-    public init(provider: String? = nil) { self.provider = provider }
+    /// Hands-free listening: the wake word, then other spellings of it.
+    public var wake_words: [String]?
+    /// Report the first utterance as heard, start no task, then end.
+    public var wake_test: Bool?
+    public init(provider: String? = nil, wakeWords: [String]? = nil, wakeTest: Bool? = nil) {
+        self.provider = provider
+        wake_words = wakeWords
+        wake_test = wakeTest
+    }
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
@@ -158,6 +210,7 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
+    public var wake: Bool?  // wake word test: the text starts with the wake word
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {

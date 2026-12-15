@@ -312,10 +312,10 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
+    public func startLive(provider: String? = nil, wakeWords: [String]? = nil, wakeTest: Bool? = nil) {
         stopped = false
         tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider))
+        send(EventType.liveStart, LiveStart(provider: provider, wakeWords: wakeWords, wakeTest: wakeTest))
     }
 
     public func stopLive() {
@@ -533,10 +533,11 @@ public final class ClientSession {
                            clip: inkClip(m)))
     }
 
-    /// A `say` line: the bubble, and the voice unless Live is talking itself.
+    /// A `say` line: the bubble, and the voice unless Live is talking itself
+    /// (hands-free listening has no voice of its own).
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if live == nil || live?.provider == LiveProviders.handsFree, !stopped { speaker?.speak(text) }
         events.say(text)
     }
 
