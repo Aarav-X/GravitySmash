@@ -808,7 +808,9 @@ async def _run_async(args, cfg: Config) -> int:
             return False
         if result.status != "done" and (live or result.status != "unverified"):
             return False
-        tasks.done(task.id)
+        # The planner may already have completed this task explicitly.
+        if (record := tasks.get(task.id)) and record.status != "done":
+            tasks.done(task.id)
         return True
 
     task_text = args.text

@@ -33,7 +33,9 @@ def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
 
         # A second planner turn makes any leaked follow-ups visible in the prompt.
         first = 'say "Which calendar?"\n' if outcome == "asked" else 'hold shift\nnote "calendar note"\n'
-        provider = FakeProvider(script=[first, 'done "ok"\n'])
+        # The second request explicitly finishes its task before returning success.
+        done = 'done "ok"\n'
+        provider = FakeProvider(script=[first, done, "task done 2\n" + done, done])
         stream = provider.stream
         prompts = []
 
@@ -100,6 +102,8 @@ def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome):
         try:
             assert [t.title for t in store.list()] == expected
             assert len(store.list("done")) == (3 if outcome == "done" else 0)
+            rows = store.db.execute("SELECT task_id FROM history WHERE kind='task_done' ORDER BY id").fetchall()
+            assert rows == ([(1,), (2,), (3,)] if outcome == "done" else [])
         finally:
             store.close()
 
