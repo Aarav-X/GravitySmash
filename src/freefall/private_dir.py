@@ -11,6 +11,10 @@ and the brain reads the ACL of an existing one. The ACL grants only the
 current user, SYSTEM and Administrators: the last two can take any file on
 the machine anyway, and the user profile's default ACL grants them too.
 
+On Windows only a folder that others can verifiably write to is refused. When
+an ACL call fails, Freefall prints a warning and starts, as it did before it
+checked ACLs, so a broken Win32 call never locks the user out.
+
 ctypes only, loaded on Windows only: no new dependency.
 """
 
@@ -53,17 +57,10 @@ def make_private_dir(path: str | Path) -> None:
     A folder that already exists keeps the permissions its owner gave it, as
     `mkdir(mode=0o700, exist_ok=True)` does on POSIX."""
     path = Path(path)
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        _make_private_dir_windows(path)
+    else:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.mkdir(mode=0o700)
-    except FileExistsError:
-        if not path.is_dir():
-            raise
-        return
-    _set_dacl(path, _private_sddl())
 
 
 def ensure_private_dir(path: str | Path, label: str) -> None:
@@ -71,7 +68,8 @@ def ensure_private_dir(path: str | Path, label: str) -> None:
 
     Others who could only read it are shut out; nothing can have been
     planted, so tightening is safe. Others who could write to it are refused
-    with PermissionError and the folder is left as it is."""
+    with PermissionError and the folder is left as it is. On Windows a check
+    or tightening that fails warns on stderr instead (see the module doc)."""
     path = Path(path)
     if sys.platform == "win32":
         _ensure_private_dir_windows(path, label)
@@ -87,21 +85,43 @@ def ensure_private_dir(path: str | Path, label: str) -> None:
         raise PermissionError(f"{label} must be private (0700)")
 
 
+def _warn(message: str) -> None:
+    print(f"warning: {message}", file=sys.stderr, flush=True)
+
+
+def _make_private_dir_windows(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+        return
+    try:
+        _set_dacl(path, _private_sddl())
+    except OSError as exc:
+        _warn(f"could not make {path} private ({exc}); it keeps the permissions of the folder above it")
+
+
 def _ensure_private_dir_windows(path: Path, label: str) -> None:
-    refused = PermissionError(f"{label} must be private: only you, SYSTEM and Administrators may open it")
-    make_private_dir(path)
-    me = _current_user_sid()
-    owner, aces = _read_security(path)
-    verdict = access_by_others(owner, aces, me)
+    _make_private_dir_windows(path)
+    try:
+        me = _current_user_sid()
+        verdict = access_by_others(*_read_security(path), me)
+    except OSError as exc:
+        _warn(f"could not check that {label} is private ({exc}); starting anyway")
+        return
     if verdict == "read":
         try:
             _set_dacl(path, _private_sddl())
-        except OSError:
-            raise refused from None
-        owner, aces = _read_security(path)
-        verdict = access_by_others(owner, aces, me)
-    if verdict != "none":
-        raise refused
+            verdict = access_by_others(*_read_security(path), me)
+        except OSError as exc:
+            _warn(f"could not make {label} private ({exc}); other accounts can still read it")
+            return
+    if verdict == "write":
+        raise PermissionError(f"{label} must be private: only you, SYSTEM and Administrators may change it")
+    if verdict == "read":
+        _warn(f"{label} is still readable by other accounts")
 
 
 def access_by_others(owner: str | None, aces: Iterable[tuple[int, int, int, str]] | None, me: str) -> str:
