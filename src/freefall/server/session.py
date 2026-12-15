@@ -17,7 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
-from ..audio.local_speech import LocalSpeechError
+from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -106,6 +106,27 @@ def insert_text(text):
     words = text.split()
     clean = ("".join(ch for ch in w if unicodedata.category(ch) not in ("Cc", "Cf")) for w in words)
     return " ".join(w for w in clean if w)
+
+
+def _transcription_error(spec: str, exc: Exception) -> str:
+    """Keep the reason visible in the app's 40-character overlay."""
+    import httpx
+
+    from ..audio.voice import stt_failure_reason
+
+    if is_local(spec):
+        return "On-device speech failed. Try typing."
+    # Local Whisper wraps transport errors with the server address.
+    if isinstance(exc.__cause__, httpx.TransportError):
+        exc = exc.__cause__
+    reason = stt_failure_reason(exc)
+    if reason.startswith("HTTP "):
+        return f"Transcription failed ({reason})."
+    return {
+        "timed out": "Speech service timed out. Try again.",
+        "no server answered": "Cannot reach the speech service.",
+        "network error": "Speech service connection failed.",
+    }.get(reason, "Transcription failed. Try typing.")
 
 
 class NoModel:
@@ -420,6 +441,7 @@ class Session:
 
     async def listen(self, pcm):
         try:
+            failure = None
             # Silence is never transcribed (nor sent to a cloud speech service).
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
@@ -428,9 +450,11 @@ class Session:
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
+            failure = "Speech recognized. Task did not start."
             if is_stop(text):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
+                failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
             if not self.guard_tripped():
@@ -456,7 +480,7 @@ class Session:
             await self.emit("error", code="audio", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
-            await self.emit("error", code="audio", message="Cannot transcribe or start task")
+            await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
