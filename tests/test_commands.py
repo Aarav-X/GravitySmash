@@ -1,4 +1,4 @@
-from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line
+from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line, quote
 
 
 def cmd(line, **kw):
@@ -54,6 +54,33 @@ def test_lenient_forms():
     assert cmd("press cmd + l").args["keys"] == ["cmd", "l"]
     assert cmd("hotkey cmd+t").verb == "press"
     assert cmd("doubleclick 3 4").verb == "double"
+
+
+def test_type_preserves_literal_quotes_and_apostrophes():
+    text = 'She’s reading “L’été” and ‘The Moon’ near "B".'
+    for prefix in ("type ", "type #7: "):
+        line = prefix + quote(text)
+        parsed = cmd(line, elements={7: {"role": "field"}})
+        assert parsed.args["text"] == text
+        assert parsed.raw.endswith(quote(text))
+    assert cmd("type “I’m here”").args["text"] == "I’m here"
+    assert cmd("type: „I’m here“").args["text"] == "I’m here"
+    assert cmd("write He said “hello”").args["text"] == "He said “hello”"
+    assert cmd("type #7 ‘I’m here’", elements={7: {}}).args["text"] == "I’m here"
+    assert isinstance(parse_line("type “I’m still writing"), Rejected)
+    assert isinstance(parse_line("type ‘I’m still writing"), Rejected)
+
+
+def test_instant_type_preserves_text_through_planning():
+    from freefall import instant
+
+    text = "I’m reading “The Moon”"
+    intent = instant.match(f"please type ‘{text}’")
+    assert intent is not None
+    assert intent.text == text
+    assert cmd(instant.plan(intent, 100, 100)[0]).args["text"] == text
+    assert instant.match("type don’t worry").text == "don’t worry"
+    assert instant.match("open Pat’s Files").text == "Pat's Files"
 
 
 def test_prose_is_ignored():
