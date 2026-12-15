@@ -40,7 +40,7 @@ extension AppState {
 
 struct RoutineMenu: View {
     @ObservedObject var state: AppState
-    @State private var editing: SavedRoutine?
+    @ViewState private var editing: SavedRoutine?
 
     var body: some View {
         if !state.savedRoutines.isEmpty || state.routineError != nil {
@@ -71,7 +71,7 @@ struct RoutineMenu: View {
 struct SaveRoutineButton: View {
     @ObservedObject var state: AppState
     let plan: RoutinePlan
-    @State private var editing = false
+    @ViewState private var editing = false
 
     var body: some View {
         Button("Save as routine…") { editing = true }
@@ -85,15 +85,15 @@ private struct RoutineEditor: View {
     let plan: RoutinePlan
     let existing: SavedRoutine?
     @Environment(\.dismiss) private var dismiss
-    @State private var name: String
-    @State private var problem: String?
-    @State private var deleting = false
+    @ViewState private var name: String
+    @ViewState private var problem: String?
+    @ViewState private var deleting = false
 
     init(state: AppState, plan: RoutinePlan, existing: SavedRoutine? = nil) {
         self.state = state
         self.plan = plan
         self.existing = existing
-        _name = State(initialValue: existing?.name ?? "")
+        _name = ViewState(initialValue: existing?.name ?? "")
     }
 
     var body: some View {
