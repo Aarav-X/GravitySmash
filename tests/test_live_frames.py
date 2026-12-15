@@ -1,7 +1,9 @@
 """Offline replays of Live's frame pump with a virtual clock."""
 
 import asyncio
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
@@ -54,7 +56,8 @@ def replay(monkeypatch, frames, *, until, fps=1.0, active=True, first_send_s=0.0
         return True
 
     backend.send_frame = send
-    # Advance both the ring poll and the pacing wait without changing asyncio's clock.
+    # Poll explicitly so the virtual clock can deliver frames during a wait.
+    monkeypatch.setattr(ring, "wait_for", partial(ring.wait_for, poll=0.015))
     monkeypatch.setattr(ring_module, "asyncio", SimpleNamespace(get_running_loop=lambda: clock, sleep=sleep))
     monkeypatch.setattr(live, "asyncio", SimpleNamespace(sleep=sleep))
     monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=clock.now))
@@ -97,6 +100,21 @@ def test_live_retries_a_declined_crop_without_advancing_the_baseline(monkeypatch
     assert attempts == [(0, 1), (2, 2), (4, 2)]
     assert "crop" in sent[-1][1].meta
     assert (metrics.frames_sent, metrics.crops_sent) == (2, 1)
+
+
+@pytest.mark.parametrize("fps", [1.0, 0.5])
+def test_live_skips_decoding_repeats_only_after_acceptance(monkeypatch, fps):
+    gap = 1 / fps
+    # The backend declines the change. The next two captures repeat it.
+    frames = [screen(0), screen(0.25, 16), screen(gap + 0.25, 16), screen(2 * gap + 0.25, 16)]
+    frames[2].changed = frames[3].changed = False
+    with patch.object(Image, "open", wraps=Image.open) as decode:
+        attempts, sent, metrics = replay(monkeypatch, frames, until=3 * gap + 0.1, fps=fps, refuse=2)
+
+    assert attempts == [(0, 1), (gap, 2), (2 * gap, 3)]
+    assert ("crop" in sent[-1][1].meta) == (fps == 0.5)
+    assert (metrics.frames_sent, metrics.frames_skipped) == (2, 1)
+    assert decode.call_count == 3  # Decode the retry, then skip the accepted source even after a crop.
 
 
 def test_live_discards_declined_change_if_screen_reverts(monkeypatch):

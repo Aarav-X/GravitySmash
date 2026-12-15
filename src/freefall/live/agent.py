@@ -321,6 +321,7 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_attempt, prev = 0, -1e9, None
+        accepted_jpeg: bytes | None = None
         while True:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
             keepalive = f is None
@@ -331,6 +332,12 @@ class LiveAgent:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
             if f is None:
+                continue
+            # A capture can repeat a declined change. Compare with the last
+            # accepted full source, even when the backend received a crop.
+            if not keepalive and f.jpeg == accepted_jpeg:
+                last_seq = f.seq
+                self.metrics.frames_skipped += 1
                 continue
             try:
                 with Image.open(BytesIO(f.jpeg)) as im:
@@ -355,6 +362,7 @@ class LiveAgent:
                     self.metrics.crops_sent += 1
                 last_seq = f.seq
                 prev = img
+                accepted_jpeg = f.jpeg
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
