@@ -43,7 +43,7 @@ def test_task_database_failure_stops_before_capture(tmp_path, monkeypatch, capsy
 def test_failed_schema_setup_closes_the_database(monkeypatch):
     db = Mock()
     db.executescript.side_effect = sqlite3.DatabaseError("schema unavailable")
-    monkeypatch.setattr(sqlite3, "connect", lambda *_: db)
+    monkeypatch.setattr(sqlite3, "connect", Mock(return_value=db))
 
     with pytest.raises(sqlite3.DatabaseError, match="schema unavailable"):
         TaskStore()
