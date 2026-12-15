@@ -53,12 +53,16 @@ def _display_number(device: str, fallback: int) -> int:
 def list_displays() -> list[DisplayGeometry]:
     ensure_dpi_aware()
     found: list[DisplayGeometry] = []
+    info_error: int | None = None
 
     def collect(hmonitor, _hdc, _rect, _lparam):
+        nonlocal info_error
         info = _MONITORINFOEXW()
         info.cbSize = ctypes.sizeof(_MONITORINFOEXW)
         if not user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
-            return True
+            # Skipping a monitor can change which screen a display index selects.
+            info_error = ctypes.get_last_error()
+            return False
         rect = info.rcMonitor
         found.append(
             DisplayGeometry(
@@ -75,7 +79,10 @@ def list_displays() -> list[DisplayGeometry]:
 
     # Keep a reference to the callback for the duration of the call.
     callback = _MONITORENUMPROC(collect)
-    if not user32.EnumDisplayMonitors(None, None, callback, 0):
+    ok = user32.EnumDisplayMonitors(None, None, callback, 0)
+    if info_error is not None:
+        raise OSError(info_error, "GetMonitorInfoW failed. Check your displays and try again.")
+    if not ok:
         raise OSError(ctypes.get_last_error(), "EnumDisplayMonitors failed")
     found.sort(key=lambda d: (not d.is_main, d.x, d.y))
     return found
