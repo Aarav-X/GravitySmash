@@ -44,7 +44,8 @@ public final class UserInputTap {
         let code = (kind == .keyDown || kind == .keyUp) ? UInt16(event.getIntegerValueField(.keyboardEventKeycode)) : nil
         let p = isKey ? nil : Optional(event.location)
         return ObservedInput(kind: kind, keyCode: code, userData: event.getIntegerValueField(.eventSourceUserData), time: time,
-                             x: p.map { Double($0.x) }, y: p.map { Double($0.y) })
+                             x: p.map { Double($0.x) }, y: p.map { Double($0.y) },
+                             modifiers: kind == .flagsChanged ? event.flags.rawValue & ObservedInput.modifierMask : nil)
     }
 
     /// How much pointer motion counts as the user taking over.

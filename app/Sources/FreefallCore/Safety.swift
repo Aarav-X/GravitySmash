@@ -47,15 +47,24 @@ public struct ObservedInput: Equatable, Sendable {
     /// Pointer location (Quartz global points) for mouse events, when known.
     public var x: Double?
     public var y: Double?
+    /// Modifier keys held after a `flagsChanged` event (`ObservedInput.modifierMask`
+    /// bits of CGEventFlags), when known.
+    public var modifiers: UInt64?
 
-    public init(kind: Kind, keyCode: UInt16? = nil, userData: Int64 = 0, time: Double, x: Double? = nil, y: Double? = nil) {
+    public init(kind: Kind, keyCode: UInt16? = nil, userData: Int64 = 0, time: Double, x: Double? = nil, y: Double? = nil,
+                modifiers: UInt64? = nil) {
         self.kind = kind
         self.keyCode = keyCode
         self.userData = userData
         self.time = time
         self.x = x
         self.y = y
+        self.modifiers = modifiers
     }
+
+    /// Caps Lock, Shift, Control, Option, Command and Fn in CGEventFlags.
+    /// Other bits (non-coalesced, device-specific) are left out on purpose.
+    public static let modifierMask: UInt64 = 0x0001_0000 | 0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x0010_0000 | 0x0080_0000
 
     public var isOurs: Bool { userData == Freefall.eventTag }
 }
@@ -64,6 +73,10 @@ public struct ObservedInput: Equatable, Sendable {
 ///
 /// - Agent-tagged events are ignored.
 /// - Esc twice within 1 s: `.killAll` (NACK scope "escape").
+/// - A `flagsChanged` event interrupts only when it adds a modifier to the
+///   ones already held. Releasing a modifier, or a repeat of the same state
+///   (Karabiner-Elements re-posts modifier state when the front app changes,
+///   #371), is not the user taking over; their own modifier press is.
 /// - Any other user key or mouse button/scroll while commands are in flight:
 ///   `.interrupt` (NACK scope "user-input").
 /// - Plain mouse motion interrupts only past `moveThreshold` events inside
@@ -82,6 +95,9 @@ public struct InputArbiter: Sendable {
     public var minTravel = 0.0
     private var moves: [(time: Double, x: Double?, y: Double?)] = []
     public private(set) var lastUserInput: Double?
+    /// Modifiers held after the last `flagsChanged` seen, ours included (a
+    /// re-post of a modifier Freefall pressed is not news).
+    private var heldModifiers: UInt64 = 0
 
     public init() {}
 
@@ -99,6 +115,11 @@ public struct InputArbiter: Sendable {
     }
 
     public mutating func observe(_ e: ObservedInput, agentBusy: Bool) -> Decision {
+        var addsModifier = true  // unknown modifier state: count it, as before
+        if e.kind == .flagsChanged, let now = e.modifiers.map({ $0 & ObservedInput.modifierMask }) {
+            addsModifier = now & ~heldModifiers != 0
+            heldModifiers = now
+        }
         if e.isOurs { return .ignore }
         if e.kind == .keyDown, e.keyCode == Keys.escapeKeyCode {
             lastUserInput = e.time
@@ -108,8 +129,10 @@ public struct InputArbiter: Sendable {
         lastUserInput = e.time
         guard agentBusy else { return .ignore }
         switch e.kind {
-        case .keyDown, .mouseDown, .scroll, .mouseDrag, .flagsChanged:
+        case .keyDown, .mouseDown, .scroll, .mouseDrag:
             return .interrupt
+        case .flagsChanged:
+            return addsModifier ? .interrupt : .ignore
         case .mouseMove:
             moves = moves.filter { e.time - $0.time <= moveWindow } + [(e.time, e.x, e.y)]
             guard moves.count >= moveThreshold else { return .ignore }

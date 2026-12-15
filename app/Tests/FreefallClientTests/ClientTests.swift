@@ -435,6 +435,27 @@ import Testing
         #expect(UserInputTap.observe(.tapDisabledByTimeout, event(.leftMouseDown), time: 4) == nil)
     }
 
+    @Test func tapReadsModifierStateFromFlagsChanged() {
+        let ev = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: true)!  // Command
+        ev.type = .flagsChanged
+        ev.flags = [.maskCommand, .maskNonCoalesced]
+        let o = UserInputTap.observe(.flagsChanged, ev, time: 1)
+        #expect(o?.kind == .flagsChanged)
+        #expect(o?.modifiers == CGEventFlags.maskCommand.rawValue)  // the non-coalesced bit is dropped
+        #expect(UserInputTap.observe(.keyDown, event(.keyDown, key: 0), time: 1)?.modifiers == nil)
+        // The mask is exactly Caps Lock, Shift, Control, Option, Command and Fn.
+        let keys: CGEventFlags = [.maskAlphaShift, .maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
+        #expect(ObservedInput.modifierMask == keys.rawValue)
+        // Through the tap: an untagged repeat of no modifiers is ignored, a real press interrupts.
+        let tap = UserInputTap(clock: SessionClock())
+        tap.agentBusy = { true }
+        let none = CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false)!
+        none.type = .flagsChanged
+        none.flags = []
+        #expect(tap.handle(UserInputTap.observe(.flagsChanged, none, time: 2)!) == .ignore)
+        #expect(tap.handle(UserInputTap.observe(.flagsChanged, ev, time: 3)!) == .interrupt)
+    }
+
     @Test func tapInterruptsWhileBusyAndEscTwiceKills() {
         let tap = UserInputTap(clock: SessionClock())
         var busy = true
