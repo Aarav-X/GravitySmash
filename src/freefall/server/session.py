@@ -858,11 +858,21 @@ class Session:
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.local_live import LocalLiveAgent
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
         spec = provider or cfg.live_provider
+        if spec == "local" or spec.startswith("local:"):
+            agent = LocalLiveAgent(self, silence_ms=max(350, int(cfg.live_silence_ms)))
+            await agent.start()
+            self.live = agent
+            self.audio.clear()
+            self.audio_overflow = False
+            await self.emit("live.state", on=True, provider=agent.backend.name, fps=agent.backend.max_fps, audio_rate=24000)
+            await self.label("Listening")
+            return
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
@@ -873,7 +883,7 @@ class Session:
                 error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
             )
             raise ValueError("live mode is off while voice stays on this Mac")
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
         grounder = None
         if cfg.grounder:
             try:
