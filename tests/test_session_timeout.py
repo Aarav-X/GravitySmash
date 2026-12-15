@@ -29,3 +29,22 @@ def test_session_timeout_reports_a_stopped_task_with_a_timeout_reason():
             await session.close()
 
     asyncio.run(run())
+
+
+def test_missing_frame_error_remains_visible_after_listening_label():
+    async def run():
+        session = Session(Config())
+        session.emit = AsyncMock()
+        task = session.tasks.add("check display", activate=True)
+        result = SimpleNamespace(status="error", summary="", error="no frames captured")
+        brain = SimpleNamespace(run=AsyncMock(return_value=result), cfg=SimpleNamespace(guide=False))
+        try:
+            await session.plan(brain, task)
+            assert session.status == "Listening"
+            session.emit.assert_awaited_with(
+                "error", code="error", message="No screen frame. Check Screen Recording."
+            )
+        finally:
+            await session.close()
+
+    asyncio.run(run())

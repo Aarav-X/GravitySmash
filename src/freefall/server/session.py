@@ -498,6 +498,7 @@ class Session:
             self.fresh_after = None
 
     async def plan(self, b, t):
+        failure = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -509,27 +510,24 @@ class Session:
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             no_frame = (result.error or "").startswith("no frames captured")
-            failure = "No screen frame. Check Screen Recording." if no_frame else "Task ended without verification"
-            self.tasks.note(result.summary or (failure if no_frame else result.status), t.id)
+            message = "No screen frame. Check Screen Recording." if no_frame else "Task ended without verification"
             if result.status != "done":
-                self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message=failure,
-                )
+                failure = (result.status, message)
+            self.tasks.note(result.summary or (message if no_frame else result.status), t.id)
         except TimeoutError:
-            message = "Task exceeded its time limit"
-            self.stopped.add(t.id)
-            self.tasks.note(message, t.id)
-            await self.emit("error", code="timeout", message=message)
+            failure = ("timeout", "Task exceeded its time limit")
+            self.tasks.note(failure[1], t.id)
         except Exception:
+            failure = ("task", "Task failed")
+        if failure:
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+        # The overlay replaces the previous message on each label update.
+        if failure:
+            await self.emit("error", code=failure[0], message=failure[1])
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
