@@ -62,6 +62,9 @@ make_app() {
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$BIN/$exe" "$app/Contents/MacOS/$name"
   cp "$plist" "$app/Contents/Info.plist"
+  if [ "$exe" = FreefallApp ]; then
+    "${PYTHON:-python3}" scripts/localize.py "$app/Contents/Resources"
+  fi
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi

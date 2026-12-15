@@ -6,13 +6,23 @@ import Foundation
 public enum BrainLaunch {
     /// A provider the app offers, with the brain's vendor prefix and key name.
     public struct Provider: Equatable, Sendable {
-        public let name: String  // shown in the UI and stored in UserDefaults
+        public let name: String  // stable picker tag and UserDefaults value
         public let vendor: String  // brain spec prefix
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        /// Keep the provider name stable in UserDefaults and picker tags.
+        public var displayName: String {
+            switch name {
+            case "Local": return String(localized: "Local")
+            case "Demo": return String(localized: "Demo")
+            case ChatGPTPlan.providerName: return String(localized: "ChatGPT plan")
+            default: return name
+            }
+        }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -41,7 +51,7 @@ public enum BrainLaunch {
 
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
-                 defaultModel: "google/gemini-3.1-flash-lite", keyHint: "One key for many models: openrouter.ai/keys"),
+                 defaultModel: "google/gemini-3.1-flash-lite", keyHint: String(localized: "One key for many models: openrouter.ai/keys")),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
                  defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
@@ -51,11 +61,11 @@ public enum BrainLaunch {
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
-                 defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
+                 defaultModel: "qwen2.5vl:7b", keyHint: String(localized: "Runs on this Mac with Ollama, no key needed")),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
-                 defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+                 defaultModel: "default", keyHint: String(localized: "Uses your own Codex CLI (codex login), no API key")),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
-                 defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+                 defaultModel: "demo", keyHint: String(localized: "A scripted model for a first look: no key, no network")),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -109,9 +119,9 @@ public enum BrainLaunch {
     /// in the app are not pushed to it.
     public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
         let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
+        let note = String(localized: "Using the brain already running at \(brainURL).")
         if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
+            return String(localized: "\(note) Your \(p.displayName) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account)).")
         }
         return note
     }
@@ -221,9 +231,9 @@ public enum BrainLaunch {
 
         /// Shown in Settings > Voice; English names, codes as Whisper takes them.
         public static let languages: [(code: String, name: String)] = [
-            ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
-            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
-            ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
+            ("", String(localized: "Detect automatically")), ("en", String(localized: "English")), ("es", String(localized: "Spanish")), ("fr", String(localized: "French")),
+            ("de", String(localized: "German")), ("pt", String(localized: "Portuguese (Brazil)")), ("ar", String(localized: "Arabic")), ("hi", String(localized: "Hindi")),
+            ("zh", String(localized: "Chinese")), ("ja", String(localized: "Japanese")), ("ko", String(localized: "Korean")), ("ru", String(localized: "Russian")),
         ]
 
         /// Extra `serve` arguments. Only known codes pass, so a stored value
@@ -292,7 +302,13 @@ public enum BrainLaunch {
     }
 
     public static let notInstalledMessage =
-        "Freefall could not find its brain. In the Freefall folder, run: make app"
+        String(localized: "Freefall could not find its brain. In the Freefall folder, run: make app")
+
+    static func portInUse(_ port: Int, locale: Locale = .current) -> String {
+        // A port is an identifier. Interpolating an Int can add grouping separators.
+        String(localized: "Port \(String(port)) is taken by another program. Quit it, or change the brain URL in Settings.",
+               locale: locale)
+    }
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download, not
@@ -301,24 +317,24 @@ public enum BrainLaunch {
         let t = logTail
         if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
             || t.contains("Library not loaded") || t.contains("code signature")) {
-            return "Freefall's built-in brain is damaged. Download Freefall again and replace the app."
+            return String(localized: "Freefall's built-in brain is damaged. Download Freefall again and replace the app.")
         }
         if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "The brain's Python setup is incomplete. In the Freefall folder, run: make app"
+            return String(localized: "The brain's Python setup is incomplete. In the Freefall folder, run: make app")
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
-            return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."
+            return portInUse(port)
         }
         if t.contains("must be private") {
-            return "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"
+            return String(localized: "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall")
         }
         if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
+            return String(localized: "The brain needs Python 3.11 or newer. Run: make app")
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {
-            return "The brain stopped: \(last.prefix(160))"
+            return String(localized: "The brain stopped: \(String(last.prefix(160)))")
         }
-        return "The brain did not start. See ~/Library/Logs/Freefall/brain.log"
+        return String(localized: "The brain did not start. See ~/Library/Logs/Freefall/brain.log")
     }
 }

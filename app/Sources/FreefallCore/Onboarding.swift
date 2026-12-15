@@ -18,13 +18,13 @@ public enum OnboardingStep: Int, CaseIterable, Sendable, Comparable {
     /// The short name in the progress indicator.
     public var name: String {
         switch self {
-        case .welcome: return "Welcome"
-        case .model: return "Model"
-        case .share: return "What is sent"
-        case .permissions: return "Permissions"
-        case .voice: return "Voice"
-        case .modes: return "Modes"
-        case .firstTry: return "First try"
+        case .welcome: return String(localized: "Welcome")
+        case .model: return String(localized: "Model")
+        case .share: return String(localized: "What is sent")
+        case .permissions: return String(localized: "Permissions")
+        case .voice: return String(localized: "Voice")
+        case .modes: return String(localized: "Modes")
+        case .firstTry: return String(localized: "First try")
         }
     }
 
@@ -54,7 +54,7 @@ public struct OnboardingFlow: Equatable, Sendable {
     public static let count = OnboardingStep.allCases.count
 
     /// "Step 3 of 7".
-    public var position: String { "Step \(step.rawValue + 1) of \(Self.count)" }
+    public var position: String { String(localized: "Step \(step.rawValue + 1) of \(Self.count)") }
 
     public var canGoBack: Bool { step != .welcome && !finished }
 

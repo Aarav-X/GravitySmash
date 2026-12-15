@@ -84,9 +84,9 @@ struct ModelArt: View {
     func on(_ names: [String]) -> Bool { names.contains(selected) }
     var body: some View {
         ZStack {
-            SkyChip(text: "ChatGPT plan", icon: "bubble.left.fill", on: on([ChatGPTPlan.providerName])).offset(x: -205, y: -24)
+            SkyChip(text: String(localized: "ChatGPT plan"), icon: "bubble.left.fill", on: on([ChatGPTPlan.providerName])).offset(x: -205, y: -24)
             SkyChip(text: "OpenAI", icon: "key.fill", on: on(["OpenAI"])).offset(x: -95, y: 22)
-            SkyChip(text: "Ollama, on this Mac", icon: "desktopcomputer", on: on(["Local"])).offset(x: -255, y: 28)
+            SkyChip(text: String(localized: "Ollama, on this Mac"), icon: "desktopcomputer", on: on(["Local"])).offset(x: -255, y: 28)
             SkyChip(text: "OpenRouter", on: selected == "OpenRouter").offset(x: 118, y: -26)
             SkyChip(text: "Anthropic", on: selected == "Anthropic").offset(x: 235, y: 10)
             SkyChip(text: "Gemini", on: selected == "Gemini").offset(x: 112, y: 30)
@@ -116,7 +116,7 @@ struct ShareArt: View {
                     }
                     .padding(10)
                 }
-                Text(privateApp.map { "Only \($0)" } ?? "Your screen")
+                Text(privateApp.map { String(localized: "Only \($0)") } ?? String(localized: "Your screen"))
                     .font(.system(size: 12, weight: .bold)).foregroundStyle(paperInk)
                     .padding(.horizontal, 9).frame(height: 22)
                     .background(Capsule().fill(paper)).overlay(Capsule().stroke(paperLine))
@@ -128,7 +128,7 @@ struct ShareArt: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if recipients.isEmpty {
-                    SkyChip(text: "This Mac only", icon: "desktopcomputer", on: true)
+                    SkyChip(text: String(localized: "This Mac only"), icon: "desktopcomputer", on: true)
                 } else {
                     ForEach(recipients.prefix(3), id: \.self) { SkyChip(text: $0, icon: "building.2.fill") }
                 }
@@ -142,9 +142,9 @@ struct PermissionsArt: View {
     let granted: [Bool]
     var body: some View {
         HStack(spacing: 26) {
-            tile("hand.tap.fill", "Act", granted[0])
-            tile("rectangle.dashed.badge.record", "See", granted[1])
-            tile("mic.fill", "Hear", granted[2])
+            tile("hand.tap.fill", String(localized: "Act"), granted[0])
+            tile("rectangle.dashed.badge.record", String(localized: "See"), granted[1])
+            tile("mic.fill", String(localized: "Hear"), granted[2])
         }
         .environment(\.colorScheme, .light)
     }
@@ -242,7 +242,7 @@ struct PracticeStage: View {
     static let rest = CGPoint(x: 610, y: 116)
 
     var query: String { phase.rawValue >= GuidePhase.typing.rawValue ? "Jev" : "" }
-    var result: String { phase == .done ? "Results for Jev: Jev Lindqvist" : "No search yet" }
+    var result: String { phase == .done ? String(localized: "Results for Jev: Jev Lindqvist") : String(localized: "No search yet") }
 
     var target: CGPoint {
         switch phase {
@@ -274,7 +274,7 @@ struct PracticeStage: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(paperInk2)
-                        Text(query.isEmpty ? "Search people" : query).font(.system(size: 13))
+                        Text(query.isEmpty ? String(localized: "Search people") : query).font(.system(size: 13))
                             .foregroundStyle(query.isEmpty ? paperInk2 : paperInk)
                         Spacer()
                     }

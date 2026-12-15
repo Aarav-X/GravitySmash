@@ -109,12 +109,31 @@ public enum Disclosure {
         return nil
     }
 
+    // Consent stores canonical identifiers. Localize only their presentation.
+    private static func displayName(_ identifier: String) -> String {
+        let server = "the Ollama server at "
+        if identifier.hasPrefix(server) {
+            let host = String(identifier.dropFirst(server.count))
+            return String(localized: "the Ollama server at \(host)")
+        }
+        let suffix = " model)"
+        if identifier.hasSuffix(suffix), let split = identifier.range(of: " (") {
+            let company = String(identifier[..<split.lowerBound])
+            let routed = String(identifier[split.upperBound...].dropLast(suffix.count))
+            return String(localized: "\(company) (\(routed) model)")
+        }
+        return identifier
+    }
+
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
         switch names.count {
         case 0: return ""
-        case 1: return names[0]
-        default: return names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        case 1: return displayName(names[0])
+        default:
+            let first = names.dropLast().map(displayName).joined(separator: ", ")
+            let last = displayName(names[names.count - 1])
+            return String(localized: "\(first) and \(last)")
         }
     }
 
@@ -123,16 +142,16 @@ public enum Disclosure {
     /// With memory on (the default) it also says what memory sends.
     public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         guard !recipients.isEmpty else {
-            let base = "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
+            let base = String(localized: "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running.")
             return memoryOn ? base + " " + memoryLocal : base
         }
         let base = voiceLocal
-            ? "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
+            ? String(localized: "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac.")
+            : String(localized: "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running.")
         return memoryOn ? base + " " + memorySent : base
     }
 
-    static let voiceStays = "; your voice stays on this Mac"
+    static let voiceStays = String(localized: "; your voice stays on this Mac")
 
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
@@ -151,9 +170,9 @@ public enum Disclosure {
     }
 
     /// Memory (Settings > Privacy), when the model is remote.
-    public static let memorySent = "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this Mac in ~/.freefall."
+    public static let memorySent = String(localized: "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this Mac in ~/.freefall.")
     /// Memory with a model on this Mac: nothing leaves it.
-    public static let memoryLocal = "Memory is on: your recent tasks and stated preferences stay on this Mac in ~/.freefall."
+    public static let memoryLocal = String(localized: "Memory is on: your recent tasks and stated preferences stay on this Mac in ~/.freefall.")
 
     /// The first-run screen for the current setup. The Live model's company
     /// is named only while Live is on: with Live off nothing goes to it, so
@@ -208,11 +227,11 @@ public enum Disclosure {
 
     /// The extra line when the disclosure is shown again: who is new.
     public static func newRecipientsLine(_ new: [String]) -> String? {
-        new.isEmpty ? nil : "New since you last agreed: \(list(new))."
+        new.isEmpty ? nil : String(localized: "New since you last agreed: \(list(new)).")
     }
 
     /// The line under it, next to the Private mode link.
-    public static let privateModeHint = "Private mode sends only the windows of one app you pick."
+    public static let privateModeHint = String(localized: "Private mode sends only the windows of one app you pick.")
 
     /// The menu-bar line. While Freefall works on something (a task, push to
     /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
@@ -220,10 +239,11 @@ public enum Disclosure {
     /// OpenAI when you ask".
     public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
         let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
-        if capture == .app && app == nil { return "Private: no app picked" }
-        if recipients.isEmpty { return "Stays on this Mac" }
-        guard active else { return "Shared with \(list(recipients)) when you ask" }
-        return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
+        if capture == .app && app == nil { return String(localized: "Private: no app picked") }
+        if recipients.isEmpty { return String(localized: "Stays on this Mac") }
+        guard active else { return String(localized: "Shared with \(list(recipients)) when you ask") }
+        let source = capture == .screen ? String(localized: "Screen") : app ?? ""
+        return "\(source) → \(recipients.map(displayName).joined(separator: ", "))"
     }
 
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
@@ -233,18 +253,18 @@ public enum Disclosure {
         let stays = voiceLocal ? voiceStays : ""
         switch capture {
         case .screen:
-            if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
+            if recipients.isEmpty { return String(localized: "Your screen, voice and app text stay on this Mac") }
             if voiceLocal {
-                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
-                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
+                return active ? String(localized: "Sending your screen and app text to \(list(recipients))\(stays)")
+                    : String(localized: "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)")
             }
-            return active ? "Sending your screen, voice and app text to \(list(recipients))"
-                : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
+            return active ? String(localized: "Sending your screen, voice and app text to \(list(recipients))")
+                : String(localized: "Shared with \(list(recipients)) when you ask: your screen, voice and app text")
         case .app:
-            guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
-            if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }
-            return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
-                : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
+            guard let app = targetApp, !app.isEmpty else { return String(localized: "Private mode: pick an app to share in Settings") }
+            if recipients.isEmpty { return String(localized: "Private: only \(app), and it stays on this Mac") }
+            return active ? String(localized: "Private: sending only \(app) to \(list(recipients))\(stays)")
+                : String(localized: "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)")
         }
     }
 }
