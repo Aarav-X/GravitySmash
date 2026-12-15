@@ -87,3 +87,53 @@ def test_desktop_app_builds(tmp_path, monkeypatch):
         assert "Open Notepad" in app.memory.snapshot()["summary"]
     finally:
         app.quit()
+
+
+# ---- theme: light/dark, a pickable accent, recolouring a live window
+def test_theme_builds_light_dark_and_custom_accent():
+    from freefall.winapp import theme as th
+
+    d, l = th.build("dark", "teal"), th.build("light", "teal")
+    assert d["DARK"] and not l["DARK"] and d["BG"] != l["BG"]
+    assert th.build("system", system_dark=False)["DARK"] is False
+    assert th.valid_accent("#abcdef") == "#ABCDEF" and th.valid_accent("nope") == "teal"
+    custom = th.build("dark", "#FF0000")
+    assert custom["ACCENT"].startswith("#") and custom["ACCENT"] != d["ACCENT"]
+    # white text on the light-theme accent must stay readable
+    assert th.build("light", "#FFFF00")["ON_ACCENT"] in ("#FDFDFD", "#06201C")
+
+
+def test_theme_values_are_distinct_so_recolouring_is_unambiguous():
+    from freefall.winapp import theme as th
+
+    for mode in ("dark", "light"):
+        for accent in ("teal", "indigo", "orange", "rose", "#FFFF00", "#101010"):
+            t = th.build(mode, accent)
+            vals = [v.lower() for k, v in t.items() if isinstance(v, str) and v.startswith("#") and k not in ("ALLOW", "ALLOW_HOVER", "ACCENT_NAME")]
+            assert len(vals) == len(set(vals)), f"two {mode}/{accent} tokens share a colour"
+
+
+def test_settings_keep_a_valid_theme_and_accent():
+    assert ws.sanitize({"theme": "light", "accent": "#00ff00"}) == {"theme": "light", "accent": "#00FF00"}
+    assert "theme" not in ws.sanitize({"theme": "neon"})
+    assert ws.sanitize({"accent": "bogus"}) == {"accent": "teal"}
+
+
+def test_switching_theme_recolours_a_live_window(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    tk = pytest.importorskip("tkinter")
+    try:
+        from freefall.winapp import ui
+
+        app = ui.FreefallDesktopApp(WinAppConfig(auto_serve=False, theme="dark"), minimized=True)
+    except tk.TclError as exc:
+        pytest.skip(f"no display: {exc}")
+    try:
+        dark_bg = str(app.root.cget("bg")).lower()
+        app.set_theme(mode="light", accent="indigo")
+        assert str(app.root.cget("bg")).lower() == ui.BG.lower() != dark_bg
+        assert app.cfg.theme == "light" and app.cfg.accent == "indigo"
+        assert ws.load()["theme"] == "light"
+    finally:
+        app.quit()

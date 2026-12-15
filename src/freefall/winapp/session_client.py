@@ -53,6 +53,8 @@ class WinAppConfig:
     privacy_ack: bool = False  # the first-run privacy note was accepted
     speak_replies: bool = True
     confirmations: bool = True
+    theme: str = "system"  # system | light | dark
+    accent: str = "teal"  # a preset name or #rrggbb
     drive_consent: bool = False
     capabilities: tuple[str, ...] = ("draw", "draw.visible", "live", "voice.out")
     modes: tuple[str, ...] = ("dry-run", "background", "drive", "guide")

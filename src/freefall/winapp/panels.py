@@ -75,7 +75,7 @@ def open_memory_notes(app) -> None:
 
     row = tk.Frame(mem, bg=ui.BG)
     row.pack(fill="x", pady=(10, 0))
-    tk.Button(row, text="Save", command=save_mem, bg=ui.ACCENT, fg="#FFFFFF", relief="flat", bd=0, padx=14, pady=5, font=ui.FONT_BOLD).pack(side="right")
+    tk.Button(row, text="Save", command=save_mem, bg=ui.ACCENT, fg=ui.ON_ACCENT, relief="flat", bd=0, padx=14, pady=5, font=ui.FONT_BOLD).pack(side="right")
     tk.Button(row, text="Forget all", command=forget_all, bg=ui.SURFACE_2, fg=ui.FG_DIM, relief="flat", bd=0, padx=12, pady=5, font=ui.FONT_SM).pack(side="right", padx=8)
     load_mem()
 

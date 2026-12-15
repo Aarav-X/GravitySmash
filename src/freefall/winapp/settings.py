@@ -27,6 +27,8 @@ PERSISTED = (
     "open_box_hotkey",
     "stt_base_url",
     "privacy_ack",
+    "theme",
+    "accent",
 )
 # Decider values the brain does not accept: "off" is not a decider.
 _BAD_DECIDERS = {"off"}
@@ -50,6 +52,12 @@ def sanitize(data: dict[str, Any]) -> dict[str, Any]:
                 out[name] = v
         elif isinstance(v, str):
             out[name] = v.strip()
+    if "theme" in out and out["theme"].lower() not in ("system", "light", "dark"):
+        del out["theme"]
+    if "accent" in out:
+        from .theme import valid_accent
+
+        out["accent"] = valid_accent(out["accent"])
     if out.get("decider", "").lower() in _BAD_DECIDERS:
         out["decider"] = ""
     if out.get("stt", "").lower() in _BAD_STT:

@@ -24,22 +24,28 @@ from .panels import open_memory_notes
 from .recorder import NoteRecorder, make_transcriber
 from .secrets import KeyStore
 from .session_client import AppCallbacks, BrainSessionClient, WinAppConfig
+from . import theme
 from .tray import TrayIcon
 
-# Palette — Obsidian & Cobalt dark Fluent style
-BG = "#0E1117"
-SURFACE = "#161B22"
-SURFACE_2 = "#1F2631"
-BORDER = "#2A3240"
-FG = "#F3F4F6"
-FG_DIM = "#9BA3B4"
-FG_MUTED = "#6B7280"
-ACCENT = "#3B82F6"
-ACCENT_HOVER = "#2563EB"
-GREEN = "#22C55E"
-AMBER = "#F59E0B"
-RED = "#EF4444"
-PURPLE = "#A855F7"
+# Palette: set by _set_palette() from theme.build(); these defaults are the dark/teal theme.
+_TOKENS = (
+    "BG SURFACE SURFACE_2 BORDER FG FG_DIM FG_MUTED ACCENT ACCENT_HOVER ACCENT_SOFT ACCENT_TEXT ON_ACCENT "
+    "GREEN AMBER RED PURPLE HOVER LOG_BG OK_BG OK_FG WARN_BG WARN_FG BANNER_BG BANNER_FG ERR_BG ERR_FG "
+    "ERR_STRONG LIVE_BG LIVE_FG ALLOW ALLOW_HOVER"
+).split()
+PAL: dict[str, Any] = {}
+
+
+def _set_palette(t: dict[str, Any]) -> None:
+    """Rebind the colour names below. Widgets built afterwards use the new colours."""
+    global PAL
+    PAL = t
+    g = globals()
+    for k in _TOKENS:
+        g[k] = t[k]
+
+
+_set_palette(theme.build("dark"))
 
 FONT_UI = ("Segoe UI", 10)
 FONT_SM = ("Segoe UI", 9)
@@ -88,7 +94,7 @@ QUICK_CHIPS = [
 ]
 
 
-def _style_win11(win: tk.Misc, bg_hex: str = BG) -> None:
+def _style_win11(win: tk.Misc, bg_hex: str | None = None) -> None:
     """Apply Win11 DWM dark title bar, caption color, border, and rounded corners."""
     if sys.platform != "win32":
         return
@@ -104,19 +110,22 @@ def _style_win11(win: tk.Misc, bg_hex: str = BG) -> None:
             v = c_int(val)
             dwm.DwmSetWindowAttribute(target, attr, ctypes.byref(v), ctypes.sizeof(v))
 
+        bg_hex = bg_hex or BG
+        bd = BORDER
         r, g, b = int(bg_hex[1:3], 16), int(bg_hex[3:5], 16), int(bg_hex[5:7], 16)
         colorref = (b << 16) | (g << 8) | r
-        set_attr(20, 1)  # DWMWA_USE_IMMERSIVE_DARK_MODE
+        set_attr(20, 1 if PAL.get("DARK", True) else 0)  # DWMWA_USE_IMMERSIVE_DARK_MODE
         set_attr(33, 2)  # DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
         set_attr(35, colorref)  # DWMWA_CAPTION_COLOR
-        set_attr(34, 0x0040322A)  # DWMWA_BORDER_COLOR
+        set_attr(34, (int(bd[5:7], 16) << 16) | (int(bd[3:5], 16) << 8) | int(bd[1:3], 16))  # DWMWA_BORDER_COLOR
     except Exception:
         pass
 
 
 def _bind_hover(widget: tk.Widget, normal_bg: str, hover_bg: str) -> None:
-    widget.bind("<Enter>", lambda _e: widget.configure(bg=hover_bg), add="+")
-    widget.bind("<Leave>", lambda _e: widget.configure(bg=normal_bg), add="+")
+    widget._hover = (normal_bg, hover_bg)  # retint() swaps these when the theme changes
+    widget.bind("<Enter>", lambda _e: widget.configure(bg=widget._hover[1]), add="+")
+    widget.bind("<Leave>", lambda _e: widget.configure(bg=widget._hover[0]), add="+")
 
 
 class ConfirmationPill:
@@ -142,7 +151,7 @@ class ConfirmationPill:
 
         top = tk.Frame(card, bg=SURFACE)
         top.pack(fill="x")
-        tk.Label(top, text="CONFIRM ACTION", bg="#3B290B", fg=AMBER, font=FONT_XS, padx=7, pady=2).pack(side="left")
+        tk.Label(top, text="CONFIRM ACTION", bg=WARN_BG, fg=AMBER, font=FONT_XS, padx=7, pady=2).pack(side="left")
         cd_lbl = tk.Label(top, text="", bg=SURFACE, fg=FG_DIM, font=FONT_SM)
         cd_lbl.pack(side="right")
         bar = tk.Canvas(card, height=4, bg=SURFACE_2, highlightthickness=0, bd=0)
@@ -169,7 +178,7 @@ class ConfirmationPill:
             command=lambda: self._respond(False),
             bg=SURFACE_2,
             fg=FG,
-            activebackground="#2D3748",
+            activebackground=HOVER,
             activeforeground=FG,
             relief="flat",
             bd=0,
@@ -179,15 +188,15 @@ class ConfirmationPill:
             cursor="hand2",
         )
         deny_btn.pack(side="right", padx=(8, 0))
-        _bind_hover(deny_btn, SURFACE_2, "#2D3748")
+        _bind_hover(deny_btn, SURFACE_2, HOVER)
 
         allow_btn = tk.Button(
             btns,
             text="Allow",
             command=lambda: self._respond(True),
-            bg="#16A34A",
+            bg=ALLOW,
             fg="#FFFFFF",
-            activebackground="#15803D",
+            activebackground=ALLOW_HOVER,
             activeforeground="#FFFFFF",
             relief="flat",
             bd=0,
@@ -197,7 +206,7 @@ class ConfirmationPill:
             cursor="hand2",
         )
         allow_btn.pack(side="right")
-        _bind_hover(allow_btn, "#16A34A", "#15803D")
+        _bind_hover(allow_btn, ALLOW, ALLOW_HOVER)
 
         win.bind("<Escape>", lambda _e: self._respond(False))
         win.bind("<Return>", lambda _e: self._respond(True))
@@ -290,7 +299,7 @@ class AnswerCardWindow:
         hdr = tk.Frame(card, bg=SURFACE)
         hdr.pack(fill="x", pady=(0, 8))
         tk.Label(
-            hdr, text="FREEFALL ANSWER", bg="#16294A", fg="#93C5FD", font=FONT_XS, padx=7, pady=2
+            hdr, text="FREEFALL ANSWER", bg=ACCENT_SOFT, fg=ACCENT_TEXT, font=FONT_XS, padx=7, pady=2
         ).pack(side="left")
 
         close_btn = tk.Button(
@@ -376,7 +385,7 @@ class AnswerCardWindow:
             pady=2,
         )
         body.tag_configure("bold", font=(FONT_UI[0], FONT_UI[1], "bold"))
-        body.tag_configure("h", font=(FONT_UI[0], FONT_UI[1] + 1, "bold"), foreground="#93C5FD")
+        body.tag_configure("h", font=(FONT_UI[0], FONT_UI[1] + 1, "bold"), foreground=ACCENT_TEXT)
         body.tag_configure("code", font=FONT_MONO, background=SURFACE_2)
         body.tag_configure("bullet", foreground=ACCENT)
         for chunk, tag in parse_markdown(cleaned):
@@ -430,6 +439,7 @@ class FreefallDesktopApp:
     def __init__(self, cfg: WinAppConfig | None = None, minimized: bool = False):
         self.cfg = cfg or WinAppConfig()
         app_settings.apply_to(self.cfg, app_settings.load())  # non-secret choices from last time
+        _set_palette(theme.build(self.cfg.theme, self.cfg.accent))
         self.minimized = minimized
         self.keystore = KeyStore()
         try:
@@ -448,6 +458,8 @@ class FreefallDesktopApp:
         self.root = tk.Tk()
         self.root.title("Freefall")
         self.root.configure(bg=BG)
+        self._style_ttk()
+        self.root.after(4000, self._poll_theme)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self._hide)
 
@@ -606,9 +618,9 @@ class FreefallDesktopApp:
         _bind_hover(hide_btn, SURFACE_2, BORDER)
 
         # Actionable alert banner (hidden by default)
-        self._banner = tk.Frame(outer, bg="#2A1D12", highlightbackground=AMBER, highlightthickness=1, padx=10, pady=8)
+        self._banner = tk.Frame(outer, bg=BANNER_BG, highlightbackground=AMBER, highlightthickness=1, padx=10, pady=8)
         self._banner_lbl = tk.Label(
-            self._banner, text="", bg="#2A1D12", fg="#FDE68A", font=FONT_SM, wraplength=275, justify="left", anchor="w"
+            self._banner, text="", bg=BANNER_BG, fg=BANNER_FG, font=FONT_SM, wraplength=275, justify="left", anchor="w"
         )
         self._banner_lbl.pack(side="left", fill="x", expand=True)
         self._banner_fix_btn = tk.Button(
@@ -631,9 +643,9 @@ class FreefallDesktopApp:
             self._banner,
             text="✕",
             command=self._dismiss_banner,
-            bg="#2A1D12",
-            fg="#FDE68A",
-            activebackground="#3B290B",
+            bg=BANNER_BG,
+            fg=BANNER_FG,
+            activebackground=WARN_BG,
             activeforeground=FG,
             relief="flat",
             bd=0,
@@ -715,7 +727,7 @@ class FreefallDesktopApp:
             text=f"Hold Mic ({self._hotkey_label()})",
             bg=SURFACE_2,
             fg=FG,
-            activebackground="#7F1D1D",
+            activebackground=ERR_STRONG,
             activeforeground=FG,
             relief="flat",
             bd=0,
@@ -750,9 +762,9 @@ class FreefallDesktopApp:
             text="Send ↵",
             command=self._submit_text,
             bg=ACCENT,
-            fg="#FFFFFF",
+            fg=ON_ACCENT,
             activebackground=ACCENT_HOVER,
-            activeforeground="#FFFFFF",
+            activeforeground=ON_ACCENT,
             relief="flat",
             bd=0,
             padx=12,
@@ -769,8 +781,8 @@ class FreefallDesktopApp:
             command=self._stop_active,
             bg=SURFACE_2,
             fg=RED,
-            activebackground="#450A0A",
-            activeforeground="#FCA5A5",
+            activebackground=ERR_BG,
+            activeforeground=ERR_FG,
             relief="flat",
             bd=0,
             padx=9,
@@ -779,7 +791,7 @@ class FreefallDesktopApp:
             cursor="hand2",
         )
         stop_btn.pack(side="right", padx=(0, 6))
-        _bind_hover(stop_btn, SURFACE_2, "#3F1D24")
+        _bind_hover(stop_btn, SURFACE_2, ERR_BG)
 
         # Quick actions + notes
         chips = tk.Frame(outer, bg=BG)
@@ -862,10 +874,10 @@ class FreefallDesktopApp:
         self._logs_btn.pack(side="left")
         tk.Label(footer, text="Esc×2 Stop · Minimizes to Tray", bg=BG, fg=FG_MUTED, font=FONT_XS).pack(side="right")
 
-        self._log_drawer = tk.Frame(outer, bg="#0A0D12", highlightbackground=BORDER, highlightthickness=1)
+        self._log_drawer = tk.Frame(outer, bg=LOG_BG, highlightbackground=BORDER, highlightthickness=1)
         self._log_box = tk.Text(
             self._log_drawer,
-            bg="#0A0D12",
+            bg=LOG_BG,
             fg=FG_DIM,
             font=FONT_MONO,
             height=7,
@@ -1024,7 +1036,7 @@ class FreefallDesktopApp:
     def _on_live_state(self, data: dict[str, Any]) -> None:
         self._live_on = bool(data.get("on"))
         if self._live_on:
-            self._live_btn.configure(text="● Live On", bg="#581C87", fg="#F3E8FF")
+            self._live_btn.configure(text="● Live On", bg=LIVE_BG, fg=LIVE_FG)
         else:
             self._live_btn.configure(text="● Live", bg=SURFACE_2, fg=FG_DIM)
 
@@ -1080,11 +1092,11 @@ class FreefallDesktopApp:
 
     def _render_activity(self) -> None:
         state_colors = {
-            "running": ("#1E3A5F", "#93C5FD", "Running"),
-            "done": ("#143322", "#86EFAC", "Done"),
-            "stopped": ("#3A2410", "#FCD34D", "Stopped"),
-            "cancelled": ("#3A2410", "#FCD34D", "Cancelled"),
-            "error": ("#451A1A", "#FCA5A5", "Error"),
+            "running": (ACCENT_SOFT, ACCENT_TEXT, "Running"),
+            "done": (OK_BG, OK_FG, "Done"),
+            "stopped": (WARN_BG, WARN_FG, "Stopped"),
+            "cancelled": (WARN_BG, WARN_FG, "Cancelled"),
+            "error": (ERR_BG, ERR_FG, "Error"),
         }
         bg, fg, label = state_colors.get(self._active_state, (SURFACE_2, FG_DIM, "Idle"))
         self._task_badge.configure(bg=bg, fg=fg, text=label)
@@ -1167,7 +1179,7 @@ class FreefallDesktopApp:
             top_r.pack(fill="x")
             tk.Label(top_r, text=label, bg=SURFACE, fg=FG_DIM, font=FONT_XS).pack(side="left")
             if self.keys.get(env_name):
-                tk.Label(top_r, text="Saved", bg="#143322", fg="#86EFAC", font=FONT_XS, padx=6).pack(side="right")
+                tk.Label(top_r, text="Saved", bg=OK_BG, fg=OK_FG, font=FONT_XS, padx=6).pack(side="right")
             var = tk.StringVar(value=self.keys.get(env_name, ""))
             key_vars[env_name] = var
             tk.Entry(
@@ -1264,8 +1276,8 @@ class FreefallDesktopApp:
                 badge, info = probe_rows[pr.name]
                 badge.configure(
                     text=pr.badge,
-                    bg="#143322" if pr.up else "#3A2410",
-                    fg="#86EFAC" if pr.up else "#FCD34D",
+                    bg=OK_BG if pr.up else WARN_BG,
+                    fg=OK_FG if pr.up else WARN_FG,
                 )
                 info.configure(text=f"{pr.name}: " + (", ".join(pr.models[:3]) if pr.models else pr.url))
                 if pr.name == "Ollama" and pr.models:
@@ -1285,6 +1297,8 @@ class FreefallDesktopApp:
             padx=8, pady=2, font=FONT_XS, cursor="hand2",
         ).pack(side="right")
         refresh_probes()
+
+        self._appearance_card(body)
 
         btns = tk.Frame(body, bg=BG)
         btns.pack(fill="x")
@@ -1321,10 +1335,109 @@ class FreefallDesktopApp:
             padx=14, pady=6, font=FONT_SM, cursor="hand2",
         ).pack(side="right", padx=(8, 0))
         tk.Button(
-            btns, text="Save & Reconnect", command=save_and_apply, bg=ACCENT, fg="#FFFFFF",
-            activebackground=ACCENT_HOVER, activeforeground="#FFFFFF", relief="flat", bd=0,
+            btns, text="Save & Reconnect", command=save_and_apply, bg=ACCENT, fg=ON_ACCENT,
+            activebackground=ACCENT_HOVER, activeforeground=ON_ACCENT, relief="flat", bd=0,
             padx=16, pady=6, font=FONT_BOLD, cursor="hand2",
         ).pack(side="right")
+
+    # ---- appearance: light / dark / system and the accent colour -------------------------------
+    def set_theme(self, mode: str | None = None, accent: str | None = None) -> None:
+        """Switch theme or accent now: rebind the palette, recolour what is on screen, remember it."""
+        if mode in theme.MODES:
+            self.cfg.theme = mode
+        if accent is not None:
+            self.cfg.accent = theme.valid_accent(accent)
+        old, new = dict(PAL), theme.build(self.cfg.theme, self.cfg.accent)
+        _set_palette(new)
+        mapping = theme.colour_map(old, new)
+        theme.retint(self.root, mapping)
+        self._style_ttk()
+        for w in [self.root, *[c for c in self.root.winfo_children() if isinstance(c, tk.Toplevel)]]:
+            try:
+                _style_win11(w, str(w.cget("bg")))
+            except Exception:
+                pass
+        app_settings.save(app_settings.collect(self.cfg))
+
+    def _style_ttk(self) -> None:
+        """ttk boxes (dropdowns, tabs) ignore bg=; give them the palette through a style."""
+        try:
+            st = ttk.Style(self.root)
+            st.theme_use("clam")
+            st.configure("TCombobox", fieldbackground=SURFACE_2, background=SURFACE_2, foreground=FG,
+                         bordercolor=BORDER, lightcolor=SURFACE_2, darkcolor=SURFACE_2, arrowcolor=FG_DIM,
+                         insertcolor=FG)
+            st.map("TCombobox", fieldbackground=[("readonly", SURFACE_2)], foreground=[("readonly", FG)])
+            st.configure("TNotebook", background=BG, bordercolor=BORDER)
+            st.configure("TNotebook.Tab", background=SURFACE, foreground=FG_DIM, padding=(12, 5))
+            st.map("TNotebook.Tab", background=[("selected", SURFACE_2)], foreground=[("selected", FG)])
+            self.root.option_add("*TCombobox*Listbox.background", SURFACE_2)
+            self.root.option_add("*TCombobox*Listbox.foreground", FG)
+            self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+            self.root.option_add("*TCombobox*Listbox.selectForeground", ON_ACCENT)
+        except tk.TclError:
+            pass
+
+    def _poll_theme(self) -> None:
+        """Follow the Windows light/dark setting while the theme is "system"."""
+        try:
+            if self.cfg.theme == "system" and theme.build("system")["DARK"] != PAL.get("DARK"):
+                self.set_theme()
+            self.root.after(4000, self._poll_theme)
+        except tk.TclError:
+            pass  # the window is gone
+
+    def _appearance_card(self, parent: tk.Misc) -> None:
+        tk.Label(parent, text="Appearance", bg=BG, fg=FG, font=FONT_BOLD).pack(anchor="w", pady=(2, 6))
+        card = tk.Frame(parent, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=10)
+        card.pack(fill="x", pady=(0, 10))
+        row = tk.Frame(card, bg=SURFACE)
+        row.pack(fill="x")
+        tk.Label(row, text="Theme", bg=SURFACE, fg=FG_DIM, font=FONT_SM, width=8, anchor="w").pack(side="left")
+        mode_btns: dict[str, tk.Button] = {}
+        sw_row = tk.Frame(card, bg=SURFACE)
+        swatches: dict[str, tk.Label] = {}
+
+        def paint() -> None:
+            for k, b in mode_btns.items():
+                on = k == self.cfg.theme
+                b.configure(bg=ACCENT if on else SURFACE_2, fg=ON_ACCENT if on else FG_DIM)
+            cur = theme.valid_accent(self.cfg.accent)
+            for k, sw in swatches.items():
+                sw.configure(highlightbackground=FG if k == cur else SURFACE, highlightthickness=2)
+
+        def pick_mode(m: str) -> None:
+            self.set_theme(mode=m)
+            paint()
+
+        for m, label in (("system", "System"), ("light", "Light"), ("dark", "Dark")):
+            b = tk.Button(row, text=label, command=lambda m=m: pick_mode(m), relief="flat", bd=0, padx=14, pady=4,
+                          font=FONT_SM, cursor="hand2")
+            b.pack(side="left", padx=(0, 4))
+            mode_btns[m] = b
+        sw_row.pack(fill="x", pady=(10, 0))
+        tk.Label(sw_row, text="Colour", bg=SURFACE, fg=FG_DIM, font=FONT_SM, width=8, anchor="w").pack(side="left")
+
+        def pick_accent(a: str) -> None:
+            self.set_theme(accent=a)
+            paint()
+
+        for name, hex_ in theme.ACCENTS.items():
+            sw = tk.Label(sw_row, width=3, height=1, bg=hex_, cursor="hand2", highlightthickness=2)
+            sw.pack(side="left", padx=(0, 8))
+            sw.bind("<Button-1>", lambda _e, n=name: pick_accent(n))
+            swatches[name] = sw
+
+        def custom() -> None:
+            from tkinter import colorchooser
+
+            _rgb, hex_ = colorchooser.askcolor(color=PAL.get("ACCENT"), parent=card, title="Pick a colour")
+            if hex_:
+                pick_accent(hex_)
+
+        tk.Button(sw_row, text="Custom...", command=custom, bg=SURFACE_2, fg=FG_DIM, relief="flat", bd=0,
+                  padx=10, pady=3, font=FONT_XS, cursor="hand2").pack(side="left")
+        paint()
 
     def _accept_privacy(self) -> None:
         self.cfg.privacy_ack = True
@@ -1371,7 +1484,7 @@ class FreefallDesktopApp:
             self._recorder = None
             self._show_banner("Microphone is not available.", show_fix=False)
             return
-        self._note_btn.configure(text="\u25a0 Stop note", bg="#7F1D1D")
+        self._note_btn.configure(text="\u25a0 Stop note", bg=ERR_STRONG)
         self._append_log("[note] recording; click Stop note to save")
 
     def _note_saved(self, path) -> None:
