@@ -168,7 +168,7 @@ struct PopoverView: View {
                     HStack {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
                         Spacer()
-                        Text(elapsed(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                        Text(elapsed(t.duration ?? 0)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
                         Button { state.stop() } label: {
                             HStack(spacing: 4) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
@@ -227,7 +227,7 @@ struct PopoverView: View {
                     StepGlyph(status: t.landed ? .done : .failed)
                     Text(t.title).font(T.body).foregroundStyle(P.ink).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(formatDuration(t.duration)).font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
+                    Text(t.duration.map(formatDuration) ?? "—").font(T.mono.monospacedDigit()).foregroundStyle(P.ink3)
                     Text(ago(t.started)).font(T.caption).foregroundStyle(P.ink3).frame(width: 34, alignment: .trailing)
                 }
                 .frame(height: 26)

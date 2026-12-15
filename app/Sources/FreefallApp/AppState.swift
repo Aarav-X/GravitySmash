@@ -27,13 +27,16 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     /// session, so the raw task id is not unique. Nil in older records.
     var run: String?
     var title: String
-    var state: String  // active | queued | done | stopped
+    var state: String  // active | queued | done | stopped | interrupted
     var started: Date
     var ended: Date?
     var mode: String
     var notes: [String] = []
     var steps: [Step] = []
-    var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
+    var duration: Double? {
+        if let ended { return ended.timeIntervalSince(started) }
+        return state == "active" ? Date().timeIntervalSince(started) : nil
+    }
     var landed: Bool { state == "done" }
 }
 
@@ -664,9 +667,14 @@ enum HistoryStore {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("history.json")
     }
-    static func load() -> [TaskRecord] {
+    static func load(from url: URL = Self.url) -> [TaskRecord] {
         guard let d = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+        guard var tasks = try? JSONDecoder().decode([TaskRecord].self, from: d) else { return [] }
+        // The new app process cannot resume a task from an earlier session.
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            tasks[i].state = "interrupted"
+        }
+        return tasks
     }
     static func save(_ t: [TaskRecord]) {
         if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
