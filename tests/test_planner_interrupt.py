@@ -1,4 +1,5 @@
 """User takeover can arrive while a streamed command is being assessed."""
+
 import asyncio
 
 import pytest
@@ -27,8 +28,9 @@ def test_takeover_discards_the_pending_action_and_replans(action, risk):
             return True
 
         scripts = [f'{action}\npress tab\ndone "old"\n', 'done "fresh"\n']
-        brain, provider, backend, _ = make(scripts, decider=Delayed({"risk": risk, "step_done": 0.99}),
-                                           dry_run=False, app_response_timeout_s=0.01)
+        brain, provider, backend, _ = make(
+            scripts, decider=Delayed({"risk": risk, "step_done": 0.99}), dry_run=False, app_response_timeout_s=0.01
+        )
         brain.gate.live = True
         brain.gate.confirm = confirm
         provider.chunk = 1000  # all lines queued together
@@ -49,8 +51,9 @@ def test_takeover_discards_the_pending_action_and_replans(action, risk):
 
 
 def test_typing_yes_at_the_prompt_still_confirms_the_action():
-    brain, _, backend, _ = make('type "sample"\n', decider=FakeDecider({"risk": 4}),
-                                 dry_run=False, max_turns=1, app_response_timeout_s=0.01)
+    brain, _, backend, _ = make(
+        'type "sample"\n', decider=FakeDecider({"risk": 4}), dry_run=False, max_turns=1, app_response_timeout_s=0.01
+    )
 
     async def confirm(cmd, verdict):
         # The terminal monitor observes the user's own confirmation keystrokes.
@@ -63,7 +66,8 @@ def test_typing_yes_at_the_prompt_still_confirms_the_action():
     assert [e.text for e in backend.posted] == ["sample"]
 
 
-def test_interrupted_assessment_finishes_the_client_check_without_acting():
+@pytest.mark.parametrize("when", ["before", "started", "assessment", "finished", "finished hold"])
+def test_interrupted_client_batch_stops_without_acting(when):
     from freefall.config import Config
     from freefall.server.session import Session
 
@@ -74,21 +78,54 @@ def test_interrupted_assessment_finishes_the_client_check_without_acting():
 
         async def emit(kind, **fields):
             events.append((kind, fields))
+            if kind == "computer.safety.started" and when == "started":
+                brain.interrupt("user input")
+            if kind == "computer.safety.finished" and when.startswith("finished"):
+                brain.interrupt("needs_replan")
 
         session.emit = emit
         brain = session.brain()
         assess = brain.gate.assess
 
-        async def interrupted(*args):
-            verdict = await assess(*args)
+        async def interrupted(*args, **kwargs):
+            verdict = await assess(*args, **kwargs)
             brain.interrupt("needs_replan")
             return verdict
 
-        brain.gate.assess = interrupted
-        await brain.raw(["click 1 1", "press tab"])
-        assert brain.executor.backend.posted == []
-        started, = [data for kind, data in events if kind == "computer.safety.started"]
-        finished, = [data for kind, data in events if kind == "computer.safety.finished"]
-        assert finished["cmd_id"] == started["cmd_id"] and finished["outcome"] == "block"
+        if when == "before":
+            brain.killswitch.trigger("stopped")
+        elif when == "assessment":
+            brain.gate.assess = interrupted
+        await brain.raw(["hold shift" if when == "finished hold" else "click 1 1", "press tab"])
+        assert brain.executor.backend.posted == [] and brain.timings == []
+        assert not session.held
+        if when == "before":
+            assert events == []
+            return
+        assert not brain.killswitch.stopped
+        assert [kind for kind, _ in events] == ["computer.safety.started", "computer.safety.finished"]
+        started, finished = (data for _, data in events)
+        assert finished["cmd_id"] == started["cmd_id"]
+        if not when.startswith("finished"):
+            assert finished["outcome"] == "block"
 
     asyncio.run(run())
+
+
+def test_interrupted_attempts_do_not_count_as_repeated_clicks():
+    brain, _, backend, _ = make(["click 1 1\n"] * 3, dry_run=False, app_response_timeout_s=0.01)
+    assess = brain.gate.assess
+    attempts = 0
+
+    async def interrupt_twice(*args, **kwargs):
+        nonlocal attempts
+        verdict = await assess(*args, **kwargs)
+        attempts += 1
+        if attempts <= 2:
+            brain.interrupt("user input")
+        return verdict
+
+    brain.gate.assess = interrupt_twice
+    result = asyncio.run(brain.run("click the field"))
+    assert [t.turn for t in result.timings] == [3]
+    assert [e.kind for e in backend.posted].count("mouse_down") == 1
