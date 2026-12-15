@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
+    var panelHotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
 
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
@@ -74,10 +75,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.show("disclosure")
         }
 
-        hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
+        hotkey = Hotkey(id: 1, keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
+        panelHotkey = Hotkey(id: 2, keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | shiftKey),
+                             down: { [weak self] in self?.toggleCommandUI() },
+                             up: {})
         if !state.onboarded { show("onboarding") } else { state.connect() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !state.onboarded { show("onboarding") } else { openCommandUI() }
+        return true
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -109,8 +118,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func togglePopover() {
-        guard let b = statusItem?.button else { return }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        toggleCommandUI()
+    }
+
+    func toggleCommandUI() {
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        if let w = windows["ask"], w.isVisible, NSApp.isActive {
+            w.orderOut(nil)
+            return
+        }
+        openCommandUI()
+    }
+
+    func openCommandUI() {
+        if let b = statusItem?.button,
+           CommandUI.presentation(
+               buttonFrame: b.window?.frame,
+               screenFrame: b.window?.screen?.frame,
+               windowVisible: (b.window?.isVisible ?? false) && (b.window?.occlusionState.contains(.visible) ?? false)
+           ) == .popover
+        {
+            windows["ask"]?.orderOut(nil)
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        show("ask")
     }
 
     func show(_ name: String) {
@@ -120,10 +156,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = AppWindows.make(name, state: state) { [weak self] in
-            self?.windows[name]?.close()
-            if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }
+        let w = AppWindows.make(
+            name, state: state,
+            onboardingDone: { [weak self] in
+                self?.windows[name]?.close()
+                if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
+            },
+            openSettings: { [weak self] in self?.show("settings") },
+            openHistory: { [weak self] in self?.show("history") }
+        )
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
@@ -132,8 +173,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 }
 
+enum CommandUI {
+    enum Presentation: Equatable { case popover, window }
+
+    /// Anchor the popover to the status bar button when it is visibly on screen;
+    /// otherwise fall back to a floating window (e.g. when a MacBook notch or
+    /// crowded menu bar hides the status item).
+    static func presentation(buttonFrame: CGRect?, screenFrame: CGRect?, windowVisible: Bool) -> Presentation {
+        guard windowVisible, let button = buttonFrame, let screen = screenFrame,
+              button.width > 0, button.height > 0, screen.intersects(button) else {
+            return .window
+        }
+        return .popover
+    }
+}
+
 enum AppWindows {
-    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
+    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {},
+                     openSettings: @escaping () -> Void = {}, openHistory: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         var title = "Freefall"
@@ -153,7 +210,8 @@ enum AppWindows {
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
             title = "What Freefall sends"
         default:
-            view = AnyView(PopoverView(state: state).background(.regularMaterial))
+            view = AnyView(PopoverView(state: state, openSettings: openSettings, openHistory: openHistory)
+                .background(.regularMaterial))
         }
         let host = NSHostingController(rootView: view)
         let w = NSWindow(contentViewController: host)
@@ -167,6 +225,10 @@ enum AppWindows {
             // Quiet chrome like the mock: no visible title, content runs under the bar.
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
+        }
+        if name == "ask" {
+            w.level = .floating
+            w.isMovableByWindowBackground = true
         }
         return w
     }
@@ -199,14 +261,16 @@ enum StatusIcon {
     }
 }
 
-/// Global hotkey with press and release (push to talk), via Carbon.
+/// Global hotkey with press and release (push to talk / panel toggle), via Carbon.
 final class Hotkey {
+    let id: UInt32
     var ref: EventHotKeyRef?
     var handler: EventHandlerRef?
     let down: () -> Void
     let up: () -> Void
 
-    init(keyCode: UInt32, modifiers: UInt32, down: @escaping () -> Void, up: @escaping () -> Void) {
+    init(id: UInt32 = 1, keyCode: UInt32, modifiers: UInt32, down: @escaping () -> Void, up: @escaping () -> Void) {
+        self.id = id
         self.down = down
         self.up = up
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
@@ -215,10 +279,21 @@ final class Hotkey {
         InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
             guard let data, let event else { return noErr }
             let hk = Unmanaged<Hotkey>.fromOpaque(data).takeUnretainedValue()
+            var hkID = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hkID
+            )
+            guard status == noErr, hkID.id == hk.id else { return OSStatus(eventNotHandledErr) }
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
-        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: id), GetApplicationEventTarget(), 0, &ref)
     }
 
     deinit {
