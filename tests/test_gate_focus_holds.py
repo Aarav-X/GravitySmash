@@ -55,6 +55,7 @@ async def replay(
     focus_late=False,
     decider_fails=False,
     fail_after_refusal=False,
+    platform=None,
 ):
     """Run `task` with the fake planner writing `script`. Risk questions score
     0.1, or the decider raises (`decider_fails`) so the offline check
@@ -77,7 +78,7 @@ async def replay(
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
     state = dict(held=[], frontmost_app="FixtureApp", pointer=dict(x=1, y=1))
-    async with client(decider="fake") as (ws, s):
+    async with client(decider="fake", platform=platform) as (ws, s):
         if elements:
             await send(ws, "ax.elements", **payload(*elements))
         if focus is not None and not focus_late:
@@ -154,7 +155,9 @@ def test_hold_return_on_the_focused_send_button_asks(monkeypatch):
     ],
 )
 def test_held_modifiers_count_for_the_send_shortcuts(monkeypatch, script):
-    ran, asked, _ = run(monkeypatch, [COMPOSE], script, focus=dict(role="AXTextArea", title="Message"))
+    ran, asked, _ = run(
+        monkeypatch, [COMPOSE], script, focus=dict(role="AXTextArea", title="Message"), platform="macos"
+    )
     assert len(asked) == 1 and asked[0].split(" (")[0] in ("press return", "hold return", "press d")
     assert "hold cmd" in ran and not any(x in ran for x in ("press return", "hold return", "press d"))
 

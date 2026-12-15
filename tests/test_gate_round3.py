@@ -58,6 +58,7 @@ async def replay(
     delay_s=0.0,
     fail_after_refusal=False,
     until_ran=None,
+    platform=None,
 ):
     """Run a task; the fake planner writes `script` (a list: one entry per
     turn), risk scores 0.1, `focus` is the client's ax_focus before the
@@ -68,7 +69,7 @@ async def replay(
     planner = FakeProvider(script=script, delay_s=delay_s)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     ran, asked = [], []
-    async with client(decider="fake") as (ws, s):
+    async with client(decider="fake", platform=platform) as (ws, s):
         if elements:
             await send(ws, "ax.elements", **payload(*elements))
         if focus is not None:
@@ -195,7 +196,7 @@ def test_every_line_break_in_typed_text_asks(brk):
     ],
 )
 def test_typing_under_held_modifiers_is_a_chord(monkeypatch, script):
-    ran, asked = run(monkeypatch, [SEARCH], [script], focus=FIELD)
+    ran, asked = run(monkeypatch, [SEARCH], [script], focus=FIELD, platform="macos")
     assert len(asked) == 1 and asked[0].startswith("type ")
     assert not any(x.startswith("type ") for x in ran)
 

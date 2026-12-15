@@ -53,7 +53,7 @@ def test_a_line_break_still_keeps_the_typed_field(monkeypatch):
 # ------------------------------------------------ 2: lines that never ran
 def test_a_refused_turn_does_not_leave_its_planned_focus(monkeypatch):
     turns = ['type #3 "Jev"\npress tab\n', 'press cmd+space\ntype #3 "x"\n', 'press return\ndone "x"\n']
-    ran, asked = run(monkeypatch, [SEARCH, DELETE], turns, step_done=0.0, delay_s=0.05)
+    ran, asked = run(monkeypatch, [SEARCH, DELETE], turns, step_done=0.0, delay_s=0.05, platform="macos")
     assert 'type #3 "x"' not in ran  # skipped with the refused shortcut
     assert asked == [f"press return {UNKNOWN}"], asked
     assert "press return" not in ran
