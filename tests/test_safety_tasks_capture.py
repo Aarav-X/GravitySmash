@@ -6,6 +6,7 @@ from PIL import Image
 from freefall.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
 from freefall.capture.ring import FrameRing
 from freefall.commands import parse_line
+from freefall.decide.base import Answer
 from freefall.decide.fake import FakeDecider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
@@ -102,6 +103,32 @@ def test_timed_out_decider_still_asks_for_a_pixel_click_in_a_send_task():
     gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05)
     v = run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
     assert v.backend.startswith("local") and v.action == "allow"
+
+
+class NoScoreDecider:
+    """A third-party decider that answers without a risk score."""
+
+    name = "no-score"
+
+    def __init__(self, empty: bool = False):
+        self.empty = empty
+
+    async def decide(self, questions, *, text="", images=(), state=None):
+        if self.empty:
+            return []
+        return [Answer(q.name, q.kind, backend=self.name) for q in questions]
+
+
+def test_decider_without_a_score_falls_back_to_local_heuristic():
+    # A missing score used to read as "no risk" and the action ran unchecked.
+    # Now it counts as a failed decider, so the offline check still asks.
+    for decider in (NoScoreDecider(), NoScoreDecider(empty=True)):
+        gate = SafetyGate(decider)
+        v = run(gate.check(parse_line("click 500 300"), None, "Task: send the email to Bob"))
+        assert v.action == "confirm" and v.backend.startswith("local (decider failed"), v
+        assert v.risk is not None
+        v = run(SafetyGate(decider).check(parse_line("click 500 300"), None, "Task: open the weather app"))
+        assert v.action == "allow" and v.backend.startswith("local"), v
 
 
 def test_live_confirmation_callback():

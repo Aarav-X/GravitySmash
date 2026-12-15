@@ -185,8 +185,14 @@ class SafetyGate:
                 answers = await asyncio.wait_for(
                     self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
                 )
+                # Any Decider can sit here (CONTRIBUTING invites new ones). One
+                # that answers with no score must not let the action through
+                # unchecked: treat it like a failed decider.
+                if not answers or answers[0].score is None:
+                    raise ValueError("decider gave no risk score")
                 backend = getattr(self.decider, "name", "decider")
             except Exception as exc:
+                answers = None
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is None:
             # The keyword heuristic cannot see the screen. With an element it
