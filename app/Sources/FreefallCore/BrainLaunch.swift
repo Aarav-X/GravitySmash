@@ -172,8 +172,15 @@ public enum BrainLaunch {
     /// then `uv run` in the repo. `exists` is injected for tests.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String,
+                               deciderSpec: String? = nil, grounderSpec: String? = nil,
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        var serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        if let d = deciderSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
+            serve += ["--decider", d]
+        }
+        if let g = grounderSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty {
+            serve += ["--grounder", g]
+        }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }

@@ -175,6 +175,50 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            Section(header: FormHeader("Action models")) {
+                LabeledContent("Visual grounder") {
+                    HStack {
+                        Picker("", selection: Binding(get: { state.grounderProvider }, set: { name in
+                            state.grounderProvider = name
+                            state.grounderModel = name == "Auto" ? "" : BrainLaunch.provider(named: name).defaultModel
+                            state.brainSettingsChanged()
+                        })) {
+                            Text("Auto").tag("Auto")
+                            ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        }.labelsHidden().frame(width: 120)
+                        if state.grounderProvider != "Auto" {
+                            ModelSelectorButton(provider: state.grounderProvider, model: $state.grounderModel) {
+                                state.brainSettingsChanged()
+                            }
+                            .frame(minWidth: 220)
+                        } else {
+                            Text("Uses default visual targeting").font(T.callout).foregroundStyle(P.ink3)
+                        }
+                    }
+                }
+                LabeledContent("Safety & routing") {
+                    HStack {
+                        Picker("", selection: Binding(get: { state.deciderProvider }, set: { name in
+                            state.deciderProvider = name
+                            state.deciderModel = (name == "Auto" || name == "Local (offline)") ? "" : BrainLaunch.provider(named: name).defaultModel
+                            state.brainSettingsChanged()
+                        })) {
+                            Text("Auto").tag("Auto")
+                            Text("Local (offline)").tag("Local (offline)")
+                            ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        }.labelsHidden().frame(width: 120)
+                        if state.deciderProvider != "Auto" && state.deciderProvider != "Local (offline)" {
+                            ModelSelectorButton(provider: state.deciderProvider, model: $state.deciderModel) {
+                                state.brainSettingsChanged()
+                            }
+                            .frame(minWidth: 220)
+                        } else {
+                            Text(state.deciderProvider == "Local (offline)" ? "Instant offline checker" : "Auto (offline without OpenAI key)")
+                                .font(T.callout).foregroundStyle(P.ink3)
+                        }
+                    }
+                }
+            }
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }

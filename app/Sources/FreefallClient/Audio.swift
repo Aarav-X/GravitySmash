@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import Speech
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
@@ -199,5 +200,181 @@ public final class MicStreamer {
         }
         if let lv { onLevel?(lv) }
         for c in chunks { onChunk?(c) }
+    }
+}
+
+/// On-device macOS Speech Recognition fallback so push-to-talk and the mic
+/// button work with any provider (e.g. OpenRouter) without an OpenAI STT key.
+public final class LocalSpeechRecognizer {
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var tapInstalled = false
+    private var silenceTimer: DispatchWorkItem?
+    private var latestTranscript = ""
+    private var delivered = false
+    private var autoStop = false
+    private let lock = NSLock()
+
+    public var onPartial: ((String) -> Void)?
+    public var onFinal: ((String) -> Void)?
+    public var onLevel: ((Double) -> Void)?
+    public var onError: ((String) -> Void)?
+    public private(set) var running = false
+
+    public init() {}
+
+    deinit {
+        cancel()
+    }
+
+    public func start(autoStopOnSilence: Bool) {
+        guard !running else { return }
+        autoStop = autoStopOnSilence
+        latestTranscript = ""
+        delivered = false
+
+        let auth = SFSpeechRecognizer.authorizationStatus()
+        if auth == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization { [weak self] status in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if status == .authorized {
+                        self.beginCapture()
+                    } else {
+                        self.onError?("Allow Speech Recognition in System Settings to use local voice")
+                    }
+                }
+            }
+            return
+        }
+        guard auth == .authorized else {
+            onError?("Allow Speech Recognition in System Settings to use local voice")
+            return
+        }
+        beginCapture()
+    }
+
+    private func beginCapture() {
+        guard !running else { return }
+        guard let recognizer = SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer(),
+              recognizer.isAvailable else {
+            onError?("On-device speech recognition is currently unavailable")
+            return
+        }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            req.requiresOnDeviceRecognition = true
+        }
+        request = req
+
+        let input = engine.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+            onError?("No active audio input device")
+            return
+        }
+        if tapInstalled {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
+            guard let self else { return }
+            self.request?.append(buf)
+            if let ch = buf.floatChannelData?[0] {
+                let n = Int(buf.frameLength)
+                var sum: Float = 0
+                for i in 0..<n { let v = ch[i]; sum += v * v }
+                let rms = n > 0 ? sqrt(sum / Float(n)) : 0
+                let level = min(1.0, Double(rms) * 8.0)
+                DispatchQueue.main.async { self.onLevel?(level) }
+            }
+        }
+        tapInstalled = true
+
+        do {
+            engine.prepare()
+            try engine.start()
+            running = true
+        } catch {
+            cleanupAudio()
+            onError?("Microphone unavailable")
+            return
+        }
+
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let result {
+                    let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        self.latestTranscript = text
+                        self.onPartial?(text)
+                        if self.autoStop && self.running {
+                            self.resetSilenceTimer()
+                        }
+                    }
+                    if result.isFinal {
+                        self.finish(deliver: true)
+                    }
+                }
+                if error != nil && self.running {
+                    self.finish(deliver: !self.latestTranscript.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func resetSilenceTimer() {
+        silenceTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.stop()
+        }
+        silenceTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35, execute: work)
+    }
+
+    public func stop() {
+        guard running else { return }
+        finish(deliver: true)
+    }
+
+    public func cancel() {
+        finish(deliver: false)
+    }
+
+    private func finish(deliver: Bool) {
+        let shouldDeliver: Bool = lock.withLock {
+            if delivered { return false }
+            delivered = true
+            return deliver
+        }
+        silenceTimer?.cancel()
+        silenceTimer = nil
+        request?.endAudio()
+        request = nil
+        task?.cancel()
+        task = nil
+        cleanupAudio()
+        running = false
+        onLevel?(0)
+        if shouldDeliver {
+            let text = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            latestTranscript = ""
+            onFinal?(text)
+        } else {
+            latestTranscript = ""
+        }
+    }
+
+    private func cleanupAudio() {
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        if engine.isRunning {
+            engine.stop()
+        }
     }
 }

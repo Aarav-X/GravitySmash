@@ -166,6 +166,11 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
+    // Optional per-role model overrides (Settings > Models > Action models).
+    @Published var grounderProvider: String { didSet { defaults.set(grounderProvider, forKey: "grounderProvider") } }
+    @Published var grounderModel: String { didSet { defaults.set(grounderModel, forKey: "grounderModel") } }
+    @Published var deciderProvider: String { didSet { defaults.set(deciderProvider, forKey: "deciderProvider") } }
+    @Published var deciderModel: String { didSet { defaults.set(deciderModel, forKey: "deciderModel") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
     @Published var pointerTolerance: PointerTolerance {
         didSet {
@@ -213,6 +218,8 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
+    let localSpeech = LocalSpeechRecognizer()
+    private var usingLocalSpeech = false
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -242,6 +249,10 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
+        grounderProvider = d.string(forKey: "grounderProvider") ?? "Auto"
+        grounderModel = d.string(forKey: "grounderModel") ?? ""
+        deciderProvider = d.string(forKey: "deciderProvider") ?? "Auto"
+        deciderModel = d.string(forKey: "deciderModel") ?? ""
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
@@ -356,11 +367,28 @@ final class AppState: ObservableObject {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
 
+    var grounderSpec: String? {
+        guard grounderProvider != "Auto" else { return nil }
+        return BrainLaunch.spec(provider: grounderProvider, model: grounderModel)
+    }
+
+    var deciderSpec: String? {
+        if deciderProvider == "Auto" { return nil }
+        if deciderProvider == "Local (offline)" { return "local" }
+        return BrainLaunch.spec(provider: deciderProvider, model: deciderModel)
+    }
+
     /// Keychain accounts handed to the brain we start, as environment variables
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        var accounts = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        for roleProvider in [grounderProvider, deciderProvider] where roleProvider != "Auto" && roleProvider != "Local (offline)" {
+            if let acc = BrainLaunch.provider(named: roleProvider).keyAccount, !accounts.contains(acc) {
+                accounts.append(acc)
+            }
+        }
+        return accounts
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -432,7 +460,9 @@ final class AppState: ObservableObject {
         }
         brainNote = brain.running ? nil : "Starting the brain"
         let accounts = keyAccountsForBrain
-        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
+        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec,
+                     deciderSpec: deciderSpec, grounderSpec: grounderSpec,
+                     keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
             switch outcome {
@@ -659,13 +689,49 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
-    func startListening() {
+    /// Push to talk: hold ⌃Space (or tap the mic button for auto-send on pause).
+    /// Uses on-device macOS Speech Recognition automatically when no OpenAI STT key is saved.
+    func startListening(autoStopOnSilence: Bool = false) {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         if session == nil || status != .connected { connect() }
         session?.resumeInput()
+
+        let hasOpenAIKey = KeychainStore.has(account: "OPENAI_API_KEY")
+        if !hasOpenAIKey {
+            usingLocalSpeech = true
+            listening = true
+            overlay.model.set(state: .listening)
+            localSpeech.onLevel = { [weak self] lv in
+                self?.overlay.model.setMicLevel(lv)
+            }
+            localSpeech.onPartial = { [weak self] text in
+                self?.draft = text
+            }
+            localSpeech.onFinal = { [weak self] text in
+                guard let self else { return }
+                self.listening = false
+                self.usingLocalSpeech = false
+                self.overlay.model.setMicLevel(0)
+                if !text.isEmpty {
+                    self.ask(text)
+                } else {
+                    self.overlay.model.set(state: .idle)
+                }
+            }
+            localSpeech.onError = { [weak self] msg in
+                guard let self else { return }
+                self.listening = false
+                self.usingLocalSpeech = false
+                self.overlay.model.setMicLevel(0)
+                self.overlay.model.showError(msg)
+            }
+            localSpeech.start(autoStopOnSilence: autoStopOnSilence)
+            return
+        }
+
+        usingLocalSpeech = false
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
@@ -683,6 +749,10 @@ final class AppState: ObservableObject {
 
     func stopListening() {
         guard listening, !live else { return }
+        if usingLocalSpeech {
+            localSpeech.stop()
+            return
+        }
         mic.stop()
         listening = false
         session?.endAudio()

@@ -205,7 +205,7 @@ struct DockBarView: View {
                 } else if state.listening {
                     state.stopListening()
                 } else {
-                    state.startListening()
+                    state.startListening(autoStopOnSilence: true)
                 }
             } label: {
                 ZStack {
