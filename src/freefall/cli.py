@@ -903,6 +903,10 @@ def cmd_run(args) -> int:
         if sys.platform == "win32" and args.no_tap:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
+    if not (args.voice or args.voice_file or (args.text or "").strip()):
+        print("nothing to do: pass --text or --voice/--voice-file")
+        return 2
+    if args.live:
         cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
