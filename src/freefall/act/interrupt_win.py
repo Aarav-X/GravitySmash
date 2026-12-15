@@ -151,6 +151,7 @@ def run_hook(monitor) -> None:
         monitor._ready.set()
         return
     # Both callback objects stay in this stack frame until we unhook.
+    monitor._hook_stop_requested = threading.Event()
     monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
     monitor._ready.set()
     try:
@@ -159,6 +160,10 @@ def run_hook(monitor) -> None:
             if ret == -1:
                 raise ctypes.WinError(ctypes.get_last_error())
             if ret == 0:
+                # Only a WM_QUIT requested by stop_hook is a normal shutdown.
+                if not monitor._hook_stop_requested.is_set():
+                    monitor.error = "Windows input monitor stopped unexpectedly"
+                    monitor.killswitch.trigger(monitor.error)
                 break
     finally:
         user32.UnhookWindowsHookEx(h_keyboard)
@@ -171,6 +176,7 @@ def stop_hook(monitor) -> None:
     if not thread_id:
         return
     user32, _kernel32 = _api()
+    monitor._hook_stop_requested.set()
     user32.PostThreadMessageW(int(thread_id), WM_QUIT, 0, 0)
     thread = getattr(monitor, "_thread", None)
     if thread is not None and thread.is_alive() and thread is not threading.current_thread():
