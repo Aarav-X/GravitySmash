@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
@@ -21,8 +22,12 @@ class ExecResult:
     command: Command
     events: list[OSEvent] = field(default_factory=list)
     posted_t: float | None = None  # session time the last OS event was posted
+    # A remote client's own clock when it posted the input (its ack's `at`),
+    # comparable with frames' `captured`; None for local input.
+    posted_client_t: float | None = None
     injected: bool = False
     error: str | None = None
+    opened_app: str | None = None
 
 
 class Executor:
@@ -31,6 +36,7 @@ class Executor:
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
         # button went down: release_all lets go there.
@@ -72,7 +78,10 @@ class Executor:
 
     async def _post_events(self, res: ExecResult) -> None:
         prev: OSEvent | None = None
-        for ev in res.events:
+        count = self.user_event_count if self.live and res.command.verb == "type" else None
+        before = count() if count is not None else 0
+        posted = 0
+        for index, ev in enumerate(res.events, 1):
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
@@ -85,6 +94,17 @@ class Executor:
                 res.error = "stopped by kill switch"
                 break
             self.backend.post(ev)
+            posted = index
+            if self.live and ev.kind == "unicode":
+                # Backends pace each chunk synchronously. Let queued stops run
+                # before the next chunk or a following command such as Enter.
+                await asyncio.sleep(0)
+                if self.killswitch.stopped:
+                    res.error = "stopped by kill switch"
+                    break
+                if count is not None and count() != before:
+                    res.error = "typing interrupted by user input"
+                    break
             if ev.kind == "key_down" and ev.key not in self.held.keys:
                 self.held.keys.append(ev.key)
             elif ev.kind == "key_up" and ev.key in self.held.keys:
@@ -99,6 +119,9 @@ class Executor:
             if ev.x is not None and ev.y is not None:
                 self.pointer = (ev.x, ev.y)
             prev = ev
+        if self.live and res.error:
+            # The CLI reports these events as posted. Omit the unsent tail.
+            del res.events[posted:]
 
     def release_all(self) -> list[OSEvent]:
         """Let go of every held key and button: Esc twice, a stop, a failed
