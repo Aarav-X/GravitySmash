@@ -74,8 +74,9 @@ update-desktop-database "$APPLICATIONS" >/dev/null 2>&1 || true
 
 if [ -d "$HOME_DIR/.config/hypr" ]; then
   BIND_FILE="$HOME_DIR/.config/hypr/freefall-binds.lua"
-  cat > "$BIND_FILE" <<'EOF'
+  cat > "$BIND_FILE" <<EOF
 hl.bind("SUPER + SHIFT + Escape", hl.dsp.global("ai.freefall.Freefall:freefall-stop"))
+hl.bind("SUPER + SHIFT + Space", hl.dsp.exec_cmd("$BIN/freefall-gui --talk"))
 EOF
   HYPR_CONF="$HOME_DIR/.config/hypr/hyprland.lua"
   if [ -f "$HYPR_CONF" ] && ! grep -q "freefall-binds.lua" "$HYPR_CONF"; then

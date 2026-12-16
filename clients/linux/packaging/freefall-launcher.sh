@@ -26,6 +26,7 @@ freefall - run the Freefall Linux client on this machine
   freefall client [flags]     run the Linux client only (brain must be running)
   freefall doctor [flags]     check the setup on this machine
   freefall gui                open the desktop app (model, API keys, voice)
+  freefall talk               toggle continuous voice in the desktop app
 
 Client flags:
   --text TEXT                 the request to run
@@ -259,6 +260,11 @@ case "${1:-}" in
     shift
     need_build
     exec "${FREEFALL_GUI_PYTHON:-/usr/bin/python3}" "$ROOT/clients/linux/gui/freefall_gui.py" "$@"
+    ;;
+  talk)
+    shift
+    need_build
+    exec "${FREEFALL_GUI_PYTHON:-/usr/bin/python3}" "$ROOT/clients/linux/gui/freefall_gui.py" --talk "$@"
     ;;
   *)
     need_build

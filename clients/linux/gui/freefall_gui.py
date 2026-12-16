@@ -128,6 +128,7 @@ button.ff-secondary {{
   border-radius: 10px; padding: 10px 18px; font-weight: 600; min-height: 20px;
 }}
 button.ff-secondary:hover {{ border-color: {c["action"]}; }}
+button.ff-secondary:checked {{ background-color: {c["select"]}; border-color: {c["action"]}; color: {c["ink"]}; }}
 button.ff-secondary:disabled {{ opacity: 0.42; }}
 button.ff-mode {{
   background-color: transparent; color: {c["ink2"]}; border: 1px solid {c["line"]};
@@ -1117,6 +1118,11 @@ class SettingsWindow(Adw.PreferencesWindow):
             subtitle="SUPER + SHIFT + Escape in Hyprland. The bind lives in ~/.config/hypr/freefall-binds.lua.",
         )
         setup_group.add(stop_row)
+        talk_row = Adw.ActionRow(
+            title="Talk from anywhere",
+            subtitle="SUPER + SHIFT + Space starts or stops continuous voice in Hyprland.",
+        )
+        setup_group.add(talk_row)
         page.add(setup_group)
 
         about_group = Adw.PreferencesGroup(title="About")
@@ -1215,6 +1221,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.cancel_requested = False
         self.active_mode = None
         self.tmp_wav = None
+        self.continuous = False
+        self.continuous_timer = 0
+        self.session_stopped = False
+        self.syncing_continuous = False
         self.settings_window = None
         self.model_ready = False
         self.is_demo = False
@@ -1395,8 +1405,14 @@ class MainWindow(Adw.ApplicationWindow):
         self.talk_button.add_css_class("ff-secondary")
         self.talk_button.set_tooltip_text("Speak a request with your microphone")
         self.talk_button.connect("clicked", lambda *_: self.start_voice())
+        self.continuous_button = Gtk.ToggleButton()
+        self.continuous_button.set_child(icon_label("media-record-symbolic", "Continuous"))
+        self.continuous_button.add_css_class("ff-secondary")
+        self.continuous_button.set_tooltip_text("Keep listening after each request (SUPER + SHIFT + Space)")
+        self.continuous_button.connect("toggled", self._on_continuous_toggled)
         actions.append(self.run_button)
         actions.append(self.talk_button)
+        actions.append(self.continuous_button)
         inner_composer.append(actions)
         content.append(composer)
 
@@ -1558,7 +1574,8 @@ class MainWindow(Adw.ApplicationWindow):
             self.status_sub.set_text(f"No API key yet. Add {env} for {self.provider_display} to start running.")
             self.status_button.set_label("Add key")
             self.footer_hint.set_text(
-                f"Screens go only to {self.provider_display} during a run. Add a key to turn on Run and Talk."
+                f"Screens go only to {self.provider_display} during a run. Add a key to turn on Run and Talk. "
+                "Continuous talk: SUPER + SHIFT + Space."
             )
             self.window_title.set_subtitle("Needs an API key")
         else:
@@ -1579,16 +1596,20 @@ class MainWindow(Adw.ApplicationWindow):
             self.status_button.set_label("Models")
             if self.is_demo:
                 self.window_title.set_subtitle("Demo model")
-                self.footer_hint.set_text("Demo replies are scripted. Nothing leaves this computer.")
+                self.footer_hint.set_text(
+                    "Demo replies are scripted. Nothing leaves this computer. Continuous talk: SUPER + SHIFT + Space."
+                )
             elif vendor in ("ollama", "lmstudio", "vllm", "openai-compatible"):
                 self.window_title.set_subtitle(f"{self.provider_display} · {model or 'default'}")
                 self.footer_hint.set_text(
-                    f"Screens go only to your local {self.provider_display} server during a run. Stop from anywhere with SUPER + SHIFT + Esc."
+                    f"Screens go only to your local {self.provider_display} server during a run. "
+                    "Stop: SUPER + SHIFT + Esc. Continuous talk: SUPER + SHIFT + Space."
                 )
             else:
                 self.window_title.set_subtitle(f"{self.provider_display} · {model or 'default'}")
                 self.footer_hint.set_text(
-                    f"Screens go only to {self.provider_display} during a run. Stop from anywhere with SUPER + SHIFT + Esc."
+                    f"Screens go only to {self.provider_display} during a run. "
+                    "Stop: SUPER + SHIFT + Esc. Continuous talk: SUPER + SHIFT + Space."
                 )
         self._update_busy_ui()
 
@@ -1693,6 +1714,79 @@ class MainWindow(Adw.ApplicationWindow):
             return "Allow drive mode before running."
         return None
 
+    def _sync_continuous_ui(self) -> None:
+        if not hasattr(self, "continuous_button"):
+            return
+        self.syncing_continuous = True
+        self.continuous_button.set_active(self.continuous)
+        self.syncing_continuous = False
+        label = "Continuous on" if self.continuous else "Continuous"
+        self.continuous_button.set_child(icon_label("media-record-symbolic", label))
+
+    def _on_continuous_toggled(self, button) -> None:
+        if self.syncing_continuous:
+            return
+        if button.get_active():
+            self.start_continuous()
+        else:
+            self.stop_continuous()
+
+    def _cancel_continuous_timer(self) -> None:
+        if self.continuous_timer:
+            GLib.source_remove(self.continuous_timer)
+            self.continuous_timer = 0
+
+    def _disable_continuous(self) -> None:
+        self._cancel_continuous_timer()
+        if self.continuous:
+            self.continuous = False
+        self._sync_continuous_ui()
+
+    def _schedule_continuous_listen(self, delay_ms: int = 500) -> None:
+        self._cancel_continuous_timer()
+        if not self.continuous:
+            return
+        self.continuous_timer = GLib.timeout_add(delay_ms, self._continuous_listen)
+
+    def _continuous_listen(self):
+        self.continuous_timer = 0
+        if self.continuous and self.phase == "idle":
+            self.start_voice()
+        return False
+
+    def start_continuous(self) -> None:
+        if self.phase != "idle":
+            self._disable_continuous()
+            return
+        self._clear_composer_error()
+        self._flush_prefs()
+        problem = self._validate_ready()
+        if problem:
+            self.continuous = False
+            self._sync_continuous_ui()
+            self._show_composer_error(problem)
+            self._update_busy_ui()
+            return
+        self.continuous = True
+        self._sync_continuous_ui()
+        self.start_voice()
+
+    def stop_continuous(self) -> None:
+        was_active = self.continuous
+        self._cancel_continuous_timer()
+        self.continuous = False
+        self._sync_continuous_ui()
+        if was_active and self.phase != "idle":
+            self.stop_activity()
+
+    def toggle_continuous(self) -> None:
+        if self.continuous:
+            self.stop_continuous()
+        elif self.phase == "idle":
+            self.start_continuous()
+        else:
+            self._show_composer_error("Wait for the current run to finish, or press Stop.")
+
     def _update_busy_ui(self) -> None:
         busy = self.phase != "idle"
         self.request_entry.set_sensitive(not busy)
@@ -1704,17 +1798,28 @@ class MainWindow(Adw.ApplicationWindow):
             self.talk_button.set_sensitive(False)
             self.run_button.set_tooltip_text("A run is already active")
             self.talk_button.set_tooltip_text("A run is already active")
+            self.continuous_button.set_sensitive(self.continuous)
+            self.continuous_button.set_tooltip_text(
+                "Stop continuous voice" if self.continuous else "A run is already active"
+            )
         else:
             can_run = self.model_ready and not self.config_error
             self.run_button.set_sensitive(can_run)
             self.talk_button.set_sensitive(can_run)
+            self.continuous_button.set_sensitive(can_run)
             if can_run:
                 self.run_button.set_tooltip_text("Run this request")
                 self.talk_button.set_tooltip_text("Speak a request with your microphone")
+                self.continuous_button.set_tooltip_text(
+                    "Stop continuous voice"
+                    if self.continuous
+                    else "Keep listening after each request (SUPER + SHIFT + Space)"
+                )
             else:
                 reason = "Add an API key in Settings first"
                 self.run_button.set_tooltip_text(reason)
                 self.talk_button.set_tooltip_text(reason)
+                self.continuous_button.set_tooltip_text(reason)
 
     def _redact(self, text: str) -> str:
         return redact_ui(text)
@@ -1744,7 +1849,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.examples_box.set_visible(False)
         GLib.timeout_add(80, self._scroll_to_bottom)
         self.activity_title.set_text(title)
-        self.activity_mode.set_text(MODE_LABELS.get(mode, mode))
+        mode_label = MODE_LABELS.get(mode, mode)
+        if self.continuous:
+            mode_label = f"{mode_label} · Continuous"
+        self.activity_mode.set_text(mode_label)
         self.activity_mode.set_visible(True)
         self.activity_dot.set_visible(False)
         self.activity_spinner.set_visible(True)
@@ -1800,7 +1908,9 @@ class MainWindow(Adw.ApplicationWindow):
         mode = mode or self.mode
         private_value = private if private is not None else self.private_entry.get_text().strip()
         if mode == "background" and not private_value:
+            self._disable_continuous()
             self._show_composer_error("Background mode needs an app name or pid:N under Target app.")
+            self._update_busy_ui()
             return
         args = [
             str(LAUNCHER),
@@ -1815,12 +1925,15 @@ class MainWindow(Adw.ApplicationWindow):
             args.extend(["--private", private_value])
         if mode == "drive":
             if not self.drive_consent:
+                self._disable_continuous()
                 self._show_composer_error("Allow drive mode first.")
+                self._update_busy_ui()
                 return
             args.append("--drive-consent")
         self.phase = "running"
         self.active_mode = mode
         self.cancel_requested = False
+        self.session_stopped = False
         self._show_activity("Running", mode, prefix_lines)
         self._update_busy_ui()
         try:
@@ -1840,6 +1953,7 @@ class MainWindow(Adw.ApplicationWindow):
         except OSError as exc:
             self.phase = "idle"
             self.current_proc = None
+            self._disable_continuous()
             self._fail_activity("Could not start", f"Could not start the client: {self._redact(str(exc))}")
             self._update_busy_ui()
             return
@@ -1862,6 +1976,8 @@ class MainWindow(Adw.ApplicationWindow):
         if not clean.strip():
             return False
         self._append_log(self._redact(clean))
+        if clean.startswith("stopped:"):
+            self.session_stopped = True
         if clean.startswith("say:"):
             said = clean[5:].strip()
             if said:
@@ -1875,10 +1991,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.current_proc = None
         stopped = self.cancel_requested
         self.cancel_requested = False
+        session_stopped = self.session_stopped
+        self.session_stopped = False
         self.phase = "idle"
         mode = self.active_mode
         self.active_mode = None
-        if stopped:
+        if stopped or session_stopped:
+            self._disable_continuous()
             self._finish_activity("Stopped", "warn", "Run stopped.")
         elif code == 0 and mode == "dry-run":
             self._finish_activity(
@@ -1891,6 +2010,8 @@ class MainWindow(Adw.ApplicationWindow):
                 "Could not finish", "err", f"Freefall exited with code {code}. Read the log above for the reason."
             )
         self._update_busy_ui()
+        if self.continuous and not stopped and not session_stopped:
+            self._schedule_continuous_listen()
         return False
 
     def start_voice(self) -> None:
@@ -1900,7 +2021,9 @@ class MainWindow(Adw.ApplicationWindow):
         self._flush_prefs()
         problem = self._validate_ready()
         if problem:
+            self._disable_continuous()
             self._show_composer_error(problem)
+            self._update_busy_ui()
             return
         mode = self.mode
         private = self.private_entry.get_text().strip()
@@ -1908,18 +2031,24 @@ class MainWindow(Adw.ApplicationWindow):
             fd, path = tempfile.mkstemp(prefix="freefall-gui-", suffix=".wav")
             os.close(fd)
         except OSError as exc:
+            self._disable_continuous()
             self._show_composer_error(f"Could not prepare a temporary recording file: {exc}")
+            self._update_busy_ui()
             return
         self.tmp_wav = Path(path)
         self.record_note = ""
         self.phase = "recording"
         self.cancel_requested = False
-        self._show_activity(
-            "Listening",
-            mode,
-            ["Microphone is open. Speak your request, then pause to finish."],
+        prompt = (
+            "Continuous voice is on. Speak your request, then pause. Press SUPER + SHIFT + Space or Stop to end."
+            if self.continuous
+            else "Microphone is open. Speak your request, then pause to finish."
         )
+        self._show_activity("Listening", mode, [prompt])
         self._update_busy_ui()
+        env = child_env()
+        if self.continuous:
+            env["FREEFALL_RECORD_MAX_WAIT_S"] = "300"
         try:
             proc = subprocess.Popen(
                 [str(VENV_PY), str(VOICE), "record", str(self.tmp_wav)],
@@ -1932,11 +2061,12 @@ class MainWindow(Adw.ApplicationWindow):
                 bufsize=1,
                 start_new_session=True,
                 cwd=str(ROOT),
-                env=child_env(),
+                env=env,
             )
         except OSError as exc:
             self._cleanup_wav()
             self.phase = "idle"
+            self._disable_continuous()
             self._fail_activity("Could not record", f"Could not start the microphone helper: {self._redact(str(exc))}")
             self._update_busy_ui()
             return
@@ -1985,6 +2115,7 @@ class MainWindow(Adw.ApplicationWindow):
         if stopped or code in (130, -2, -15):
             self._cleanup_wav()
             self.phase = "idle"
+            self._disable_continuous()
             self._finish_activity("Stopped", "warn", "Recording stopped.")
             self._update_busy_ui()
             return False
@@ -1995,12 +2126,16 @@ class MainWindow(Adw.ApplicationWindow):
                 self._finish_activity(
                     "No speech heard", "warn", "Nothing was heard. Try again and speak a little louder."
                 )
-            else:
-                self._finish_activity(
-                    "Could not record",
-                    "err",
-                    "The microphone helper stopped before a recording was saved. Read the log above for the reason.",
-                )
+                self._update_busy_ui()
+                if self.continuous:
+                    self._schedule_continuous_listen(300)
+                return False
+            self._disable_continuous()
+            self._finish_activity(
+                "Could not record",
+                "err",
+                "The microphone helper stopped before a recording was saved. Read the log above for the reason.",
+            )
             self._update_busy_ui()
             return False
         stt_spec = current_stt()
@@ -2024,6 +2159,7 @@ class MainWindow(Adw.ApplicationWindow):
         except OSError as exc:
             self._cleanup_wav()
             self.phase = "idle"
+            self._disable_continuous()
             self._fail_activity("Could not transcribe", f"Could not start transcription: {self._redact(str(exc))}")
             self._update_busy_ui()
             return False
@@ -2045,6 +2181,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._cleanup_wav()
         if stopped or code in (130, -2, -15):
             self.phase = "idle"
+            self._disable_continuous()
             self._finish_activity("Stopped", "warn", "Transcription stopped.")
             self._update_busy_ui()
             return False
@@ -2052,21 +2189,28 @@ class MainWindow(Adw.ApplicationWindow):
             detail = (error or output or "").strip().splitlines()
             reason = self._redact(detail[-1]) if detail else "No speech was transcribed."
             self.phase = "idle"
+            self._disable_continuous()
             self._fail_activity("Could not transcribe", reason)
             self._update_busy_ui()
             return False
         text = (output or "").strip()
         if not text:
             self.phase = "idle"
-            self._fail_activity("No speech heard", "Nothing was heard. Try again and speak a little louder.")
+            self._finish_activity("No speech heard", "warn", "Nothing was heard. Try again and speak a little louder.")
             self._update_busy_ui()
+            if self.continuous:
+                self._schedule_continuous_listen(300)
             return False
         self.request_entry.set_text(text)
         self.phase = "idle"
         self._start_session(text, mode=mode, private=private, prefix_lines=[f"Heard: {text}"])
 
     def stop_activity(self) -> None:
+        self._cancel_continuous_timer()
+        self.continuous = False
+        self._sync_continuous_ui()
         if self.phase == "idle":
+            self._update_busy_ui()
             return
         self.cancel_requested = True
         proc = self.current_proc
@@ -2116,6 +2260,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_close(self, _window):
         self._flush_prefs()
+        self._cancel_continuous_timer()
+        self.continuous = False
         proc = self.current_proc
         if proc is not None and proc.poll() is None:
             self._signal_proc(proc, signal.SIGTERM)
@@ -2125,7 +2271,10 @@ class MainWindow(Adw.ApplicationWindow):
 
 class FreefallApplication(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=desktop.APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        super().__init__(
+            application_id=desktop.APP_ID,
+            flags=Gio.ApplicationFlags.DEFAULT_FLAGS | Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
+        )
         self.window = None
         self.css_provider = Gtk.CssProvider()
 
@@ -2150,12 +2299,27 @@ class FreefallApplication(Adw.Application):
             self.window = MainWindow(self)
         self.window.present()
 
+    def do_command_line(self, command_line):
+        args = list(command_line.get_arguments())[1:]
+        talk = "--talk" in args
+        if self.window is None:
+            self.window = MainWindow(self)
+        if talk:
+            visible = self.window.get_visible()
+            self.window.toggle_continuous()
+            if not visible:
+                self.window.present()
+        else:
+            self.window.present()
+        return 0
+
 
 def main(argv: list[str] | None = None) -> int:
     GLib.set_prgname(desktop.APP_ID)
     GLib.set_application_name("Freefall")
     app = FreefallApplication()
-    return app.run(argv)
+    args = list(sys.argv) if argv is None else [sys.argv[0], *argv]
+    return app.run(args)
 
 
 if __name__ == "__main__":
