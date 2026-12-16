@@ -193,9 +193,16 @@ def test_provider_conventions():
         ("ollama:qwen3-vl:4b-instruct", NORM1000),
         ("lmstudio:Qwen/Qwen3-VL-8B-Instruct-GGUF", NORM1000),
         ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
+        ("ollama:qwen3.5:9b", NORM1000),
+        ("vllm:Qwen/Qwen3.6-35B-A3B", NORM1000),
+        ("openai-compatible:qwen3.7-plus", NORM1000),
+        ("openrouter:qwen/qwen3.8-flash-next", NORM1000),
         ("ollama:qwen2.5vl:7b", PIXELS),
         ("ollama:qwen3:4b", PIXELS),
+        ("ollama:qwen3-coder:30b", PIXELS),
+        ("openrouter:qwen/qwen3.8-omni-flash", PIXELS),
         ("vllm:Qwen3-VL/custom-pixel-model", PIXELS),
+        ("vllm:qwen3.5-lab/custom-pixel-model", PIXELS),
     ],
 )
 def test_qwen_coordinate_space_follows_the_model(spec, space):
