@@ -96,6 +96,12 @@ STOP = {
     "press",
     "tap",
 }
+# Only presentation words may qualify a shorter visible name. In particular,
+# verbs such as "Open" can themselves be the entire requested button label.
+BUTTON_PREFIXES = frozenset(
+    "the a an click press tap please top bottom left right toolbar header footer sidebar "
+    "black white gray grey blue red green yellow orange purple pink".split()
+)
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
@@ -108,6 +114,14 @@ def words(text: str) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class _AXKey:
+    role: str
+    identifier: str
+    layer: str
+    names: frozenset[str]
+
+
 @dataclass
 class Found:
     x: int
@@ -117,9 +131,34 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    ax_key: _AXKey | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+
+
+@dataclass(frozen=True)
+class Ambiguous:
+    """A fresh AX reply leaves the requested control uncertain."""
+
+    target: str
+
+
+def _center(c: dict) -> tuple[int, int]:
+    return int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
+
+
+def _visible_names(c: dict) -> frozenset[str]:
+    return frozenset(
+        name.strip().casefold()
+        for key in ("title", "label", "placeholder")
+        if isinstance(name := c.get(key), str) and name.strip()
+    )
+
+
+def _ax_key(c: dict) -> _AXKey:
+    # Keep the identity of the control, never its editable value.
+    return _AXKey(c.get("role", ""), c.get("id", ""), c.get("layer", ""), _visible_names(c))
 
 
 def candidate_text(c: dict) -> str:
@@ -153,13 +192,71 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Best AX candidate for a description, with ordinals ("second result")."""
+    """Return a supported AX point, or None for a miss or an uncertain match."""
+    result = _direct_ax(target, candidates, threshold)
+    if result is None or isinstance(result, Ambiguous) or result[0].get("enabled") is False:
+        return None
+    return result
+
+
+def _direct_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
+    """A lone fuzzy hit can still be a different action, e.g. Reply All for Reply."""
+    result = _match_ax(target, candidates, threshold)
+    if not isinstance(result, tuple) or result[0].get("enabled") is False:
+        return result
+    text = " ".join(target.casefold().split()).rstrip(".!?")
+    named = re.fullmatch(r"(.+) button|(?:the )?button (?:named|called|labeled) (.+)", text)
+    if not named:
+        return result
+    requested = " ".join(p.strip("\"'“”‘’「」『』") for p in (named[1] or named[2]).split()).rstrip(" .…")
+    terms = set(words(requested))
+    if terms.intersection(ORDINALS) or not terms.difference({"a", "an", "the", "click", "press", "tap", "please"}):
+        return result
+    labels = _visible_names(result[0])
+    if not any(words(name) for name in labels):
+        return result  # No readable name to contradict the request.
+    identifier = str(result[0].get("id", "")).casefold()
+    if any(_supports_button(requested, name, identifier) for name in labels):
+        return result
+    return Ambiguous(target)
+
+
+def _supports_button(requested: str, name: str, identifier: str) -> bool:
+    """Ignore a leading icon and a displayed shortcut, but keep action words."""
+    label = re.split(
+        r"\t|\s+\(?(?:[⌘⌥⌃⇧]|(?:ctrl|control|cmd|command|alt|option|shift)\s*\+|esc(?:ape)?\)?$)",
+        name,
+        maxsplit=1,
+    )[0]
+    label = " ".join(label.split()).removesuffix(" button").rstrip(" .…")
+    icon, _, rest = label.partition(" ")
+    if rest and not any(ch.isalnum() for ch in icon):
+        label = rest
+    if not label:
+        return False
+    # A structured identifier can qualify a visible label ("toolbar-download").
+    if requested == identifier and label in re.split(r"[-_.]", identifier):
+        return True
+    # Descriptors can precede the name, but "Delete account" must not
+    # resolve to "Account" just because the final word matched.
+    if requested == label:
+        return True
+    prefix, _, rest = requested.rpartition(" " + label)
+    if prefix and not rest and set(prefix.split()) <= BUTTON_PREFIXES:
+        return True
+    short = requested.removeprefix("the ")
+    return short.isalpha() and label.isalpha() and label.startswith(short)
+
+
+def _match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
+    """Keep a tie distinct from a miss so later tiers cannot guess a point."""
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
     for t in toks:
         if t in ROLE_WORDS:
-            roles = (roles or set()) | ROLE_WORDS[t]
+            # Rust clients use short role names such as "button".
+            roles = (roles or set()) | ROLE_WORDS[t] | {t}
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
@@ -168,28 +265,72 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     best = max(s for s, _ in scored)
     if best < threshold:
         return None
+    cutoff = best if ordinal is None else best - 0.15
+    tied = [c for s, c in scored if s >= cutoff]
+    if len(tied) > 1:
+        # Check all visible names before availability or ordinal counting.
+        # A disabled Save must never redirect to an enabled Save As.
+        requested = set(content) or set(toks).difference(ROLE_WORDS, ORDINALS, {"a", "an", "the"})
+        if requested:
+            spoken = _spoken_parts(target)
+            ranked = [(_visible_support(c, requested, spoken), c) for c in tied]
+            strongest = max(n for n, _ in ranked)
+            tied = [c for n, c in ranked if n == strongest]
     if ordinal is None:
-        # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
-        return c, s
-    # Ordinals: among good matches, keep the most common role (rows of
-    # results rather than the heading that also says "results"), then count
-    # in reading order.
-    group = [(s, c) for s, c in scored if s >= best - 0.15]
-    counts: dict[str, int] = {}
-    for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
-    role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted(
-        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
-    )
-    if not group:
+        return _one_point(target, tied, best)
+    # Count distinct positions per role so an AX proxy cannot become the
+    # second button. Keep the most common role, then count in reading order.
+    positions: dict[str, dict[tuple[int, int], dict]] = {}
+    for c in tied:
+        if {"x", "y", "w", "h"} <= c.keys():
+            slots = positions.setdefault(c.get("role", ""), {})
+            xy = _center(c)
+            if xy not in slots or slots[xy].get("enabled") is False:
+                slots[xy] = c
+    if not positions:
         return None
+    role = max(positions, key=lambda r: (len(positions[r]), r in INTERACTIVE and r != "AXStaticText"))
+    group = sorted(positions[role].values(), key=lambda c: (round(c["y"] / 8), c["x"]))
     i = len(group) - 1 if ordinal == -1 else ordinal - 1
     if i >= len(group):
+        # Duplicate records don't authorize a fallback click on the first.
+        if sum(c.get("role", "") == role for c in tied) > i:
+            return Ambiguous(target)
         return None
     return group[i], best
+
+
+def _spoken_parts(target: str) -> dict[str, int]:
+    # Rank literal spellings above quoted or sentence-final variants. Never
+    # strip the AX name itself: Save! can be a different control from Save.
+    literal = set(target.casefold().split())
+    quotes = "\"'“”‘’"
+    unquoted = {part.strip(quotes) for part in literal}
+    plain = {part[:-1].strip(quotes) for part in unquoted if part.endswith((".", "!", "?"))}
+    return dict.fromkeys(plain, 0) | dict.fromkeys(unquoted, 1) | dict.fromkeys(literal, 2)
+
+
+def _visible_support(c: dict, requested: set[str], spoken: dict[str, int]) -> tuple[int, int]:
+    """An icon title can have a spoken label. Count explicit words such as 'In' in 'Sign In'."""
+    best = (0, 0)
+    for name in _visible_names(c):
+        parts = set(name.split())
+        if parts <= spoken.keys() and requested.issubset(words(name)):
+            best = max(best, (len(parts), min(spoken[part] for part in parts)))
+    return best
+
+
+def _one_point(target: str, tied: list[dict], score: float) -> tuple[dict, float] | Ambiguous:
+    if len(tied) == 1:
+        return tied[0], score
+    # An open menu, popover, sheet or dialog can cover the window.
+    tied = [c for c in tied if c.get("layer")] or tied
+    tied = [c for c in tied if c.get("enabled") is not False] or tied
+    if len(tied) > 1 and (
+        any(not {"x", "y", "w", "h"} <= c.keys() for c in tied) or len({_center(c) for c in tied}) > 1
+    ):
+        return Ambiguous(target)
+    return tied[0], score
 
 
 class ProviderGrounder:
@@ -270,23 +411,25 @@ class Resolver:
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
-        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0, "ambiguous": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            *_center(c),
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
+            _ax_key(c),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        usable = [c for c in cands if c.get("enabled") is not False and c.get("w", 0) > 0 and c.get("h", 0) > 0][
+            : self.max_choices
+        ]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
@@ -329,9 +472,56 @@ class Resolver:
         except TimeoutError:
             pass  # The table can be truncated or the client may not push one.
 
+    async def recheck(
+        self, target: str, saved: Found, *, point: tuple[int, int] | None = None, candidates: list[dict] | None = None
+    ) -> Found | Ambiguous | None:
+        """Bind a saved reference, including nearby raw points, to the current control."""
+        if self.ax_query is None:
+            return saved
+        if candidates is None:
+            candidates = await self.ax_query() or []
+        # Saved AX controls have a complete identity check below. A point
+        # from vision alone still needs the visible-name check.
+        current = _match_ax(target, candidates) if saved.ax_key else _direct_ax(target, candidates)
+        if current is None and saved.via == "ax+choice" and saved.ax_key:
+            # A chooser may have resolved "Continue" to "Next". Recheck the
+            # actual AX name even when the original wording still misses.
+            names = saved.ax_key.names
+            same = [
+                c
+                for c in candidates
+                if c.get("role", "") == saved.role
+                and c.get("w", 0) > 0
+                and c.get("h", 0) > 0
+                and (names.intersection(_visible_names(c)) if names else describe(c) == saved.label)
+            ]
+            if same:
+                current = _one_point(target, same, saved.score)
+        if isinstance(current, Ambiguous):
+            self.stats["ambiguous"] += 1
+            return current
+        if current is None:
+            return saved if saved.via.startswith("grounder:") else None
+        c, _ = current
+        if (
+            c.get("enabled") is False
+            or _center(c) != (saved.x, saved.y)
+            or (saved.ax_key and _ax_key(c) != saved.ax_key)
+        ):
+            return None
+        if point is not None:
+            x, y = point
+            if not (c["x"] <= x < c["x"] + c["w"] and c["y"] <= y < c["y"] + c["h"]):
+                return None
+        return saved
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
-        """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        """Return just the point, if there is one."""
+        result = await self.lookup(target, wait_s=wait_s)
+        return result if isinstance(result, Found) else None
+
+    async def lookup(self, target: str, *, wait_s: float = 1.5) -> Found | Ambiguous | None:
+        """Retry a missing target. Ask about a tie before any model fallback."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
@@ -341,9 +531,15 @@ class Resolver:
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
-            m = match_ax(target, cands)
+            m = _direct_ax(target, cands)
+            if isinstance(m, Ambiguous):
+                self.stats["ambiguous"] += 1
+                return m
             if m:
                 c, s = m
+                if c.get("enabled") is False:
+                    self.stats["miss"] += 1
+                    return None  # A known disabled target is not a model fallback.
                 self.stats["ax"] += 1
                 return self._found(c, "ax", t0, s)
             remaining = deadline - time.perf_counter()
