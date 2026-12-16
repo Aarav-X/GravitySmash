@@ -37,14 +37,11 @@ protection against training contamination.
 
 ## Try twelve cases first
 
-Use the pack built above. With a checkout of the first-click scorer
-([#830](https://github.com/walidboulanouar/freefall/pull/830)) in
-`../first-click`, preview its schedule without contacting a model.
+Use the pack built above. Both commands run in this checkout.
 
 ```sh
 python scripts/bench_cases.py export .scratch/buttons --split regression --starter > .scratch/starter.json
 python scripts/bench_cases.py validate .scratch/starter.json
-python ../first-click/scripts/bench_click.py --suite .scratch/starter.json --plan
 ```
 
 Expect 12 cases and four position groups. Two layout families each supply
@@ -59,6 +56,67 @@ bilingual image for each negative case. It rejects incomplete pairs,
 changed geometry or insufficient coverage. It never fills gaps from
 another split. Omit `--starter` to export the entire split. Both exports
 include answers and belong only on the scorer side.
+
+With the optional [first-click scorer](https://github.com/walidboulanouar/freefall/pull/830)
+in `../first-click`, preview its schedule without contacting a model.
+
+```sh
+python ../first-click/scripts/bench_click.py --suite .scratch/starter.json --plan
+```
+
+## Check a grounder's points offline
+
+This uses only the current checkout and the starter above. Each call to
+`ProviderGrounder.locate` gets the task and a frame built from the JPEG
+at its original dimensions.
+
+```sh
+python - <<'PY'
+import asyncio
+import json
+from collections import defaultdict
+from pathlib import Path
+
+from freefall.live import ProviderGrounder
+from freefall.types import Frame
+from scripts.bench_cases import jpeg
+
+
+async def check(grounder, rows):
+    pairs = defaultdict(list)
+    for row in rows:
+        i = row["target"]
+        if type(i) is not int:
+            continue
+        frame = Frame(jpeg(row), *row["size"], t=0)
+        p = await grounder.locate(row["task"], frame)
+        left, top, right, bottom = row["controls"][i][2:]
+        hit = p is not None and left <= p[0] < right and top <= p[1] < bottom
+        pairs[row["family"], row["task"]].append(hit)
+    return sum(map(sum, pairs.values())), sum(pair == [True, True] for pair in pairs.values())
+
+
+rows = json.loads(Path(".scratch/starter.json").read_text())
+g = ProviderGrounder("fake:scripted", None)
+g.provider.scripts = ["click 1203 546"]
+print(asyncio.run(check(g, rows)))
+PY
+```
+
+Expect `(2, 0)` for seed 11 regression. The fixed point hits Edit in both
+languages on one layout but misses after it moves. A pair requires both
+positions for the same request. The maximum is eight hits and four pairs.
+
+For a [local vision comparison](https://github.com/walidboulanouar/freefall/pull/1107),
+pass your configured grounder to `check`. It makes eight calls. Use the
+returned pixels directly, even for grid models. A `None` counts as a miss
+on these positives. It can mean malformed output or an explicit refusal,
+so this example skips the four missing or ambiguous cases.
+
+This checks point location only. `locate` can return a point from `move`
+or skip an invalid line before finding a pointer command. It reads the
+whole response. Keep request times separate from the time to the first
+command in #830.
 
 ## Derive one case
 
