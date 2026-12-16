@@ -7,6 +7,7 @@ must not start a process, with or without an injected proof.
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,8 @@ from freefall.types import Frame
 
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open Notepad")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Cursor CLI is trusted on Windows yet")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX trusted_executable checks")
+win32_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows owner and DACL checks")
 
 
 def collect(provider, images=(FRAME,)) -> list[str]:
@@ -64,8 +66,39 @@ def test_cursor_spec_needs_no_model_and_no_api_key():
     assert _key_vendor("cursor:") is None and _key_vendor("cursor:composer") is None
 
 
+def _icacls_private(target: Path) -> None:
+    user = os.environ["USERNAME"]
+    subprocess.run(["icacls", str(target), "/inheritance:r"], check=True, capture_output=True)
+    subprocess.run(["icacls", str(target), "/grant:r", f"{user}:(F)"], check=True, capture_output=True)
+
+
+def _grant_everyone_write(path: Path) -> None:
+    import ntsecuritycon as con
+    import win32security
+
+    sd = win32security.GetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION)
+    dacl = sd.GetSecurityDescriptorDacl()
+    if dacl is None:
+        dacl = win32security.ACL()
+    everyone = win32security.ConvertStringSidToSid("S-1-1-0")
+    dacl.AddAccessAllowedAce(win32security.ACL_REVISION, con.FILE_GENERIC_WRITE, everyone)
+    sd.SetSecurityDescriptorDacl(1, dacl, 0)
+    win32security.SetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION, sd)
+
+
+def _make_win_agent(path: Path, *, loose: bool = False) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"MZ")
+    _icacls_private(path.parent)
+    _icacls_private(path)
+    if loose:
+        _grant_everyone_write(path)
+    return path
+
+
 def test_relative_cursor_bin_is_ignored(tmp_path, monkeypatch):
-    monkeypatch.setattr(cursor, "ownership_issue", lambda: None)
+    if sys.platform != "win32":
+        monkeypatch.setattr(cursor, "ownership_issue", lambda: None)
     (tmp_path / "agent").write_text("nope", encoding="utf-8")
     assert cursor.find_agent(SimpleNamespace(cursor_bin="agent"), env={}, home=tmp_path) is None
     assert cursor.find_agent(SimpleNamespace(cursor_bin="./agent"), env={}, home=tmp_path) is None
@@ -121,13 +154,16 @@ def test_doctor_reports_the_refusal_and_does_not_run_the_cli(monkeypatch):
     idle, idle_fix = cursor_plan_check(Config(provider="fake:demo"))
     assert idle_fix is None
     assert selected_fix
-    if os.name == "nt":
-        assert "ownership" in selected and "not found" not in selected
-        assert "Choose another provider" in selected_fix
-        assert selected == idle
-    else:
-        assert "refused" in selected or "not found" in selected
-        assert "cannot prove" in selected_fix
+    assert "refused" in selected or "not found" in selected
+    assert "cannot prove" in selected_fix
+
+
+@win32_only
+def test_doctor_reports_a_trusted_path_on_windows(tmp_path):
+    exe = _make_win_agent(tmp_path / "bin" / "agent.exe")
+    line, fix = cursor_plan_check(Config(provider="cursor:", cursor_bin=str(exe)))
+    assert str(exe) in line and "refused" in line
+    assert fix and "cannot prove" in fix
 
 
 def _make_exe(path: Path) -> Path:
@@ -135,6 +171,28 @@ def _make_exe(path: Path) -> Path:
     path.write_text("#!/bin/sh\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+@win32_only
+def test_windows_trusted_agent_is_found_and_still_not_run(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    exe = _make_win_agent(home / ".cursor" / "bin" / "agent.exe")
+    found = cursor.find_agent(None, env={"PATH": ""}, home=home)
+    assert found == str(exe)
+    _forbid_spawn(monkeypatch)
+    provider = get_provider("cursor:", Config())
+    provider.agent_bin = found
+    with pytest.raises(ProviderError, match="cannot prove"):
+        collect(provider)
+    assert cursor.find_agent(SimpleNamespace(cursor_bin=str(exe)), env={}, home=tmp_path) == str(exe)
+    assert cursor.find_agent(None, env={"FREEFALL_CURSOR_BIN": str(exe)}, home=tmp_path) == str(exe)
+
+
+@win32_only
+def test_windows_users_writable_agent_is_rejected(tmp_path):
+    exe = _make_win_agent(tmp_path / "agent.exe", loose=True)
+    assert cursor.trusted_executable(exe) is None
+    assert cursor.find_agent(SimpleNamespace(cursor_bin=str(exe)), env={}, home=tmp_path) is None
 
 
 @posix_only
