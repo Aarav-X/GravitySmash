@@ -12,7 +12,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server import Hub
 from test_pairing import http, pair
 from test_server import frame, send
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import socket_dir, ws_endpoint, ws_connection
 
 
 async def recv_until(ws, kind, pred=lambda d: True, timeout=3):
@@ -23,12 +23,16 @@ async def recv_until(ws, kind, pred=lambda d: True, timeout=3):
                 return ev["data"]
 
 
+def make_hub():
+    return Hub(Config(provider="fake", decider="fake", stt="fake:search"), pairing_host="127.0.0.1")
+
+
 @asynccontextmanager
 async def app(monkeypatch, script, mode="background"):
     as_brain_host(monkeypatch, "macos")
     planner = FakeProvider(script=script)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+    hub = make_hub()
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
@@ -48,10 +52,10 @@ async def app(monkeypatch, script, mode="background"):
             yield ws, s, hub, planner
 
 
-def test_pairing_protocol_state_phone_request_confirm_revoke_and_stop(monkeypatch):
+def test_pairing_protocol_state_phone_request_mac_confirm_revoke_and_stop(monkeypatch):
     async def run():
         async with app(monkeypatch, ['press cmd+delete\ndone "deleted"\n']) as (ws, s, hub, planner):
-            # Start pairing from the Mac app.
+            # Start pairing from the Mac app: it binds the private LAN interface.
             await send(ws, "pairing.start")
             upd = await recv_until(ws, "pairing.updated")
             assert upd["on"] is True and upd["address"].startswith("http://127.0.0.1:")
@@ -83,24 +87,20 @@ def test_pairing_protocol_state_phone_request_confirm_revoke_and_stop(monkeypatc
             conf = await recv_until(ws, "confirm.request")
             assert "press cmd+delete" in conf["summary"]
             status, _, state = await http(port, "GET", "/api/state", headers=h)
-            assert [c["confirm_id"] for c in state["confirmations"]] == [conf["confirm_id"]]
-            assert state["confirmations"][0]["summary"] == conf["summary"]
+            # The phone sees that a confirmation is waiting, but never its id or answer action.
+            assert state["confirmations"] == [
+                {"summary": conf["summary"], "expires_in": state["confirmations"][0]["expires_in"]}
+            ]
             assert 0 < state["confirmations"][0]["expires_in"] <= 60
+            assert "confirm_id" not in json.dumps(state)
 
-            # Answering on the phone resolves the same confirmation the pill would.
+            # Confirmations are answered on the Mac only: the phone endpoint does not exist.
             status, _, data = await http(
                 port, "POST", "/api/confirm", {"confirm_id": conf["confirm_id"], "approved": True}, headers=h
             )
-            assert status == 200 and data == {"ok": True}
-            # Answering an already-answered/unknown confirmation is false, never an error.
-            assert (
-                await http(
-                    port, "POST", "/api/confirm", {"confirm_id": conf["confirm_id"], "approved": True}, headers=h
-                )
-            )[2] == {"ok": False}
-            assert (await http(port, "POST", "/api/confirm", {"confirm_id": "nope", "approved": False}, headers=h))[
-                2
-            ] == {"ok": False}
+            assert status == 404 and data == {"error": "not_found"}
+            # The Mac confirmation pill answers the same request and the task continues.
+            await send(ws, "confirm.reply", confirm_id=conf["confirm_id"], approved=True)
             cmd = (await recv_until(ws, "computer.commands"))["cmds"][0]
             assert cmd["line"] == "press cmd+delete"
             await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
@@ -119,7 +119,7 @@ def test_pairing_protocol_state_phone_request_confirm_revoke_and_stop(monkeypatc
             assert hub.pairing.devices() == []
             assert (await http(port, "GET", "/api/state", headers=h))[0] == 401
 
-            # Turning pairing off closes the loopback server and clears state.
+            # Turning pairing off closes the server and clears state.
             await send(ws, "pairing.stop")
             off = await recv_until(ws, "pairing.updated", lambda d: d["on"] is False)
             assert off == {"on": False, "address": None, "pair_url": None, "expires_in": None, "devices": []}
@@ -169,29 +169,32 @@ def test_pairing_stops_when_the_mac_disconnects(monkeypatch):
     asyncio.run(run())
 
 
-def test_esc_twice_on_the_mac_wins_over_a_pending_phone_confirmation(monkeypatch):
+def test_esc_twice_on_the_mac_stops_pairing_and_refuses_more_phone_requests(monkeypatch):
     async def run():
         async with app(monkeypatch, ['press cmd+delete\ndone "never"\n']) as (ws, s, hub, planner):
             await send(ws, "pairing.start")
             upd = await recv_until(ws, "pairing.updated")
-            phone = await pair(int(upd["address"].rsplit(":", 1)[1]), upd)
+            port = int(upd["address"].rsplit(":", 1)[1])
+            phone = await pair(port, upd)
             await recv_until(ws, "pairing.updated", lambda d: len(d["devices"]) == 1)
             h = {"Authorization": f"Bearer {phone['key']}"}
-            port = int(upd["address"].rsplit(":", 1)[1])
             await http(port, "POST", "/api/request", {"text": "delete it"}, headers=h)
             conf = await recv_until(ws, "confirm.request")
-            # Esc twice from the Mac stops the run at once.
+            # Esc twice from the Mac stops the run at once and turns phone access off.
             await send(ws, "computer.input.nack", scope="escape", cmd_ids=[conf["cmd_id"]], released=[])
+            off = await recv_until(ws, "pairing.updated", lambda d: d["on"] is False)
+            assert off == {"on": False, "address": None, "pair_url": None, "expires_in": None, "devices": []}
+            assert hub.pairing is None
             async with asyncio.timeout(2):
                 while s.job is not None and not s.job.done():
                     await asyncio.sleep(0.01)
             await asyncio.sleep(0.05)
-            # The phone's late answer cannot revive the stopped run or run the press.
-            status, _, data = await http(
-                port, "POST", "/api/confirm", {"confirm_id": conf["confirm_id"], "approved": True}, headers=h
-            )
-            assert status == 200 and data == {"ok": False}
-            await asyncio.sleep(0.1)
+            # A phone cannot submit another request after Esc twice: the listener is closed.
+            try:
+                await http(port, "POST", "/api/request", {"text": "try again"}, headers=h)
+                raise AssertionError("phone request after Esc twice was not refused")
+            except OSError:
+                pass
             # No command from that task reached the Mac.
             sent = []
             while True:
@@ -202,7 +205,67 @@ def test_esc_twice_on_the_mac_wins_over_a_pending_phone_confirmation(monkeypatch
                 if ev["type"] == "computer.commands":
                     sent.append(ev["data"]["cmds"][0]["line"])
             assert sent == []
-            status, _, state = await http(port, "GET", "/api/state", headers=h)
-            assert state["confirmations"] == [] and state["mode"] == "background"
+
+    asyncio.run(run())
+
+
+def test_pair_url_reaches_only_the_owner_session(monkeypatch):
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        hub = make_hub()
+        uri = "ws://localhost/v1/session"
+        with socket_dir() as tmp:
+            async with ws_endpoint(hub.websocket, tmp + "/ws") as connect_to:
+                async with connect_to(uri) as owner, connect_to(uri) as other:
+                    create = dict(
+                        mode="background",
+                        modes=["dry-run", "background", "drive"],
+                        platform="macos",
+                        target_app="FixtureApp",
+                    )
+                    await send(owner, "session.create", **create)
+                    await send(other, "session.create", **create)
+                    a0 = await recv_until(owner, "pairing.updated")
+                    b0 = await recv_until(other, "pairing.updated")
+                    assert (
+                        a0
+                        == b0
+                        == {
+                            "on": False,
+                            "address": None,
+                            "pair_url": None,
+                            "expires_in": None,
+                            "devices": [],
+                        }
+                    )
+
+                    # Only the session that turned phone access on gets the pair URL/token.
+                    await send(owner, "pairing.start")
+                    a1 = await recv_until(owner, "pairing.updated", lambda d: d["on"] is True)
+                    b1 = await recv_until(other, "pairing.updated", lambda d: d["on"] is True)
+                    assert a1["pair_url"].startswith(a1["address"] + "/pair#")
+                    assert b1 == {
+                        "on": True,
+                        "address": None,
+                        "pair_url": None,
+                        "expires_in": None,
+                        "devices": [],
+                    }
+                    assert b1["pair_url"] is None and a1["pair_url"] not in json.dumps(b1)
+                    port = int(a1["address"].rsplit(":", 1)[1])
+                    phone = await pair(port, a1, "Owner's phone")
+                    await recv_until(owner, "pairing.updated", lambda d: len(d["devices"]) == 1)
+                    b2 = await recv_until(other, "pairing.updated", lambda d: len(d["devices"]) == 1)
+                    assert b2["devices"] == [{"id": phone["id"], "name": "Owner's phone"}]
+                    assert b2["pair_url"] is None and b2["address"] is None
+                    # A non-owner session cannot take over and steal the live token.
+                    await send(other, "pairing.start")
+                    err = await recv_until(other, "error", lambda d: d["code"] == "bad_event")
+                    assert err
+                    # The owner disconnecting stops pairing and tells the other session.
+                    await owner.close()
+                    b3 = await recv_until(other, "pairing.updated", lambda d: d["on"] is False)
+                    assert b3 == {"on": False, "address": None, "pair_url": None, "expires_in": None, "devices": []}
+                    assert hub.pairing is None
 
     asyncio.run(run())

@@ -377,7 +377,7 @@
     },
     "PairingUpdated": {
       "x-events": ["pairing.updated"], "x-direction": "brain-to-client", "x-swift": "PairingUpdated",
-      "description": "Loopback-only phone pairing state: one-time pair URL (token in fragment), expiry and paired device names. Never frames.",
+      "description": "Phone pairing state on the Mac's private LAN: one-time pair URL (token in fragment, sent only to the owner session), expiry and paired device names. Never frames. Confirmations stay on the Mac.",
       "type": "object", "required": ["on", "devices"], "additionalProperties": false,
       "properties": {
         "on": {"type": "boolean"},
@@ -394,7 +394,7 @@
       },
       "examples": [
         {"on": false, "address": null, "pair_url": null, "expires_in": null, "devices": []},
-        {"on": true, "address": "http://127.0.0.1:51234", "pair_url": "http://127.0.0.1:51234/pair#token", "expires_in": 600, "devices": [{"id": "a1b2c3d4", "name": "Phone"}]}
+        {"on": true, "address": "http://192.168.1.20:51234", "pair_url": "http://192.168.1.20:51234/pair#token", "expires_in": 600, "devices": [{"id": "a1b2c3d4", "name": "Phone"}]}
       ]
     },
 

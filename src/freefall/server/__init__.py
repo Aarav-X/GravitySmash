@@ -63,38 +63,53 @@ class _HubLink:
             raise ValueError("offline")
         await s.start(text, user=True)
 
-    async def answer(self, confirm_id, approved):
-        s = self._session()
-        return bool(s and s.answer_confirm(confirm_id, approved))
-
 
 class Hub:
-    def __init__(self, cfg):
+    def __init__(self, cfg, pairing_host: str | None = None):
         self.cfg = cfg
         self.sessions = set()
         self.pairing: PairingService | None = None
+        self.pairing_owner = None
+        self._pairing_host = pairing_host or os.environ.get("FREEFALL_PAIRING_HOST") or None
 
-    def pairing_state(self):
+    def pairing_state(self, for_session=None):
         p = self.pairing
         if p is None or not p.running or p.info is None:
             return {"on": False, "address": None, "pair_url": None, "expires_in": None, "devices": []}
         info = p.info
-        return {
+        state = {
             "on": True,
             "address": info.get("address"),
             "pair_url": info.get("pair_url"),
             "expires_in": info.get("expires_in"),
             "devices": p.devices(),
         }
+        # The one-time pair URL carries the live token: only the session that
+        # turned Phone access on gets it. Other sessions see on/off + devices.
+        if for_session is not None and for_session is not self.pairing_owner:
+            state.update(address=None, pair_url=None, expires_in=None)
+        return state
 
-    async def start_pairing(self):
+    async def start_pairing(self, owner=None):
+        if self.pairing_owner is not None and owner is not None and owner is not self.pairing_owner:
+            raise ValueError("pairing is controlled by another session")
+        if owner is not None:
+            self.pairing_owner = owner
         if self.pairing is None:
-            self.pairing = PairingService(_HubLink(self), on_change=self.broadcast_pairing)
-        await self.pairing.start()  # a fresh one-time pair token on every start
-        return self.pairing_state()
+            self.pairing = PairingService(_HubLink(self), host=self._pairing_host, on_change=self.broadcast_pairing)
+        try:
+            await self.pairing.start()  # fresh one-time token; keeps already paired devices
+        except (OSError, RuntimeError) as exc:
+            pairing, self.pairing = self.pairing, None
+            self.pairing_owner = None
+            if pairing is not None:
+                await pairing.stop()
+            raise ValueError(str(exc)) from exc
+        return self.pairing_state(for_session=owner)
 
     async def stop_pairing(self):
         pairing, self.pairing = self.pairing, None
+        self.pairing_owner = None
         if pairing is not None:
             await pairing.stop()
 
@@ -103,9 +118,8 @@ class Hub:
             self.pairing.revoke(device_id)
 
     async def broadcast_pairing(self):
-        state = self.pairing_state()
         for s in list(self.sessions):
-            await s.emit_pairing(state)
+            await s.emit_pairing(self.pairing_state(for_session=s))
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
@@ -124,7 +138,7 @@ class Hub:
                 raise ValueError
             await s.create(first["data"])
             self.sessions.add(s)
-            await s.emit_pairing(self.pairing_state())
+            await s.emit_pairing(self.pairing_state(for_session=s))
             async for msg in ws:
                 try:
                     await s.receive(msg)
@@ -155,9 +169,12 @@ class Hub:
         finally:
             self.sessions.discard(s)
             await s.close()
-            # Mac-controlled: phone access ends when the Mac app disconnects,
-            # so a closed app or crashed brain never leaves a phone paired.
-            if not self.sessions:
+            # Mac-controlled: phone access ends when its owner disconnects (or
+            # the last session does), so a closed app never leaves a phone paired.
+            if s is self.pairing_owner:
+                await self.stop_pairing()
+                await self.broadcast_pairing()
+            elif not self.sessions:
                 await self.stop_pairing()
 
     async def control(self, reader, writer, *, token=None):
