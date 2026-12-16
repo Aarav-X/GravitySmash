@@ -131,6 +131,7 @@ def evaluate(manifest, predictions):
             language=lang,
             condition=condition,
             unit="character" if lang == "zh" else "word",
+            metric="observed-only CER" if lang == "zh" else "observed-only WER",
             slot_trials=sum(bool(manifest[r["id"]]["slots"]) for r in group),
             **summarize(group),
         )
@@ -180,12 +181,20 @@ def endpoints(base, manifest, chunk_ms):
     return out
 
 
+class InitializationError(RuntimeError):
+    """A single backend could not start. Other results are still usable."""
+
+
 async def recognize(spec, base, manifest):
-    if local_speech.problem(spec) is not None:
-        return None
+    try:
+        if local_speech.problem(spec) is not None:
+            return None
+        stt = local_speech.LocalTranscription(spec)
+        await stt.warm()
+    except Exception:
+        # Avoid exposing model paths and keep input errors outside this boundary.
+        raise InitializationError from None
     results = {}
-    stt = local_speech.LocalTranscription(spec)
-    await stt.warm()
     for key, r in manifest.items():
         pcm, rate = recording(base, r)
         stt.language_hint = r["language"]
@@ -224,7 +233,11 @@ def main(argv=None):
                     raise ValueError("use unique result names")
                 out["backends"][path.stem] = evaluate(manifest, rows(path))
             for spec in args.local:
-                result = asyncio.run(recognize(spec, base, manifest))
+                try:
+                    result = asyncio.run(recognize(spec, base, manifest))
+                except InitializationError:
+                    out["backends"][spec] = {"status": "initialization_error"}
+                    continue
                 out["backends"][spec] = (
                     evaluate(manifest, result) if result is not None else {"status": "not_installed"}
                 )
@@ -236,7 +249,7 @@ def main(argv=None):
     print(json.dumps(out, indent=2))
     return int(
         any(
-            b.get("status") == "not_installed"
+            b.get("status") in {"not_installed", "initialization_error"}
             or any(r["status"] in {"missing", "transcription_error"} for r in b.get("trials", []))
             for b in out["backends"].values()
         )

@@ -12,7 +12,9 @@ python scripts/bench_speech.py --manifest references.jsonl --local parakeet:v3 -
 ```
 
 For the last example, only models already installed through Freefall can run.
-Missing engines are marked not installed. This script never installs one.
+Missing engines are marked not installed. If a model fails to initialize,
+only that backend reports initialization_error. Other saved results and
+local backends are still scored. This script never installs a model.
 Use saved results for other engines. It does not call an external provider
 or require a microphone.
 
@@ -45,7 +47,11 @@ failed call supply `"error": true` instead of text.
 - Scores are grouped by language and condition. Normalization uses NFKC,
   case folding and punctuation removal. English and Russian use words.
   Chinese uses characters after removing whitespace. The pooled error
-  rate divides total edit distance by total reference units. It can exceed
+  rate divides total edit distance by total reference units for observed
+  transcripts only. Each group labels this observed-only WER or observed-only
+  CER next to planned and observed counts. One correct transcript plus a
+  missing row and an outage gives 0% observed-only WER at 1/3 coverage.
+  With no observed transcripts, the error rate is null. It can exceed
   100%. Empty text on a speech trial counts as deletions. Missing results,
   outages, silence and false starts are reported separately.
 - Compare all-slot hits against the planned slot count, including failures.

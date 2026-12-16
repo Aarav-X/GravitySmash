@@ -143,3 +143,37 @@ def test_cli_does_not_copy_transcripts(tmp_path, capsys, english):
     pred.write_text((json.dumps(english) + "\n") * 2)
     with pytest.raises(SystemExit):
         bench.main(["--manifest", str(manifest), "--results", str(pred)])
+
+
+@pytest.mark.parametrize(
+    "language,metric", [("en", "observed-only WER"), ("ru", "observed-only WER"), ("zh", "observed-only CER")]
+)
+def test_perfect_score_does_not_hide_one_in_three_coverage(english, language, metric):
+    plan = {k: dict(english, id=k, language=language) for k in "abc"}
+    d = bench.evaluate(plan, {"a": plan["a"], "b": dict(plan["b"], error=True)})["groups"][0]
+    assert (d["planned"], d["observed"], d["metric"], d["error_rate"]) == (3, 1, metric, 0)
+    assert bench.evaluate(plan, {})["groups"][0]["error_rate"] is None
+
+
+@pytest.mark.parametrize("where", ["construct", "warm"])
+def test_local_startup_failure_preserves_saved_results(where, english, monkeypatch, tmp_path, capsys):
+    class Broken:
+        def __init__(self, spec):
+            if where == "construct":
+                raise OSError("private model directory")
+
+        async def warm(self):
+            raise bench.local_speech.LocalSpeechError("private model directory")
+
+    monkeypatch.setattr(bench.local_speech, "problem", lambda _: None)
+    monkeypatch.setattr(bench.local_speech, "LocalTranscription", Broken)
+    manifest = tmp_path / "reference.jsonl"
+    result = tmp_path / "saved.jsonl"
+    manifest.write_text(json.dumps(english))
+    result.write_text(json.dumps(english))
+    assert bench.main(["--manifest", str(manifest), "--results", str(result), "--local", "parakeet:v3"]) == 1
+    captured = capsys.readouterr()
+    assert "private model directory" not in captured.out + captured.err
+    groups = json.loads(captured.out)["backends"]
+    assert groups["parakeet:v3"] == {"status": "initialization_error"}
+    assert groups["saved"]["groups"][0]["observed"] == 1
