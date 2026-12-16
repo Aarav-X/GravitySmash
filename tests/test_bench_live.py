@@ -313,3 +313,49 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_bench_runs_live_on_the_model_its_flag_names(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    session_ns = types.SimpleNamespace(get_decider=lambda s, c: None, get_provider=lambda s, c: None)
+    monkeypatch.setitem(sys.modules, "freefall.server", types.SimpleNamespace(session=session_ns))
+    monkeypatch.setitem(sys.modules, "freefall.server.session", session_ns)
+    cfg = Config()
+    assert cfg.live_provider != "openai-realtime:gpt-realtime"
+    bench = bench_live.Bench(cfg, freefall=tmp_path / "freefall", fixture=tmp_path / "fixture", out_dir=tmp_path)
+
+    class _FakeSession:
+        async def live_start(self, spec):
+            from freefall.safety.egress import check_live_provider
+
+            check_live_provider(spec, bench.cfg)
+
+    async def _fake_fixture_up():
+        return None
+
+    async def _fake_client_up(log, client):
+        return None, _FakeSession(), None
+
+    bench.fixture_up = _fake_fixture_up
+    bench.client_up = _fake_client_up
+
+    # Verify that one_run sets cfg.live_provider before live_start checks egress.
+    try:
+        asyncio.run(
+            bench.run_one(
+                "live",
+                1,
+                b"",
+                16000,
+                (0.0, 1.0),
+                live_provider="openai-realtime:gpt-realtime",
+                planner="fake:fixture",
+                timeout_s=5.0,
+                client="headless",
+            )
+        )
+    except Exception:
+        pass
+    assert bench.cfg.live_provider == "openai-realtime:gpt-realtime"
