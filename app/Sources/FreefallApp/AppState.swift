@@ -140,9 +140,10 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
+            if mode != oldValue {
                 let wasHandsFree = floatingRequested
                 stopFloatingMic()
+                guard let active = session else { return }
                 active.close()
                 session = nil
                 status = .off
@@ -319,6 +320,7 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published private(set) var floatingRequested = false
     @Published private(set) var floatingMicProblem: String?
+    private var waitingForMicConnection = false
     private var micAttempt = UUID()
     var supportsHandsFree = false
     var showFloatingMic: () -> Void = {}
@@ -706,6 +708,10 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
+        if floatingRequested {
+            stopFloatingMic()
+            floatingMicProblem = why
+        }
         pendingText.removeAll()
         if demo == .running {
             demo = .failed(why)
@@ -714,7 +720,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
-        stopFloatingMic()
+        if !waitingForMicConnection { stopFloatingMic() }
         supportsHandsFree = false
         session?.close()
         var cfg = SessionConfig()
@@ -762,6 +768,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.supportsHandsFree = created.handsfree == true
+            if self.waitingForMicConnection {
+                self.waitingForMicConnection = false
+                self.armFloatingMic(s)
+            }
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.rememberedTaskIDs.removeAll()
@@ -787,7 +797,6 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
-            self.stopFloatingMic()
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -808,8 +817,12 @@ final class AppState: ObservableObject {
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
-        s.events.error = { [weak self] e in
-            if e.code == "handsfree" { self?.stopFloatingMic(); self?.floatingMicProblem = e.message }
+        s.events.error = { [weak self, weak s] e in
+            if e.code == "handsfree" {
+                guard let self, let s, self.session === s else { return }
+                self.stopFloatingMic()
+                self.floatingMicProblem = e.message
+            }
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -982,12 +995,16 @@ final class AppState: ObservableObject {
 
     var floatingMicLabel: String {
         if listening || live { return "Mic on" }
+        if waitingForMicConnection { return "Connecting" }
         if floatingRequested { return "Starting" }
         return floatingMicProblem == nil ? "Mic off" : "Mic issue"
     }
     var floatingMicAction: String { listening || live || floatingRequested ? "Turn microphone off" : "Turn microphone on" }
     var floatingMicHelp: String {
-        floatingMicProblem ?? (floatingRequested ? "Listening. Pause to run a request. Click to turn off." : "Click to toggle the microphone. Drag the grip to move it.")
+        if let floatingMicProblem { return floatingMicProblem }
+        if waitingForMicConnection { return "Connecting to Freefall. Click to cancel." }
+        if floatingRequested && !listening { return "Waiting for microphone access. Click to cancel." }
+        return listening || live ? "Listening. Pause to run a request. Click to turn off." : "Click to toggle the microphone. Drag the grip to move it."
     }
 
     func toggleFloatingMic() {
@@ -995,11 +1012,23 @@ final class AppState: ObservableObject {
         if live { setLive(false); return }
         if listening { stopListening(); return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        guard status == .connected, let session, supportsHandsFree else {
-            floatingMicProblem = "Connect to a Freefall service with hands-free support."
+        floatingMicProblem = nil
+        if status != .connecting && status != .connected { connect() }
+        if status == .connecting {
+            waitingForMicConnection = true
+            floatingRequested = true
             return
         }
-        floatingMicProblem = nil
+        if case .unreachable(let why) = status { floatingMicProblem = why; return }
+        if status == .connected, let session { armFloatingMic(session) }
+    }
+
+    private func armFloatingMic(_ session: ClientSession) {
+        guard supportsHandsFree else {
+            stopFloatingMic()
+            floatingMicProblem = "This Freefall service does not support the floating mic."
+            return
+        }
         floatingRequested = true
         micAttempt = UUID()
         let id = micAttempt
@@ -1034,6 +1063,7 @@ final class AppState: ObservableObject {
 
     func stopFloatingMic() {
         guard floatingRequested else { return }
+        waitingForMicConnection = false
         floatingRequested = false
         micAttempt = UUID()
         if listening {

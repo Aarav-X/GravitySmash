@@ -1,6 +1,6 @@
 import Foundation
 import FreefallClient
-import FreefallCore
+@testable import FreefallCore
 import Testing
 @testable import FreefallApp
 
@@ -54,4 +54,43 @@ import Testing
     #expect(!state.floatingRequested && !state.listening)
     #expect(connects == 1 && state.status == .connecting)
     #expect(starts == 1)
+}
+
+@MainActor @Test(arguments: ["ready", "cancel", "change mode", "failed"])
+func clickingTheFloatingMicWhileDisconnectedConnectsOnceAndWaitsForReadiness(_ outcome: String) async {
+    let state = onboardingState()
+    state.mode = .dryRun
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    var connects = 0
+    var finish: ((BrainProcess.Outcome) -> Void)?
+    var starts = 0
+    state.ensureBrain = { _, done in connects += 1; finish = done }
+    state.requestFloatingMicAccess = { $0(true) }
+    state.startFloatingMicInput = { starts += 1 }
+
+    state.toggleFloatingMic()
+    #expect(connects == 1 && state.status == .connecting)
+    #expect(state.floatingMicLabel == "Connecting" && starts == 0)
+    if outcome == "failed" {
+        finish?(.failed("Test service unavailable"))
+        #expect(!state.floatingRequested && !state.listening)
+        #expect(state.floatingMicProblem == "Test service unavailable")
+        return
+    }
+    if outcome == "cancel" { state.toggleFloatingMic() }
+    if outcome == "change mode" { state.mode = .guide }
+    let session = ClientSession(config: SessionConfig())
+    state.session = session
+    state.wire(session)
+    session.events.connected(SessionCreated(handsfree: true, session: "test"))
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    let oldSession = ClientSession(config: SessionConfig())
+    state.wire(oldSession)
+    oldSession.events.error(ErrorEvent(code: "handsfree", message: "Obsolete session"))
+    #expect(starts == (outcome == "ready" ? 1 : 0))
+    #expect(state.listening == (outcome == "ready"))
+    #expect(state.floatingMicProblem == nil)
+    #expect(connects == 1)
+    state.stopFloatingMic()
 }
