@@ -129,18 +129,32 @@ public enum Disclosure {
         }
     }
 
+    /// The extra sentence when Never touch has apps: names them so the
+    /// disclosure says what is hidden and never acted on.
+    public static func neverTouchLine(_ apps: [String]) -> String? {
+        let names = apps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !names.isEmpty else { return nil }
+        return "Never touch apps are hidden from frames and element lists, and never touched: \(list(names))."
+    }
+
     /// The first-run screen, shown once before any frame is sent. With
     /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
-    /// With memory on (the default) it also says what memory sends.
-    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
-        guard !recipients.isEmpty else {
-            let base = "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
-            return memoryOn ? base + " " + memoryLocal : base
+    /// With memory on (the default) it also says what memory sends. With
+    /// Never touch apps listed, it names what is hidden and never acted on.
+    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false,
+                                neverTouch: [String] = []) -> String {
+        let base: String
+        if recipients.isEmpty {
+            base = "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
+        } else if voiceLocal {
+            base = "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
+        } else {
+            base = "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
         }
-        let base = voiceLocal
-            ? "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
-        return memoryOn ? base + " " + memorySent : base
+        var out = base
+        if memoryOn { out += " " + (recipients.isEmpty ? memoryLocal : memorySent) }
+        if let extra = neverTouchLine(neverTouch) { out += " " + extra }
+        return out
     }
 
     static let voiceStays = "; your voice stays on this Mac"
@@ -172,10 +186,10 @@ public enum Disclosure {
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false) -> String {
+                                memoryOn: Bool = false, neverTouch: [String] = []) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
                                         openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
-                 voiceLocal: voiceLocal, memoryOn: memoryOn)
+                 voiceLocal: voiceLocal, memoryOn: memoryOn, neverTouch: neverTouch)
     }
 
     /// What the user agreed to: the set of companies named in the disclosure

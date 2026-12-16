@@ -13,6 +13,8 @@ public struct SessionConfig {
     /// brain's own settings decide and this client can only be stricter.
     public var ownerToken: String?
     public var targetApp: String?
+    /// Bundle ids of apps never shown, listed or acted on (Settings > Privacy > Never touch).
+    public var neverTouchBundleIDs: Set<String> = []
     /// `screen` (default): stream the whole display. `app`: Private mode.
     public var captureMode: CaptureMode = .defaultMode
     /// Ask before sending, deleting, paying or entering credentials. Off: never ask.
@@ -171,11 +173,16 @@ public final class ClientSession {
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
     /// replace it so they never read the real screen.
-    public var drawLookup: (_ at: CGPoint, _ pid: pid_t?, _ window: Bool) -> (window: (id: UInt32, origin: CGPoint, pid: pid_t)?, fields: [CGRect]) = { p, pid, window in
-        let win = window ? DrawOverlayController.window(at: p) : nil
-        let owner = pid ?? win?.pid
-        return (win, owner.map { SecureFields.rects(pid: $0) } ?? [])
+    public var drawLookup: (_ at: CGPoint, _ pid: pid_t?, _ window: Bool) -> (window: (id: UInt32, origin: CGPoint, pid: pid_t)?, fields: [CGRect]) = { _, _, _ in (nil, []) }
+    /// Window under a draw point (CGWindowList, no AX). Replaceable in tests.
+    var drawWindowAt: (CGPoint) -> (id: UInt32, origin: CGPoint, pid: pid_t)? = {
+        DrawOverlayController.window(at: $0)
     }
+    /// Password-field geometry read through the Accessibility tree.
+    /// Replaceable in tests.
+    var secureFieldRects: (pid_t) -> [CGRect] = { SecureFields.rects(pid: $0) }
+    /// Bundle id of the process under a pid. Replaceable in tests.
+    var bundleIDForPID: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
@@ -184,9 +191,30 @@ public final class ClientSession {
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
+        executor.neverTouchBundleIDs = config.neverTouchBundleIDs
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
+        simulation.neverTouchBundleIDs = config.neverTouchBundleIDs
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        drawLookup = { [weak self] p, pid, window in
+            guard let self else { return (nil, []) }
+            let win = window ? self.drawWindowAt(p) : nil
+            let owner = pid ?? win?.pid
+            guard let owner else { return (win, []) }
+            if NeverTouchApps.isActive(self.config.neverTouchBundleIDs) {
+                // Never read the AX tree of a never-touch app (or an app we
+                // cannot identify while the list is active). Return no field
+                // geometry so draw_secure_field cannot leak a blacked-out
+                // app's password-field rectangles.
+                let owners = [pid, win?.pid].compactMap { $0 }
+                let readable = !owners.isEmpty && owners.allSatisfy { ownerPID in
+                    guard let id = self.bundleIDForPID(ownerPID), !NeverTouchApps.normalize(id).isEmpty else { return false }
+                    return !NeverTouchApps.matches(bundleID: id, ids: self.config.neverTouchBundleIDs)
+                }
+                guard readable else { return (win, []) }
+            }
+            return (win, self.secureFieldRects(owner))
+        }
         let browser: () -> URL? = { [weak self] in
             guard let self, let target = self.config.targetApp else { return nil }
             let bound = self.capturer?.bound
@@ -353,6 +381,8 @@ public final class ClientSession {
         let message: String
         if !permitted {
             message = "Check Screen Recording permission"
+        } else if cause.domain == "Freefall", cause.code == ScreenCapturer.neverTouchErrorCode {
+            message = "This app is on your Never touch list. Turn it off there to share it."
         } else if cause.domain == "Freefall", cause.code == 2 {
             message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
         } else {
@@ -395,6 +425,7 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
+        o.neverTouchBundleIDs = config.neverTouchBundleIDs
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
         return o
@@ -491,11 +522,12 @@ public final class ClientSession {
         let target = config.targetApp ?? q.app
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest
+        let neverTouch = config.neverTouchBundleIDs
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
-            let wins = AXSearch.windowRects(of: app, mapping: mapping)
+            let (name, els) = AXSearch.elements(of: app, mapping: mapping, neverTouchBundleIDs: neverTouch)
+            let wins = AXSearch.windowRects(of: app, mapping: mapping, neverTouchBundleIDs: neverTouch)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
@@ -574,10 +606,11 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
+        let neverTouch = config.neverTouchBundleIDs
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, neverTouchBundleIDs: neverTouch)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -608,8 +641,14 @@ public final class ClientSession {
 
     /// The frontmost app name the brain may see (it goes into the planner's
     /// context): in Private mode only the target's own name, never another
-    /// app's; on the whole screen, whichever app is in front.
-    static func reportedFrontmost(name: String?, pid: pid_t?, hasTarget: Bool, targetPID: pid_t?) -> String? {
+    /// app's; on the whole screen, whichever app is in front, except a
+    /// Never touch app (whose name is hidden too, including helpers).
+    static func reportedFrontmost(name: String?, pid: pid_t?, hasTarget: Bool, targetPID: pid_t?,
+                                  bundleID: String? = nil, neverTouch: Set<String> = []) -> String? {
+        if NeverTouchApps.isActive(neverTouch),
+           NeverTouchApps.blocksApp(bundleID: bundleID, ids: neverTouch) {
+            return nil
+        }
         guard hasTarget else { return name }
         guard let pid, let targetPID, pid == targetPID else { return nil }
         return name
@@ -621,7 +660,9 @@ public final class ClientSession {
         guard !busy else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
-                                               hasTarget: config.isPrivate, targetPID: targetPID)
+                                               hasTarget: config.isPrivate, targetPID: targetPID,
+                                               bundleID: front?.bundleIdentifier,
+                                               neverTouch: config.neverTouchBundleIDs)
         // What Space or Return would press, for the brain's safety gate: read
         // only from the app AX may read (the target, else the frontmost app),
         // off the main thread so an app that hangs cannot stall the client;
@@ -632,9 +673,10 @@ public final class ClientSession {
         if AXPermission.trusted, !readingFocus {
             readingFocus = true
             let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let blocked = NeverTouchApps.blocksApp(bundleID: app?.bundleIdentifier, ids: config.neverTouchBundleIDs)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
+                let f = blocked ? nil : AXSearch.focus(of: app)
                 DispatchQueue.main.async {
                     self?.lastFocus = f
                     self?.lastFocusAfter = after
