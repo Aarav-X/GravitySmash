@@ -31,6 +31,7 @@ def test_windows_doctor_checks_mss_without_capturing(backend, monkeypatch, capsy
     monkeypatch.setattr(cli, "_config_from_args", lambda args: cfg)
     monkeypatch.setattr(cli, "_local_servers", AsyncMock(return_value=[("ollama", "reachable (1 models)")]))
     monkeypatch.setattr(cli, "_port_open", lambda *_: False)
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     monkeypatch.setattr(displays, "list_displays", lambda: [DisplayGeometry(1, 0, 0, 1280, 720)])
     monkeypatch.setattr(displays, "cursor_position", lambda: (0, 0))
     for name in ("pointer_check", "voice_check", "chatgpt_plan_check"):
