@@ -138,9 +138,17 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        // The brain uses the first display until the frame metadata arrives.
+        let mut displays = self.b.capture.displays();
+        if self.cfg.platform.as_deref() == Some("windows")
+            && let CaptureScope::Private { display, .. } = self.cfg.scope
+            && let Some(index) = displays.iter().position(|d| d.id == display)
+        {
+            displays[..=index].rotate_right(1);
+        }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
-            displays: self.b.capture.displays(),
+            displays,
             modes,
             mode: self.cfg.mode,
             input_backend: if self.cfg.mode.posts_nothing() {
@@ -380,7 +388,8 @@ impl<T: Transport> Client<T> {
             if self.cfg.mode == Mode::DryRun {
                 return Ok(json!({ "via": "dry-run", "planned": ["release all"] }));
             }
-            let released = self.release_input();
+            // The brain's own `release all` ends a drag where the pointer is.
+            let released = self.release(false);
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
@@ -412,13 +421,23 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Let go of every key and button the agent holds (drive mode). Returns
-    /// the names released; a failure is logged, never fatal.
+    /// Let go of every key and button the agent holds (drive mode), as a stop
+    /// does: a held mouse button goes back to where it went down first.
+    /// Returns the names released; a failure is logged, never fatal.
     pub fn release_input(&mut self) -> Vec<String> {
+        self.release(true)
+    }
+
+    fn release(&mut self, back: bool) -> Vec<String> {
         if self.cfg.mode.posts_nothing() {
             return Vec::new();
         }
-        match self.b.input.release_all() {
+        let res = if back {
+            self.b.input.let_go()
+        } else {
+            self.b.input.release_all()
+        };
+        match res {
             Ok(names) => names,
             Err(e) => {
                 self.log.push(format!("release failed: {e}"));

@@ -26,6 +26,7 @@ def doctor(monkeypatch):
     monkeypatch.setattr(cli, "_local_servers", local_servers)
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
     monkeypatch.setattr(cli, "_port_open", lambda *_: False)
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("not used", None))
     return cfg
 
@@ -53,13 +54,26 @@ def test_redirected_doctor_keeps_the_selected_model_and_fix(doctor, encoding, sh
 def test_redirected_doctor_finishes_after_a_unicode_ping(doctor, monkeypatch):
     async def ping(spec, cfg):
         assert spec == cfg.provider
-        return "ok, reply '你好'"
+        return True, "ok, reply '你好'"
 
     monkeypatch.setattr(cli, "_ping", ping)
     text = report("cp1252", "--ping", "--ping-spec", doctor.provider)
     assert r"ok, reply '\u4f60\u597d'" in text
     assert "ChatGPT plan: not used" in text
     assert "All good" in text
+
+
+def test_redirected_doctor_reports_failed_pings_and_agent_status(doctor, monkeypatch):
+    async def ping(spec, cfg):
+        return False, "FAIL 模型"
+
+    monkeypatch.setattr(cli, "_ping", ping)
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: ["account 你好"])
+    text = report("cp1252", "--ping", "--ping-spec", doctor.provider)
+    assert r"FAIL \u6a21\u578b" in text
+    assert r"account \u4f60\u597d" in text
+    assert f"Check the ping results above for {doctor.provider}" in text
+    assert "All good" not in text
 
 
 def test_doctor_reports_display_errors_even_when_stdout_has_no_encoding(doctor, monkeypatch):
