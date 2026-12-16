@@ -177,3 +177,147 @@ def test_local_startup_failure_preserves_saved_results(where, english, monkeypat
     groups = json.loads(captured.out)["backends"]
     assert groups["parakeet:v3"] == {"status": "initialization_error"}
     assert groups["saved"]["groups"][0]["observed"] == 1
+
+
+def test_endpoint_controls_run_without_a_voice_factory(monkeypatch, capsys):
+    from freefall.audio import voice
+
+    monkeypatch.delattr(voice, "make_voice_vad", raising=False)
+    monkeypatch.setattr(bench.local_speech, "LocalTranscription", lambda *_: pytest.fail("model"))
+    assert bench.main(["--compare-endpoints"]) == 0
+    raw = capsys.readouterr().out
+    assert bench.main(["--compare-endpoints"]) == 0
+    assert raw == capsys.readouterr().out
+    report = json.loads(raw)
+    assert report["schema"] == "speech-endpoints-v1" and report["controls"]
+    assert report["voice_policy"] == "unsupported"
+    assert report["summary"] == {
+        "recordings": 5,
+        "trials": 15,
+        "energy": {"triggered": 12, "count_mismatches": 3, "cut_off": 3},
+        "voice": None,
+        "changed": None,
+    }
+    cases = report["cases"]
+    for ms, ends in (("20", [980, 2020]), ("30", [990, 2040]), ("40", [1000, 2040])):
+        pause = cases["pause-zh"]["chunks"][ms]
+        assert pause["voice"] is pause["boundaries_changed"] is pause["last_end_delta_ms"] is None
+        assert pause["energy"]["ends_ms"] == ends and pause["energy"]["cut_off"]
+        separate = cases["two-zh"]["chunks"][ms]["energy"]
+        assert len(separate["ends_ms"]) == 2 and separate["count_ok"] and not separate["cut_off"]
+        silence = cases["silence"]["chunks"][ms]["energy"]
+        assert not silence["triggered"] and silence["no_end"] and silence["count_ok"]
+
+
+def test_endpoint_controls_use_the_installed_policy(monkeypatch, capsys):
+    from freefall.audio import voice
+
+    def factory(rate, stt_language):
+        # Deliberately distinct from the production threshold to catch hard-coded results.
+        return bench.EnergyVAD(rate=rate, hangover_ms=680 if stt_language == "zh" else 500)
+
+    monkeypatch.setattr(voice, "make_voice_vad", factory, raising=False)
+    assert bench.main(["--compare-endpoints"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["voice_policy"] == "available"
+    assert report["summary"]["voice"] == {"triggered": 12, "count_mismatches": 0, "cut_off": 0}
+    assert report["summary"]["changed"] == 9
+    cases = report["cases"]
+    for ms in ("20", "30", "40"):
+        single = cases["single-en"]["chunks"][ms]
+        assert not single["boundaries_changed"] and single["last_end_delta_ms"] == 0
+        pause = cases["pause-zh"]["chunks"][ms]
+        assert pause["boundaries_changed"] and pause["voice"]["count_ok"]
+        assert len(pause["voice"]["ends_ms"]) == 1 and not pause["voice"]["cut_off"]
+    assert cases["single-zh"]["chunks"]["20"]["last_end_delta_ms"] == 180
+
+
+def test_comparison_replays_local_audio_and_distinguishes_a_missing_end(monkeypatch, tmp_path, capsys):
+    from freefall.audio import voice
+
+    def factory(rate, stt_language):
+        assert rate == 24_000 and stt_language == "zh-CN"
+        return bench.EnergyVAD(rate=rate, hangover_ms=10_000)
+
+    monkeypatch.setattr(voice, "make_voice_vad", factory, raising=False)
+    ref = dict(wav_record(tmp_path, 24_000), language="zh-CN", expected_utterances=2, text="private")
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(json.dumps(ref))
+    assert bench.main(["--compare-endpoints", "--manifest", str(manifest)]) == 0
+    raw = capsys.readouterr().out
+    assert "private" not in raw and ref["wav"] not in raw
+    report = json.loads(raw)
+    assert not report["controls"] and report["summary"]["trials"] == 3
+    for ms in (20, 30, 40):
+        row = report["cases"]["test"]["chunks"][str(ms)]
+        legacy = bench.endpoints(tmp_path, {"test": ref}, ms)[0]
+        assert row["energy"]["ends_ms"] == legacy["ends_ms"] and not row["energy"]["cut_off"]
+        assert row["voice"]["triggered"] and row["voice"]["no_end"] and not row["voice"]["count_ok"]
+        assert row["boundaries_changed"] and row["last_end_delta_ms"] is None
+
+
+@pytest.mark.parametrize("option", [["--local", "parakeet:v3"], ["--results", "a.jsonl"], ["--endpoint", "20"]])
+def test_endpoint_comparison_never_starts_a_model_or_combines_modes(option):
+    with pytest.raises(SystemExit) as ex:
+        bench.main(["--compare-endpoints", "--manifest", "some.jsonl", *option])
+    assert ex.value.code == 2
+
+
+@pytest.mark.parametrize("bad", [True, -1, 0, 1.5, "2"])
+def test_comparison_rejects_bad_counts(tmp_path, bad):
+    ref = dict(wav_record(tmp_path, 24_000), expected_utterances=bad)
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(json.dumps(ref))
+    with pytest.raises(SystemExit) as ex:
+        bench.main(["--compare-endpoints", "--manifest", str(manifest)])
+    assert ex.value.code == 2
+
+
+def test_comparison_keeps_unlabeled_ends_unknown_and_checks_the_audio_digest(tmp_path):
+    ref = wav_record(tmp_path, 24_000)
+    del ref["last_voiced_ms"]
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(json.dumps(ref))
+    report = bench.compare_endpoints(manifest)
+    trial = report["cases"]["test"]["chunks"]["20"]["energy"]
+    assert trial["cut_off"] is None and not trial["count_ok"]
+    manifest.write_text(json.dumps(dict(ref, sha256="a" * 64)))
+    with pytest.raises(ValueError, match="digest"):
+        bench.compare_endpoints(manifest)
+
+
+@pytest.mark.parametrize("hz", [11_025, 22_050])
+def test_comparison_uses_real_voice_file_packets_and_preserves_legacy_rounding(hz, tmp_path, monkeypatch):
+    from freefall.audio import voice
+    from freefall.audio.sources import wav_chunks
+
+    # At 22,050 Hz the real 30 ms source delivers 661 samples, not 662.
+    tone = b"\x00\x10" * (hz * 480 // 1000)
+    pcm = tone + bytes(hz * 610 // 1000 * 2) + tone
+    path = tmp_path / "boundary.wav"
+    write_wav(path, pcm, hz)
+    row = dict(id="boundary", language="zh", wav=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(json.dumps(row))
+
+    def factory(rate, stt_language):
+        return bench.EnergyVAD(rate=rate, hangover_ms=600)
+
+    monkeypatch.setattr(voice, "make_voice_vad", factory, raising=False)
+    trial = bench.compare_endpoints(manifest)["cases"]["boundary"]["chunks"]["30"]
+    legacy = bench.endpoints(tmp_path, {"boundary": row}, 30)[0]
+    padded = tmp_path / "padded.wav"
+    write_wav(padded, pcm + bytes(hz * 6), hz)
+
+    async def actual_ends(vad):
+        return [
+            round(e.t * 1000, 3)
+            async for chunk, _ in wav_chunks(padded, realtime=False, chunk_ms=30)
+            for e in vad.feed(chunk, emit_speech=False)
+            if e.kind == "end"
+        ]
+
+    assert trial["energy"]["ends_ms"] == asyncio.run(actual_ends(bench.EnergyVAD(rate=hz)))
+    assert trial["voice"]["ends_ms"] == asyncio.run(actual_ends(factory(hz, "zh")))
+    assert len(trial["voice"]["ends_ms"]) == 1
+    assert legacy["ends_ms"] == [990.748, 2101.587]  # preserve the old report

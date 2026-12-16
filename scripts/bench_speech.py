@@ -14,7 +14,7 @@ import wave
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from freefall.audio import local_speech
+from freefall.audio import local_speech, voice
 from freefall.audio.sources import read_wav
 from freefall.audio.vad import EnergyVAD
 
@@ -153,20 +153,31 @@ def recording(base, r):
     return pcm, rate
 
 
+def replay_boundaries(
+    pcm: bytes, hz: int, chunk_ms: int, vad: EnergyVAD, *, legacy_rounding: bool = False
+) -> tuple[list[float], list[float]]:
+    """Use identical packets and trailing silence. A forced flush would hide a missing end."""
+    padded = pcm + bytes(hz * 2 * 3)
+    # wav_chunks and mic_chunks take whole samples. The original --endpoint
+    # rounded fractional packets, so keep its archived timings reproducible.
+    samples = round(hz * chunk_ms / 1000) if legacy_rounding else hz * chunk_ms // 1000
+    step = max(1, samples) * 2
+    starts, ends = [], []
+    for i in range(0, len(padded), step):
+        for e in vad.feed(padded[i : i + step], emit_speech=False):
+            if e.kind == "start":
+                starts.append(round(e.t * 1000, 3))
+            elif e.kind == "end":
+                ends.append(round(e.t * 1000, 3))
+    return starts, ends
+
+
 def endpoints(base, manifest, chunk_ms):
     """A separate input segmentation check, not a speech recognition score."""
     out = []
     for r in manifest.values():
         pcm, hz = recording(base, r)
-        vad = EnergyVAD(rate=hz)
-        padded = pcm + bytes(hz * 2 * 3)
-        step = max(1, round(hz * chunk_ms / 1000)) * 2
-        ends = [
-            round(e.t * 1000, 3)
-            for i in range(0, len(padded), step)
-            for e in vad.feed(padded[i : i + step], emit_speech=False)
-            if e.kind == "end"
-        ]
+        _, ends = replay_boundaries(pcm, hz, chunk_ms, EnergyVAD(rate=hz), legacy_rounding=True)
         label = value(r.get("last_voiced_ms"))
         gap = ends[0] - label if ends and label is not None else None
         out.append(
@@ -179,6 +190,93 @@ def endpoints(base, manifest, chunk_ms):
             )
         )
     return out
+
+
+def endpoint_inputs(path: Path | None):
+    if path is not None:
+        for ref in rows(path).values():
+            yield ref, *recording(path.parent, ref)
+        return
+
+    hz = 24_000
+    tone = (b"\x00\x10" * 60 + b"\x00\xf0" * 60) * 96  # 480 ms at 200 Hz
+
+    def pair(gap_ms: int) -> bytes:
+        return tone + bytes(hz * gap_ms // 1000 * 2) + tone
+
+    for name, lang, pcm, count in (
+        ("single-en", "en", tone, 1),
+        ("single-zh", "zh", tone, 1),
+        ("pause-zh", "zh", pair(560), 1),
+        ("two-zh", "zh", pair(720), 2),
+        ("silence", "zh", bytes(len(tone)), 0),
+    ):
+        label = len(pcm) * 500 / hz if count else None
+        yield dict(id=name, language=lang, last_voiced_ms=label, expected_utterances=count, silence=not count), pcm, hz
+
+
+def endpoint_result(pcm, hz, chunk_ms, vad, expected, label):
+    starts, ends = replay_boundaries(pcm, hz, chunk_ms, vad)
+    # A genuine second request naturally has an end before the last voiced sample.
+    boundary = ends[expected - 1] if expected and len(ends) >= expected else None
+    return dict(
+        starts_ms=starts,
+        ends_ms=ends,
+        triggered=bool(starts),
+        no_end=not ends,
+        count_ok=len(starts) == len(ends) == expected,
+        cut_off=boundary < label if boundary is not None and label is not None else None,
+    )
+
+
+def compare_endpoints(path: Path | None) -> dict:
+    """Run the raw detector and, if available, the installed continuous voice policy."""
+    factory = getattr(voice, "make_voice_vad", None)
+    cases, trials = {}, []
+    for ref, pcm, hz in endpoint_inputs(path):
+        lang = ref["language"]
+        silence = ref.get("silence", False)
+        expected = ref.get("expected_utterances", 0 if silence else 1)
+        label = value(ref.get("last_voiced_ms"))
+        if type(silence) is not bool or type(expected) is not int or expected < 0 or (expected == 0) != silence:
+            raise ValueError("check expected utterance count")
+        if not isinstance(lang, str) or (label is not None and label > (len(pcm) + 2) * 500 / hz):
+            raise ValueError("check language or last voiced label")
+        chunks = {}
+        for ms in (20, 30, 40):
+            raw = endpoint_result(pcm, hz, ms, EnergyVAD(rate=hz), expected, label)
+            chosen = changed = delta = None
+            if factory is not None:
+                vad = factory(rate=hz, stt_language=lang)
+                chosen = endpoint_result(pcm, hz, ms, vad, expected, label)
+                changed = raw != chosen
+                if raw["ends_ms"] and chosen["ends_ms"]:
+                    delta = round(chosen["ends_ms"][-1] - raw["ends_ms"][-1], 3)
+            trial = dict(energy=raw, voice=chosen, boundaries_changed=changed, last_end_delta_ms=delta)
+            chunks[str(ms)] = trial
+            trials.append(trial)
+        cases[ref["id"]] = dict(language=lang, expected_utterances=expected, last_voiced_ms=label, chunks=chunks)
+
+    def counts(key):
+        return dict(
+            triggered=sum(t[key]["triggered"] for t in trials),
+            count_mismatches=sum(not t[key]["count_ok"] for t in trials),
+            cut_off=sum(t[key]["cut_off"] is True for t in trials),
+        )
+
+    return dict(
+        schema="speech-endpoints-v1",
+        controls=path is None,
+        voice_policy="available" if factory is not None else "unsupported",
+        cases=cases,
+        summary=dict(
+            recordings=len(cases),
+            trials=len(trials),
+            energy=counts("energy"),
+            voice=counts("voice") if factory is not None else None,
+            changed=sum(t["boundaries_changed"] for t in trials) if factory is not None else None,
+        ),
+    )
 
 
 class InitializationError(RuntimeError):
@@ -212,7 +310,19 @@ def main(argv=None):
     p.add_argument("--results", action="append", type=Path, default=[], help="saved transcripts, one file per backend")
     p.add_argument("--local", action="append", choices=local_speech.MODELS, default=[], help="installed models only")
     p.add_argument("--endpoint", type=int, choices=(20, 30, 40), help="also replay WAVs at this chunk size in ms")
+    p.add_argument(
+        "--compare-endpoints", action="store_true", help="compare raw and continuous voice boundaries offline"
+    )
     args = p.parse_args(argv)
+    if args.compare_endpoints:
+        if args.results or args.local or args.endpoint:
+            p.error("--compare-endpoints accepts only an optional --manifest")
+        try:
+            comparison = compare_endpoints(args.manifest)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError, wave.Error, EOFError):
+            p.error("invalid reference or WAV data")
+        print(json.dumps(comparison, indent=2))
+        return 0
     if bool(args.manifest) != bool(args.results or args.local or args.endpoint):
         p.error("use --manifest with --results, --local or --endpoint")
     out = dict(schema="speech-v1", controls=not args.manifest, backends={})
