@@ -18,7 +18,16 @@ rem Is a brain answering? --fake: fake backends, so the check installs no
 rem input hooks and captures nothing from the screen; without --text it only
 rem connects, and exits 0 when the brain answers.
 "%CLIENT%" --fake >nul 2>&1
-if not errorlevel 1 goto ready
+if not errorlevel 1 goto running
+
+rem Updates (freefall.winupdate): when a newer release signed with the key in
+rem this build is out, download it, check it against the signed manifest and
+rem start its installer in a window of its own. Exit code 10: the installer
+rem runs and reopens Freefall when done, so this window closes now and nothing
+rem runs from this folder while it is replaced. No network, no release, or
+rem FREEFALL_NO_AUTO_UPDATE=1: Freefall starts as it is.
+"%PY%" -I -B -m freefall.winupdate
+if errorlevel 10 exit /b 0
 
 rem First launch: no key in the environment and none saved. Ask for one and
 rem save it with Windows DPAPI (freefall.winkeys), or run the offline demo.
@@ -51,6 +60,11 @@ exit /b 1
 echo No key saved. Open Freefall from the Start menu again to set one up.
 pause
 exit /b 1
+
+:running
+rem A brain from this folder is running, so it cannot be replaced now: only
+rem say when an update is waiting.
+"%PY%" -I -B -m freefall.winupdate --notify-only
 
 :ready
 echo Freefall is ready. Esc twice stops a task.

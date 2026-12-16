@@ -128,7 +128,7 @@ def test_the_launcher_asks_for_a_key_only_before_starting_a_brain():
     assert raw.isascii() and raw.count(b"\n") == raw.count(b"\r\n"), "cmd.exe needs CRLF"
     body = "\n".join(ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo")))
     # Only on the path that starts a brain: a running brain is never asked again.
-    assert body.index("goto ready") < body.index("freefall.winkeys status") < body.index('start "Freefall brain"')
+    assert body.index("goto running") < body.index("freefall.winkeys status") < body.index('start "Freefall brain"')
     assert '"%PY%" -I -B -m freefall.winkeys status >nul 2>&1\nif not errorlevel 1 goto startbrain' in body
     assert '"%PY%" -I -B -m freefall.winkeys setup\nif errorlevel 4 goto nokey\nif errorlevel 3 goto demo' in body
     assert 'set "BRAIN_ARGS=--provider fake:demo"' in body

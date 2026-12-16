@@ -199,7 +199,7 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     # Start the brain only when no brain answers the connection check. The
     # check runs on fake backends: no input hooks, no screen frame, and no
     # sharing notice the user would never see (output goes to nul).
-    assert '"%CLIENT%" --fake >nul 2>&1\nif not errorlevel 1 goto ready' in body
+    assert '"%CLIENT%" --fake >nul 2>&1\nif not errorlevel 1 goto running' in body
     assert '"%CLIENT%" --fake >nul 2>&1 && goto ready' in body
     probes = re.findall(r'"%CLIENT%"[^\n]*>nul', body)
     assert len(probes) == 2 and all("--fake" in p for p in probes), probes
@@ -211,6 +211,31 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
     assert '"!CLIENT!" --text "!TASK!"' in body
     assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+
+
+def test_the_launcher_updates_before_it_starts_a_brain():
+    lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]
+    body = "\n".join(lines)
+    # No brain answering: check, and on exit code 10 close so the installer
+    # can replace this folder (it reopens Freefall itself).
+    update = '"%PY%" -I -B -m freefall.winupdate\nif errorlevel 10 exit /b 0'
+    assert update in body
+    assert (
+        body.index("goto running")
+        < body.index(update)
+        < body.index("freefall.winkeys")
+        < body.index("freefall-brain.cmd")
+    )
+    # A brain from this folder already runs: only say an update is waiting.
+    running = body.index(":running")
+    assert body.index('"%PY%" -I -B -m freefall.winupdate --notify-only', running) < body.index(":ready")
+    assert body.count("freefall.winupdate") == 2
+
+
+def test_the_installer_stamps_its_version_for_updates():
+    assert '"version.txt"), "$Version`r`n"' in SCRIPT
+    assert "[ValidatePattern('^\\d+\\.\\d+\\.\\d+$')] [string] $Version" in SCRIPT
+    assert 'Join-Path $InstallDir "version.txt"' in CHECK
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():

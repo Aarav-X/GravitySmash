@@ -103,6 +103,10 @@ Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
+# Updates compare the release against this file (freefall.winupdate).
+$Stamped = [IO.File]::ReadAllText((Join-Path $InstallDir "version.txt")).Trim()
+if ($Stamped -ne $Version) { throw "version.txt says '$Stamped', expected $Version" }
+Write-Host "version.txt: $Stamped"
 $WantMachine = @{ "x64" = 0x8664; "arm64" = 0xAA64 }[$Arch]
 foreach ($f in @("bin\freefall-windows.exe", "brain\python\python.exe", "brain\python\python313.dll")) {
   $m = Get-PeMachine (Join-Path $InstallDir $f)

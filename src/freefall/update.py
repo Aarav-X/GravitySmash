@@ -40,9 +40,9 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
-# The public repo the releases come from. scripts/export_public.py rewrites
-# it to the repo named by --repo-url.
-FEED_REPO = "walidboulanouar/freefall"
+# The repo the releases come from: this fork's own releases, whose manifest
+# .github/workflows/release.yml signs (scripts/ci/update_manifest.py).
+FEED_REPO = "mauriceschoonvelde-lang/freefall-windows"
 USER_AGENT = "Freefall-update-check"
 TIMEOUT = 10.0  # seconds per connect and per read
 MANIFEST_NAME = "freefall-update.json"

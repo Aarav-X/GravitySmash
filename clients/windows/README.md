@@ -145,6 +145,32 @@ they are.
   dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
   the build writes them with CRLF line ends. Apps and features lists Freefall
   with links to the project and its issues, and removes it.
+- **Updates.** Each time the Start menu entry starts a brain, `freefall.cmd`
+  first runs `python -m freefall.winupdate`. It asks this repo's GitHub
+  releases once (5-second timeout; one GET with no user or machine id) for a
+  published release newer than the installed version (`version.txt` in the
+  install folder, written by `build-msi.ps1` from `-Version`). It takes one
+  only when the release's `freefall-update.json` is signed (Ed25519) by a key
+  in `src/freefall/update_keys.json`. Then it downloads the setup program for
+  this PC's architecture into `%LOCALAPPDATA%\Freefall\updates` and keeps it
+  only when its size and SHA-256 match the manifest. It runs it with
+  `/passive` (a progress bar; Windows asks for permission once) in a window
+  of its own, and closes so nothing runs from the install folder while the
+  installer replaces it. Freefall reopens when the installer is done. A
+  declined or failed install reopens the old version and doesn't ask again
+  until the next start. When a brain is already running, the launcher only
+  says that an update is waiting. No network, no newer release, or
+  `FREEFALL_NO_AUTO_UPDATE=1`: Freefall starts as it is.
+- **Shipping an update.** Push a version tag, for example
+  `git tag v0.2.1 && git push origin v0.2.1`. `release.yml` builds both
+  architectures. With the `FREEFALL_UPDATE_KEY` secret (the private half of
+  the key in `update_keys.json`, 32 raw bytes in base64) in the `release`
+  environment, it signs `freefall-update.json` with
+  `scripts/ci/update_manifest.py` and publishes the release. Installed copies
+  pick it up on their next start. Without the secret the release stays a
+  draft, and installed copies don't see it. To rotate the key, add the new
+  public key to `update_keys.json` and ship a release signed with the old
+  one, then change the secret.
 - **Install check.** The `msi` CI job and the release job run
   `packaging/check-msi.ps1` on the runner after the build. It installs the
   MSI silently and checks the Apps and features entry (name, version,

@@ -2,7 +2,7 @@
 
     python3 scripts/ci/release_files.py <dist-dir>
 
-A release carries only the files below. The check fails when the folder holds
+A release carries only the files below (and the signed update manifest). The check fails when the folder holds
 any other file or a subfolder, holds no installer, or SHA256SUMS does not
 list exactly the other files with their SHA-256, so nothing else (README
 images, logs, build leftovers) can reach a release.
@@ -22,7 +22,9 @@ INSTALLERS = (
     "Freefall-windows-x64-setup.exe",
     "Freefall-windows-arm64-setup.exe",
 )
-ALLOWED = frozenset(INSTALLERS + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
+# The signed update manifest installed apps update from (update_manifest.py).
+UPDATE_FILES = ("freefall-update.json", "freefall-update.json.sig")
+ALLOWED = frozenset(INSTALLERS + UPDATE_FILES + ("freefall.rb", "freefall-sbom.spdx.json", "SHA256SUMS"))
 
 
 def sha256(path: Path) -> str:

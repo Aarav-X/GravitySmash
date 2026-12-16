@@ -1,12 +1,17 @@
 # On a v* tag: build the downloads whose build scripts are in the tree, then
-# a DRAFT release with them, SHA256SUMS, an SBOM and build provenance
-# attestations. Never publishes: a maintainer reads the draft and publishes it.
+# a release with them, SHA256SUMS, an SBOM and build provenance attestations.
+# With the FREEFALL_UPDATE_KEY secret in the `release` environment it also
+# signs freefall-update.json (scripts/ci/update_manifest.py) and publishes the
+# release, so installed Windows apps update to it on their next start
+# (freefall.winupdate). Without the secret it stays a DRAFT for a maintainer
+# to read and publish, and installed apps do not see it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
 #   Freefall-windows-arm64.msi      the same, -Arch arm64, built on a windows-11-arm runner
 #   Freefall-windows-<arch>-setup.exe  the setup program around each MSI (Bundle.wxs)
+#   freefall-update.json(.sig)      the signed update manifest (Windows setup programs)
 # The DMG is ad-hoc signed until the signing secrets exist in the `release`
 # environment (MACOS_CERT_P12 as base64, MACOS_CERT_PASSWORD, MACOS_SIGN_ID);
 # notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
@@ -202,9 +207,13 @@ jobs:
   release:
     name: draft-release
     needs: [dmg, appimage, msi]
-    if: ${{ !cancelled() && !failure() }}
+    # The Windows installers are what installed apps update to: a failed DMG or
+    # AppImage build leaves that file out of the release instead of stopping it.
+    if: ${{ !cancelled() && needs.msi.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # FREEFALL_UPDATE_KEY (the update signing key) lives in this environment only.
+    environment: release
     permissions:
       contents: write       # the draft release
       id-token: write       # provenance signing
@@ -232,6 +241,25 @@ jobs:
           else
             echo "::notice::no packaging/homebrew/freefall.rb or no DMG: no cask in this release"
           fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      # Installed apps take an update only when this manifest's Ed25519
+      # signature matches a key in src/freefall/update_keys.json; the script
+      # refuses a secret whose public half is not there.
+      - name: Signed update manifest (when FREEFALL_UPDATE_KEY exists)
+        env:
+          FREEFALL_UPDATE_KEY: ${{ secrets.FREEFALL_UPDATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$FREEFALL_UPDATE_KEY" ]; then
+            echo "::warning::no FREEFALL_UPDATE_KEY secret in the release environment: no update manifest, installed apps will not update to $TAG"
+            exit 0
+          fi
+          cryptography="$(grep -oE '"cryptography==[0-9.]+"' pyproject.toml | tr -d '"')"
+          python -m pip install --disable-pip-version-check --no-cache-dir "$cryptography"
+          python scripts/ci/update_manifest.py dist "$TAG" "$GITHUB_REPOSITORY"
+          cat dist/freefall-update.json >> "$GITHUB_STEP_SUMMARY"
       - name: SBOM (SPDX, from the dependency graph)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -268,3 +296,16 @@ jobs:
             none) gh release create "$TAG" dist/* --draft --verify-tag "${how[@]}" --title "Freefall $TAG" ;;
             *) echo "::error::$TAG is already published; not uploading"; exit 1 ;;
           esac
+      # Publishing is what installed apps see; a release without a signed
+      # manifest stays a draft (nothing could verify it anyway).
+      - name: Publish (only with a signed update manifest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -f dist/freefall-update.json ] && [ -f dist/freefall-update.json.sig ]; then
+            gh release edit "$TAG" --draft=false --latest
+            echo "Published $TAG: installed apps update to it on their next start." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$TAG stays a draft (no signed update manifest)." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -34,6 +34,8 @@ RELEASE = [
     "Freefall-windows-x64-setup.exe",
     "Freefall-windows-arm64-setup.exe",
     "freefall-sbom.spdx.json",
+    "freefall-update.json",
+    "freefall-update.json.sig",
 ]
 
 
