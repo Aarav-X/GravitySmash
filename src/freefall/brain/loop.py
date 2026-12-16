@@ -37,6 +37,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..open_links import SCHEME
 from ..providers.base import Message, Provider
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
@@ -194,7 +195,7 @@ class FrameSource(Protocol):
     def latest(self, n: int = 1) -> list[Frame]: ...
     def newest(self) -> Frame | None: ...
     async def wait_first(self, timeout: float = 5) -> Frame | None: ...
-    async def wait_change_after(self, t: float, timeout: float) -> Frame | None: ...
+    async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None: ...
 
 
 class CommandSink(Protocol):
@@ -263,6 +264,7 @@ class Brain:
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
+        self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.cfg = config or BrainConfig()
         self.print = printer or Printer(clock)
@@ -281,6 +283,10 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
+        self._last_posted_client_t: float | None = None  # the client's own clock (ack `at`)
+        self._last_mutating_cmd: Command | None = None
+        self._changes_at_mutation: int | None = None  # the ring's change count before that command
+        self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -734,8 +740,15 @@ class Brain:
             await self._point(cmd, timing, frame)
             return
         # A note belongs to the task at dispatch, even if the active task
-        # changes while we wait for the client to accept the command.
-        note_task = self.tasks.active() if cmd.verb == "note" else None
+        # changes while we wait for the client to accept the command. A CLI
+        # run keeps its notes on its own task (note_task_id).
+        note_task_id: int | None = None
+        if cmd.verb == "note":
+            if self.note_task_id is not None:
+                note_task_id = self.note_task_id
+            else:
+                active = self.tasks.active()
+                note_task_id = active.id if active else None
         if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
@@ -788,6 +801,8 @@ class Brain:
             self._not_run(cmd)  # the planned focus never happened
             self._stop_on_refused(cmd, f"{cmd.verb} denied")  # after the let-go above, which a stop would skip
             return
+        changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
+        seq0 = getattr(self.ring, "seq", None)
         res = await self.executor.execute(
             replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
         )
@@ -817,6 +832,10 @@ class Brain:
             self._held_at = None
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
+            self._last_posted_client_t = res.posted_client_t
+            if res.error is None:
+                self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
+                self._seq_at_mutation = seq0
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -825,9 +844,10 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
-            self.tasks.note_for(note_task.id if note_task else None, cmd.args["text"])
+            self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
-            self._opened = cmd.args["text"]
+            # A URL names a resource, not the browser or mail app that handles it.
+            self._opened = None if SCHEME.match(cmd.args["text"].strip()) else cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -935,9 +955,13 @@ class Brain:
         op = cmd.args["op"]
         if op == "add":
             t = self.tasks.add(cmd.args["text"])
+            if self.note_task_id is not None and t.status == "active":
+                self.note_task_id = t.id
             self.feedback.append(f"task #{t.id} added ({t.status})")
         elif op == "activate":
             ok = self.tasks.activate(cmd.args["id"])
+            if self.note_task_id is not None and ok:
+                self.note_task_id = ok.id
             self.feedback.append(f"task #{cmd.args['id']} {'activated' if ok else 'not found'}")
         elif op == "done":
             ok = self.tasks.done(cmd.args["id"])
@@ -950,14 +974,14 @@ class Brain:
         from PIL import Image
 
         a = cmd.args
+        left, top = max(0, a["x"]), max(0, a["y"])
+        right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
+        if right <= left or bottom <= top:
+            self.feedback.append("inspect failed: region outside the screenshot")
+            return
+        box = (left, top, right, bottom)
         try:
             img = Image.open(BytesIO(frame.jpeg))
-            box = (
-                max(0, a["x"]),
-                max(0, a["y"]),
-                min(frame.width, a["x"] + a["w"]),
-                min(frame.height, a["y"] + a["h"]),
-            )
             crop = img.crop(box)
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
             if scale > 1:
@@ -967,17 +991,18 @@ class Brain:
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )
-            self.feedback.append(f"inspect {box}: zoomed image attached (second image)")
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
+            return
         if self.ax_chain and frame.display is not None:
-            gx, gy = Mapping.for_frame(frame).to_global(a["x"] + a["w"] / 2, a["y"] + a["h"] / 2)
+            # The right and bottom edges are exclusive. Mapping uses pixel centers.
+            gx, gy = Mapping.for_frame(frame).to_global((left + right - 1) / 2, (top + bottom - 1) / 2)
             try:
                 chain = self.ax_chain(gx, gy)
             except Exception:
                 chain = []
             if chain:
-                self.feedback.append("AX at inspect center: " + " < ".join(e.label() for e in chain[:3]))
+                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -1013,8 +1038,17 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        if self.extra_images:
+            # The number of full screenshots is only known on this turn.
+            zooms = ". ".join(
+                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+            )
+            self.feedback.append(
+                f"Use image {len(frames)} for screen coordinates. "
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            )
         cursor_px = self._cursor_px(frame)
-        a = self.tasks.active()
+        a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1024,7 +1058,7 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id if a else None),
+            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
@@ -1286,10 +1320,64 @@ class Brain:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
-    async def _settle(self) -> None:
-        """Wait (bounded) until the screen shows a reaction to our last action."""
+    async def _settle(self) -> bool:
+        """Wait (bounded) until the screen shows a reaction to our last action.
+        True when a click or a Return since the last settle changed nothing on
+        screen (public #624): the model is told, and a done written after it
+        is not taken as done.
+
+        A client's frame can reach the brain before the action's
+        acknowledgement; when the client says when it posted the input and
+        when each frame was captured, that frame counts (ring.shows_after)."""
+        no_change = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
-            await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
+            client_t = self._last_posted_client_t
+            changed = await self.ring.wait_change_after(
+                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=client_t
+            )
+            moved = self._moved_since_mutation(client_t)
+            if changed is None and not moved and self._last_mutating_cmd is not None:
+                cmd = self._last_mutating_cmd
+                if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
+                    no_change = True
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "In web browsers or background mode, Return may not submit the form: "
+                        "try clicking the Search or Submit button or focusing the field first."
+                    )
+                elif cmd.verb in ("click", "double", "el_press"):
+                    no_change = True
+                    self.feedback.append(
+                        f"No visible screen change after {cmd.as_written}. "
+                        "Verify the target position or try a different control."
+                    )
+            self._last_mutating_cmd = None
+        return no_change
+
+    def _moved_since_mutation(self, client_t: float | None) -> bool:
+        """The ring counted a changed frame since the last click or Return.
+        Counted, not timed: a coarse clock (Windows) can stamp the frame that
+        shows the change with the input's own time, and a client's frame can
+        arrive before the input's acknowledgement.
+
+        With the client's post time (the same client clock as each frame's
+        `captured`, as in ring.shows_after), a changed frame captured before
+        the input does not count, even when it arrived after the input was
+        sent; one captured at the input's own time does."""
+        c0 = self._changes_at_mutation
+        changes = getattr(self.ring, "changes", 0)
+        if c0 is None or changes <= c0:
+            return False
+        if client_t is None or self._seq_at_mutation is None:
+            return True
+        new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > self._seq_at_mutation]
+        if len(new) < changes - c0:
+            return True  # some fell out of the ring: their capture time is unknown
+        for f in new:
+            cap = f.meta.get("captured")
+            if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= client_t:
+                return True
+        return False
 
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
@@ -1341,7 +1429,7 @@ class Brain:
         return answers[0].probability
 
     async def _verify_done(self, summary: str) -> float | None:
-        await self._settle()  # the done turn may have acted: judge the frame that shows it
+        # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
             self.print(f"done refused: {why}")
             self._log("done_check", ok=False, reason=why)
@@ -1381,7 +1469,11 @@ class Brain:
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
-            self.tasks.add(task, activate=True)
+            if self.note_task_id is None:
+                self.tasks.add(task, activate=True)
+            else:
+                # Another CLI job may have taken and released the active slot.
+                self.tasks.activate(self.note_task_id)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
             return RunResult("error", error="no frames captured (Screen Recording permission?)")
@@ -1472,6 +1564,25 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
+                acted = self._last_mutating_cmd is not None
+                if (self.cfg.verify_done or acted) and await self._settle():
+                    # The done turn's own action changed nothing on screen
+                    # (public #624): that is not done, whatever the summary says.
+                    self.print("done refused: the last action changed nothing on screen")
+                    self._log("done_check", ok=False, reason="no visible change after the last action")
+                    self.feedback.append(
+                        "You wrote done, but your last action changed nothing on screen, so it did not take "
+                        "effect. If the task was already complete before it, reply with done alone; "
+                        "otherwise try another way."
+                    )
+                    if self._after_repeat(changes0, result):
+                        break
+                    if turn < self.cfg.max_turns:
+                        self._done_summary = None
+                        continue
+                    result.status, result.summary = "unverified", summary
+                    result.error = "model said done but its last action changed nothing on screen (no turns left)"
+                    break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:

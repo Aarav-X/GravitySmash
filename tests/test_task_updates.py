@@ -10,6 +10,7 @@ import pytest
 from freefall.config import Config
 from freefall.live.agent import LiveAgent
 from freefall.server.session import Session
+from test_routine_steps import search
 
 
 @asynccontextmanager
@@ -71,6 +72,27 @@ def test_updates_include_both_sides_of_a_switch_and_note_and_origin_changes():
                 row = await s.call("task_status", id=first.id)
                 assert row["state"] == state
                 assert take_updates(s) == [row]
+
+    asyncio.run(run())
+
+
+def test_routine_offer_survives_an_already_published_completion():
+    async def run():
+        async with session() as s:
+            task = s.tasks.add("search for Jev")
+            s.tasks.done(task.id)
+            await s.publish_tasks()
+            (done,) = take_updates(s)
+
+            routine = search().candidate("done")
+            await s.publish_tasks(task.id, routine)
+            assert take_updates(s) == [dict(done, routine=routine.payload())]
+            await s.publish_tasks()
+            assert not take_updates(s)
+
+            s.stopped.add(task.id)
+            await s.publish_tasks(task.id, routine)
+            assert take_updates(s) == [dict(done, state="stopped")]
 
     asyncio.run(run())
 
