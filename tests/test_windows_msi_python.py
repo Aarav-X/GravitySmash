@@ -182,3 +182,16 @@ def test_markers_are_evaluated_strictly(dmg):
     assert dmg._for_platform(both, "win32", "3.13") and not dmg._for_platform(both, "win32", "3.14")
     with pytest.raises(SystemExit, match="unsupported marker"):
         dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
+
+
+def test_the_arm64_package_leaves_out_the_x64_only_runtime_dll():
+    """python.org's embed-arm64 zip ships vcruntime140_1.dll as an x64 DLL
+    (msi-arm64 job on 91d4733: "not arm64: brain\\python\\vcruntime140_1.dll
+    (machine 0x8664)"). ARM64 code never uses it: the build leaves it out, but
+    only after no staged binary names it, and only when it is that x64 DLL."""
+    block = SCRIPT[SCRIPT.index('if ($Arch -eq "arm64") {\n  $Fh4') : SCRIPT.index("$Foreign = @(")]
+    assert '$Fh4 = "vcruntime140_1.dll"' in block
+    assert block.index("throw \"these ARM64 files name $Fh4") < block.index("Remove-Item -LiteralPath $X64Only")
+    assert "(Get-PeMachine $X64Only) -ne 0x8664" in block
+    # The x64 package keeps it: x64 code does use it.
+    assert SCRIPT.count("Remove-Item -LiteralPath $X64Only") == 1

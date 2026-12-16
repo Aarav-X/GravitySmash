@@ -367,6 +367,24 @@ function Get-PeMachine([string] $Path) {
     $fs.Dispose()
   }
 }
+# python.org's ARM64 embeddable Python (SHA-256 pinned above) ships
+# vcruntime140_1.dll as an x64 DLL (machine 0x8664). It holds only x64 C++
+# exception handling (__CxxFrameHandler4), which ARM64 code never links, so
+# nothing in an ARM64 package loads it. Leave it out, once no staged binary
+# names it.
+if ($Arch -eq "arm64") {
+  $Fh4 = "vcruntime140_1.dll"
+  $Ascii = [Text.Encoding]::ASCII
+  $Users = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $PeFilter |
+    Where-Object { $_.Name -cne $Fh4 -and $Ascii.GetString([IO.File]::ReadAllBytes($_.FullName)).IndexOf("vcruntime140_1", [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+  if ($Users) { throw "these ARM64 files name $Fh4, which the ARM64 package leaves out: $($Users.Name -join ', ')" }
+  $X64Only = Join-Path $PyDir $Fh4
+  if (Test-Path -LiteralPath $X64Only) {
+    if ((Get-PeMachine $X64Only) -ne 0x8664) { throw "$Fh4 in the ARM64 embeddable Python is not the x64 DLL this build expects" }
+    Remove-Item -LiteralPath $X64Only
+    Write-Host "left out $Fh4 (x64 only; no ARM64 file uses it)"
+  }
+}
 $Foreign = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $PeFilter |
   Where-Object { (Get-PeMachine $_.FullName) -ne $WantMachine })
 if ($Foreign) {
