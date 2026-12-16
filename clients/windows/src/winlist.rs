@@ -144,6 +144,123 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// Win32 edit-control style flags checked so background typing never targets
+/// a password field or read-only display box.
+pub const ES_PASSWORD: u32 = 0x0020;
+pub const ES_READONLY: u32 = 0x0800;
+
+/// Win32 class names of classic and DirectWrite text-editing controls
+/// (classic `Edit`, RichEdit, and Windows 11 Notepad's `RichEditD2DPT`).
+pub fn is_text_control_class(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower == "edit" || lower.starts_with("richedit")
+}
+
+/// One descendant child window under the target's topmost window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildWindow {
+    pub hwnd: isize,
+    pub class: String,
+    pub visible: bool,
+    pub enabled: bool,
+    pub has_area: bool,
+    pub password: bool,
+    pub read_only: bool,
+    /// True when this child is (or sits inside) the last clicked child window.
+    pub under_clicked: bool,
+}
+
+impl ChildWindow {
+    /// True when this child is a visible, enabled, non-password, writable
+    /// text control with non-zero bounds (excludes hidden tabs and secrets).
+    pub fn is_writable_text(&self) -> bool {
+        self.visible
+            && self.enabled
+            && self.has_area
+            && !self.password
+            && !self.read_only
+            && is_text_control_class(&self.class)
+    }
+}
+
+/// Target window chosen for background key/char messages (#1155).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyTarget {
+    /// `GUITHREADINFO` reported an active focus or caret control.
+    Focus(isize),
+    /// A prior click landed on (or inside a wrapper around) this writable text control.
+    ClickedText(isize),
+    /// The window has a single visible writable text control (e.g. Notepad).
+    UniqueText(isize),
+    /// A prior click hit this non-top-level child (e.g. a custom editor pane).
+    Clicked(isize),
+    /// Multiple writable text controls exist and none was focused or clicked.
+    AmbiguousText(isize),
+    /// No child editor found; fell back to `hwndActive` or `top`.
+    TopFallback(isize),
+}
+
+impl KeyTarget {
+    pub fn hwnd(self) -> isize {
+        match self {
+            KeyTarget::Focus(h)
+            | KeyTarget::ClickedText(h)
+            | KeyTarget::UniqueText(h)
+            | KeyTarget::Clicked(h)
+            | KeyTarget::AmbiguousText(h)
+            | KeyTarget::TopFallback(h) => h,
+        }
+    }
+}
+
+/// Choose the target window for background keyboard input (#1155).
+///
+/// When an app is in the background, `GetGUIThreadInfo` reports null
+/// `hwndFocus` and `hwndCaret`, and `hwndActive` is the outer frame window
+/// (`Notepad`, `FreefallFixture`, etc.) which discards `WM_CHAR`. Prefer a
+/// focused/caret control first, then a clicked text child, then a unique
+/// visible writable text child (`RichEditD2DPT`, `Edit`), never guessing
+/// blindly when multiple writable fields exist.
+pub fn background_key_target(
+    focus_candidates: &[isize],
+    last_clicked: Option<isize>,
+    children: &[ChildWindow],
+    active: isize,
+    top: isize,
+) -> KeyTarget {
+    if let Some(h) = focus_candidates.iter().copied().find(|h| *h != 0) {
+        return KeyTarget::Focus(h);
+    }
+    let writable: Vec<&ChildWindow> = children.iter().filter(|c| c.is_writable_text()).collect();
+    if let Some(clicked) = last_clicked {
+        if let Some(exact) = writable.iter().find(|c| c.hwnd == clicked) {
+            return KeyTarget::ClickedText(exact.hwnd);
+        }
+        let under: Vec<isize> = writable.iter().filter(|c| c.under_clicked).map(|c| c.hwnd).collect();
+        if under.len() == 1 {
+            return KeyTarget::ClickedText(under[0]);
+        }
+    }
+    if writable.len() == 1 {
+        return KeyTarget::UniqueText(writable[0].hwnd);
+    }
+    let fallback = if active != 0 { active } else { top };
+    if writable.len() > 1 {
+        return KeyTarget::AmbiguousText(fallback);
+    }
+    if let Some(clicked) = last_clicked
+        && clicked != 0
+        && clicked != top
+        && children
+            .iter()
+            .find(|c| c.hwnd == clicked)
+            .is_none_or(|c| c.visible && c.enabled && !c.password)
+    {
+        return KeyTarget::Clicked(clicked);
+    }
+    KeyTarget::TopFallback(fallback)
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
@@ -357,6 +474,87 @@ mod tests {
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
+    }
+
+    #[test]
+    fn background_key_target_selects_writable_child_and_skips_passwords() {
+        let child = |hwnd, class: &str| ChildWindow {
+            hwnd,
+            class: class.into(),
+            visible: true,
+            enabled: true,
+            has_area: true,
+            password: false,
+            read_only: false,
+            under_clicked: false,
+        };
+        // Foreground focus or caret wins first.
+        assert_eq!(
+            background_key_target(&[7, 0], Some(9), &[child(10, "RichEditD2DPT")], 1, 1),
+            KeyTarget::Focus(7)
+        );
+        assert_eq!(
+            background_key_target(&[0, 8], None, &[child(10, "RichEditD2DPT")], 1, 1),
+            KeyTarget::Focus(8)
+        );
+
+        // Windows 11 Notepad in background: inactive tab is hidden, active tab
+        // RichEditD2DPT is unique visible writable text child (never outer frame 1).
+        let mut hidden_tab = child(11, "RichEditD2DPT");
+        hidden_tab.visible = false;
+        let notepad_children = vec![
+            child(10, "NotepadTextBox"),
+            child(12, "RichEditD2DPT"),
+            hidden_tab,
+            child(13, "Windows.UI.Composition.DesktopWindowContentBridge"),
+        ];
+        assert_eq!(
+            background_key_target(&[0, 0], None, &notepad_children, 1, 1),
+            KeyTarget::UniqueText(12)
+        );
+
+        // Clicking the NotepadTextBox wrapper still selects its RichEditD2DPT child.
+        let mut clicked_wrapper = notepad_children.clone();
+        clicked_wrapper[1].under_clicked = true;
+        assert_eq!(
+            background_key_target(&[0, 0], Some(10), &clicked_wrapper, 1, 1),
+            KeyTarget::ClickedText(12)
+        );
+
+        // Password and read-only edits are never auto-selected; FreefallFixture's
+        // single plain EDIT is chosen over its ES_PASSWORD field.
+        let mut pw = child(21, "EDIT");
+        pw.password = true;
+        let mut ro = child(22, "Edit");
+        ro.read_only = true;
+        let fixture_children = vec![child(20, "EDIT"), pw, ro, child(23, "BUTTON")];
+        assert_eq!(
+            background_key_target(&[0, 0], None, &fixture_children, 1, 1),
+            KeyTarget::UniqueText(20)
+        );
+
+        // Multiple writable fields without focus or click report AmbiguousText;
+        // clicking one selects it cleanly.
+        let two_fields = vec![child(30, "EDIT"), child(31, "EDIT")];
+        assert_eq!(
+            background_key_target(&[0, 0], None, &two_fields, 1, 1),
+            KeyTarget::AmbiguousText(1)
+        );
+        assert_eq!(
+            background_key_target(&[0, 0], Some(31), &two_fields, 1, 1),
+            KeyTarget::ClickedText(31)
+        );
+
+        // Custom pane with no Win32 Edit children uses last_clicked if non-top.
+        let custom = vec![child(40, "CustomEditorPane")];
+        assert_eq!(
+            background_key_target(&[0, 0], Some(40), &custom, 1, 1),
+            KeyTarget::Clicked(40)
+        );
+        assert_eq!(
+            background_key_target(&[0, 0], None, &custom, 99, 1),
+            KeyTarget::TopFallback(99)
+        );
     }
 }
 

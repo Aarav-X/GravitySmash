@@ -426,3 +426,240 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+#[test]
+fn background_typing_delivers_to_unfocused_child_controls_and_catches_drops() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::plan::PlannedEvent;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_PASSWORD,
+        ES_READONLY, GetForegroundWindow, GetMessageW, GetWindowTextW, MSG, PostMessageW, PostQuitMessage,
+        RegisterClassW, SW_SHOWNOACTIVATE, SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::{PCWSTR, w};
+
+    const WM_SETTEXT: u32 = 0x000C;
+    const EM_LIMITTEXT: u32 = 0x00C5;
+
+    extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_CLOSE => {
+                // SAFETY: closes our own test window.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                // SAFETY: stops our test UI thread's message loop.
+                unsafe { PostQuitMessage(0) };
+                LRESULT(0)
+            }
+            // SAFETY: default handling for all other messages.
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    fn text_of(h: HWND) -> String {
+        let mut buf = [0u16; 512];
+        // SAFETY: plain window text read on our test control.
+        let n = unsafe { GetWindowTextW(h, &mut buf) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    let prev_fg = unsafe { GetForegroundWindow() }.0 as isize;
+    let (tx, rx) = channel();
+    let ui = std::thread::spawn(move || {
+        // SAFETY: self-contained Win32 test window shown without stealing foreground focus.
+        unsafe {
+            let _ = LoadLibraryW(w!("Msftedit.dll"));
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("FreefallBgTypeTest");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: inst.into(),
+                lpszClassName: class,
+                hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as isize as *mut _),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let main = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!("Freefall Background Type Test"),
+                WS_POPUP | WS_BORDER | WS_VISIBLE,
+                160,
+                160,
+                420,
+                240,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
+            .unwrap();
+            let child = |cls: PCWSTR, init: PCWSTR, style: u32, y: i32| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    cls,
+                    init,
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                    12,
+                    y,
+                    380,
+                    28,
+                    Some(main),
+                    None,
+                    Some(inst.into()),
+                    None,
+                )
+                .unwrap()
+            };
+            let rich_rw = child(w!("RICHEDIT50W"), w!(""), WS_BORDER.0 | ES_MULTILINE as u32, 12);
+            let edit_pw = child(
+                w!("EDIT"),
+                w!("secret-val"),
+                WS_BORDER.0 | (ES_PASSWORD | ES_READONLY | ES_AUTOHSCROLL) as u32,
+                52,
+            );
+            let edit_ro = child(
+                w!("EDIT"),
+                w!("fixed"),
+                WS_BORDER.0 | (ES_READONLY | ES_AUTOHSCROLL) as u32,
+                92,
+            );
+            let edit_extra = child(w!("EDIT"), w!(""), WS_BORDER.0 | ES_AUTOHSCROLL as u32, 132);
+            let _ = ShowWindow(edit_extra, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+            let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+            tx.send([
+                main.0 as isize,
+                rich_rw.0 as isize,
+                edit_pw.0 as isize,
+                edit_ro.0 as isize,
+                edit_extra.0 as isize,
+            ])
+            .unwrap();
+            let mut msg = MSG::default();
+            while freefall_windows::hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0)
+                == freefall_windows::hooks::Pumped::Message
+            {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    });
+
+    let handles = rx.recv_timeout(Duration::from_secs(5)).expect("bg ui window");
+    let [main, rich_rw, _edit_pw, edit_ro, edit_extra] = handles.map(|h| HWND(h as *mut _));
+
+    struct Cleanup(HWND, Option<std::thread::JoinHandle<()>>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            // SAFETY: closes our own test window.
+            unsafe {
+                let _ = PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            if let Some(h) = self.1.take() {
+                let _ = h.join();
+            }
+        }
+    }
+    let _cleanup = Cleanup(main, Some(ui));
+
+    win::init().unwrap();
+    let me = std::process::id();
+    let target = TargetBinding {
+        pid: me,
+        start_time: win::probe::start_time(me).unwrap(),
+    };
+    let mut b = win::backends(Some(target), true).unwrap();
+
+    // Even when `main` is not foreground (SW_SHOWNOACTIVATE), typing finds the
+    // single visible writable RichEdit child (skipping hidden, password and
+    // read-only fields), delivers "Hello" without stealing foreground focus,
+    // and verifies arrival.
+    b.input
+        .post(
+            &[PlannedEvent::Unicode { text: "Hello".into() }],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap();
+    assert_eq!(text_of(rich_rw), "Hello");
+    assert_eq!(unsafe { GetForegroundWindow() }.0 as isize, prev_fg);
+
+    // Showing a second writable field without clicking makes the target ambiguous.
+    unsafe {
+        let _ = ShowWindow(edit_extra, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE);
+    }
+    let err = b
+        .input
+        .post(
+            &[PlannedEvent::Unicode { text: "ambig".into() }],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap_err();
+    assert!(err.starts_with("type_not_delivered: "), "{err}");
+
+    // Clicking the second writable field routes typing there, leaving rich_rw untouched.
+    let mut r = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(edit_extra, &mut r);
+    }
+    let cx = (r.left + r.right) as f64 / 2.0;
+    let cy = (r.top + r.bottom) as f64 / 2.0;
+    b.input
+        .post(
+            &[
+                PlannedEvent::MouseMove { x: cx, y: cy },
+                PlannedEvent::MouseDown {
+                    button: freefall_client_core::lines::Button::Left,
+                },
+                PlannedEvent::MouseUp {
+                    button: freefall_client_core::lines::Button::Left,
+                },
+            ],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap();
+    b.input
+        .post(
+            &[PlannedEvent::Unicode { text: "xy".into() }],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap();
+    assert_eq!(text_of(edit_extra), "xy");
+    assert_eq!(text_of(rich_rw), "Hello");
+    assert_eq!(text_of(edit_ro), "fixed");
+
+    // Partial drop (EM_LIMITTEXT=3) is caught by readback and does not leak typed text.
+    let empty_u16 = [0u16];
+    unsafe {
+        SendMessageW(
+            edit_extra,
+            WM_SETTEXT,
+            Some(WPARAM(0)),
+            Some(LPARAM(empty_u16.as_ptr() as isize)),
+        );
+        SendMessageW(edit_extra, EM_LIMITTEXT, Some(WPARAM(3)), Some(LPARAM(0)));
+    }
+    let err = b
+        .input
+        .post(
+            &[PlannedEvent::Unicode { text: "123456".into() }],
+            Mode::Background,
+            Some(target),
+        )
+        .unwrap_err();
+    assert!(err.starts_with("type_not_delivered: "), "{err}");
+    assert!(!err.contains("123456"), "error must not leak typed text: {err}");
+}
