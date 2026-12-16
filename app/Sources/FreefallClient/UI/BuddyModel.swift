@@ -127,15 +127,21 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
+    /// Translate a status word the brain or the session sends ("Listening",
+    /// "Paused", ...) through the app's string table; unknown text stays as is.
+    public static func L(_ s: String) -> String {
+        s.isEmpty ? s : Bundle.main.localizedString(forKey: s, value: s, table: nil)
+    }
+
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        set(state: s, text: s == .working ? String(Self.L(detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
         state = s
-        labelText = text ?? s.word
+        labelText = text.map(Self.L) ?? s.word
         if changed {
             lastStateChange = Self.now
             Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
@@ -152,7 +158,7 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
-    public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }
+    public func showError(_ text: String) { set(state: .error, text: String(Self.L(text).prefix(40))) }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
