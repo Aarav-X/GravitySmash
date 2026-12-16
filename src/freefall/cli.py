@@ -1098,6 +1098,9 @@ def cmd_replay(args) -> int:
     from .clock import ActionTiming
     from .telemetry import RunRecordError, iter_run
 
+    # A quoted path can reach the command with a literal leading tilde.
+    args.run = os.path.expanduser(args.run)
+
     def emit(text: str, *, file: TextIO = sys.stdout) -> None:
         # Redirected Windows streams may use a code page that can't represent the log.
         try:

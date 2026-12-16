@@ -465,6 +465,14 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+    cfg = _read_config(path, overrides)
+    # Expand the winning values once, regardless of which source set them.
+    cfg.data_dir = os.path.expanduser(cfg.data_dir)
+    cfg.runs_dir = os.path.expanduser(cfg.runs_dir)
+    return cfg
+
+
+def _read_config(path: str | Path | None, overrides: dict[str, Any] | None) -> Config:
     cfg = Config()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
