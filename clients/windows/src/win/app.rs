@@ -46,8 +46,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::app::{self, Settings, ToUi, ToWorker};
+use crate::app::{self, Settings, TargetChoice, ToUi, ToWorker};
 use crate::win;
+use freefall_client_core::privacy::{self, CaptureScope, TargetBinding};
 
 const WM_WAKE: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
@@ -61,6 +62,7 @@ const ID_MODEL: i32 = 106;
 const ID_KEY: i32 = 107;
 const ID_DRIVE: i32 = 108;
 const ID_SAVE: i32 = 109;
+const ID_PRIVATE: i32 = 110;
 const ID_NOW: i32 = 201;
 const ID_CANCEL: i32 = 202;
 const ID_QUIT: usize = 301;
@@ -79,6 +81,8 @@ struct Ui {
     from_worker: Receiver<ToUi>,
     settings: Settings,
     talking: Option<Arc<AtomicBool>>,
+    /// The last window in front that was not Freefall's.
+    front: Option<isize>,
     post: Arc<dyn Fn(ToUi) + Send + Sync>,
     pending: Option<(Sender<bool>, Instant, String)>,
     point: Option<([f64; 2], String)>,
@@ -255,6 +259,26 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
 
 // ------------------------------------------------------------------ the worker
 
+/// The app a session works in (see `app::choose_target`), bound by pid and
+/// start time like `--private`.
+fn resolve_target(s: &Settings, front: Option<isize>) -> Result<Option<(TargetBinding, String)>, String> {
+    match app::choose_target(s, front) {
+        TargetChoice::None => Ok(None),
+        TargetChoice::Named(name) => Ok(Some((win::find_target(&name)?, name))),
+        TargetChoice::Front(h) => {
+            let (pid, _) = win::probe::owner_of(win::probe::hwnd(h));
+            let start_time = win::probe::start_time(pid).ok_or("The app you were using has closed.")?;
+            let name = win::probe::image_path(pid)
+                .map(|p| app::app_name(&p))
+                .unwrap_or_default();
+            Ok(Some((TargetBinding { pid, start_time }, name)))
+        }
+        TargetChoice::Missing => Err("Background works in the app you are using: click that app, then ask \
+             again with Ctrl+Space, or set an app for Private mode."
+            .into()),
+    }
+}
+
 /// Owns the session: connects on the first ask, runs tasks, sends frames
 /// while a task runs, and forwards what the window shows.
 fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut settings: Settings) {
@@ -274,8 +298,14 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     let mut active = false;
     // A push to talk that could not connect: its other chunks do not retry.
     let mut talk_failed = false;
+    // The window in front when the person last asked, and the app the session works in.
+    let mut front: Option<isize> = None;
+    let mut bound: Option<TargetBinding> = None;
     let mut last_frame = Instant::now();
-    let connect = |settings: &Settings, brain: &mut Option<Brain>| -> Result<Client<WsTransport>, String> {
+    let connect = |settings: &Settings,
+                   brain: &mut Option<Brain>,
+                   target: Option<&(TargetBinding, String)>|
+     -> Result<Client<WsTransport>, String> {
         if brain.as_mut().is_none_or(Brain::exited) {
             *brain = ensure_brain(settings, &ui)?;
         }
@@ -284,7 +314,19 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         cfg.drive_consent = settings.drive_allowed && settings.mode == Mode::Drive;
         cfg.confirm = ConfirmPolicy::Ask;
         let t = WsTransport::connect(app::BRAIN_URL, Duration::from_secs(5))?;
-        let backends = win::backends(None, settings.mode == Mode::Background)?;
+        let backends = win::backends(target.map(|(b, _)| *b), settings.mode == Mode::Background)?;
+        if let Some((binding, name)) = target {
+            let displays = backends.capture.displays();
+            let display = match displays.as_slice() {
+                [only] => only.id,
+                _ => privacy::private_display(*binding, &displays, &backends.capture.windows()).unwrap_or(1),
+            };
+            cfg.scope = CaptureScope::Private {
+                display,
+                binding: *binding,
+                name: name.clone(),
+            };
+        }
         let mut c = Client::new(cfg, t, backends);
         let m = monitor.clone();
         c.set_user_monitor(Box::new(move || m.drain()));
@@ -304,7 +346,10 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         let show = ui.clone();
         c.set_command_observer(Box::new(move |cmd, at| show(ToUi::Point(at, cmd.line.clone()))));
         let created = c.start(Duration::from_secs(5))?;
-        ui(ToUi::Status(format!("Connected to {}", created.brain)));
+        ui(ToUi::Status(match target {
+            Some((_, name)) => format!("Connected to {}; sharing and reading only {name}", created.brain),
+            None => format!("Connected to {}; sharing the full screen", created.brain),
+        }));
         Ok(c)
     };
     loop {
@@ -315,18 +360,34 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 Err(_) => break,
             },
         };
-        let start = |client: &mut Option<Client<WsTransport>>, brain: &mut Option<Brain>| {
-            if client.is_none() {
-                match connect(&settings, brain) {
-                    Ok(c) => *client = Some(c),
-                    Err(e) => ui(ToUi::Line(e)),
+        // (Re)connect when there is no session or it works in another app.
+        let start =
+            |client: &mut Option<Client<WsTransport>>, brain: &mut Option<Brain>, bound: &mut Option<TargetBinding>| {
+                let target = match resolve_target(&settings, front) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        *client = None;
+                        return ui(ToUi::Line(e));
+                    }
+                };
+                if client.is_some() && *bound != target.as_ref().map(|(b, _)| *b) {
+                    *client = None;
                 }
-            }
-        };
+                if client.is_none() {
+                    match connect(&settings, brain, target.as_ref()) {
+                        Ok(c) => {
+                            *client = Some(c);
+                            *bound = target.map(|(b, _)| b);
+                        }
+                        Err(e) => ui(ToUi::Line(e)),
+                    }
+                }
+            };
         match msg {
             Some(ToWorker::Quit) => break,
+            Some(ToWorker::Target(h)) => front = h,
             Some(ToWorker::Task(text)) => {
-                start(&mut client, &mut brain);
+                start(&mut client, &mut brain, &mut bound);
                 if let Some(c) = client.as_mut() {
                     match c.capture_once().and_then(|_| c.send_text(&text)) {
                         Ok(()) => (active, last_frame) = (true, Instant::now()),
@@ -339,7 +400,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }
             Some(ToWorker::Audio(pcm)) => {
                 if client.is_none() && !talk_failed {
-                    start(&mut client, &mut brain);
+                    start(&mut client, &mut brain, &mut bound);
                     talk_failed = client.is_none();
                 }
                 if let Some(c) = client.as_mut()
@@ -481,10 +542,22 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
     Ok(())
 }
 
+/// Remember the app in front, unless it is one of Freefall's own windows.
+fn note_front(ui: &mut Ui) {
+    // SAFETY: plain window queries.
+    let h = unsafe { GetForegroundWindow() };
+    let own = [ui.main, ui.confirm, ui.overlay];
+    if !h.0.is_null() && !own.contains(&h) && unsafe { GetAncestor(h, GA_ROOTOWNER) } != ui.main {
+        ui.front = Some(h.0 as isize);
+    }
+}
+
 fn talk_start(ui: &mut Ui) {
     if ui.talking.is_some() {
         return;
     }
+    note_front(ui);
+    let _ = ui.worker.send(ToWorker::Target(ui.front));
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, sink) = (stop.clone(), ui.worker.clone());
     let report = ui.post.clone();
@@ -712,11 +785,29 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
     );
     control(
         h,
+        w!("STATIC"),
+        "Private mode: share and read only this app (e.g. notepad); empty = full screen",
+        0,
+        Default::default(),
+        [12, 376, 452, 18],
+        0,
+    );
+    control(
+        h,
+        w!("EDIT"),
+        &s.private,
+        es | WS_TABSTOP.0 | WS_BORDER.0,
+        Default::default(),
+        [12, 396, 452, 24],
+        ID_PRIVATE,
+    );
+    control(
+        h,
         w!("BUTTON"),
         "Allow Drive mode (real mouse and keyboard)",
         BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0,
         Default::default(),
-        [12, 378, 330, 22],
+        [12, 428, 330, 22],
         ID_DRIVE,
     );
     if s.drive_allowed {
@@ -729,7 +820,7 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
         "Save",
         BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
         Default::default(),
-        [394, 376, 70, 24],
+        [394, 426, 70, 24],
         ID_SAVE,
     );
 }
@@ -770,6 +861,7 @@ fn save_from_window(ui: &mut Ui) {
         model
     };
     s.drive_allowed = drive;
+    s.private = get_text(ui.main, ID_PRIVATE).trim().to_string();
     if !drive && s.mode == Mode::Drive {
         s.mode = Mode::Background;
     }
@@ -801,6 +893,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             }
             set_text(ui.main, ID_ASK, "");
             append_history(ui.main, &format!("> {text}"));
+            let _ = ui.worker.send(ToWorker::Target(ui.front));
             let _ = ui.worker.send(ToWorker::Task(text));
         }
         ID_STOP => {
@@ -965,7 +1058,10 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_TRAY => {
             match lp.0 as u32 {
-                WM_LBUTTONUP => toggle_main(h),
+                WM_LBUTTONUP => {
+                    with_ui(note_front);
+                    toggle_main(h)
+                }
                 WM_RBUTTONUP => tray_menu(h),
                 _ => {}
             }
@@ -1148,7 +1244,7 @@ fn run_inner() -> Result<(), String> {
         w!("FreefallMain"),
         "Freefall",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        [CW_USEDEFAULT, 0, 492, 448],
+        [CW_USEDEFAULT, 0, 492, 498],
         None,
     )?;
     let confirm = window(
@@ -1241,6 +1337,7 @@ fn run_inner() -> Result<(), String> {
             from_worker: ui_rx,
             settings,
             talking: None,
+            front: None,
             post: poster,
             pending: None,
             point: None,

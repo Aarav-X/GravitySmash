@@ -49,6 +49,9 @@ pub enum ToWorker {
     AudioEnd(Option<[f64; 2]>),
     /// Saved settings changed: a new session (and brain) on the next ask.
     Reconfigure(Settings),
+    /// The window that was in front when the person asked (not Freefall's):
+    /// the app Background mode works in when no Private app is set.
+    Target(Option<isize>),
     Quit,
 }
 
@@ -59,6 +62,9 @@ pub struct Settings {
     pub model: String,
     pub mode: Mode,
     pub drive_allowed: bool,
+    /// Private mode: share and read only this app (an executable name, as
+    /// `--private`); empty shares the full screen.
+    pub private: String,
     /// The person accepted what is sent and to whom (asked once, before any frame).
     pub disclosed_to: Option<String>,
 }
@@ -69,6 +75,7 @@ impl Default for Settings {
             model: DEMO_MODEL.into(),
             mode: Mode::Background,
             drive_allowed: false,
+            private: String::new(),
             disclosed_to: None,
         }
     }
@@ -83,6 +90,7 @@ impl Settings {
                 "model" if !v.is_empty() => s.model = v.into(),
                 "mode" => s.mode = Mode::parse(v).unwrap_or(s.mode),
                 "drive_allowed" => s.drive_allowed = v == "true",
+                "private" => s.private = v.into(),
                 "disclosed_to" if !v.is_empty() => s.disclosed_to = Some(v.into()),
                 _ => {}
             }
@@ -95,10 +103,11 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\ndisclosed_to={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nprivate={}\ndisclosed_to={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
+            self.private,
             self.disclosed_to.as_deref().unwrap_or_default()
         )
     }
@@ -112,6 +121,39 @@ impl Settings {
     pub fn needs_disclosure(&self) -> bool {
         self.disclosed_to.as_deref() != Some(self.provider().as_str())
     }
+}
+
+/// The app a session works in: the Private app when one is set; otherwise,
+/// in Background mode, the app that was in front when the person asked (as
+/// the macOS app acts in the app you are using); otherwise none.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TargetChoice {
+    None,
+    Named(String),
+    Front(isize),
+    /// Background with nothing to work in.
+    Missing,
+}
+
+pub fn choose_target(s: &Settings, front: Option<isize>) -> TargetChoice {
+    let private = s.private.trim();
+    if !private.is_empty() {
+        return TargetChoice::Named(private.into());
+    }
+    match (s.mode, front) {
+        (Mode::Background, Some(h)) => TargetChoice::Front(h),
+        (Mode::Background, None) => TargetChoice::Missing,
+        _ => TargetChoice::None,
+    }
+}
+
+/// An app's name from its image path: `C:\x\Notepad.exe` is `Notepad`.
+pub fn app_name(image_path: &str) -> String {
+    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    file.strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file)
+        .to_string()
 }
 
 pub fn provider_name(model: &str) -> String {
@@ -322,6 +364,7 @@ mod tests {
             model: "openrouter:google/gemini-3.1-flash-lite".into(),
             mode: Mode::Guide,
             drive_allowed: true,
+            private: "notepad".into(),
             disclosed_to: Some("OpenRouter".into()),
         };
         assert_eq!(Settings::parse(&s.format()), s);
@@ -335,6 +378,28 @@ mod tests {
         };
         assert!(other.needs_disclosure(), "a new provider is asked again");
         assert!(disclosure("OpenAI").contains("your screen, your voice"));
+    }
+
+    #[test]
+    fn background_works_in_the_private_app_or_the_app_in_front() {
+        let mut s = Settings::default();
+        assert_eq!(choose_target(&s, Some(7)), TargetChoice::Front(7));
+        assert_eq!(choose_target(&s, None), TargetChoice::Missing);
+        s.private = " notepad ".into();
+        assert_eq!(
+            choose_target(&s, Some(7)),
+            TargetChoice::Named("notepad".into()),
+            "Private wins"
+        );
+        s.private.clear();
+        s.mode = Mode::DryRun;
+        assert_eq!(
+            choose_target(&s, Some(7)),
+            TargetChoice::None,
+            "full screen outside Background"
+        );
+        assert_eq!(app_name(r"C:\Windows\System32\notepad.exe"), "notepad");
+        assert_eq!(app_name("Calc.EXE"), "Calc");
     }
 
     #[test]
