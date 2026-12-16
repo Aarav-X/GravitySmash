@@ -335,3 +335,56 @@ fn a_private_task_binds_the_picked_app() {
     assert_eq!(t.app.as_deref(), Some("FixtureApp"));
     assert_eq!(t.state, TaskState::Done, "{t:?}");
 }
+
+fn loud(secs: f64) -> Vec<i16> {
+    (0..(24_000.0 * secs) as usize)
+        .map(|i| ((i as f64 * 2.0 * std::f64::consts::PI * 300.0 / 24_000.0).sin() * 12_000.0) as i16)
+        .collect()
+}
+
+#[test]
+fn push_to_talk_reaches_the_real_brain_and_starts_the_spoken_task() {
+    use freefall_app_core::mic::FakeMic;
+    use freefall_app_core::voice::Ptt;
+    let Some(py) = python() else { return };
+    let brain = fake_brain(&py); // stt = fake:search: a scripted transcript
+    let b = bridge(&brain.url, 30);
+    let mic = FakeMic::default();
+    let ptt = Ptt::new(b.clone(), Box::new(mic.clone()));
+    ptt.press("dry-run", None).unwrap();
+    assert!(mic.running_now(), "the microphone opens on the key");
+    // The session has to be up before the brain takes audio; the bridge queues until then.
+    for piece in loud(1.0).chunks(960) {
+        mic.feed(piece);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ptt.release();
+    assert!(!mic.running_now(), "and closes on release");
+    let id = b.tasks()[0].id;
+    let t = finished(&b, id);
+    assert_eq!(t.state, TaskState::Done, "{t:?}");
+    assert!(
+        !t.text.is_empty(),
+        "the spoken request is named after it is heard: {t:?}"
+    );
+    assert!(t.lines.iter().any(|l| l.starts_with("say:")), "{:?}", t.lines);
+}
+
+#[test]
+fn silence_is_not_transcribed_and_the_voice_task_ends_with_the_reason() {
+    use freefall_app_core::mic::FakeMic;
+    use freefall_app_core::voice::Ptt;
+    let Some(py) = python() else { return };
+    let brain = fake_brain(&py);
+    let b = bridge(&brain.url, 30);
+    let mic = FakeMic::default();
+    let ptt = Ptt::new(b.clone(), Box::new(mic.clone()));
+    ptt.press("guide", None).unwrap();
+    for piece in vec![0i16; 24_000].chunks(960) {
+        mic.feed(piece);
+    }
+    ptt.release();
+    let t = finished(&b, b.tasks()[0].id);
+    assert_eq!(t.state, TaskState::Failed, "{t:?}");
+    assert!(t.error.unwrap().contains("No speech heard"));
+}

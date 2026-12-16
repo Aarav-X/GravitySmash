@@ -19,7 +19,7 @@ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
-use crate::ui::{AnswerSource, ConfirmAnswer, DrawOp, UiEvent, UiObserver};
+use crate::ui::{AnswerSource, AudioMsg, AudioSource, ConfirmAnswer, DrawOp, UiEvent, UiObserver};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -121,6 +121,11 @@ pub struct Client<T: Transport> {
     answers: Option<AnswerSource>,
     /// Confirmations waiting for the user (policy Ask), with their deadline.
     pending: Vec<(String, Instant)>,
+    /// Push-to-talk audio from the app (voice sessions).
+    audio: Option<AudioSource>,
+    audio_seq: u32,
+    /// The last `audio*` error the brain reported (no speech heard, busy, ...).
+    pub audio_error: Option<String>,
 }
 
 impl<T: Transport> Client<T> {
@@ -153,6 +158,9 @@ impl<T: Transport> Client<T> {
             observer: None,
             answers: None,
             pending: Vec::new(),
+            audio: None,
+            audio_seq: 0,
+            audio_error: None,
         }
     }
 
@@ -330,6 +338,7 @@ impl<T: Transport> Client<T> {
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.poll_confirms()?;
+        self.poll_audio()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -366,6 +375,9 @@ impl<T: Transport> Client<T> {
                 self.notify(UiEvent::Say { text: s.text.clone() });
             }
             BrainEvent::Error(e) => {
+                if e.code.starts_with("audio") {
+                    self.audio_error = Some(e.message.clone());
+                }
                 self.log.push(format!("brain error {}: {}", e.code, e.message));
                 self.notify(UiEvent::Error {
                     code: e.code.clone(),
@@ -438,6 +450,44 @@ impl<T: Transport> Client<T> {
     /// Where the user's answers to confirmations (policy Ask) come from.
     pub fn set_answer_source(&mut self, source: AnswerSource) {
         self.answers = Some(source);
+    }
+
+    /// Where push-to-talk audio comes from (a voice session).
+    pub fn set_audio_source(&mut self, source: AudioSource) {
+        self.audio = Some(source);
+    }
+
+    /// Send one chunk of 24 kHz mono PCM16 (little endian) as `audio_in`.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped || pcm.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq += 1;
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// The key came up: the brain transcribes what it was sent.
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.audio_error = None;
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    fn poll_audio(&mut self) -> Result<(), String> {
+        let msgs = match self.audio.as_mut() {
+            Some(a) => a(),
+            None => return Ok(()),
+        };
+        for m in msgs {
+            match m {
+                AudioMsg::Chunk(c) => self.send_audio(&c)?,
+                AudioMsg::End => self.end_audio()?,
+            }
+        }
+        Ok(())
     }
 
     fn notify(&mut self, e: UiEvent) {

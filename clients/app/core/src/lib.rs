@@ -9,11 +9,14 @@
 //! - [`overlay`]: the companion overlay and confirm pill model.
 //! - [`i18n`]: Dutch and English strings.
 
+pub mod audio;
 pub mod brain;
 pub mod bridge;
 pub mod i18n;
 pub mod keys;
+pub mod mic;
 pub mod os;
 pub mod overlay;
+pub mod voice;
 
 pub use freefall_client_core as client_core;

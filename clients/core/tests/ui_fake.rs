@@ -315,3 +315,53 @@ fn without_a_ui_policy_confirmations_are_still_denied() {
     );
     assert!(events.borrow().iter().all(|e| !matches!(e, UiEvent::Confirm { .. })));
 }
+
+#[test]
+fn push_to_talk_audio_goes_out_as_audio_in_frames_then_the_end_event() {
+    use freefall_client_core::ui::AudioMsg;
+    let (mut c, mut brain, _events, _) = session(Mode::DryRun, false);
+    let queue: Rc<RefCell<Vec<AudioMsg>>> = Rc::default();
+    let src = queue.clone();
+    c.set_audio_source(Box::new(move || std::mem::take(&mut *src.borrow_mut())));
+    queue.borrow_mut().push(AudioMsg::Chunk(vec![1, 0, 2, 0]));
+    queue.borrow_mut().push(AudioMsg::Chunk(vec![3, 0]));
+    queue.borrow_mut().push(AudioMsg::End);
+    c.pump(Duration::from_millis(1)).unwrap();
+    for want_seq in [1, 2] {
+        match brain.0.recv(T).unwrap().unwrap() {
+            Incoming::Binary(b) => {
+                let (kind, _ts, seq, payload) = media::decode(&b).unwrap();
+                assert_eq!(kind, media::MediaKind::AudioIn);
+                assert_eq!(seq, want_seq);
+                assert_eq!(payload.len() % 2, 0);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(brain.expect("input.audio.end"), json!({}));
+    assert!(brain.idle());
+}
+
+#[test]
+fn audio_after_a_stop_is_never_sent() {
+    use freefall_client_core::ui::AudioMsg;
+    let (mut c, mut brain, _events, _) = session(Mode::DryRun, false);
+    c.on_user_event(esc(0.0)).unwrap();
+    c.on_user_event(esc(0.1)).unwrap();
+    brain.expect("computer.input.nack");
+    c.send_audio(&[1, 0]).unwrap();
+    c.end_audio().unwrap();
+    let _ = AudioMsg::End;
+    assert!(brain.idle());
+}
+
+#[test]
+fn an_audio_error_from_the_brain_is_kept_for_the_voice_session() {
+    let (mut c, mut brain, _events, _) = session(Mode::DryRun, false);
+    brain.say(
+        "error",
+        json!({"code": "audio_empty", "message": "No audio: hold the talk keys"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.audio_error.as_deref(), Some("No audio: hold the talk keys"));
+}

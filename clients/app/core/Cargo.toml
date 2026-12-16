@@ -22,3 +22,8 @@ freefall-linux = { path = "../../linux" }
 
 [target.'cfg(windows)'.dependencies]
 freefall-windows = { path = "../../windows" }
+# Microphone (WASAPI) and spoken replies (WinRT): pure Rust on Windows, so no
+# system library. On Linux the app drives pw-record/arecord and spd-say instead
+# (cpal needs ALSA headers, tts needs speech-dispatcher headers at build time).
+cpal = { version = "=0.18.2", default-features = false }
+tts = { version = "=0.26.3", default-features = false }

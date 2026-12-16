@@ -95,6 +95,17 @@ pub struct ConfirmAnswer {
 /// Drains the answers given since the last call.
 pub type AnswerSource = Box<dyn FnMut() -> Vec<ConfirmAnswer>>;
 
+/// Push-to-talk audio from the app to the session: 24 kHz mono PCM16 little
+/// endian chunks while the key is held, then the end of the utterance.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AudioMsg {
+    Chunk(Vec<u8>),
+    End,
+}
+
+/// Drains the audio produced since the last call.
+pub type AudioSource = Box<dyn FnMut() -> Vec<AudioMsg>>;
+
 /// The seven companion states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

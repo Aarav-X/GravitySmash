@@ -18,7 +18,7 @@ use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
-use crate::ui::{AnswerSource, UiObserver};
+use crate::ui::{AnswerSource, AudioSource, UiObserver};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -173,6 +173,8 @@ pub struct UiHooks {
     pub observer: Option<UiObserver>,
     /// Set with `answers` to ask the user instead of denying.
     pub answers: Option<AnswerSource>,
+    /// A voice session: no typed request; push-to-talk audio comes from here.
+    pub audio: Option<AudioSource>,
 }
 
 /// [`run_with_output`] with a UI attached.
@@ -214,6 +216,10 @@ pub fn run_with_ui(
     if let Some(o) = ui.observer {
         c.set_observer(o);
     }
+    let voice = ui.audio.is_some() && a.text.is_none();
+    if let Some(audio) = ui.audio {
+        c.set_audio_source(audio);
+    }
     if let Some(answers) = ui.answers {
         c.cfg.confirm = crate::safety::ConfirmPolicy::Ask;
         c.set_answer_source(answers);
@@ -230,6 +236,11 @@ pub fn run_with_ui(
         output("first capture sent no frame".into());
     }
     let outcome = match &a.text {
+        None if voice => {
+            // Wait for the utterance, its transcription and the task it starts.
+            let start = Instant::now();
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+        }
         None => {
             output("no --text: connection check only".into());
             Ok(())
@@ -309,6 +320,10 @@ fn wait_for_task<T: Transport>(
         c.poll_user()?;
         if c.stopped() {
             return Ok(());
+        }
+        if let Some(why) = c.audio_error.take() {
+            // Nothing was heard, or the brain was busy: the voice session ends here.
+            return Err(why);
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
         if c.stopped() {

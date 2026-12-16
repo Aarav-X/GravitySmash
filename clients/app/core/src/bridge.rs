@@ -17,7 +17,7 @@ use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, UiHooks};
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 use freefall_client_core::session::UserMonitor;
-use freefall_client_core::ui::{CompanionState, ConfirmAnswer, UiEvent};
+use freefall_client_core::ui::{AudioMsg, CompanionState, ConfirmAnswer, UiEvent};
 use serde::Serialize;
 
 use crate::os::{AppEntry, BackendFactory};
@@ -74,6 +74,10 @@ pub trait EventSink: Send + Sync + 'static {
     fn task_changed(&self, task: &TaskInfo);
     /// The overlay or confirm pill changed (a new snapshot).
     fn overlay_changed(&self, _model: &OverlayModel) {}
+    /// The agent said something (spoken replies, when on).
+    fn said(&self, _text: &str) {}
+    /// Esc twice or Stop: anything being spoken must stop.
+    fn speech_stop(&self) {}
 }
 
 pub struct NullSink;
@@ -95,6 +99,10 @@ struct Shared {
     overlay: OverlayModel,
     /// Answers from the pill, drained by the session.
     answers: Vec<ConfirmAnswer>,
+    /// Push-to-talk audio for the running voice task, drained by its session.
+    audio: Vec<AudioMsg>,
+    /// A voice task is waiting for audio (the key is, or was, held).
+    voice: bool,
 }
 
 #[derive(Clone)]
@@ -117,6 +125,8 @@ impl Bridge {
                 next_id: 1,
                 overlay: OverlayModel::default(),
                 answers: Vec::new(),
+                audio: Vec::new(),
+                voice: false,
             })),
         }
     }
@@ -146,15 +156,45 @@ impl Bridge {
     /// Start a task. Returns its id at once; progress arrives through the sink.
     /// `private` binds the task to one app (Private mode).
     pub fn ask(&self, text: &str, mode: &str, private: Option<&str>) -> Result<u64, AppError> {
-        let private = private.map(str::trim).filter(|p| !p.is_empty());
-        if private.is_some_and(|p| p.chars().count() > 100 || p.chars().any(char::is_control)) {
-            return Err(AppError::with("generic", "bad app name"));
-        }
         let text = text.trim();
         if text.is_empty() {
             return Err(AppError::new("empty"));
         }
-        if text.chars().count() > MAX_TEXT {
+        self.start(Some(text), mode, private)
+    }
+
+    /// The talk key went down: start a voice task. The session connects now;
+    /// audio follows through [`Bridge::voice_chunk`] and [`Bridge::voice_end`].
+    pub fn voice_begin(&self, mode: &str, private: Option<&str>) -> Result<u64, AppError> {
+        let id = self.start(None, mode, private)?;
+        self.shared.lock().unwrap().voice = true;
+        Ok(id)
+    }
+
+    /// 24 kHz mono PCM16 little endian from the microphone. Dropped unless a voice task runs.
+    pub fn voice_chunk(&self, pcm: Vec<u8>) {
+        let mut s = self.shared.lock().unwrap();
+        if s.voice {
+            s.audio.push(AudioMsg::Chunk(pcm));
+        }
+    }
+
+    /// The talk key came up: the brain transcribes what it was sent.
+    pub fn voice_end(&self) {
+        let mut s = self.shared.lock().unwrap();
+        if s.voice {
+            s.audio.push(AudioMsg::End);
+            s.voice = false;
+        }
+    }
+
+    fn start(&self, text: Option<&str>, mode: &str, private: Option<&str>) -> Result<u64, AppError> {
+        let private = private.map(str::trim).filter(|p| !p.is_empty());
+        if private.is_some_and(|p| p.chars().count() > 100 || p.chars().any(char::is_control)) {
+            return Err(AppError::with("generic", "bad app name"));
+        }
+        let text = text.map(str::trim);
+        if text.is_some_and(|t| t.chars().count() > MAX_TEXT) {
             return Err(AppError::with("generic", "request too long"));
         }
         let mode = Mode::parse(mode).ok_or_else(|| AppError::with("generic", "unknown mode"))?;
@@ -172,7 +212,7 @@ impl Bridge {
             s.stop = Some(stop.clone());
             s.tasks.push(TaskInfo {
                 id,
-                text: text.to_string(),
+                text: text.unwrap_or_default().to_string(),
                 mode: mode.as_str(),
                 app: private.map(str::to_string),
                 state: TaskState::Running,
@@ -184,12 +224,14 @@ impl Bridge {
             }
             s.overlay.begin_task();
             s.answers.clear();
+            s.audio.clear();
+            s.voice = false;
             (id, stop)
         };
         self.emit(id);
         self.emit_overlay();
         let this = self.clone();
-        let text = text.to_string();
+        let text = text.map(str::to_string);
         let private = private.map(str::to_string);
         std::thread::spawn(move || this.run(id, text, mode, private, stop));
         Ok(id)
@@ -225,8 +267,8 @@ impl Bridge {
         }
     }
 
-    fn run(&self, id: u64, text: String, mode: Mode, private: Option<String>, stop: Arc<AtomicBool>) {
-        let result = self.run_session(id, &text, mode, private.as_deref(), &stop);
+    fn run(&self, id: u64, text: Option<String>, mode: Mode, private: Option<String>, stop: Arc<AtomicBool>) {
+        let result = self.run_session(id, text.as_deref(), mode, private.as_deref(), &stop);
         let stopped = stop.load(Ordering::SeqCst);
         self.update(id, |t| match (&result, stopped) {
             (_, true) => t.state = TaskState::Stopped,
@@ -240,6 +282,8 @@ impl Bridge {
         {
             let mut s = self.shared.lock().unwrap();
             s.stop = None;
+            s.voice = false;
+            s.audio.clear();
             let (state, error) = match (&result, stopped) {
                 (_, true) => (CompanionState::Paused, None),
                 (Ok(()), _) => (CompanionState::Done, None),
@@ -251,6 +295,20 @@ impl Bridge {
         self.emit_overlay();
     }
 
+    fn name_voice_task(&self, id: u64, title: &str) {
+        let named = {
+            let mut s = self.shared.lock().unwrap();
+            s.tasks
+                .iter_mut()
+                .find(|t| t.id == id && t.text.is_empty())
+                .map(|t| t.text = title.to_string())
+                .is_some()
+        };
+        if named {
+            self.emit(id);
+        }
+    }
+
     fn emit_overlay(&self) {
         let m = self.shared.lock().unwrap().overlay.clone();
         self.sink.overlay_changed(&m);
@@ -259,7 +317,7 @@ impl Bridge {
     fn run_session(
         &self,
         id: u64,
-        text: &str,
+        text: Option<&str>,
         mode: Mode,
         private: Option<&str>,
         stop: &Arc<AtomicBool>,
@@ -268,7 +326,7 @@ impl Bridge {
         prepared.hooks.user_events = with_stop(prepared.hooks.user_events, stop.clone());
         let args = Args {
             brain: self.cfg.brain_url.clone(),
-            text: Some(text.to_string()),
+            text: text.map(str::to_string),
             mode,
             private: private.map(str::to_string),
             fake: false,
@@ -280,12 +338,23 @@ impl Bridge {
         let answers = self.clone();
         let ui = UiHooks {
             observer: Some(Box::new(move |e: UiEvent| {
+                match &e {
+                    UiEvent::Say { text } => observer.sink.said(text),
+                    UiEvent::Stopped => observer.sink.speech_stop(),
+                    // A spoken request has no text until the brain has heard it.
+                    UiEvent::Task { title, .. } => observer.name_voice_task(id, title),
+                    _ => {}
+                }
                 observer.shared.lock().unwrap().overlay.apply(&e);
                 observer.emit_overlay();
             })),
             answers: Some(Box::new(move || {
                 std::mem::take(&mut answers.shared.lock().unwrap().answers)
             })),
+            audio: text.is_none().then(|| {
+                let audio = self.clone();
+                Box::new(move || std::mem::take(&mut audio.shared.lock().unwrap().audio)) as _
+            }),
         };
         runner::run_with_ui(&name, &args, prepared.backends, prepared.hooks, ui, move |line| {
             this.update(id, |t| {
