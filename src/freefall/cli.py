@@ -1050,6 +1050,16 @@ def cmd_run(args) -> int:
             print(f"error: {why}", file=sys.stderr)
             return 2
     if args.live:
+        # The config's dry_run is a floor, not a default: a machine set up to
+        # never inject input cannot be talked into it by a flag. Checked before
+        # the provider check so a config that says dry_run explains itself
+        # first, whatever model was picked.
+        if cfg.dry_run:
+            print(
+                "refusing --live: dry_run is on in the config, so this computer never injects input. "
+                "Set dry_run = false in the config (or unset FREEFALL_DRY_RUN) to run live."
+            )
+            return 2
         if split_spec(cfg.provider)[0] == "fake":
             print(
                 f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
@@ -1064,7 +1074,6 @@ def cmd_run(args) -> int:
         print("nothing to do: pass --text or --voice/--voice-file")
         return 2
     if args.live:
-        cfg.dry_run = False
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
             from .safety.terminal import ask_line

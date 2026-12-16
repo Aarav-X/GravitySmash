@@ -179,7 +179,11 @@ DRIVE_MAX_TURNS = 10
 class Config:
     provider: str = "openrouter:google/gemini-3.1-flash-lite"
     decider: str = "openai:gpt-6-luna"
-    dry_run: bool = True
+    # A floor, not a mode switch: `true` means this computer never injects
+    # input, and `freefall run --live` refuses instead of overriding it. The
+    # default is `false`, so the flags decide (--live injects, anything else
+    # is a dry run): a config file cannot turn real input on by itself.
+    dry_run: bool = False
 
     # capture
     max_edge: int = 1280
