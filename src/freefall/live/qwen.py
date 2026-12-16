@@ -23,8 +23,9 @@ See the Live mode section of the README.
 from __future__ import annotations
 
 import base64
+from typing import Sequence
 
-from ..types import Frame
+from ..types import Frame, ToolSpec
 from .openai import OpenAIRealtimeBackend
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"
@@ -36,6 +37,11 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     prefers_crops = False
     vendor = "qwen"
     function_call_event = "response.function_call_arguments.done"
+    _audio_started = False
+
+    async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        self._audio_started = False
+        await super().connect(system, tools)
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
@@ -58,11 +64,18 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
 
+        if not pcm:
+            return
         await self._send(
             {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 16000)).decode()}
         )
+        self._audio_started = True
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
+        # The screen pump can run before the first microphone packet.
+        # Qwen requires an audio append first on each connection.
+        if not self._audio_started:
+            return False
         await self._send({"type": "input_image_buffer.append", "image": frame.b64()})
         self.frames_sent += 1
         return True
