@@ -41,3 +41,34 @@ import Testing
     #expect(state.status == .unreachable("Test connection unavailable"))
     #expect(state.overlay.model.state != .thinking)
 }
+
+@MainActor
+@Test func aDroppedSessionCannotFinishAudioOnTheReplacement() {
+    let state = onboardingState()
+    state.startTalkInput = {}
+    state.scheduleReconnect = { _, _ in }
+    let first = ClientSession(config: SessionConfig())
+    let next = ClientSession(config: SessionConfig())
+    state.session = first
+    state.status = .connected
+    state.wire(first)
+    state.startListening()
+    state.mic.onChunk?(Data([1, 0]))
+    #expect(first.connection.sentFrames == 1)
+
+    first.events.disconnected("Test disconnect")
+    #expect(!state.listening)
+    state.session = next
+    state.status = .connected
+    state.wire(next)
+    state.stopListening()
+    #expect(next.connection.sentEvents == 0 && next.connection.sentFrames == 0)
+
+    state.startListening()
+    first.events.disconnected("Late notification")
+    #expect(state.listening)
+    state.mic.onChunk?(Data([2, 0]))
+    state.stopListening()
+    #expect(!state.listening && state.overlay.model.state == .thinking)
+    #expect(next.connection.sentEvents == 1 && next.connection.sentFrames == 1)
+}
