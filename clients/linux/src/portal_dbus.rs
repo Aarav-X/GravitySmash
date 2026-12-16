@@ -22,7 +22,7 @@ use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
-use crate::pixels::{self, Canvas, PixelFormat};
+use crate::pixels::{self, Canvas};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
 
 fn e<E: std::fmt::Display>(err: E) -> String {
@@ -296,14 +296,7 @@ impl Drop for PortalSession {
 // ------------------------------------------------------------------ frames
 
 /// The newest frame PipeWire delivered.
-#[derive(Debug, Clone)]
-pub struct RawFrame {
-    pub width: u32,
-    pub height: u32,
-    pub stride: usize,
-    pub format: PixelFormat,
-    pub data: Vec<u8>,
-}
+pub use crate::frames::RawFrame;
 
 pub trait FrameSource {
     fn latest(&self) -> Option<RawFrame>;

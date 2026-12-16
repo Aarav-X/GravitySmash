@@ -5,10 +5,16 @@
 //! Only shared-memory buffers in 32-bit RGB layouts are asked for (no DMA-BUF
 //! modifiers), so the compositor falls back to buffers the CPU can read.
 //!
+//! [`PipeWireFrames::start`] returns once the first frame is here: the first
+//! grab follows at once, and a stream that has just connected has not sent a
+//! buffer yet (#967). When none arrives, the error says why the buffers were
+//! dropped.
+//!
 //! Never run on real Linux by its author; it needs libpipewire-0.3 and clang
 //! to build, so it is compiled only where those exist (the Linux CI job).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -16,19 +22,21 @@ use pw::spa;
 use pw::spa::param::video::VideoFormat;
 use pw::spa::pod::Pod;
 
+use crate::frames::{FrameSlot, RawFrame, Skip};
 use crate::pixels::PixelFormat;
-use crate::portal_dbus::{FrameSource, RawFrame};
+use crate::portal_dbus::FrameSource;
 
-type Latest = Arc<Mutex<Option<RawFrame>>>;
+/// How long the first frame may take after the stream connects.
+const FIRST_FRAME: Duration = Duration::from_secs(5);
 
 pub struct PipeWireFrames {
-    latest: Latest,
+    slot: Arc<FrameSlot>,
     stop: pw::channel::Sender<()>,
 }
 
 impl FrameSource for PipeWireFrames {
     fn latest(&self) -> Option<RawFrame> {
-        self.latest.lock().ok()?.clone()
+        self.slot.latest()
     }
 }
 
@@ -55,10 +63,10 @@ struct Negotiated {
 impl PipeWireFrames {
     pub fn start(fd: zbus::zvariant::OwnedFd, node: u32) -> Result<PipeWireFrames, String> {
         let fd: std::os::fd::OwnedFd = fd.into();
-        let latest: Latest = Arc::new(Mutex::new(None));
+        let slot = Arc::new(FrameSlot::new());
         let (stop, stop_rx) = pw::channel::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-        let shared = latest.clone();
+        let shared = slot.clone();
         std::thread::Builder::new()
             .name("freefall-pipewire".into())
             .spawn(move || {
@@ -107,17 +115,31 @@ impl PipeWireFrames {
                         }
                     })
                     .process(move |stream, n| {
-                        let Some(format) = n.format else { return };
+                        // Dequeue even without a format: a buffer left queued
+                        // stalls the stream. Dropping it queues it back.
                         let Some(mut buffer) = stream.dequeue_buffer() else {
                             return;
                         };
+                        let Some(format) = n.format else {
+                            return shared.skip(Skip::NoFormat);
+                        };
                         let datas = buffer.datas_mut();
                         let Some(d) = datas.first_mut() else { return };
-                        let (offset, size, stride) = {
+                        let (offset, size, stride, corrupted) = {
                             let c = d.chunk();
-                            (c.offset() as usize, c.size() as usize, c.stride())
+                            (
+                                c.offset() as usize,
+                                c.size() as usize,
+                                c.stride(),
+                                c.flags().contains(spa::buffer::ChunkFlags::CORRUPTED),
+                            )
                         };
-                        let Some(bytes) = d.data() else { return };
+                        if corrupted {
+                            return shared.skip(Skip::Corrupted);
+                        }
+                        let Some(bytes) = d.data() else {
+                            return shared.skip(Skip::NotMapped);
+                        };
                         let [w, h] = n.size;
                         let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
                         let end = offset.saturating_add(size).min(bytes.len());
@@ -126,7 +148,7 @@ impl PipeWireFrames {
                             || end <= offset
                             || end - offset < stride * (h as usize - 1) + w as usize * 4
                         {
-                            return;
+                            return shared.skip(Skip::ShortBuffer);
                         }
                         let frame = RawFrame {
                             width: w,
@@ -135,9 +157,7 @@ impl PipeWireFrames {
                             format,
                             data: bytes[offset..end].to_vec(),
                         };
-                        if let Ok(mut l) = shared.lock() {
-                            *l = Some(frame);
-                        }
+                        shared.put(frame);
                     })
                     .register();
                 let _listener = match listener {
@@ -223,6 +243,9 @@ impl PipeWireFrames {
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
         ready_rx.recv().map_err(|_| "pipewire thread ended".to_string())??;
-        Ok(PipeWireFrames { latest, stop })
+        // Dropping `frames` on an error stops the PipeWire thread.
+        let frames = PipeWireFrames { slot, stop };
+        frames.slot.wait_first(FIRST_FRAME)?;
+        Ok(frames)
     }
 }
