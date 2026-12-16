@@ -10,12 +10,13 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Awaitable, Callable, Protocol, Sequence, TextIO
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
@@ -39,10 +40,11 @@ from ..commands import (
     parse_line,
     quote,
 )
+from ..config import Config
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, is_retryable_error
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.acting import acting
@@ -94,6 +96,25 @@ RETARGET_POLL_S = 0.05
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """Short, scrubbed reason for a provider failure in logs and UI notes."""
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return f"HTTP {code}"
+    msg = error_text(exc, limit=200)
+    match = re.search(r"\bHTTP\s+(429|5\d\d)\b", msg, re.I)
+    if match:
+        return f"HTTP {match.group(1)}"
+    name = type(exc).__name__
+    if isinstance(exc, TimeoutError) or "timeout" in name.lower():
+        return "timeout"
+    if "ConnectError" in name:
+        return "connection error"
+    if "RemoteProtocol" in name:
+        return "connection closed"
+    return f"{name}: {msg[:120]}" if msg else name
 
 
 def moves_focus(cmd: Command) -> bool:
@@ -286,6 +307,9 @@ class Brain:
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
+        fallbacks: Sequence[str | Provider] = (),
+        provider_config: Config | None = None,
+        on_fallback: Callable[[str, str, str], Awaitable[None] | None] | None = None,
     ):
         self.provider = provider
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
@@ -306,6 +330,11 @@ class Brain:
         # is not known yet. The next keyboard line adopts an app that is
         # neither the old target nor the terminal, else it is refused.
         self._target_pending = False
+        # Models tried in order when the provider fails before the first token.
+        self._fallback_inputs: list[str | Provider] = [fallbacks] if isinstance(fallbacks, str) else list(fallbacks)
+        self._provider_config = provider_config
+        self._resolved_fallbacks: list[Provider] | None = None
+        self.on_fallback = on_fallback
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -401,6 +430,31 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    def _ensure_fallbacks(self) -> list[Provider]:
+        """Resolve configured fallbacks once; skipped entries are logged, not fatal."""
+        if self._resolved_fallbacks is not None:
+            return self._resolved_fallbacks
+        from ..providers import resolve_fallback
+
+        cfg = self._provider_config or Config()
+        resolved: list[Provider] = []
+        for item in self._fallback_inputs:
+            if not isinstance(item, str):
+                resolved.append(item)
+                continue
+            spec = item.strip()
+            if not spec:
+                continue
+            provider, reason = resolve_fallback(spec, cfg)
+            if provider is None:
+                why = reason or "unavailable"
+                self._log("provider_fallback_skipped", provider=spec, reason=why)
+                self.print(f"fallback {spec} skipped: {why}")
+                continue
+            resolved.append(provider)
+        self._resolved_fallbacks = resolved
+        return resolved
 
     def _answers_prompt(self, keycode: int | None, at: float) -> bool:
         """Was a key pressed at `at` (time.monotonic, on the monitor's
@@ -1514,196 +1568,269 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
-            task=self.task,
-            frame=frame,
-            turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
-            feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
-        )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
+        notes = self.tasks.notes(a.id) if a and a.status != "done" else []  # notes(None) includes every task
+        feedback_items = list(self.feedback)
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
-        messages = [Message("system", prompt), Message("user", context)]
-        self.print(
-            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
-        )
-        self._log(
-            "turn",
-            turn=turn,
-            frame_seq=frame.seq,
-            frame_t=frame.t,
-            request_t=request_t,
-            context=logged,
-            elements=len(table) if table else 0,
-        )
+        app_notes = self.app_notes.for_app(self.notes_app()) if self.app_notes else None
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
-        queue: asyncio.Queue = asyncio.Queue()
-        n_cmds = 0
-        watchers: list[asyncio.Task] = []
+        active = self.provider
+        tried_names = {getattr(active, "name", "")}
+        fallback_iter = None
+        logged_turn = False
 
-        async def dispatcher() -> None:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    return
-                cmd, timing, assessment, plan = item
-                if self._hold is not None:
-                    await self._hold.wait()  # an overlapped step_done may still end the task
-                await self._dispatch(cmd, timing, frame, assessment, plan)
-                if self.killswitch.stopped or timing.extra.get("skipped"):
-                    continue  # the lines left in the queue are skipped as interrupted
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
-                    self._turn_mutated = True
-                if not self.cfg.dry_run and cmd.verb in MUTATING:
-                    w = asyncio.create_task(self._watch_app_response(timing))
-                    watchers.append(w)
-                    self._watchers.append(w)
-
-        assessments = []
-        disp_task = asyncio.create_task(dispatcher())
-        replan_task = None
-        replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
-        if replan and not self.cfg.guide:
-            replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
-        line_start: float | None = None
-        stopped = False
-        text_parts: list[str] = []
-
-        done_queued = False
-
-        def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
-            pt = getattr(self.provider, "timing", None)
-            headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
-            for p in parsed:
-                if done_queued:
-                    # `done` ends the turn: lines the model wrote after it never run.
-                    self.print(f"ignored after done: {p.raw}")
-                    self._log("after_done", turn=turn, raw=p.raw)
-                    continue
-                if isinstance(p, Rejected):
-                    self.print(f"rejected: {p.raw!r} ({p.reason})")
-                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
-                    self._log("rejected", raw=p.raw, reason=p.reason)
-                    continue
-                n_cmds += 1
-                t = ActionTiming(
-                    turn=turn,
-                    index=n_cmds,
-                    command=p.raw,
-                    frame_t=obs_t,
-                    request_t=request_t,
-                    headers_t=headers_t,
-                    line_start_t=ls if ls is not None else now,
-                    line_done_t=now,
+        while True:
+            space = coordinate_space(active, self.cfg.coordinate_space)
+            self.space = space
+            parts = dict(
+                task=self.task,
+                frame=frame,
+                turn=turn,
+                max_turns=self.cfg.max_turns,
+                held=self.executor.held.describe(),
+                confirmed=self.confirmed,
+                feedback=feedback_items,
+                tasks_summary=self.tasks.summary(),
+                notes=notes,
+                transcript=self.transcript,
+                cursor_px=cursor_px,
+                hints=self.hints,
+                dry_run=self.cfg.dry_run,
+                space=space,
+                elements=table.lines(space) if table else None,
+                elements_truncated=bool(table and table.truncated),
+                guide=self.cfg.guide,
+                app_notes=app_notes,
+            )
+            context = build_context(**parts)
+            # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+            logged = build_context(
+                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            )
+            prompt = system_prompt(
+                space,
+                pointer=self.pointer is not None and not self.cfg.guide,
+                elements=bool(table),
+                guide=self.cfg.guide,
+                platform=self.cfg.platform,
+                language=self.cfg.language,
+                app_client=self.cfg.app_client,
+                draw=self.cfg.draw,
+                draw_visible=self.cfg.draw_visible,
+            )
+            messages = [Message("system", prompt), Message("user", context)]
+            active_name = getattr(active, "name", "provider")
+            if not logged_turn:
+                self.print(
+                    f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
+                    f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {active_name}"
                 )
-                self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-                plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
-                assessments.append(assessment)
-                queue.put_nowait((p, t, assessment, plan))
-                if p.verb == "done":
-                    done_queued = True
+                self._log(
+                    "turn",
+                    turn=turn,
+                    frame_seq=frame.seq,
+                    frame_t=frame.t,
+                    request_t=request_t,
+                    context=logged,
+                    elements=len(table) if table else 0,
+                )
+                logged_turn = True
 
-        guard = StreamGuard()
-        try:
-            async for raw_chunk in stream:
-                now = self.clock.now()
-                if self.killswitch.stopped or self.interrupted.is_set():
-                    stopped = True
-                    break
-                # Each part of the reply once, in order: a repeated or
-                # reordered chunk, or a retried reply, never runs a line twice.
-                chunk = guard.feed(raw_chunk)
-                if guard.diverged is not None:
-                    self.print(f"reply not trusted: {guard.diverged}; stopping this turn")
-                    self._log("stream_diverged", turn=turn, why=guard.diverged)
-                    self.feedback.append(
-                        "Your reply started over with different lines after some had already run. "
-                        "Look at the new screenshot and plan from there."
+            parser = LineParser(width=frame.width, height=frame.height, space=space, elements=table if table else None)
+            queue: asyncio.Queue = asyncio.Queue()
+            n_cmds = 0
+            watchers: list[asyncio.Task] = []
+
+            async def dispatcher(queue=queue, watchers=watchers) -> None:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        return
+                    cmd, timing, assessment, plan = item
+                    if self._hold is not None:
+                        await self._hold.wait()  # an overlapped step_done may still end the task
+                    await self._dispatch(cmd, timing, frame, assessment, plan)
+                    if self.killswitch.stopped or timing.extra.get("skipped"):
+                        continue  # the lines left in the queue are skipped as interrupted
+                    if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                        self._turn_mutated = True
+                    if not self.cfg.dry_run and cmd.verb in MUTATING:
+                        w = asyncio.create_task(self._watch_app_response(timing))
+                        watchers.append(w)
+                        self._watchers.append(w)
+
+            assessments = []
+            disp_task = asyncio.create_task(dispatcher())
+            replan_task = None
+            replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
+            if replan and not self.cfg.guide:
+                replan_task = asyncio.create_task(self._replan_watch(request_t))
+            stream = None
+            line_start: float | None = None
+            stopped = False
+            text_parts: list[str] = []
+            content_seen = False
+            done_queued = False
+
+            def handle(
+                parsed: list, now: float, ls: float | None, active=active, assessments=assessments, queue=queue
+            ) -> None:
+                nonlocal n_cmds, done_queued
+                pt = getattr(active, "timing", None)
+                headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
+                for p in parsed:
+                    if done_queued:
+                        # `done` ends the turn: lines the model wrote after it never run.
+                        self.print(f"ignored after done: {p.raw}")
+                        self._log("after_done", turn=turn, raw=p.raw)
+                        continue
+                    if isinstance(p, Rejected):
+                        self.print(f"rejected: {p.raw!r} ({p.reason})")
+                        self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
+                        self._log("rejected", raw=p.raw, reason=p.reason)
+                        continue
+                    n_cmds += 1
+                    t = ActionTiming(
+                        turn=turn,
+                        index=n_cmds,
+                        command=p.raw,
+                        frame_t=obs_t,
+                        request_t=request_t,
+                        headers_t=headers_t,
+                        line_start_t=ls if ls is not None else now,
+                        line_done_t=now,
                     )
-                    stopped = True
-                    break
-                if not chunk:
-                    continue
-                text_parts.append(chunk)
-                if line_start is None and chunk.strip():
-                    line_start = now
-                if "\n" in chunk:
-                    parsed = parser.feed(chunk)
-                    handle(parsed, now, line_start)
-                    line_start = now if parser.buffer.strip() else None
+                    self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                    context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                    plan = self._plan(p)
+                    assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
+                    assessments.append(assessment)
+                    queue.put_nowait((p, t, assessment, plan))
+                    if p.verb == "done":
+                        done_queued = True
+
+            guard = StreamGuard()
+            retry = False
+            try:
+                stream = active.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+                async for raw_chunk in stream:
+                    now = self.clock.now()
+                    content_seen = True
+                    if self.killswitch.stopped or self.interrupted.is_set():
+                        stopped = True
+                        break
+                    # Each part of the reply once, in order: a repeated or
+                    # reordered chunk, or a retried reply, never runs a line twice.
+                    chunk = guard.feed(raw_chunk)
+                    if guard.diverged is not None:
+                        self.print(f"reply not trusted: {guard.diverged}; stopping this turn")
+                        self._log("stream_diverged", turn=turn, why=guard.diverged)
+                        self.feedback.append(
+                            "Your reply started over with different lines after some had already run. "
+                            "Look at the new screenshot and plan from there."
+                        )
+                        stopped = True
+                        break
+                    if not chunk:
+                        continue
+                    text_parts.append(chunk)
+                    if line_start is None and chunk.strip():
+                        line_start = now
+                    if "\n" in chunk:
+                        parsed = parser.feed(chunk)
+                        handle(parsed, now, line_start)
+                        line_start = now if parser.buffer.strip() else None
+                    else:
+                        parser.feed(chunk)
                 else:
-                    parser.feed(chunk)
-            else:
-                if guard.missing:
-                    # A gap that was never filled: the lines after it never run.
-                    self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
-                    self._log("stream_gap", turn=turn, waiting=guard.missing)
-                    self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
-                else:
-                    handle(parser.flush(), self.clock.now(), line_start)
-            queue.put_nowait(None)
-            await disp_task
-        except (asyncio.CancelledError, Exception) as exc:
-            if isinstance(exc, Exception):
+                    if guard.missing:
+                        # A gap that was never filled: the lines after it never run.
+                        self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
+                        self._log("stream_gap", turn=turn, waiting=guard.missing)
+                        self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                    else:
+                        handle(parser.flush(), self.clock.now(), line_start)
+                queue.put_nowait(None)
+                await disp_task
+            except asyncio.CancelledError:
+                children = [disp_task, *assessments, *watchers]
+                for child in children:
+                    child.cancel()
+                await asyncio.gather(*children, return_exceptions=True)
+                stopped = True  # close the model stream below
+                raise
+            except Exception as exc:
                 # The dispatcher re-raises its own failures here too; only the
                 # stream's are the model's.
                 failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
                 self._model_failed = not failed
-                detail = error_text(exc, limit=500)
-                self.print(f"provider error: {detail[:300]}")
-                self._log("provider_error", error=detail)
-            children = [disp_task, *assessments, *watchers]
-            for child in children:
-                child.cancel()
-            await asyncio.gather(*children, return_exceptions=True)
-            stopped = True  # close the model stream below
-            raise
-        finally:
-            if replan_task:
-                replan_task.cancel()
-            aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
-                try:
-                    await aclose()
-                except Exception:
-                    pass
-        pt = getattr(self.provider, "timing", None)
+                children = [disp_task, *assessments, *watchers]
+                for child in children:
+                    child.cancel()
+                await asyncio.gather(*children, return_exceptions=True)
+                stopped = True  # close the model stream below
+                next_provider = None
+                if (
+                    not failed
+                    and not content_seen
+                    and not text_parts
+                    and n_cmds == 0
+                    and is_retryable_error(exc)
+                    and not self.killswitch.stopped
+                    and not self.interrupted.is_set()
+                ):
+                    if fallback_iter is None:
+                        fallback_iter = iter(self._ensure_fallbacks())
+                    while True:
+                        candidate = next(fallback_iter, None)
+                        if candidate is None:
+                            break
+                        name = getattr(candidate, "name", "")
+                        if name and name in tried_names:
+                            continue
+                        next_provider = candidate
+                        if name:
+                            tried_names.add(name)
+                        break
+                if next_provider is not None:
+                    retry = True
+                    reason = _failure_reason(exc)
+                    prev_name = getattr(active, "name", "provider")
+                    next_name = getattr(next_provider, "name", "provider")
+                    self._log(
+                        "provider_fallback",
+                        turn=turn,
+                        from_provider=prev_name,
+                        to_provider=next_name,
+                        reason=reason,
+                    )
+                    self.print(f"turn {turn}: {prev_name} failed ({reason}); falling back to {next_name}")
+                    if self.on_fallback is not None:
+                        result = self.on_fallback(prev_name, next_name, reason)
+                        if inspect.isawaitable(result):
+                            await result
+                    active = next_provider
+                    self._model_failed = False
+                else:
+                    detail = error_text(exc, limit=500)
+                    self.print(f"provider error: {detail[:300]}")
+                    self._log("provider_error", error=detail)
+                    raise
+            finally:
+                if replan_task:
+                    replan_task.cancel()
+                aclose = getattr(stream, "aclose", None)
+                if stopped and aclose:
+                    try:
+                        await aclose()
+                    except Exception:
+                        pass
+            if retry:
+                continue
+            break
+
+        pt = getattr(active, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000

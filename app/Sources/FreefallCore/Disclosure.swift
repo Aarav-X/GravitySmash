@@ -9,11 +9,12 @@ public enum Disclosure {
     public static func company(vendor: String) -> String? {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
-        case "openai", "openai-realtime", "realtime": return "OpenAI"
+        case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
-        case "anthropic": return "Anthropic"
-        case "gemini", "gemini-live", "gemini-computer-use": return "Google"
+        case "anthropic", "claude": return "Anthropic"
+        case "gemini", "google", "gemini-live", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
+        case "vercel": return "Vercel AI Gateway"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         default: return nil
         }
@@ -49,10 +50,33 @@ public enum Disclosure {
         return "\(company) (\(routed) model)"
     }
 
+    /// The recipient named by a configured backup provider: a provider
+    /// display name ("Anthropic") or a brain spec
+    /// ("openrouter:google/gemini-3.1-flash-lite").
+    public static func fallbackName(_ value: String, localBaseURL: String? = nil) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let p = BrainLaunch.providers.first(where: { $0.name.lowercased() == trimmed.lowercased() }) {
+            if p.vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+            return plannerName(provider: p.name, model: nil)
+        }
+        let parts = trimmed.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let vendor = parts.first.map { String($0).lowercased() } ?? ""
+        let model = parts.count > 1 ? String(parts[1]) : nil
+        if vendor == "ollama" || vendor == "local" { return localServer(baseURL: localBaseURL) }
+        guard let company = company(vendor: vendor) else { return nil }
+        if let model, let routed = modelCompany(model), routed != company {
+            return "\(company) (\(routed) model)"
+        }
+        return company
+    }
+
     /// Who receives data while Freefall runs: the planner's company (with the
-    /// model's company when a router forwards it), the Live model's (pass it
-    /// only while Live is on), and OpenAI when its key is saved
-    /// (push-to-talk speech-to-text and the safety check).
+    /// model's company when a router forwards it), every configured backup
+    /// provider's company (a backup receives the same screen frames if the
+    /// main model fails), the Live model's (pass it only while Live is on),
+    /// and OpenAI when its key is saved (push-to-talk speech-to-text and the
+    /// safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
@@ -60,11 +84,13 @@ public enum Disclosure {
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                  fallbackProviders: [String] = []) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        for fallback in fallbackProviders { add(fallbackName(fallback, localBaseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -172,9 +198,10 @@ public enum Disclosure {
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false) -> String {
+                                memoryOn: Bool = false, fallbackProviders: [String] = []) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
+                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal,
+                                        fallbackProviders: fallbackProviders),
                  voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 

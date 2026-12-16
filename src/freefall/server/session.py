@@ -836,6 +836,22 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+
+        async def on_fallback(prev_name: str, next_name: str, reason: str) -> None:
+            detail = f"Switched to {next_name} ({reason})"
+            self.status = "Thinking"
+            await self.emit("computer.label.updated", label="Thinking", detail=detail)
+            if self.current:
+                self.tasks.note(detail, self.current)
+
+        # The fallback chain belongs to the brain's own provider. A caller that
+        # names another provider (checked by safety/egress.py) sends frames
+        # there and nowhere else: never redirect it to the configured fallback.
+        fallbacks = (
+            [spec for spec in cfg.fallback if not scripted(spec) or self.scripted_ok(self.mode)]
+            if model is None and provider is None
+            else ()
+        )
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -849,6 +865,9 @@ class Session:
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
+            fallbacks=fallbacks,
+            provider_config=cfg,
+            on_fallback=on_fallback,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),

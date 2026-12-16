@@ -105,6 +105,23 @@ def test_an_mcp_caller_cannot_route_a_task_to_an_unconfigured_cloud():
     asyncio.run(run())
 
 
+def test_an_explicit_provider_override_never_falls_back_to_another_backend(monkeypatch):
+    # The caller named where frames go; a transient error must not redirect
+    # them to the user's configured fallback chain (egress.py's invariant).
+    from freefall.providers.fake import FakeProvider
+    from freefall.server.session import Session
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(model="local"))
+    s = Session(_cfg(fallback=["openrouter:google/gemini-3.1-flash-lite"]))
+    try:
+        assert list(s.brain(provider="fake:demo", planning=True)._fallback_inputs) == []
+        assert list(s.brain(provider="ollama:llama3", planning=True)._fallback_inputs) == []
+        # The brain's own configured provider keeps the user's fallback chain.
+        assert list(s.brain(planning=True)._fallback_inputs) == ["openrouter:google/gemini-3.1-flash-lite"]
+    finally:
+        s.tasks.close()
+
+
 def test_live_start_refuses_a_provider_the_user_did_not_configure():
     async def run():
         async with _session(_cfg(), "dry-run") as (_, s):

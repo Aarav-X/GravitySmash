@@ -261,6 +261,34 @@ import Testing
         #expect(Disclosure.menuBarTitle(capture: .app, targetApp: "Safari", recipients: ["OpenAI"]) == "Safari → OpenAI")
     }
 
+    /// A backup provider receives the same frames on fallback, so its company
+    /// must be named in the disclosure and accepted before any frame can go
+    /// there.
+    @Test func fallbackProvidersAreNamedAndRequireConsent() {
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: false,
+                                      fallbackProviders: ["Anthropic"]) == ["OpenAI", "Anthropic"])
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: true,
+                                      fallbackProviders: ["Anthropic", "OpenAI"]) == ["OpenAI", "Anthropic"])
+        #expect(Disclosure.recipients(provider: "OpenAI", model: "gpt-6-luna", liveProvider: nil, openAIKey: false,
+                                      fallbackProviders: ["openrouter:anthropic/claude-haiku-5.5"])
+            == ["OpenAI", "OpenRouter (Anthropic model)"])
+        // A local backup stays on this Mac; a scripted one sends nothing.
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: false,
+                                      fallbackProviders: ["Local", "fake:demo"]) == ["OpenAI"])
+        // A backup changes the first-run text and asks for consent when new.
+        var consent = Disclosure.Consent()
+        let plain = Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: false)
+        consent.accept(plain)
+        let withBackup = Disclosure.recipients(provider: "OpenAI", liveProvider: nil, openAIKey: false,
+                                               fallbackProviders: ["Anthropic"])
+        #expect(consent.covers(plain))
+        #expect(!consent.covers(withBackup) && consent.unaccepted(withBackup) == ["Anthropic"])
+        #expect(Disclosure.newRecipientsLine(consent.unaccepted(withBackup)) == "New since you last agreed: Anthropic.")
+        #expect(Disclosure.firstRun(provider: "OpenAI", model: "gpt-6-luna", liveProvider: "gemini-live:gemini-4-live",
+                                    liveOn: false, openAIKey: false, fallbackProviders: ["Anthropic"])
+            == "Freefall sends your screen, your voice and the text of the app you are using to OpenAI and Anthropic, while it is running.")
+    }
+
     @Test func sessionCreateCarriesCaptureAndConfirmations() throws {
         let d = DisplayInfo(id: 1, widthPt: 100, heightPt: 100, scale: 2, originX: 0, originY: 0)
         let screen = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
