@@ -208,15 +208,12 @@ class GeminiTranscription:
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
         # Candidates are alternative transcripts. Only parts within one answer belong together.
-        candidates = resp.json().get("candidates", [])
-        if not candidates:
-            return ""
-        parts = [
-            part.get("text", "")
-            for part in candidates[0].get("content", {}).get("parts", [])
-            if part.get("text") and not part.get("thought")
-        ]
-        return "".join(parts).strip()
+        for candidate in resp.json().get("candidates") or []:
+            parts = candidate.get("content", {}).get("parts", [])
+            text = "".join(part["text"] for part in parts if part.get("text") and not part.get("thought")).strip()
+            if text:
+                return text
+        return ""
 
 
 class LocalURLError(ValueError):
