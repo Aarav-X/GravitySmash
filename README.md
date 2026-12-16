@@ -351,7 +351,6 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
-| `fireworks:<model id>` | Fireworks AI Chat Completions, e.g. `fireworks:accounts/fireworks/models/kimi-k2p5` (one key for many models; `reasoning_effort = "none"` turns thinking off on models that support it) |
 | `nexus` or `nexus:<model>` | Fireworks Nexus plan: Nexus Auto by default (`auto`), which picks an open model per turn. The key comes from `NEXUS_API_KEY`, `FIREWORKS_API_KEY`, or the macOS Keychain item the Nexus CLI stores at `nexus login`. Nexus has no speech-to-text: with only a Nexus key, type requests or use an on-device speech model; Cloud speech-to-text needs `OPENAI_API_KEY`, and Live needs `GEMINI_API_KEY` |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |

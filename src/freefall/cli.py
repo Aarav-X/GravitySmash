@@ -22,7 +22,6 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
-    "fireworks": "fireworks:accounts/fireworks/models/kimi-k2p5",
     "nexus": "nexus:auto",
 }
 
@@ -276,7 +275,6 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
-    "fireworks": "FIREWORKS_API_KEY",
     "nexus": "FIREWORKS_API_KEY",
 }
 
@@ -292,7 +290,6 @@ APP_PROVIDERS = {
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
-    "fireworks": "fireworks",
     "nexus": "nexus",
     "local": "ollama",
     "demo": "fake",
@@ -643,7 +640,6 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
-        "fireworks",
         "nexus",
         "openai-compatible",
         "typesafe",

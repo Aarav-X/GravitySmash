@@ -9,9 +9,9 @@ stores at `nexus login`.
 from __future__ import annotations
 
 from .base import ProviderError
-from .fireworks import BASE_URL
 from .openai_compatible import OpenAICompatibleProvider
 
+BASE_URL = "https://api.fireworks.ai/inference/v1"
 DEFAULT_MODEL = "auto"
 
 

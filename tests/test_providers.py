@@ -145,44 +145,6 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
-def test_fireworks_stream(mock, monkeypatch):
-    seen = mock(
-        lambda r: sse(
-            [
-                {"choices": [{"delta": {"content": "click 1 "}}]},
-                {"choices": [{"delta": {"content": "2\n"}}]},
-                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
-            ]
-        )
-    )
-    model = "accounts/fireworks/models/kimi-k2p5"
-    p = get_provider(f"fireworks:{model}", cfg_with(monkeypatch, FIREWORKS_API_KEY="f"))
-    assert p.name == f"fireworks:{model}"
-    assert collect(p) == ["click 1 ", "2\n"]
-    assert str(seen[0].url) == "https://api.fireworks.ai/inference/v1/chat/completions"
-    assert seen[0].headers["authorization"] == "Bearer f"
-    body = json.loads(seen[0].content)
-    assert body["model"] == model and body["stream"] is True
-    assert body["stream_options"] == {"include_usage": True}
-    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
-    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
-
-
-def test_fireworks_needs_its_key(mock, monkeypatch):
-    seen = mock(lambda r: sse([]))
-    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
-    with pytest.raises(ProviderError, match="FIREWORKS_API_KEY"):
-        collect(get_provider("fireworks:accounts/fireworks/models/kimi-k2p5", Config()))
-    assert seen == []
-
-
-def test_fireworks_reasoning_effort_is_configurable():
-    body = get_provider("fireworks:m", Config()).payload([Message("user", "hi")], [], 10)
-    assert "reasoning_effort" not in body
-    body = get_provider("fireworks:m", Config(reasoning_effort="none")).payload([Message("user", "hi")], [], 10)
-    assert body["reasoning_effort"] == "none"
-
-
 def test_nexus_defaults_to_nexus_auto(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
@@ -216,6 +178,13 @@ def test_nexus_reads_the_stored_nexus_key(monkeypatch):
     assert get_provider("nexus:auto", cfg)._key == "fw_" + "b" * 44
 
 
+def test_nexus_reasoning_effort_is_configurable():
+    body = get_provider("nexus", Config()).payload([Message("user", "hi")], [], 10)
+    assert "reasoning_effort" not in body
+    body = get_provider("nexus", Config(reasoning_effort="none")).payload([Message("user", "hi")], [], 10)
+    assert body["reasoning_effort"] == "none"
+
+
 def test_nexus_needs_a_key(mock, monkeypatch):
     import freefall.config as config
 
@@ -228,7 +197,7 @@ def test_nexus_needs_a_key(mock, monkeypatch):
     assert seen == []
 
 
-def test_fireworks_key_shape_is_redacted():
+def test_nexus_key_shape_is_redacted():
     from freefall.redact import redact
 
     key = "fw_" + "a" * 44
