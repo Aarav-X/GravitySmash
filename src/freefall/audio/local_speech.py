@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.metadata
+import locale
 import os
 import shutil
 import sys
@@ -259,7 +260,7 @@ def install(
                             progress(min(1.0, (done + got) / total))
                     if digest.hexdigest() != sha:
                         return False
-                    part.replace(target)
+                    _replace_file(part, target)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
@@ -303,6 +304,18 @@ def remove(spec: str) -> None:
         raise LocalSpeechError(f"Cannot remove the speech model: {exc.strerror or exc}") from exc
 
 
+def _replace_file(part: Path, target: Path) -> None:
+    """Atomically move `part` into place, retrying briefly on Windows file-lock errors."""
+    for attempt in range(5):
+        try:
+            part.replace(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def language(supported: tuple[str, ...]) -> str:
     """The user's first preferred language the model knows, else its first."""
     wanted = [os.environ.get("FREEFALL_SPEECH_LANGUAGE", "")]
@@ -314,6 +327,12 @@ def language(supported: tuple[str, ...]) -> str:
         except ImportError:
             pass
     wanted.append(os.environ.get("LANG", ""))
+    try:
+        loc = locale.getlocale()[0]
+        if loc:
+            wanted.append(loc)
+    except ValueError:
+        pass
     for tag in wanted:
         code = tag.replace("_", "-").split("-")[0].lower()
         if code in supported:

@@ -37,6 +37,9 @@ pub fn layout(m: &Model, p: &Palette, ms: &dyn Measure, now: f64, unix: i64) -> 
     if let Some(note) = m.notice.as_deref() {
         y = notice(&mut s, p, ms, note, y + 6.0);
     }
+    if let Some(note) = m.update_note.as_deref() {
+        y = update_notice(&mut s, m, p, ms, note, y + 6.0);
+    }
     y = mode(&mut s, m, p, ms, y + 10.0) + 12.0;
     if let Some(a) = m.answer.as_deref() {
         s.hline(y, 0.0, WIDTH, p.hairline);
@@ -145,9 +148,9 @@ fn sending(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f
 /// What is sent and to whom, before anything is: the disclosure the
 /// first-run window shows, again here when the model changed to a company
 /// not agreed to yet.
-fn consent(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 {
-    let mut text = m.disclosure.clone();
-    if let Some(new) = &m.disclosure_new {
+fn consent(s: &mut Scene, _m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 {
+    let mut text = _m.disclosure.clone();
+    if let Some(new) = &_m.disclosure_new {
         text = format!("{new} {text}");
     }
     text += " Press Esc twice to stop at any time.";
@@ -162,7 +165,6 @@ fn consent(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f
     let b = Rect::new(PAD + 29.0, y + 10.0 + th + 8.0, bw, 28.0);
     primary_button(s, p, b, "I understand");
     s.hit_area(b, Hit::Allow);
-    let _ = m;
     card.bottom()
 }
 
@@ -210,7 +212,7 @@ fn ask_field(s: &mut Scene, m: &Model, p: &Palette, y: f32) -> f32 {
     }
     // The mic: an outlined canopy circle (filled while listening).
     let (cx, cy) = (PAD + 6.0 + 14.0, r.mid_y());
-    let listening = m.buddy == BuddyState::Listening;
+    let listening = m.listening || m.buddy == BuddyState::Listening;
     if listening {
         s.circle(cx, cy, 14.0, Some(p.canopy), None);
     } else {
@@ -233,27 +235,32 @@ fn keycap(s: &mut Scene, p: &Palette, ms: &dyn Measure, x: f32, cy: f32, text: &
     w
 }
 
-/// The shortcut in words, right under the field, and the stop gesture.
+/// The talk shortcut in words, right under the field, plus the instant hint.
 fn talk_hint(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 {
     let h = 20.0;
     let cy = y + h / 2.0;
     let mut x = PAD;
-    let w = ms.width("Press", Font::CAPTION).ceil();
+    let w = ms.width("Hold", Font::CAPTION).ceil();
     s.text(
         Rect::new(x, y, w + 2.0, h),
-        "Press",
+        "Hold",
         Font::CAPTION,
         p.ink2,
         Align::Leading,
     );
-    x += w + 6.0;
-    x += keycap(s, p, ms, x, cy, &m.hotkey) + 6.0;
-    let rest = "to ask from any app";
+    x += w + 5.0;
+    let key = if m.talk_hotkey.is_empty() {
+        &m.hotkey
+    } else {
+        &m.talk_hotkey
+    };
+    x += keycap(s, p, ms, x, cy, key) + 5.0;
+    let rest = "to talk from any app";
     let w = ms.width(rest, Font::CAPTION).ceil();
     s.text(Rect::new(x, y, w + 2.0, h), rest, Font::CAPTION, p.ink2, Align::Leading);
-    let right = "Esc twice stops";
+    let right = "Instant: \u{201C}scroll down\u{201D}";
     let rw = ms.width(right, Font::CAPTION).ceil() + 2.0;
-    if x + w + 8.0 + rw <= WIDTH - PAD {
+    if x + w + 6.0 + rw <= WIDTH - PAD {
         s.text(
             Rect::new(WIDTH - PAD - rw, y, rw, h),
             right,
@@ -277,7 +284,72 @@ fn notice(s: &mut Scene, p: &Palette, ms: &dyn Measure, note: &str, y: f32) -> f
     y + th
 }
 
+fn update_notice(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, note: &str, y: f32) -> f32 {
+    let later_w = ms.width("Later", Font::CALLOUT).ceil() + 2.0;
+    let dl_w = ms.width("Download\u{2026}", Font::CALLOUT).ceil() + 2.0;
+    let right_total = later_w + 8.0 + dl_w + 8.0;
+    let tw = (INNER - 16.0 - right_total).max(80.0);
+    let th = ms.height(note, Font::CAPTION, tw).ceil().max(15.0);
+    s.glyph(Glyph::ArrowDown, PAD + 5.0, y + 7.5, 10.0, p.sky);
+    s.wrapped(Rect::new(PAD + 16.0, y, tw, th), note, Font::CAPTION, p.ink2);
+    let lr = Rect::new(WIDTH - PAD - later_w, y, later_w, 16.0);
+    s.text(
+        lr,
+        "Later",
+        Font::CALLOUT,
+        link_color(m, p, Hit::DismissUpdate),
+        Align::Trailing,
+    );
+    s.hit_area(lr.inset(-4.0, -4.0), Hit::DismissUpdate);
+    let dr = Rect::new(lr.x - 8.0 - dl_w, y, dl_w, 16.0);
+    s.text(
+        dr,
+        "Download\u{2026}",
+        Font::CALLOUT,
+        if m.hover == Some(Hit::DownloadUpdate) {
+            p.canopy
+        } else {
+            p.sky
+        },
+        Align::Trailing,
+    );
+    s.hit_area(dr.inset(-4.0, -4.0), Hit::DownloadUpdate);
+    y + th
+}
+
+fn switch(s: &mut Scene, p: &Palette, x: f32, cy: f32, on: bool, h: Hit) {
+    let r = Rect::new(x, cy - 10.0, 34.0, 20.0);
+    s.fill(r, 10.0, if on { p.canopy } else { p.hairline_strong });
+    let kx = if on { r.right() - 10.0 } else { r.x + 10.0 };
+    s.circle(kx, cy, 7.5, Some(Rgba::WHITE), None);
+    s.hit_area(r.inset(-4.0, -4.0), h);
+}
+
+fn live_toggle(s: &mut Scene, m: &Model, p: &Palette, y: f32) -> f32 {
+    let h = 30.0;
+    let cy = y + h / 2.0;
+    s.circle(PAD + 3.0, cy, 3.0, Some(if m.live { p.canopy } else { p.ink3 }), None);
+    let tx = PAD + 14.0;
+    let tw = INNER - 14.0 - 44.0;
+    s.text(Rect::new(tx, y, tw, 15.0), "Live", Font::LABEL, p.ink, Align::Leading);
+    let sub = if m.live {
+        m.live_detail.as_deref().unwrap_or("Listening and watching")
+    } else {
+        "Talk while it watches and acts"
+    };
+    s.text(
+        Rect::new(tx, y + 15.0, tw, 15.0),
+        sub,
+        Font::CAPTION,
+        p.ink2,
+        Align::Leading,
+    );
+    switch(s, p, WIDTH - PAD - 34.0, cy, m.live, Hit::LiveToggle);
+    y + h
+}
+
 fn mode(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 {
+    let y = live_toggle(s, m, p, y) + 7.0;
     // Segments: a sunken track, the chosen one white and raised.
     let track = Rect::new(PAD, y, INNER, 28.0);
     s.fill(track, 9.0, p.surface_sunken);
@@ -286,7 +358,7 @@ fn mode(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 
     for (i, md) in model::MODES.iter().enumerate() {
         let r = Rect::new(PAD + 2.0 + i as f32 * (sw + 2.0), y + 2.0, sw, 24.0);
         let selected = m.mode == *md;
-        let disabled = *md == Mode::Drive;
+        let disabled = *md == Mode::Drive && !m.drive_consent;
         if selected {
             s.push(Op::Shadow {
                 rect: r,
@@ -309,8 +381,10 @@ fn mode(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 
         );
         s.hit_area(r, Hit::Mode(*md));
     }
-    let note = if m.hover == Some(Hit::Mode(Mode::Drive)) {
-        "Drive mode isn't on Windows yet: it needs your consent screen first."
+    let note = if m.hover == Some(Hit::Mode(Mode::Drive)) && !m.drive_consent {
+        "Turn on Drive mode in Settings > Safety first."
+    } else if m.provider_scripted && m.mode != Mode::Guide {
+        "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
     } else {
         model::mode_note(m.mode)
     };
@@ -399,9 +473,14 @@ fn answer_card(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, a: &str,
     s.fill(card, radius::CARD, p.surface_sunken);
     s.wrapped(Rect::new(PAD + 10.0, top + 10.0, tw, th), a, Font::BODY, p.ink);
     let by = top + 10.0 + th + 8.0;
-    secondary_button(s, m, p, ms, PAD + 10.0, by, "Copy", Hit::CopyAnswer);
+    let mut bx = PAD + 10.0;
+    bx += secondary_button(s, m, p, ms, bx, by, "Copy", Hit::CopyAnswer) + 8.0;
+    if !m.answer_is_problem {
+        bx += secondary_button(s, m, p, ms, bx, by, "Insert", Hit::InsertAnswer) + 8.0;
+    }
     if let Some(note) = m.answer_note.as_deref() {
-        let w = ms.width(note, Font::CAPTION).ceil() + 2.0;
+        let max_w = (card.right() - 10.0 - bx).max(40.0);
+        let w = ms.width(note, Font::CAPTION).ceil().min(max_w) + 2.0;
         s.text(
             Rect::new(card.right() - 10.0 - w, by, w, 28.0),
             note,
@@ -505,7 +584,17 @@ fn now_card(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, now: f64, y
         step_glyph(s, p, st.status, x0 + 8.0, cy, now);
         let strong = matches!(st.status, StepStatus::Active | StepStatus::Waiting);
         let color = if st.status == StepStatus::Todo { p.ink3 } else { p.ink };
-        let right = if matches!(st.status, StepStatus::Done | StepStatus::Failed) {
+        let right = if st.status == StepStatus::Waiting {
+            let secs = m
+                .confirm
+                .as_ref()
+                .map(|c| c.remaining.ceil().max(0.0) as u32)
+                .unwrap_or(0);
+            let d = format!("in {secs} s");
+            let w = ms.width(&d, Font::MONO).ceil() + 2.0;
+            s.text(Rect::new(x1 - w, ry, w, 24.0), d, Font::MONO, p.hold, Align::Trailing);
+            w + 8.0
+        } else if matches!(st.status, StepStatus::Done | StepStatus::Failed) {
             let d = format!("{:.1} s", st.seconds);
             let w = ms.width(&d, Font::MONO).ceil() + 2.0;
             s.text(Rect::new(x1 - w, ry, w, 24.0), d, Font::MONO, p.ink3, Align::Trailing);
@@ -594,7 +683,14 @@ mod tests {
 
     fn model() -> Model {
         let mut m = Model::new("Ctrl+Space", true, Vec::new());
-        m.apply(SessionEvent::Connected { brain: "demo".into() }, 0.0, 0);
+        m.apply(
+            SessionEvent::Connected {
+                brain: "demo".into(),
+                voice_local: false,
+            },
+            0.0,
+            0,
+        );
         m
     }
 
@@ -606,10 +702,12 @@ mod tests {
         for want in [
             "Freefall",
             "Ready",
-            "Press",
+            "Hold",
             "Ctrl+Space",
+            "Live",
             "Dry-run",
             "Background",
+            "Drive",
             "Guide",
             "Recent",
             "Quit",
@@ -618,8 +716,9 @@ mod tests {
         }
         assert!(texts.contains(&"Nothing yet. Ask for something above."));
         assert!(s.field.is_some());
-        assert!(s.height > 200.0 && s.height < 400.0, "{}", s.height);
+        assert!(s.height > 200.0 && s.height < 460.0, "{}", s.height);
         assert_eq!(s.width, WIDTH);
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::LiveToggle));
     }
 
     #[test]
@@ -652,6 +751,23 @@ mod tests {
     }
 
     #[test]
+    fn answer_card_offers_insert_for_answers_not_errors() {
+        let mut m = model();
+        m.apply(
+            SessionEvent::Said {
+                text: "The meeting is at 3 pm.".into(),
+            },
+            1.0,
+            1,
+        );
+        let s = layout(&m, &Palette::light(), &Estimate, 1.0, 1);
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::InsertAnswer));
+        m.answer_is_problem = true;
+        let s2 = layout(&m, &Palette::light(), &Estimate, 1.0, 1);
+        assert!(!s2.hits.iter().any(|(_, h)| *h == Hit::InsertAnswer));
+    }
+
+    #[test]
     fn first_run_asks_before_sharing() {
         let m = Model::new("Ctrl+Space", false, Vec::new());
         let s = layout(&m, &Palette::light(), &Estimate, 0.0, 0);
@@ -666,7 +782,7 @@ mod tests {
     #[test]
     fn a_model_that_cannot_work_is_offered_a_way_out() {
         let mut m = Model::new("Ctrl+Space", true, Vec::new());
-        m.offer = super::super::choice::offer("Demo", &|a| a == "GEMINI_API_KEY");
+        m.offer = super::super::choice::offer("Demo", false, &|a| a == "GEMINI_API_KEY");
         let s = layout(&m, &Palette::light(), &Estimate, 0.0, 0);
         assert!(s.texts().contains(&"Use Gemini"));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::UseOffer));

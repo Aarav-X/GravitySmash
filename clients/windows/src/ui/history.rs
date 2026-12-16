@@ -1,24 +1,45 @@
-//! The History window, as the macOS app's: tasks grouped Today, Yesterday,
-//! Earlier on the left; the chosen task's steps on the right, with Replay
-//! in Dry-run and Copy log. 780 x 520.
+//! The History window, as the macOS app's (`HistoryView.swift`): searchable
+//! task list grouped Today / Yesterday / Earlier on the left; chosen task's
+//! steps + 6-clock timing bars on the right, with full-prompt Replay in
+//! Dry-run and Copy log. 780 x 520.
 
-use super::draw::{Align, Hit, Measure, Op, Rect, Scene};
-use super::model::{self, Record};
-use super::theme::{Font, Palette, radius};
+use super::draw::{Align, FieldId, Hit, Input, Measure, Op, Paint, Rect, Scene};
+use super::model::{self, Record, StepClocks};
+use super::theme::{Font, Palette, Rgba, hex, radius};
 
 pub const WIDTH: f32 = 780.0;
 pub const HEIGHT: f32 = 520.0;
-const SIDEBAR: f32 = 230.0;
+const SIDEBAR: f32 = 240.0;
 const ROW: f32 = 34.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct View {
     pub selected: usize,
+    /// Search filter query (`FieldId::HistorySearch`).
+    pub query: String,
     /// How far the list is scrolled, in DIPs.
     pub list_scroll: f32,
     pub detail_scroll: f32,
     pub hover: Option<Hit>,
     pub copied: bool,
+}
+
+/// Indices into `records` matching `query` (case-insensitive substring over title, prompt, or steps).
+pub fn filtered_indices(records: &[Record], query: &str) -> Vec<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return (0..records.len()).collect();
+    }
+    records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.title.to_ascii_lowercase().contains(&q)
+                || r.prompt().to_ascii_lowercase().contains(&q)
+                || r.steps.iter().any(|s| s.to_ascii_lowercase().contains(&q))
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Day buckets by local midnight: `offset` is the local time zone's offset
@@ -52,23 +73,48 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         color: p.hairline,
         width: 1.0,
     });
-    if records.is_empty() {
+
+    // Search field at top of sidebar
+    let search_r = Rect::new(10.0, 10.0, SIDEBAR - 20.0, 26.0);
+    s.fill(search_r, 6.0, p.surface);
+    s.stroke(search_r.inset(0.25, 0.25), 6.0, p.hairline_strong, 0.5);
+    s.hit_area(search_r, Hit::Input(FieldId::HistorySearch));
+    s.inputs.push(Input {
+        id: FieldId::HistorySearch,
+        rect: search_r,
+        secret: false,
+        mono: false,
+        placeholder: "Search history".into(),
+        value: v.query.clone(),
+    });
+
+    let visible = filtered_indices(records, &v.query);
+    if visible.is_empty() {
+        let msg = if records.is_empty() {
+            "No tasks yet"
+        } else {
+            "No matching tasks"
+        };
         s.text(
             Rect::new(SIDEBAR, 0.0, WIDTH - SIDEBAR, HEIGHT),
-            "No tasks yet",
+            msg,
             Font::BODY,
             p.ink2,
             Align::Center,
         );
         return s;
     }
-    // The list.
-    let mut y = 12.0 - v.list_scroll;
+
+    // The list (clipped below the search bar).
+    let list_clip = Rect::new(0.0, 44.0, SIDEBAR, HEIGHT - 44.0);
+    s.push(Op::Clip(Some(list_clip)));
+    let mut y = 48.0 - v.list_scroll;
     let mut last = "";
-    for (i, r) in records.iter().enumerate() {
+    for &i in &visible {
+        let r = &records[i];
         let g = group(r.started, unix, offset);
         if g != last {
-            if y > -20.0 && y < HEIGHT {
+            if y > 24.0 && y < HEIGHT {
                 s.text(
                     Rect::new(16.0, y, SIDEBAR - 32.0, 22.0),
                     g,
@@ -80,7 +126,7 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
             y += 24.0;
             last = g;
         }
-        if y > -ROW && y < HEIGHT {
+        if y + ROW > 44.0 && y < HEIGHT {
             let row = Rect::new(8.0, y, SIDEBAR - 16.0, ROW);
             if i == v.selected {
                 s.fill(row, 6.0, p.canopy.opacity(0.14));
@@ -123,15 +169,21 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         }
         y += ROW;
     }
+    s.push(Op::Clip(None));
+
     // The detail.
-    let Some(r) = records.get(v.selected).or_else(|| records.first()) else {
-        return s;
+    let active_idx = if visible.contains(&v.selected) {
+        v.selected
+    } else {
+        visible[0]
     };
+    let r = &records[active_idx];
     let x = SIDEBAR + 20.0;
     let w = WIDTH - x - 20.0;
     let mut y = 20.0 - v.detail_scroll;
-    let th = ms.height(&r.title, Font::TITLE, w).ceil();
-    s.wrapped(Rect::new(x, y, w, th), r.title.clone(), Font::TITLE, p.ink);
+    let prompt_text = r.prompt();
+    let th = ms.height(prompt_text, Font::TITLE, w).ceil();
+    s.wrapped(Rect::new(x, y, w, th), prompt_text, Font::TITLE, p.ink);
     y += th + 4.0;
     let mode = if r.mode.is_empty() {
         String::new()
@@ -148,7 +200,28 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         if r.landed { "" } else { " \u{b7} did not finish" }
     );
     s.text(Rect::new(x, y, w, 16.0), meta, Font::CAPTION, p.ink2, Align::Leading);
-    y += 16.0 + 14.0;
+    y += 16.0 + 12.0;
+
+    // 6-clock legend if any step recorded clocks
+    let has_clocks = r.step_clocks.iter().any(StepClocks::any);
+    if has_clocks {
+        let legend = clock_palette(p);
+        let mut lx = x;
+        for (lbl, col) in legend {
+            s.circle(lx + 4.0, y + 6.0, 3.5, Some(col), None);
+            let lw = ms.width(lbl, Font::CAPTION).ceil() + 2.0;
+            s.text(
+                Rect::new(lx + 11.0, y, lw, 13.0),
+                lbl,
+                Font::CAPTION,
+                p.ink3,
+                Align::Leading,
+            );
+            lx += 11.0 + lw + 10.0;
+        }
+        y += 20.0;
+    }
+
     if r.steps.is_empty() {
         s.text(
             Rect::new(x, y, w, 20.0),
@@ -162,8 +235,14 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
     for (n, step) in r.steps.iter().enumerate() {
         let line = r.lines.get(n).cloned().unwrap_or_default();
         let secs = r.step_seconds.get(n).copied().unwrap_or(0.0);
+        let clocks = r.step_clocks.get(n);
+        let row_h = if clocks.is_some_and(StepClocks::any) {
+            52.0
+        } else {
+            40.0
+        };
         s.text(
-            Rect::new(x, y, 18.0, 40.0),
+            Rect::new(x, y, 18.0, 36.0),
             format!("{}", n + 1),
             Font::MONO,
             p.ink3,
@@ -172,7 +251,7 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         let d = format!("{secs:.2} s");
         let dw = ms.width(&d, Font::MONO).ceil() + 2.0;
         s.text(
-            Rect::new(x + w - dw, y, dw, 40.0),
+            Rect::new(x + w - dw, y, dw, 36.0),
             d,
             Font::MONO,
             p.ink3,
@@ -181,7 +260,7 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         let lw = w - 28.0 - dw - 10.0;
         if line.is_empty() {
             s.text(
-                Rect::new(x + 28.0, y, lw, 40.0),
+                Rect::new(x + 28.0, y, lw, 36.0),
                 step.clone(),
                 Font::BODY,
                 p.ink,
@@ -203,7 +282,12 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
                 Align::Leading,
             );
         }
-        y += 40.0;
+        if let Some(cl) = clocks
+            && cl.any()
+        {
+            draw_clock_bar(&mut s, cl, Rect::new(x + 28.0, y + 39.0, w - 28.0, 6.0), p);
+        }
+        y += row_h;
         if n + 1 < r.steps.len() {
             s.hline(y, x, x + w, p.hairline);
         }
@@ -236,7 +320,52 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
             Align::Leading,
         );
     }
+    s.content_height = (y + v.detail_scroll + 48.0).max(HEIGHT);
     s
+}
+
+fn clock_palette(p: &Palette) -> [(&'static str, Rgba); 6] {
+    [
+        ("See", p.sky),
+        ("Send", hex(0x8E4EC6, 1.0)),
+        ("Think", p.canopy),
+        ("Act", p.hold),
+        ("App", p.landed),
+        ("Check", hex(0x12A594, 1.0)),
+    ]
+}
+
+fn draw_clock_bar(s: &mut Scene, cl: &StepClocks, r: Rect, p: &Palette) {
+    let vals = [
+        cl.obs.unwrap_or(0.0),
+        cl.net.unwrap_or(0.0),
+        cl.inf.unwrap_or(0.0) + cl.line.unwrap_or(0.0),
+        cl.disp.unwrap_or(0.0),
+        cl.app.unwrap_or(0.0),
+        cl.fb.unwrap_or(0.0),
+    ];
+    let total: f64 = vals.iter().sum();
+    if total <= 0.01 {
+        return;
+    }
+    s.fill(r, 3.0, p.surface_sunken);
+    let cols = clock_palette(p);
+    let mut x = r.x;
+    for (val, (_, col)) in vals.iter().zip(cols.iter()) {
+        if *val <= 0.0 {
+            continue;
+        }
+        let sw = ((r.w as f64) * (*val / total)) as f32;
+        if sw >= 1.0 {
+            s.push(Op::RoundRect {
+                rect: Rect::new(x, r.y, sw.min(r.right() - x), r.h),
+                radius: 2.0,
+                fill: Some(Paint::Solid(*col)),
+                stroke: None,
+            });
+            x += sw;
+        }
+    }
 }
 
 /// The chosen task's log, one command per line with its time.
@@ -257,11 +386,18 @@ mod tests {
     fn rec(title: &str, started: i64, landed: bool) -> Record {
         Record {
             title: title.into(),
+            full_prompt: Some(format!("{title} with full prompt details")),
             started,
             duration: 3.0,
             landed,
             steps: vec!["Clicked".into()],
             step_seconds: vec![1.25],
+            step_clocks: vec![StepClocks {
+                obs: Some(20.0),
+                inf: Some(400.0),
+                disp: Some(15.0),
+                ..StepClocks::default()
+            }],
             lines: vec!["click 1 2".into()],
             mode: "Dry-run".into(),
         }
@@ -278,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_and_the_detail_show_the_task() {
+    fn the_list_and_the_detail_show_the_task_and_filter() {
         let now = 10 * 86_400 + 43_200;
         let records = vec![
             rec("Rename files", now - 60, true),
@@ -292,12 +428,15 @@ mod tests {
             "Rename files",
             "Old one",
             "click 1 2",
+            "See",
+            "Think",
             "Replay in Dry-run",
             "Copy log",
         ] {
             assert!(t.contains(&want), "{want} missing from {t:?}");
         }
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Select(1)));
+        assert_eq!(filtered_indices(&records, "old"), vec![1]);
         assert_eq!(log(&records[0]), "click 1 2\t1.25 s");
     }
 

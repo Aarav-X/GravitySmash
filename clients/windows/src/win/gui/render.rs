@@ -643,6 +643,175 @@ impl Renderer {
                     line(0.0, 0.26, 0.0, 0.42, 0.11);
                     line(-0.24, 0.44, 0.24, 0.44, 0.11);
                 }
+                Glyph::Chat => {
+                    let r = D2D1_ROUNDED_RECT {
+                        rect: rectf(Rect::new(cx - 0.5 * s, cy - 0.42 * s, 1.0 * s, 0.72 * s)),
+                        radiusX: 0.18 * s,
+                        radiusY: 0.18 * s,
+                    };
+                    rt.FillRoundedRectangle(&r, &b);
+                    let tail = self.path(
+                        &[
+                            (cx - 0.28 * s, cy + 0.26 * s),
+                            (cx - 0.42 * s, cy + 0.50 * s),
+                            (cx - 0.04 * s, cy + 0.26 * s),
+                        ],
+                        true,
+                    )?;
+                    rt.FillGeometry(&tail, &b, None);
+                }
+                Glyph::Key => {
+                    let head = D2D1_ELLIPSE {
+                        point: v(cx - 0.22 * s, cy - 0.05 * s),
+                        radiusX: 0.24 * s,
+                        radiusY: 0.24 * s,
+                    };
+                    rt.DrawEllipse(&head, &b, 0.13 * s, None);
+                    line(0.02, -0.05, 0.50, -0.05, 0.13);
+                    line(0.32, -0.05, 0.32, 0.18, 0.12);
+                    line(0.48, -0.05, 0.48, 0.14, 0.12);
+                }
+                Glyph::Grid => {
+                    for dx in [-0.42f32, 0.08] {
+                        for dy in [-0.42f32, 0.08] {
+                            let r = D2D1_ROUNDED_RECT {
+                                rect: rectf(Rect::new(cx + dx * s, cy + dy * s, 0.34 * s, 0.34 * s)),
+                                radiusX: 0.07 * s,
+                                radiusY: 0.07 * s,
+                            };
+                            rt.FillRoundedRectangle(&r, &b);
+                        }
+                    }
+                }
+                Glyph::Building => {
+                    let r = D2D1_ROUNDED_RECT {
+                        rect: rectf(Rect::new(cx - 0.38 * s, cy - 0.48 * s, 0.76 * s, 0.96 * s)),
+                        radiusX: 0.08 * s,
+                        radiusY: 0.08 * s,
+                    };
+                    rt.DrawRoundedRectangle(&r, &b, 0.10 * s, None);
+                    for wy in [-0.28f32, -0.04, 0.20] {
+                        for wx in [-0.18f32, 0.06] {
+                            let w = D2D1_ROUNDED_RECT {
+                                rect: rectf(Rect::new(cx + wx * s, cy + wy * s, 0.12 * s, 0.12 * s)),
+                                radiusX: 0.02 * s,
+                                radiusY: 0.02 * s,
+                            };
+                            rt.FillRoundedRectangle(&w, &b);
+                        }
+                    }
+                }
+                Glyph::Sparkle => {
+                    let star = self.path(
+                        &[
+                            (cx, cy - 0.52 * s),
+                            (cx + 0.14 * s, cy - 0.14 * s),
+                            (cx + 0.52 * s, cy),
+                            (cx + 0.14 * s, cy + 0.14 * s),
+                            (cx, cy + 0.52 * s),
+                            (cx - 0.14 * s, cy + 0.14 * s),
+                            (cx - 0.52 * s, cy),
+                            (cx - 0.14 * s, cy - 0.14 * s),
+                        ],
+                        true,
+                    )?;
+                    rt.FillGeometry(&star, &b, None);
+                }
+                Glyph::Speaker => {
+                    let body = self.path(
+                        &[
+                            (cx - 0.46 * s, cy - 0.18 * s),
+                            (cx - 0.20 * s, cy - 0.18 * s),
+                            (cx + 0.08 * s, cy - 0.42 * s),
+                            (cx + 0.08 * s, cy + 0.42 * s),
+                            (cx - 0.20 * s, cy + 0.18 * s),
+                            (cx - 0.46 * s, cy + 0.18 * s),
+                        ],
+                        true,
+                    )?;
+                    rt.FillGeometry(&body, &b, None);
+                    for r in [0.24f32, 0.40] {
+                        let pts: Vec<(f32, f32)> = (-3..=3)
+                            .map(|k| {
+                                let a = k as f32 * 0.24;
+                                (cx + 0.12 * s + r * s * a.cos(), cy + r * s * a.sin())
+                            })
+                            .collect();
+                        let g = self.path(&pts, false)?;
+                        rt.DrawGeometry(&g, &b, 0.10 * s, &self.round);
+                    }
+                }
+                Glyph::Shield => {
+                    let g = self.path(
+                        &[
+                            (cx, cy - 0.50 * s),
+                            (cx + 0.44 * s, cy - 0.30 * s),
+                            (cx + 0.36 * s, cy + 0.18 * s),
+                            (cx, cy + 0.52 * s),
+                            (cx - 0.36 * s, cy + 0.18 * s),
+                            (cx - 0.44 * s, cy - 0.30 * s),
+                        ],
+                        true,
+                    )?;
+                    rt.FillGeometry(&g, &b, None);
+                }
+                Glyph::Lock => {
+                    let body = D2D1_ROUNDED_RECT {
+                        rect: rectf(Rect::new(cx - 0.38 * s, cy - 0.06 * s, 0.76 * s, 0.54 * s)),
+                        radiusX: 0.12 * s,
+                        radiusY: 0.12 * s,
+                    };
+                    rt.FillRoundedRectangle(&body, &b);
+                    let shackle: Vec<(f32, f32)> = (0..=8)
+                        .map(|i| {
+                            let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+                            (cx + 0.24 * s * a.cos(), cy - 0.08 * s + 0.32 * s * a.sin())
+                        })
+                        .collect();
+                    let g = self.path(&shackle, false)?;
+                    rt.DrawGeometry(&g, &b, 0.12 * s, &self.round);
+                }
+                Glyph::Cpu => {
+                    let r = D2D1_ROUNDED_RECT {
+                        rect: rectf(Rect::new(cx - 0.32 * s, cy - 0.32 * s, 0.64 * s, 0.64 * s)),
+                        radiusX: 0.10 * s,
+                        radiusY: 0.10 * s,
+                    };
+                    rt.DrawRoundedRectangle(&r, &b, 0.11 * s, None);
+                    for d in [-0.14f32, 0.14] {
+                        line(d, -0.32, d, -0.50, 0.10);
+                        line(d, 0.32, d, 0.50, 0.10);
+                        line(-0.32, d, -0.50, d, 0.10);
+                        line(0.32, d, 0.50, d, 0.10);
+                    }
+                }
+                Glyph::ArrowDown => {
+                    line(0.0, -0.42, 0.0, 0.34, 0.14);
+                    let head = self.path(
+                        &[
+                            (cx - 0.28 * s, cy + 0.08 * s),
+                            (cx, cy + 0.38 * s),
+                            (cx + 0.28 * s, cy + 0.08 * s),
+                        ],
+                        false,
+                    )?;
+                    rt.DrawGeometry(&head, &b, 0.14 * s, &self.round);
+                }
+                Glyph::DashedCircle => {
+                    let segs = 10;
+                    for i in 0..segs {
+                        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                        let a1 = ((i as f32 + 0.55) / segs as f32) * std::f32::consts::TAU;
+                        let r = 0.42 * s;
+                        rt.DrawLine(
+                            v(cx + r * a0.cos(), cy + r * a0.sin()),
+                            v(cx + r * a1.cos(), cy + r * a1.sin()),
+                            &b,
+                            0.12 * s,
+                            &self.round,
+                        );
+                    }
+                }
             }
         }
         Ok(())

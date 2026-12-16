@@ -284,6 +284,17 @@ impl Input for WinInput {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::let_go_records)
     }
+
+    fn open(&mut self, target: &str) -> Result<&'static str, String> {
+        open_target_windows(target)?;
+        Ok("noop")
+    }
+
+    fn copy_png(&mut self, png_b64: &str) -> Result<&'static str, String> {
+        let bytes = decode_base64(png_b64).ok_or("bad_command: invalid base64 png")?;
+        copy_png_to_clipboard(&bytes)?;
+        Ok("noop")
+    }
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;
@@ -303,4 +314,273 @@ impl WinInput {
         }
         Ok(names)
     }
+}
+
+fn open_target_windows(name: &str) -> Result<(), String> {
+    use std::path::{Path, PathBuf};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow};
+    use windows::core::{PCWSTR, w};
+
+    use crate::ui::open_target::{self, OpenTarget};
+
+    let home = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\"));
+    let target = open_target::resolve(name, &home, &|p: &Path| p.is_dir())?;
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    match target {
+        OpenTarget::Link(url) => {
+            let w_url = to_wide(&url);
+            // SAFETY: validated http/https/mailto URL.
+            let res = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("open"),
+                    PCWSTR(w_url.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if res.0 as isize <= 32 {
+                return Err(format!("open: could not open link {url}"));
+            }
+            Ok(())
+        }
+        OpenTarget::Folder(dir) => {
+            let s = dir.to_string_lossy();
+            let w_dir = to_wide(&s);
+            // SAFETY: existing directory validated above.
+            let res = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("explore"),
+                    PCWSTR(w_dir.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if res.0 as isize <= 32 {
+                return Err(format!("open: could not open folder {s}"));
+            }
+            Ok(())
+        }
+        OpenTarget::App(app) => {
+            // 1. Focus an already-running window of this app if present.
+            let wins = probe::windows();
+            if let Ok(binding) = winlist::find_target(&wins, &app, &probe::image_path)
+                && let Some((hwnd_raw, _)) = winlist::paint_order(&wins, binding).last()
+            {
+                let h = probe::hwnd(*hwnd_raw);
+                // SAFETY: bringing existing app window to front.
+                unsafe {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                    let _ = SetForegroundWindow(h);
+                }
+                return Ok(());
+            }
+            // 2. Look up a Start Menu `.lnk` shortcut matching the app name.
+            if let Some(lnk) = find_start_menu_shortcut(&app) {
+                let s = lnk.to_string_lossy();
+                let w_lnk = to_wide(&s);
+                let res = unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(w_lnk.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if res.0 as isize > 32 {
+                    return Ok(());
+                }
+            }
+            // 3. Built-in / well-known Windows apps.
+            if let Some(exe) = open_target::builtin_windows_app(&app) {
+                let w_exe = to_wide(exe);
+                let res = unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(w_exe.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if res.0 as isize > 32 {
+                    return Ok(());
+                }
+            }
+            Err(format!("open: app {app:?} not found"))
+        }
+    }
+}
+
+fn find_start_menu_shortcut(app: &str) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let want = format!("{}.lnk", app.trim().to_ascii_lowercase());
+    let mut roots = Vec::new();
+    if let Some(ad) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    let mut stack = roots;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(&want))
+            {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn copy_png_to_clipboard(png: &[u8]) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, WICDecodeMetadataCacheOnLoad,
+    };
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM_SEEK_SET};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_DIB;
+    use windows::core::w;
+
+    let alloc_copy = |bytes: &[u8]| -> Option<HANDLE> {
+        unsafe {
+            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let ptr = GlobalLock(h);
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(h));
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(h);
+            Some(HANDLE(h.0))
+        }
+    };
+
+    // Optionally decode PNG -> bottom-up 32bpp CF_DIB via WIC for universal paste compatibility.
+    let dib_bytes: Option<Vec<u8>> = (|| unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = CreateStreamOnHGlobal(windows::Win32::Foundation::HGLOBAL::default(), true).ok()?;
+        let mut written = 0u32;
+        stream
+            .Write(png.as_ptr().cast(), png.len() as u32, Some(&mut written))
+            .ok()
+            .ok()?;
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let conv = factory.CreateFormatConverter().ok()?;
+        conv.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppBGRA,
+            windows::Win32::Graphics::Imaging::WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            windows::Win32::Graphics::Imaging::WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
+        let mut w_px = 0u32;
+        let mut h_px = 0u32;
+        conv.GetSize(&mut w_px, &mut h_px).ok()?;
+        let stride = w_px.checked_mul(4)?;
+        let mut pixels = vec![0u8; (stride as usize).checked_mul(h_px as usize)?];
+        conv.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+        let hdr = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w_px as i32,
+            biHeight: -(h_px as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: pixels.len() as u32,
+            ..Default::default()
+        };
+        let mut out = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + pixels.len());
+        let hdr_bytes = std::slice::from_raw_parts(
+            &hdr as *const BITMAPINFOHEADER as *const u8,
+            size_of::<BITMAPINFOHEADER>(),
+        );
+        out.extend_from_slice(hdr_bytes);
+        out.extend_from_slice(&pixels);
+        Some(out)
+    })();
+
+    // SAFETY: Win32 clipboard sequence; clipboard takes ownership of handles passed to SetClipboardData.
+    unsafe {
+        OpenClipboard(None).map_err(|e| format!("clipboard: {e}"))?;
+        let _ = EmptyClipboard();
+        let png_fmt = RegisterClipboardFormatW(w!("PNG"));
+        if png_fmt != 0
+            && let Some(h) = alloc_copy(png)
+            && SetClipboardData(png_fmt, Some(h)).is_err()
+        {
+            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(h.0)));
+        }
+        if let Some(dib) = dib_bytes
+            && let Some(h) = alloc_copy(&dib)
+            && SetClipboardData(CF_DIB.0 as u32, Some(h)).is_err()
+        {
+            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(h.0)));
+        }
+        let _ = CloseClipboard();
+    }
+    Ok(())
 }

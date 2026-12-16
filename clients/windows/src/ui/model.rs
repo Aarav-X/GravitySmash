@@ -1,21 +1,136 @@
 //! What the Windows app shows, as one model: the brain's status, the mode,
-//! the task running now with its steps, the latest answer, recent tasks.
+//! the task running now with its steps, the latest answer, recent tasks,
+//! interactive confirmations, live voice state and companion speech bubble.
 //! The session worker ([`super::worker`]) sends [`SessionEvent`]s; the
 //! window code calls [`Model::apply`] and redraws. Same states and words as
 //! the macOS app's `AppState`.
 
+use freefall_client_core::draw::DrawShape;
 use freefall_client_core::lines::{self, Line};
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{InkDraw, Mode};
+use freefall_client_core::session::DrawAction;
 use serde::{Deserialize, Serialize};
 
+use super::store::CaptureMode;
 use super::theme::BuddyState;
 
-/// What the session worker reports, in order.
+/// Six-clock breakdown of one command, in milliseconds (`clock.report`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StepClocks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inf: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fb: Option<f64>,
+}
+
+impl StepClocks {
+    pub fn total_ms(&self) -> f64 {
+        [self.obs, self.net, self.inf, self.line, self.disp, self.app, self.fb]
+            .into_iter()
+            .flatten()
+            .sum()
+    }
+
+    pub fn any(&self) -> bool {
+        [self.obs, self.net, self.inf, self.line, self.disp, self.app, self.fb]
+            .into_iter()
+            .any(|v| v.is_some())
+    }
+}
+
+/// Interactive confirmation currently awaiting the user's decision.
 #[derive(Debug, Clone, PartialEq)]
+pub struct ConfirmPending {
+    pub id: String,
+    pub summary: String,
+    pub total: f64,
+    pub remaining: f64,
+    pub hovering: bool,
+}
+
+/// Short speech bubble beside the Drop (Live transcript or spoken reply).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bubble {
+    pub text: String,
+    /// `true` while live-transcribing user speech; `false` for agent replies.
+    pub transcript: bool,
+    pub shown_at: f64,
+    /// When the bubble starts fading (`None` while streaming transcript).
+    pub hold_until: Option<f64>,
+}
+
+impl Bubble {
+    pub fn say(text: String, now: f64) -> Self {
+        let words = text.split_whitespace().count().max(1) as f64;
+        let hold = (2.6 + words * 0.22).clamp(3.2, 8.5);
+        Self {
+            text,
+            transcript: false,
+            shown_at: now,
+            hold_until: Some(now + hold),
+        }
+    }
+
+    pub fn transcript(text: String, is_final: bool, now: f64) -> Self {
+        Self {
+            text,
+            transcript: !is_final,
+            shown_at: now,
+            hold_until: is_final.then_some(now + 2.5),
+        }
+    }
+
+    /// Number of characters currently revealed (typewriter effect for replies).
+    pub fn visible_chars(&self, now: f64) -> usize {
+        if self.transcript {
+            return self.text.chars().count();
+        }
+        let elapsed = (now - self.shown_at).max(0.0);
+        let n = (elapsed * 75.0).ceil() as usize;
+        n.clamp(1, self.text.chars().count())
+    }
+
+    /// 0..=1 opacity (fades in over 0.18 s, fades out over 0.45 s after `hold_until`).
+    pub fn opacity(&self, now: f64) -> f32 {
+        let fade_in = ((now - self.shown_at) / 0.18).clamp(0.0, 1.0) as f32;
+        let fade_out = match self.hold_until {
+            None => 1.0,
+            Some(end) if now <= end => 1.0,
+            Some(end) => (1.0 - (now - end) / 0.45).clamp(0.0, 1.0) as f32,
+        };
+        fade_in * fade_out
+    }
+
+    pub fn expired(&self, now: f64) -> bool {
+        self.hold_until.is_some_and(|end| now > end + 0.5)
+    }
+}
+
+/// Companion flight target from `computer.safety.started`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlightTarget {
+    pub cmd_id: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// What the session worker reports, in order.
+#[derive(Debug, Clone)]
 pub enum SessionEvent {
     Connecting,
     Connected {
         brain: String,
+        voice_local: bool,
     },
     Unreachable {
         note: String,
@@ -27,6 +142,7 @@ pub enum SessionEvent {
     TaskUpdated {
         title: String,
         state: String,
+        origin: Option<String>,
     },
     Label {
         label: String,
@@ -42,13 +158,55 @@ pub enum SessionEvent {
         ok: bool,
         error: Option<String>,
     },
+    Clock {
+        cmd_id: String,
+        clocks: StepClocks,
+    },
+    SafetyStarted {
+        cmd_id: String,
+        target: Option<(f64, f64)>,
+    },
+    SafetyFinished {
+        cmd_id: String,
+        outcome: Option<String>,
+        withdrawn: bool,
+    },
     Said {
         text: String,
     },
+    /// Headless/auto confirm result (kept for non-interactive tests).
     Confirm {
         summary: String,
         approved: bool,
     },
+    /// Interactive confirmation request awaiting Cancel / Do it now.
+    ConfirmRequested {
+        id: String,
+        summary: String,
+        countdown_s: f64,
+    },
+    /// Brain-level error event (`error`).
+    BrainError {
+        code: String,
+        message: String,
+    },
+    LiveState {
+        on: bool,
+        provider: Option<String>,
+        error: Option<String>,
+    },
+    LiveTranscript {
+        user: bool,
+        text: String,
+        is_final: bool,
+    },
+    LiveActivity {
+        user: bool,
+        active: bool,
+        interrupted: bool,
+    },
+    Draw(DrawAction),
+    InkDraw(InkDraw),
     /// The task is over: done (`error` None), stopped by the user, or failed.
     Ended {
         error: Option<String>,
@@ -83,21 +241,26 @@ pub struct Step {
     pub status: StepStatus,
     /// How long it took, once finished.
     pub seconds: f64,
+    pub clocks: StepClocks,
     started: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Task {
     pub title: String,
+    pub full_prompt: String,
     /// App clock (seconds) when it was asked.
     pub started: f64,
     pub steps: Vec<Step>,
+    pub user_origin: bool,
 }
 
 /// A finished task, kept in `%APPDATA%\Freefall\history.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_prompt: Option<String>,
     /// Unix seconds.
     pub started: i64,
     pub duration: f64,
@@ -107,11 +270,20 @@ pub struct Record {
     /// Each step's seconds, as `steps`.
     #[serde(default)]
     pub step_seconds: Vec<f64>,
+    /// Six-clock timings for each step, when reported by the brain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_clocks: Vec<StepClocks>,
     /// The command lines as the brain sent them (for Copy log).
     #[serde(default)]
     pub lines: Vec<String>,
     #[serde(default)]
     pub mode: String,
+}
+
+impl Record {
+    pub fn prompt(&self) -> &str {
+        self.full_prompt.as_deref().unwrap_or(&self.title)
+    }
 }
 
 /// How many finished tasks the history file keeps.
@@ -124,9 +296,18 @@ pub struct Model {
     pub status: Status,
     pub brain: Option<String>,
     pub brain_note: Option<String>,
+    pub voice_local_brain: bool,
     pub mode: Mode,
-    /// The app Background mode acts in: the one in front when the popover opened.
+    pub drive_consent: bool,
+    pub capture_mode: CaptureMode,
+    pub private_app: String,
+    /// The app Background / Private mode acts in.
     pub target_app: Option<String>,
+    pub provider_scripted: bool,
+    pub live: bool,
+    pub live_detail: Option<String>,
+    pub listening: bool,
+    pub mic_level: f32,
     pub buddy: BuddyState,
     pub buddy_text: String,
     /// App clock when the Drop's state last changed.
@@ -137,8 +318,14 @@ pub struct Model {
     pub answer_is_problem: bool,
     pub answer_note: Option<String>,
     pub notice: Option<String>,
-    /// The shortcut that opens the ask box, in words ("Ctrl+Space").
+    pub update_note: Option<String>,
+    pub confirm: Option<ConfirmPending>,
+    pub bubble: Option<Bubble>,
+    pub flight_target: Option<FlightTarget>,
+    /// The shortcut that opens the ask box, in words ("Ctrl+Shift+Space").
     pub hotkey: String,
+    /// The shortcut held to talk ("Ctrl+Space").
+    pub talk_hotkey: String,
     /// The accepted disclosure covers everyone who would receive data now.
     pub consent: bool,
     /// Who receives data with the selected model (`disclosure::recipients`).
@@ -156,6 +343,7 @@ impl Model {
     pub fn new(hotkey: &str, consent: bool, history: Vec<Record>) -> Model {
         Model {
             hotkey: hotkey.to_string(),
+            talk_hotkey: hotkey.to_string(),
             consent,
             history,
             ..Model::default()
@@ -183,19 +371,28 @@ impl Model {
     pub fn sending_text(&self) -> String {
         let to = super::disclosure::list(&self.recipients);
         let local = self.recipients.is_empty();
-        match (self.mode, &self.target_app) {
-            (Mode::Background, Some(app)) if local => format!("Private: only {app}, and it stays on this PC"),
-            (Mode::Background, Some(app)) => {
-                if self.busy() {
+        let private = self.capture_mode == CaptureMode::App || self.mode == Mode::Background;
+        let app = if self.capture_mode == CaptureMode::App && !self.private_app.trim().is_empty() {
+            Some(self.private_app.as_str())
+        } else {
+            self.target_app.as_deref()
+        };
+        match (private, app) {
+            (true, Some(app)) if local => format!("Private: only {app}, and it stays on this PC"),
+            (true, Some(app)) => {
+                if self.busy() || self.live {
                     format!("Private: sending only {app} to {to}")
                 } else {
                     format!("Private: {app} only, shared with {to} when you ask")
                 }
             }
-            (Mode::Background, None) => "Background: click into an app, then open Freefall".into(),
-            _ if local => "Your screen and app text stay on this PC".into(),
-            _ if self.busy() => format!("Sending your screen and app text to {to}"),
-            _ => format!("Shared with {to} when you ask: your screen and app text"),
+            (true, None) if self.capture_mode == CaptureMode::App => {
+                "Private mode: pick an app to share in Settings.".into()
+            }
+            (true, None) => "Background: click into an app, then open Freefall".into(),
+            (false, _) if local => "Your screen and app text stay on this PC".into(),
+            (false, _) if self.busy() || self.live => format!("Sending your screen and app text to {to}"),
+            (false, _) => format!("Shared with {to} when you ask: your screen and app text"),
         }
     }
 
@@ -207,11 +404,33 @@ impl Model {
         }
     }
 
-    /// Done and Error fall back to idle after a moment, as on macOS.
+    /// Done and Error fall back to idle after a moment; speech bubbles expire.
     pub fn tick(&mut self, now: f64) {
         if matches!(self.buddy, BuddyState::Done | BuddyState::Error) && now - self.buddy_since > 2.5 {
             self.set_buddy(BuddyState::Idle, "", now);
         }
+        if self.bubble.as_ref().is_some_and(|b| b.expired(now)) {
+            self.bubble = None;
+        }
+    }
+
+    /// Advance the confirmation countdown by `dt` seconds. When the countdown
+    /// reaches zero (unless hovered), clears the pending confirmation and
+    /// returns its `confirm_id` so the caller sends a denial (fail closed).
+    pub fn tick_confirm(&mut self, dt: f64) -> Option<String> {
+        let expired = if let Some(c) = self.confirm.as_mut() {
+            if !c.hovering {
+                c.remaining = (c.remaining - dt.max(0.0)).max(0.0);
+            }
+            c.remaining <= 0.0
+        } else {
+            false
+        };
+        if expired {
+            let c = self.confirm.take()?;
+            return Some(c.id);
+        }
+        None
     }
 
     /// `now` is the app clock in seconds, `unix` the wall clock.
@@ -220,36 +439,53 @@ impl Model {
             SessionEvent::Connecting => {
                 self.status = Status::Connecting;
             }
-            SessionEvent::Connected { brain } => {
+            SessionEvent::Connected { brain, voice_local } => {
                 self.status = Status::Connected;
                 self.brain = Some(brain);
                 self.brain_note = None;
+                self.voice_local_brain = voice_local;
             }
             SessionEvent::Unreachable { note } => {
                 self.status = Status::Unreachable;
                 self.brain_note = Some(note);
+                self.live = false;
+                self.live_detail = None;
             }
             SessionEvent::Submitted { text } => {
                 self.answer = None;
                 self.answer_note = None;
+                self.confirm = None;
+                self.flight_target = None;
                 self.current = Some(Task {
                     title: short_title(&text),
+                    full_prompt: text,
                     started: now,
                     steps: Vec::new(),
+                    user_origin: true,
                 });
                 self.set_buddy(BuddyState::Thinking, "Thinking", now);
             }
-            SessionEvent::TaskUpdated { title, state } => {
-                if let Some(t) = self.current.as_mut()
-                    && !title.trim().is_empty()
-                    && state != "done"
-                {
-                    t.title = short_title(&title);
+            SessionEvent::TaskUpdated { title, state, origin } => {
+                if let Some(t) = self.current.as_mut() {
+                    if let Some(orig) = origin {
+                        t.user_origin = orig == "user";
+                    }
+                    if !title.trim().is_empty() && state != "done" {
+                        t.title = short_title(&title);
+                    }
+                } else if state == "active" && !title.trim().is_empty() {
+                    self.current = Some(Task {
+                        title: short_title(&title),
+                        full_prompt: title,
+                        started: now,
+                        steps: Vec::new(),
+                        user_origin: origin.as_deref() == Some("user"),
+                    });
                 }
             }
             SessionEvent::Label { label, detail } => {
                 let s = BuddyState::from_label(&label);
-                if self.current.is_some() || s != BuddyState::Idle {
+                if self.current.is_some() || self.live || s != BuddyState::Idle {
                     let text = detail
                         .filter(|d| !d.trim().is_empty())
                         .unwrap_or_else(|| s.word().to_string());
@@ -264,12 +500,16 @@ impl Model {
                         text,
                         status: StepStatus::Todo,
                         seconds: 0.0,
+                        clocks: StepClocks::default(),
                         started: now,
                     });
                     mark_active(t);
                 }
             }
             SessionEvent::Result { cmd_id, ok, .. } => {
+                if self.flight_target.as_ref().is_some_and(|f| f.cmd_id == cmd_id) {
+                    self.flight_target = None;
+                }
                 if let Some(t) = self.current.as_mut() {
                     let prev_end = t
                         .steps
@@ -286,20 +526,125 @@ impl Model {
                     mark_active(t);
                 }
             }
+            SessionEvent::Clock { cmd_id, clocks } => {
+                if let Some(t) = self.current.as_mut()
+                    && let Some(s) = t.steps.iter_mut().find(|s| s.id == cmd_id)
+                {
+                    s.clocks = clocks;
+                }
+            }
+            SessionEvent::SafetyStarted { cmd_id, target } => {
+                if let Some((x, y)) = target {
+                    self.flight_target = Some(FlightTarget { cmd_id, x, y });
+                }
+            }
+            SessionEvent::SafetyFinished {
+                cmd_id,
+                outcome: _,
+                withdrawn,
+            } => {
+                if withdrawn && self.flight_target.as_ref().is_some_and(|f| f.cmd_id == cmd_id) {
+                    self.flight_target = None;
+                }
+            }
             SessionEvent::Said { text } => {
                 if !text.trim().is_empty() {
-                    self.answer = Some(text);
+                    self.answer = Some(text.clone());
                     self.answer_is_problem = false;
+                    self.bubble = Some(Bubble::say(text, now));
                 }
             }
             SessionEvent::Confirm { summary, approved } => {
+                self.confirm = None;
                 if !approved {
-                    self.notice = Some(format!(
-                        "Freefall asked to confirm \u{201C}{summary}\u{201D}. Confirmations aren't on Windows yet, so it was declined."
-                    ));
+                    self.notice = Some(format!("Declined confirmation for \u{201C}{summary}\u{201D}."));
                 }
             }
+            SessionEvent::ConfirmRequested {
+                id,
+                summary,
+                countdown_s,
+            } => {
+                let secs = countdown_s.max(1.0);
+                self.confirm = Some(ConfirmPending {
+                    id,
+                    summary: summary.clone(),
+                    total: secs,
+                    remaining: secs,
+                    hovering: false,
+                });
+                if let Some(t) = self.current.as_mut()
+                    && let Some(s) = t
+                        .steps
+                        .iter_mut()
+                        .find(|s| matches!(s.status, StepStatus::Active | StepStatus::Todo))
+                {
+                    s.status = StepStatus::Waiting;
+                }
+                self.set_buddy(BuddyState::Waiting, &pill_words(&summary), now);
+            }
+            SessionEvent::BrainError { code, message } => {
+                if code == "insert" {
+                    self.answer_note = Some(message);
+                } else {
+                    self.answer = Some(problem_words(&message));
+                    self.answer_is_problem = true;
+                    self.set_buddy(BuddyState::Error, &pill_words(&message), now);
+                }
+            }
+            SessionEvent::LiveState { on, provider, error } => {
+                self.live = on;
+                if let Some(err) = error.filter(|e| !e.trim().is_empty()) {
+                    self.live_detail = Some(err.clone());
+                    self.notice = Some(err);
+                } else if on {
+                    self.live_detail = Some(
+                        provider
+                            .map(|p| format!("Listening and watching ({p})"))
+                            .unwrap_or_else(|| "Listening and watching".into()),
+                    );
+                    self.set_buddy(BuddyState::Listening, "Live", now);
+                } else {
+                    self.live_detail = None;
+                    if !self.busy() {
+                        self.set_buddy(BuddyState::Idle, "", now);
+                    }
+                }
+            }
+            SessionEvent::LiveTranscript { user, text, is_final } => {
+                if !text.trim().is_empty() {
+                    if user {
+                        self.bubble = Some(Bubble::transcript(text, is_final, now));
+                    } else {
+                        self.bubble = Some(Bubble::say(text.clone(), now));
+                        if is_final {
+                            self.answer = Some(text);
+                            self.answer_is_problem = false;
+                        }
+                    }
+                }
+            }
+            SessionEvent::LiveActivity {
+                user,
+                active,
+                interrupted,
+            } => {
+                if interrupted {
+                    self.live_detail = Some("Listening".into());
+                } else if user && active {
+                    self.live_detail = Some("Hearing you".into());
+                    self.set_buddy(BuddyState::Listening, "Listening", now);
+                } else if !user && active {
+                    self.live_detail = Some("Speaking".into());
+                    self.set_buddy(BuddyState::Working, "Speaking", now);
+                } else if self.live {
+                    self.live_detail = Some("Listening and watching".into());
+                }
+            }
+            SessionEvent::Draw(_) | SessionEvent::InkDraw(_) => {}
             SessionEvent::Ended { error, stopped } => {
+                self.confirm = None;
+                self.flight_target = None;
                 let Some(mut t) = self.current.take() else { return };
                 for s in t.steps.iter_mut() {
                     if matches!(s.status, StepStatus::Active | StepStatus::Waiting) {
@@ -307,15 +652,19 @@ impl Model {
                     }
                 }
                 let landed = error.is_none() && !stopped;
+                let step_clocks: Vec<StepClocks> = t.steps.iter().map(|s| s.clocks.clone()).collect();
+                let has_clocks = step_clocks.iter().any(StepClocks::any);
                 self.history.insert(
                     0,
                     Record {
                         title: t.title.clone(),
+                        full_prompt: Some(t.full_prompt.clone()),
                         started: unix - (now - t.started).round() as i64,
                         duration: (now - t.started).max(0.0),
                         landed,
                         steps: t.steps.iter().map(|s| s.text.clone()).collect(),
                         step_seconds: t.steps.iter().map(|s| s.seconds).collect(),
+                        step_clocks: if has_clocks { step_clocks } else { Vec::new() },
                         lines: t.steps.iter().map(|s| s.line.clone()).collect(),
                         mode: mode_title(self.mode).to_string(),
                     },
@@ -435,8 +784,20 @@ pub fn step_words(line: &str) -> Option<String> {
         Ok(Line::PressElement { .. }) => "Pressed".into(),
         Ok(Line::FocusElement { .. }) => "Focused".into(),
         Ok(Line::Open { target }) => format!("Opened {target}"),
+        Ok(Line::Copy { .. }) => "Copied area".into(),
         Ok(Line::Hold { key }) => format!("Held {key}"),
         Ok(Line::Release { key }) => format!("Let go of {key}"),
+        Ok(Line::ClearInk) => "Cleared drawings".into(),
+        Ok(Line::Draw(spec)) => match spec.shape {
+            DrawShape::Box | DrawShape::Highlight => "Highlighted".into(),
+            DrawShape::Circle | DrawShape::Ellipse => "Circled".into(),
+            DrawShape::Arrow | DrawShape::Line => "Pointed".into(),
+            DrawShape::Step => format!("Marked step {}", spec.step.unwrap_or(1)),
+            DrawShape::Label | DrawShape::Card | DrawShape::Text => "Added note".into(),
+            DrawShape::Pen | DrawShape::Marker | DrawShape::Stroke => "Drew on screen".into(),
+            DrawShape::Erase => "Erased drawing".into(),
+            DrawShape::Answer => "Showed answer".into(),
+        },
         _ => line.to_string(),
     })
 }
@@ -508,7 +869,10 @@ mod tests {
         run(
             &mut m,
             vec![
-                SessionEvent::Connected { brain: "demo".into() },
+                SessionEvent::Connected {
+                    brain: "demo".into(),
+                    voice_local: false,
+                },
                 SessionEvent::Submitted {
                     text: "search   for Jev".into(),
                 },
@@ -568,12 +932,34 @@ mod tests {
         );
         assert!(m.current.is_none());
         assert_eq!(m.recent()[0].title, "search for Jev");
+        assert_eq!(m.recent()[0].prompt(), "search   for Jev");
         assert!(m.recent()[0].landed);
         assert_eq!(m.answer.as_deref(), Some("Found it"));
         assert_eq!(m.buddy, BuddyState::Done);
         m.tick(20.0);
         assert_eq!(m.buddy, BuddyState::Idle);
         assert_eq!(m.status_word().0, "Ready");
+    }
+
+    #[test]
+    fn confirm_countdown_pauses_on_hover_and_expires_closed() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.apply(
+            SessionEvent::ConfirmRequested {
+                id: "k1".into(),
+                summary: "Press Return".into(),
+                countdown_s: 5.0,
+            },
+            1.0,
+            100,
+        );
+        assert_eq!(m.buddy, BuddyState::Waiting);
+        m.confirm.as_mut().unwrap().hovering = true;
+        assert_eq!(m.tick_confirm(10.0), None);
+        assert_eq!(m.confirm.as_ref().unwrap().remaining, 5.0);
+        m.confirm.as_mut().unwrap().hovering = false;
+        assert_eq!(m.tick_confirm(5.0), Some("k1".into()));
+        assert!(m.confirm.is_none());
     }
 
     #[test]
@@ -601,6 +987,8 @@ mod tests {
         assert_eq!(step_words("wait 300").unwrap(), "Waited 300 ms");
         assert_eq!(step_words("say \"hi there\"").unwrap(), "Said \u{201C}hi there\u{201D}");
         assert_eq!(step_words("note \"x\""), None);
+        assert_eq!(step_words("box 10 20 30 40").unwrap(), "Highlighted");
+        assert_eq!(step_words("copy 10 20 30 40").unwrap(), "Copied area");
         assert_eq!(elapsed(67.0), "1:07");
         assert_eq!(format_duration(0.94), "0.9 s");
         assert_eq!(ago(0, 7200), "2 h");

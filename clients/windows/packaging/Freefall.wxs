@@ -1,10 +1,10 @@
 <!--
-  Freefall for Windows: the client binary and the bundled brain (a standalone
-  CPython with the brain and its pinned dependencies). WiX Toolset 5, built by
-  build-msi.ps1, which stages the files and passes the two variables below.
-  Per-machine install into Program Files; bin\ goes on PATH.
-
-  Not built or installed on a real machine yet (see ../README.md).
+  Freefall for Windows: the GUI app (freefall-app.exe), the CLI client
+  (freefall-windows.exe), and the bundled brain (a standalone CPython with the
+  brain and its pinned dependencies). WiX Toolset 5, built by build-msi.ps1,
+  which stages the files and passes Version, StageDir, and IconPath.
+  Per-machine install into Program Files; bin\ goes on PATH; Start Menu
+  shortcuts point to Freefall and Freefall Brain.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
@@ -16,9 +16,15 @@
       Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="FreefallIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="FreefallIcon" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Freefall" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Freefall" />
     </StandardDirectory>
 
     <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall-brain.cmd, LICENSE. -->
@@ -30,9 +36,29 @@
       <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
+    <Component Id="StartMenuShortcuts" Directory="AppMenuFolder" Guid="A7F3C219-4E8B-4A1D-9B2F-6C8E1D4A5F30">
+      <Shortcut
+          Id="FreefallAppShortcut"
+          Name="Freefall"
+          Description="Freefall voice and screen assistant"
+          Target="[INSTALLFOLDER]bin\freefall-app.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="FreefallIcon" />
+      <Shortcut
+          Id="FreefallBrainShortcut"
+          Name="Freefall Brain"
+          Description="Start the local Freefall brain server"
+          Target="[INSTALLFOLDER]freefall-brain.cmd"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="FreefallIcon" />
+      <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\Freefall" Name="StartMenuShortcuts" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="StartMenuShortcuts" />
     </Feature>
   </Package>
 </Wix>

@@ -38,33 +38,49 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
 
 - a tray icon (the Drop, in its state's colour). Click it, or press
-  Ctrl+Space, for the command popover: ask field, Dry-run / Background /
-  Drive / Guide, the task running now with its steps and Stop, the latest
-  answer, Recent. Where a Chinese, Japanese or Korean input method uses
-  Ctrl+Space, the app takes Ctrl+Alt+Space and says so.
-- the companion: the Drop beside the pointer, with its label pill and stop
-  button while a task runs. Tray menu > Show the companion turns it off.
-- the first-run window (the Mac app's onboarding, same pages and order):
-  1 Agent (pick a provider and its key, Ollama on this PC, or the Demo
-  model; then what is sent and to whom), 2 Permissions (acting in apps,
-  screen capture, the microphone, each with its Windows Settings page;
-  always shown, unlike macOS, which passes it over when all is allowed),
-  3 Voice (says voice is not on Windows yet), then an optional practice
-  run. Skip never passes the
-  disclosure, and nothing is sent before "I understand" covers every
-  company that would receive data. Switching to a model whose company was
-  not agreed to asks again in the popover.
-- Settings > Models: brain URL, provider and model id (any model the brain
-  takes), and API keys. Keys live in Windows Credential Manager
-  (`Freefall/<ACCOUNT>`, for example `Freefall/ANTHROPIC_API_KEY`); the
-  first-run page checks a key with the company (one free models request,
-  the same routes as the Mac app, or the custom base URL from
-  `FREEFALL_<VENDOR>_BASE_URL` or `~/.config/freefall/config.toml`) before
-  saving it. The popover offers a working model while the Demo model or a
-  provider without a key is selected.
-- History (tasks by day, each step with its command line and time, Replay
-  in Dry-run, Copy log) and Settings (General, Models, Safety, Shortcuts,
-  Privacy, About), in the Mac app's sidebar-and-cards layout.
+  Ctrl+Space, for the command popover: ask field, Live toggle, Dry-run /
+  Background / Drive / Guide, the task running now with its steps and Stop,
+  the latest answer (with Copy and Insert), update banner, and Recent. Where
+  a Chinese, Japanese or Korean input method uses Ctrl+Space, the app takes
+  Ctrl+Alt+Space and says so.
+- the companion: the Drop beside the pointer, with real microphone audio
+  rings while listening, its label pill and stop button while a task runs,
+  spoken reply speech bubbles, and interactive confirmation pills
+  (`ConfirmPill` with countdown ring, hover pause, Cancel / Do it now, and
+  Enter/Esc shortcuts). Tray menu > Show the companion turns it off.
+- on-screen drawing overlay: per-display transparent Direct2D overlay
+  supporting all 15 draw shapes (`box`, `highlight`, `circle`, `ellipse`,
+  `arrow`, `line`, `stroke`, `pen`, `marker`, `step`, `label`, `card`,
+  `answer`, `erase`, `clear`), click-to-dismiss, `AnswerCard` Copy/Close,
+  and single-Esc clearing with `draw.event` feedback.
+- the first-run window (1:1 parity with macOS's 7-screen / 6-step onboarding):
+  Welcome screen, then 1 of 6 Model (2×2 cards for ChatGPT plan, OpenAI key,
+  Other providers, Fully local, plus Demo model), 2 of 6 What is sent (data
+  disclosure + Whole screen / Private mode: one app picker), 3 of 6
+  Permissions (Accessibility, Screen Recording, Microphone with live status
+  and Windows Settings links), 4 of 6 Voice (hold-to-talk shortcut,
+  on-device vs cloud speech-to-text, speak replies toggle), 5 of 6 Modes
+  (Dry-run, Background, Drive, Guide), and 6 of 6 First try (interactive
+  Practice: Directory demo, Open at login, Memory toggle, global shortcut).
+  Skip never passes the disclosure, and nothing is sent before "I understand"
+  covers every company that would receive data. Switching to a model whose
+  company was not agreed to asks again in the popover.
+- voice: 24 kHz mono PCM16LE microphone capture (hold-to-talk shortcut and
+  always-on Live mode), streaming 24 kHz `VoiceOut` playback, spoken replies
+  via on-device Windows SAPI5 or OpenAI streaming TTS, and on-device
+  speech-to-text model management (`freefall speech-model`).
+- Settings (all 7 macOS tabs, scrollable): General (launch at login,
+  companion, language, memory viewer/clear, per-app notes), Voice
+  (microphone, speech-to-text, on-device speech models, TTS engine/voice/speed,
+  Live provider/model), Models (brain URL, provider/model, API keys in
+  Windows Credential Manager, safety model, pointer lane), Safety (default
+  mode, Drive consent, confirmation countdown, pointer takeover tolerance,
+  cursor speed), Shortcuts (interactive shortcut recorder for Open, Talk,
+  Live), Privacy (permissions, capture scope, private app picker, drawing
+  visibility, disclosure), and About (version, update check, brain status,
+  logs).
+- History (tasks by day, live search bar, 6-stage latency bars per step,
+  full-prompt Replay in Dry-run, Copy log).
 - Chinese or English: the interface is in Chinese unless Settings >
   General > Interface language picks English. The switch takes effect at
   once in every window, the tray menu and its tooltip. Layouts are written
@@ -73,23 +89,27 @@ drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
   brain's answers are shown as they are.
 
 Each task runs the same session as the command line, with the same rules
-(dry-run default, Esc twice, takeover, the mode gate); the Stop button
-reads as Esc twice. Background mode binds the task to the app that was in
-front when the popover opened (Private mode for that app). Drive stays off
-until its consent flow exists. Freefall's own windows are left out of
-every frame (`WDA_EXCLUDEFROMCAPTURE`). If no brain answers at a local
-brain URL, the app starts the bundled one (`brain\python\python.exe`
-beside it) or a checkout's `.venv` above it, as `serve --provider
-<vendor>:<model>`, with the selected model's key and the OpenAI key (the
-safety check) in that process's environment only, and
+(dry-run default, Esc twice, takeover, fail-closed confirmations, the mode
+gate); the Stop button reads as Esc twice. Background mode binds the task to
+the app that was in front when the popover opened (Private mode for that
+app), and `open "Name"` / `copy X Y W H` work natively via Win32. Drive mode
+activates once the user gives consent in Settings > Safety or the popover
+prompt. Freefall's own windows are left out of every frame
+(`WDA_EXCLUDEFROMCAPTURE`); the drawing overlay opts into capture only when
+"Let the model see its own drawings" is on (`draw.visible`). If no brain
+answers at a local brain URL, the app starts the bundled one
+(`brain\python\python.exe` beside it) or a checkout's `.venv` above it, as
+`serve --provider <vendor>:<model>`, with the selected model's key and the
+OpenAI key (the safety check) in that process's environment only, and
 `FREEFALL_EXIT_WITH_APP=1` so it quits with the app. A changed model or key
 restarts it; a brain started outside the app keeps its own environment, and
 Settings says so. The Demo model always runs as a dry run (or Guide). Its
-log is `brain.log`; settings and history are in `%APPDATA%\Freefall`.
+log is `brain.log`; settings, memory and history are in `%APPDATA%\Freefall`
+and `~/.freefall/memory.json`.
 
-Not yet on Windows: voice (hold to talk, Live), the ChatGPT plan and
-"signed in on this PC" accounts (the brain cannot vet the Codex CLI on
-Windows), confirmation pills, drawings.
+Platform note: the ChatGPT plan (`chatgpt:`) and "signed in on this PC" CLI
+checks remain disabled on Windows until native Win32 ACL ownership vetting
+is implemented in the Python brain (`providers/chatgpt.py`).
 
 Layout, state and the session worker are OS-neutral (`src/ui/`), tested on
 any OS; `src/win/gui/` draws them with Direct2D and DirectWrite.
@@ -168,10 +188,11 @@ above are fully tested on macOS.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
-embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, and `freefall-brain.cmd`
-to start it on loopback.
+the release GUI app (`freefall-app.exe`) and CLI client (`freefall-windows.exe`)
+in `bin\` (added to PATH), Start Menu shortcuts with `freefall.ico`, the
+python.org Windows embeddable Python in `brain\python\` (version and SHA-256
+pinned in the script), `brain\manifest.json`, the brain and its dependencies
+next to it, and `freefall-brain.cmd` to start it on loopback.
 
 - **Signed Python.** Windows Smart App Control, which runs only signed or
   reputable code, blocked the unsigned `_asyncio.pyd` and `_overlapped.pyd` of

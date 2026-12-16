@@ -83,6 +83,28 @@ pub enum Glyph {
     Hand,
     /// A monitor: the screen.
     Screen,
+    /// Speech bubbles: ChatGPT plan.
+    Chat,
+    /// API key icon.
+    Key,
+    /// 2x2 grid: Other providers.
+    Grid,
+    /// Company / building icon on Share chips.
+    Building,
+    /// Sparkles: Background mode.
+    Sparkle,
+    /// Speaker waves: spoken replies test.
+    Speaker,
+    /// Shield: Safety tab.
+    Shield,
+    /// Lock: Privacy tab.
+    Lock,
+    /// CPU chip: Models tab.
+    Cpu,
+    /// Download arrow: updates.
+    ArrowDown,
+    /// Dashed circle: ungranted permission badge.
+    DashedCircle,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,7 +195,15 @@ pub enum Hit {
     // The model offer in the popover
     UseOffer,
     OtherModels,
-    // Settings > Models
+    // Popover & Companion additions
+    InsertAnswer,
+    LiveToggle,
+    DownloadUpdate,
+    DismissUpdate,
+    ConfirmApprove,
+    ConfirmCancel,
+    ConfirmBody,
+    // Settings tabs & controls
     PickProvider,
     PickKeyAccount,
     SaveKey,
@@ -181,15 +211,48 @@ pub enum Hit {
     RunOnboarding,
     /// Settings > General: the interface language popup.
     PickLanguage,
+    Speed(u8),
+    CursorSpeed(u8),
+    PointerTolerance(u8),
+    CountdownStep(i8),
+    /// Settings > Voice
+    PickMicrophone,
+    PickVoiceLanguage,
+    PickVoiceEngine,
+    PickVoiceName,
+    VoiceRate(u8),
+    TestVoice,
+    DownloadSpeechModel(usize),
+    UseSpeechModel(usize),
+    UseCloudSpeech,
+    CancelSpeechDownload,
+    RemoveSpeechModel(usize),
+    /// Settings > Shortcuts
+    RecordShortcut(u8),
+    ClearShortcut(u8),
+    RestoreTalkShortcut,
+    /// Settings > Privacy
+    CaptureScope(bool),
+    PickPrivateApp,
+    ClearMemory,
+    PickNoteApp,
+    AddAppNote,
+    RemoveAppNote(usize),
+    /// Settings > About / Updates
+    CheckUpdates,
     /// The first-run permissions page: open Windows Settings for row n.
     OpenPermission(usize),
     /// A text field's frame (its native edit control sits on top).
     Input(FieldId),
     // The first-run window
+    ModelCard(usize),
+    CheckChatGpt,
     Provider(usize),
     UseDemo,
     CheckKey,
     SaveUnchecked,
+    VoiceLocal(bool),
+    VoiceEngine(bool),
     Back,
     Skip,
     Primary,
@@ -204,6 +267,8 @@ pub enum FieldId {
     BrainUrl,
     Model,
     Key,
+    AppNote,
+    HistorySearch,
 }
 
 /// Where a native text field goes, and what it starts with.
@@ -220,13 +285,23 @@ pub struct Input {
     pub value: String,
 }
 
-/// A switch in Settings.
+/// A switch in Settings or Onboarding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
     Companion,
     FollowPointer,
     OpenAtSignIn,
     StartBrain,
+    DriveConsent,
+    ConfirmRisky,
+    DrawingOn,
+    DrawingsVisible,
+    LetModelSeeFreefall,
+    Memory,
+    PrivateMode,
+    VoiceLocal,
+    VoiceOn,
+    UpdateDaily,
 }
 
 /// Text sizes, from DirectWrite on Windows and an estimate in tests.
@@ -261,6 +336,8 @@ pub struct Scene {
     pub hits: Vec<(Rect, Hit)>,
     pub width: f32,
     pub height: f32,
+    /// Total scrollable content height when taller than `height`.
+    pub content_height: f32,
     /// Where the native ask field goes, if there is one.
     pub field: Option<Rect>,
     /// The other native text fields (Settings, the first-run window).
@@ -303,6 +380,27 @@ impl Scene {
             fill: None,
             stroke: Some((color, width)),
         });
+    }
+
+    /// Circular arc drawn as smooth segments (angles in radians, 0 at +X, clockwise).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, color: Rgba, width: f32) {
+        let steps = ((sweep.abs() / (std::f32::consts::TAU / 36.0)).ceil() as usize).clamp(4, 48);
+        if sweep.abs() < 1e-4 {
+            return;
+        }
+        let mut prev = (cx + r * start.cos(), cy + r * start.sin());
+        for i in 1..=steps {
+            let a = start + sweep * (i as f32 / steps as f32);
+            let next = (cx + r * a.cos(), cy + r * a.sin());
+            self.push(Op::Line {
+                from: prev,
+                to: next,
+                color,
+                width,
+            });
+            prev = next;
+        }
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, fill: Option<Rgba>, stroke: Option<(Rgba, f32)>) {

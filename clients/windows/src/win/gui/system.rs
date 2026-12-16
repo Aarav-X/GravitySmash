@@ -102,17 +102,17 @@ pub fn copy(owner: HWND, text: &str) -> bool {
 }
 
 /// How to start the brain on this PC, if the app can: the Python bundled
-/// with the installer (`brain\python\python.exe` beside the app), else a
-/// development checkout's `.venv` in a folder above the app. Returns the
-/// interpreter, its flags (the `serve` arguments go after them) and whether
-/// it is the bundled one.
+/// with the installer (`brain\python\python.exe` beside the app or one folder
+/// above `bin\`), else a development checkout's `.venv` in a folder above the app.
 pub fn brain_command(exe: &Path) -> Option<(PathBuf, Vec<&'static str>, bool)> {
     let dir = exe.parent()?;
-    let bundled = dir.join("brain").join("python").join("python.exe");
-    if bundled.is_file() {
-        // -I: isolated, so user site-packages and PYTHONPATH cannot load code
-        // into the brain; -u keeps its log unbuffered (-I ignores PYTHONUNBUFFERED).
-        return Some((bundled, vec!["-I", "-B", "-u"], true));
+    for root in [Some(dir), dir.parent()].into_iter().flatten() {
+        let bundled = root.join("brain").join("python").join("python.exe");
+        if bundled.is_file() {
+            // -I: isolated, so user site-packages and PYTHONPATH cannot load code
+            // into the brain; -u keeps its log unbuffered (-I ignores PYTHONUNBUFFERED).
+            return Some((bundled, vec!["-I", "-B", "-u"], true));
+        }
     }
     dir.ancestors()
         .take(5)
@@ -277,4 +277,127 @@ pub fn permissions() -> [bool; 3] {
     let capture =
         GraphicsCaptureSession::IsSupported().unwrap_or(false) && consent_allows("graphicsCaptureProgrammatic");
     [true, capture, consent_allows("microphone")]
+}
+
+/// Names of visible running desktop apps (sorted, unique, excluding Freefall
+/// itself) for the Private mode & App Notes pickers.
+pub fn running_apps(saved: &str) -> Vec<String> {
+    let me = std::process::id();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let saved = saved.trim();
+    if !saved.is_empty() && seen.insert(saved.to_ascii_lowercase()) {
+        out.push(saved.to_string());
+    }
+    for w in crate::win::probe::raw_windows() {
+        if !w.visible || w.iconic || w.cloaked {
+            continue;
+        }
+        let pid = w.pid;
+        if pid == me || pid == 0 {
+            continue;
+        }
+        let Some(path) = crate::win::probe::image_path(pid) else {
+            continue;
+        };
+        let Some(stem) = Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if stem.is_empty()
+            || stem.eq_ignore_ascii_case("ApplicationFrameHost")
+            || stem.eq_ignore_ascii_case("TextInputHost")
+            || stem.eq_ignore_ascii_case("ShellExperienceHost")
+            || stem.eq_ignore_ascii_case("SearchHost")
+            || stem.eq_ignore_ascii_case("StartMenuExperienceHost")
+            || stem.eq_ignore_ascii_case("freefall-app")
+        {
+            continue;
+        }
+        if seen.insert(stem.to_ascii_lowercase()) {
+            out.push(stem);
+        }
+    }
+    out.sort_by_key(|a| a.to_ascii_lowercase());
+    out
+}
+
+/// Probe `codex login status` on Windows (never opens credential files; returns category only).
+pub fn check_codex_sign_in() -> crate::ui::brain::ChatGptSignIn {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let candidates = codex_candidates();
+    let Some(exe) = candidates.into_iter().find(|p| p.is_file()) else {
+        return crate::ui::brain::ChatGptSignIn::Missing;
+    };
+    let mut cmd = if exe
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+    {
+        let mut c = std::process::Command::new("cmd.exe");
+        c.args(["/C", &exe.to_string_lossy(), "login", "status"]);
+        c
+    } else {
+        let mut c = std::process::Command::new(&exe);
+        c.args(["login", "status"]);
+        c
+    };
+    cmd.creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    match cmd.output() {
+        Ok(out) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !out.stderr.is_empty() {
+                text.push('\n');
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
+            crate::ui::brain::classify_codex_login(out.status.code().unwrap_or(1), &text)
+        }
+        Err(_) => crate::ui::brain::ChatGptSignIn::Missing,
+    }
+}
+
+fn codex_candidates() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(explicit) = std::env::var("FREEFALL_CODEX_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_absolute() {
+            return vec![p];
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let l = PathBuf::from(local);
+        dirs.push(l.join("Programs").join("codex"));
+        dirs.push(l.join("Microsoft").join("WinGet").join("Links"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let h = PathBuf::from(home);
+        dirs.push(h.join(".local").join("bin"));
+        dirs.push(h.join(".cargo").join("bin"));
+        dirs.push(h.join(".bun").join("bin"));
+        dirs.push(h.join(".volta").join("bin"));
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for entry in std::env::split_paths(&path) {
+            if entry.is_absolute() {
+                dirs.push(entry);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        for name in ["codex.exe", "codex.cmd", "codex"] {
+            out.push(d.join(name));
+        }
+    }
+    out
+}
+
+/// Safe fallback font family for GDI native edit controls on Windows 10/11.
+pub fn edit_font_family(mono: bool) -> &'static str {
+    if mono { "Consolas" } else { "Segoe UI" }
 }

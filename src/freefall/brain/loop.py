@@ -171,10 +171,10 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
 
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
-    a = opened.strip().lower().removesuffix(".app").strip()
-    b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a or b == "finder")
+    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder or File Explorer."""
+    a = opened.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
+    b = front.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
+    return bool(a and b) and (a in b or b in a or b in ("finder", "explorer", "file explorer"))
 
 
 @dataclass
@@ -489,7 +489,7 @@ class Brain:
             else:
                 self._refused_turn = True
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) in ("macos", "windows")
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open

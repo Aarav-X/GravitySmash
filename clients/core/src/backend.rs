@@ -81,6 +81,14 @@ pub trait Input {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
     }
+    /// Open or focus an app or folder by name (`open "Notepad"`).
+    fn open(&mut self, _target: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+    /// Copy a base64-encoded PNG image to the system clipboard (`copy X Y W H`).
+    fn copy_png(&mut self, _png_b64: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot copy images yet".into())
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

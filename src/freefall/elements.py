@@ -55,6 +55,18 @@ ACTIONABLE = {
     "AXSlider",
     "AXIncrementor",
     "AXColorWell",
+    # Normalized roles reported by Windows UIA and Linux AT-SPI clients.
+    "button",
+    "checkbox",
+    "radio",
+    "menuitem",
+    "link",
+    "tab",
+    "field",
+    "combobox",
+    "cell",
+    "row",
+    "slider",
 }
 
 

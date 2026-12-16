@@ -89,10 +89,36 @@ pub fn local_server(base_url: Option<&str>) -> Option<String> {
     }
 }
 
+/// Hint under "Share" when whole screen is selected.
+pub const PRIVATE_MODE_HINT: &str = "Want to share one app only? Private mode blacks out everything else.";
+
+/// Appended to the first-run disclosure when memory is enabled and data goes to a company.
+pub const MEMORY_SENT: &str = "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this PC in ~/.freefall.";
+
+/// Appended to the first-run disclosure when memory is enabled and everything stays local.
+pub const MEMORY_LOCAL: &str =
+    "Memory is on: a short list of your recent tasks and stated preferences is kept only on this PC in ~/.freefall.";
+
+/// Privacy disclosure line for per-app notes.
+pub fn app_notes_line(recipient: Option<&str>) -> String {
+    match recipient {
+        Some(r) => format!("When you have notes for an app, they go to {r} with requests in that app only."),
+        None => "When you have notes for an app, they stay on this PC with requests in that app only.".into(),
+    }
+}
+
 /// Who receives data while Freefall runs: the planner's company (with the
-/// model's company when a router forwards it), the Ollama server when it is
-/// not on this PC, and OpenAI when its key is saved (the safety check).
-pub fn recipients(provider: &str, model: &str, openai_key: bool, local_base_url: Option<&str>) -> Vec<String> {
+/// model's company when a router forwards it), the Live provider's company
+/// when Live is active/requested, the Ollama server when it is not on this
+/// PC, and OpenAI when its key is saved (speech-to-text & safety check).
+pub fn recipients(
+    provider: &str,
+    model: &str,
+    live_provider: Option<&str>,
+    openai_key: bool,
+    local_base_url: Option<&str>,
+    voice_local: bool,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |n: Option<String>| {
         if let Some(n) = n
@@ -102,10 +128,16 @@ pub fn recipients(provider: &str, model: &str, openai_key: bool, local_base_url:
         }
     };
     add(planner_name(provider, model));
+    if let Some(live) = live_provider {
+        let vendor = live.split(':').next().unwrap_or("");
+        add(company(vendor).map(str::to_string));
+    }
     if brain::provider(provider).vendor == "ollama" {
         add(local_server(local_base_url));
     }
+    let _ = voice_local;
     if openai_key {
+        // Safety check (and cloud STT when voice_local is off) uses OpenAI when its key is saved.
         add(Some("OpenAI".into()));
     }
     out
@@ -148,15 +180,30 @@ pub fn list(names: &[String]) -> String {
 }
 
 /// The first-run text, shown before any frame is sent.
-pub fn first_run(recipients: &[String]) -> String {
-    if recipients.is_empty() {
-        return "Freefall reads your screen and the text of the app you are using on this PC only, while it is running."
-            .into();
+pub fn first_run(recipients: &[String], voice_local: bool, memory_enabled: bool) -> String {
+    let mut out = if recipients.is_empty() {
+        "Freefall reads your screen, your voice and the text of the app you are using on this PC only, while it is running."
+            .to_string()
+    } else if voice_local {
+        format!(
+            "Freefall sends your screen and the text of the app you are using to {}, while it is running. Your voice stays on this PC.",
+            list(recipients)
+        )
+    } else {
+        format!(
+            "Freefall sends your screen, your voice and the text of the app you are using to {}, while it is running.",
+            list(recipients)
+        )
+    };
+    if memory_enabled {
+        out.push(' ');
+        out.push_str(if recipients.is_empty() {
+            MEMORY_LOCAL
+        } else {
+            MEMORY_SENT
+        });
     }
-    format!(
-        "Freefall sends your screen and the text of the app you are using to {}, while it is running.",
-        list(recipients)
-    )
+    out
 }
 
 /// What the user agreed to: the companies named in the disclosure they
@@ -226,19 +273,33 @@ mod tests {
 
     #[test]
     fn recipients_follow_the_mac_rules() {
-        assert_eq!(recipients("OpenAI", "gpt-6-luna", true, None), s(&["OpenAI"]));
         assert_eq!(
-            recipients("OpenRouter", "google/gemini-3.1-flash-lite", false, None),
+            recipients("OpenAI", "gpt-6-luna", None, true, None, false),
+            s(&["OpenAI"])
+        );
+        assert_eq!(
+            recipients("OpenRouter", "google/gemini-3.1-flash-lite", None, false, None, false),
             s(&["OpenRouter (Google model)"])
         );
         assert_eq!(
-            recipients("Anthropic", "claude-haiku-5-5", true, None),
+            recipients("Anthropic", "claude-haiku-5-5", None, true, None, false),
             s(&["Anthropic", "OpenAI"])
         );
-        assert!(recipients("Demo", "demo", false, None).is_empty());
-        assert!(recipients("Local", "x", false, Some("http://127.0.0.1:11434/v1")).is_empty());
         assert_eq!(
-            recipients("Local", "x", false, Some("http://gpu-box.lan:11434/v1")),
+            recipients(
+                "Anthropic",
+                "claude-haiku-5-5",
+                Some("gemini-live:gemini-4-live"),
+                false,
+                None,
+                false
+            ),
+            s(&["Anthropic", "Google"])
+        );
+        assert!(recipients("Demo", "demo", None, false, None, false).is_empty());
+        assert!(recipients("Local", "x", None, false, Some("http://127.0.0.1:11434/v1"), true).is_empty());
+        assert_eq!(
+            recipients("Local", "x", None, false, Some("http://gpu-box.lan:11434/v1"), false),
             s(&["the Ollama server at gpu-box.lan"])
         );
     }
@@ -247,10 +308,11 @@ mod tests {
     fn wording() {
         assert_eq!(list(&s(&["A", "B", "C"])), "A, B and C");
         assert_eq!(
-            first_run(&s(&["Anthropic", "OpenAI"])),
-            "Freefall sends your screen and the text of the app you are using to Anthropic and OpenAI, while it is running."
+            first_run(&s(&["Anthropic", "OpenAI"]), false, false),
+            "Freefall sends your screen, your voice and the text of the app you are using to Anthropic and OpenAI, while it is running."
         );
-        assert!(first_run(&[]).contains("on this PC only"));
+        assert!(first_run(&s(&["OpenAI"]), false, true).contains("Memory is on:"));
+        assert!(first_run(&[], false, false).contains("on this PC only"));
         assert_eq!(data_line(&[]), "Data stays on this PC");
         assert_eq!(
             new_recipients_line(&s(&["Google"])).unwrap(),

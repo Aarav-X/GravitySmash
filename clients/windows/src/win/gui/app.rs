@@ -3,13 +3,14 @@
 //! on a worker thread with the real Windows backends and reports back
 //! through a channel (`WM_APP_EVENT` wakes this thread).
 
+mod features;
 mod setup;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::Child;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -36,11 +37,9 @@ use windows::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, VK_ESCAPE, VK_RETURN, VK_SPACE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     NOTIFYICONIDENTIFIER, SetWindowSubclass, Shell_NotifyIconGetRect, Shell_NotifyIconW,
@@ -48,20 +47,29 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+use super::audio::{MicCapture, VoicePlayer};
+use super::draw_overlay::{DrawOverlay, OverlayAction};
 use super::render::{Renderer, wide};
+use super::speech::Speaker;
 use super::surface::Surface;
 use super::system;
+use crate::ui::app_notes;
+use crate::ui::brain::ChatGptSignIn;
 use crate::ui::companion;
 use crate::ui::draw::{Hit, Scene};
+use crate::ui::draw_board::DrawBoard;
 use crate::ui::i18n::{self, tr};
+use crate::ui::memory::MemoryStore;
 use crate::ui::model::{Model, SessionEvent, Status};
 use crate::ui::onboarding;
 use crate::ui::popover;
-use crate::ui::store::{Settings, Store};
+use crate::ui::speech_models::SpeechInstall;
+use crate::ui::store::{CaptureMode, Settings, Store};
 use crate::ui::theme::{BuddyState, Palette, Rgba};
-use crate::ui::worker;
+use crate::ui::worker::{self, WorkerCmd};
 use crate::ui::{history, settings};
 use crate::win;
+use features::BgMsg;
 use setup::{Field, KeyChecked, SetupState};
 
 const WM_APP_EVENT: u32 = WM_APP + 1;
@@ -70,7 +78,9 @@ const WM_APP_SUBMIT: u32 = WM_APP + 3;
 const WM_APP_HIDE: u32 = WM_APP + 4;
 const WM_APP_OPEN: u32 = WM_APP + 5;
 const TIMER_FRAME: usize = 1;
-const HOTKEY_ID: i32 = 1;
+const HOTKEY_OPEN_ID: i32 = 1;
+const HOTKEY_TALK_ID: i32 = 2;
+const HOTKEY_STOP_ID: i32 = 3;
 const TRAY_ID: u32 = 1;
 const MENU_OPEN: usize = 1;
 const MENU_COMPANION: usize = 2;
@@ -80,6 +90,8 @@ const OVERLAY_CLASS: PCWSTR = w!("FreefallCompanion");
 const PAGE_CLASS: PCWSTR = w!("FreefallWindow");
 const MENU_SETTINGS: usize = 4;
 const MENU_HISTORY: usize = 5;
+const MENU_UPDATE: usize = 6;
+const MENU_CLEAR_DRAWINGS: usize = 7;
 const EM_SETSEL: u32 = 0x00B1;
 
 thread_local! {
@@ -104,7 +116,7 @@ struct Companion {
     tip: (f64, f64),
     velocity: (f64, f64),
     click_through: bool,
-    hover_stop: bool,
+    hover: Option<Hit>,
     scene: Scene,
     origin: (i32, i32),
 }
@@ -164,7 +176,10 @@ struct App {
     edit_font: HFONT,
     edit_font_scale: f32,
     tray_icon: Option<HICON>,
+    app_icon_big: Option<HICON>,
+    app_icon_small: Option<HICON>,
     tray_state: Option<BuddyState>,
+    win_event_hook: HWINEVENTHOOK,
     /// Popover bottom edge when it opens above the taskbar (kept as it grows).
     anchor_bottom: Option<i32>,
     shown_at: Instant,
@@ -182,6 +197,32 @@ struct App {
     brain_why: Option<String>,
     checks_tx: Sender<KeyChecked>,
     checks: Receiver<KeyChecked>,
+    chatgpt_sign_in: ChatGptSignIn,
+    chatgpt_tx: Sender<ChatGptSignIn>,
+    chatgpt_rx: Receiver<ChatGptSignIn>,
+    bg_tx: Sender<BgMsg>,
+    bg_rx: Receiver<BgMsg>,
+    worker_tx: Option<Sender<WorkerCmd>>,
+    draw_paused: Arc<AtomicBool>,
+    draw_board: DrawBoard,
+    draw_overlay: Option<DrawOverlay>,
+    voice_player: VoicePlayer,
+    speaker: Speaker,
+    mic: Option<MicCapture>,
+    mic_level_bits: Arc<AtomicU32>,
+    wants_live: bool,
+    talk_held: bool,
+    talk_vk: u16,
+    talk_hotkey_display: String,
+    speech_install: SpeechInstall,
+    speech_child: Option<Child>,
+    memory: MemoryStore,
+    app_notes: app_notes::Answer,
+    app_notes_error: Option<String>,
+    update_status: Option<String>,
+    update_url: Option<String>,
+    esc_was_down: bool,
+    enter_was_down: bool,
     field_brushes: HashMap<u32, HBRUSH>,
     demo: onboarding::Demo,
     demo_instant: bool,
@@ -191,7 +232,7 @@ struct App {
 
 /// Run the app. Returns the process exit code.
 pub fn run() -> i32 {
-    if let Err(e) = win::init() {
+    if let Err(e) = win::init_sta() {
         eprintln!("{e}");
         return 1;
     }
@@ -211,7 +252,7 @@ pub fn run() -> i32 {
             }
         }
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while crate::hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) == crate::hooks::Pumped::Message {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -321,7 +362,7 @@ unsafe fn setup() -> Result<(), String> {
             &DWMWCP_ROUND as *const _ as *const _,
             size_of::<i32>() as u32,
         );
-        SetWinEventHook(
+        let win_event_hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
             None,
@@ -336,32 +377,30 @@ unsafe fn setup() -> Result<(), String> {
         i18n::set(settings.language);
         let (tx, rx) = channel();
         let renderer = Renderer::new().map_err(e)?;
-        // Ctrl+Space, unless an input method switches with it: then Ctrl+Alt+Space.
-        let ime = system::has_east_asian_ime();
-        let mut hotkey = "Ctrl+Space";
-        let mut note = None;
-        if ime || RegisterHotKey(Some(popover), HOTKEY_ID, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err() {
-            hotkey = "Ctrl+Alt+Space";
-            note = Some(if ime {
-                "Ctrl+Space switches your input method, so Freefall opens with Ctrl+Alt+Space on this PC.".to_string()
-            } else {
-                "Another app holds Ctrl+Space, so Freefall opens with Ctrl+Alt+Space on this PC.".to_string()
-            });
-            if RegisterHotKey(
-                Some(popover),
-                HOTKEY_ID,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                VK_SPACE.0 as u32,
-            )
-            .is_err()
-            {
-                note = Some("No shortcut is free for Freefall; open it from its icon in the taskbar corner.".into());
-            }
-        }
-        let mut model = Model::new(hotkey, false, store.history());
+        let palette = Palette::for_appearance(system::appearance());
+        let draw_overlay = DrawOverlay::new(
+            instance,
+            settings.drawings_visible && settings.capture_mode != CaptureMode::App,
+        )
+        .ok();
+        let voice_player = VoicePlayer::new();
+        let speaker = Speaker::new(voice_player.clone());
+        let memory = MemoryStore::open(MemoryStore::default_dir());
+
+        let mut model = Model::new("Ctrl+Space", false, store.history());
         model.mode = settings.mode;
-        model.notice = note.clone();
+        model.drive_consent = settings.drive_consent;
+        model.capture_mode = settings.capture_mode;
+        model.private_app = settings.private_app.clone();
         let (checks_tx, checks) = channel();
+        let (chatgpt_tx, chatgpt_rx) = channel();
+        let (bg_tx, bg_rx) = channel();
+        let app_icon_big = make_drop_icon(&renderer, &palette, 48.0);
+        let app_icon_small = make_drop_icon(&renderer, &palette, 16.0);
+        let draw_paused = Arc::new(AtomicBool::new(!settings.drawing_on));
+        let mut draw_board = DrawBoard::new();
+        draw_board.paused = !settings.drawing_on;
+
         let app = App {
             pages: Vec::new(),
             popover,
@@ -369,7 +408,7 @@ unsafe fn setup() -> Result<(), String> {
             renderer,
             target: None,
             scene: Scene::default(),
-            palette: Palette::for_appearance(system::appearance()),
+            palette,
             scale: GetDpiForWindow(popover).max(96) as f32 / 96.0,
             model,
             store,
@@ -386,7 +425,7 @@ unsafe fn setup() -> Result<(), String> {
                 tip: (-1000.0, -1000.0),
                 velocity: (0.0, 0.0),
                 click_through: true,
-                hover_stop: false,
+                hover: None,
                 scene: Scene::default(),
                 origin: (0, 0),
             },
@@ -394,7 +433,10 @@ unsafe fn setup() -> Result<(), String> {
             edit_font: HFONT::default(),
             edit_font_scale: 0.0,
             tray_icon: None,
+            app_icon_big,
+            app_icon_small,
             tray_state: None,
+            win_event_hook,
             anchor_bottom: None,
             shown_at: Instant::now(),
             saved_keys: Vec::new(),
@@ -406,18 +448,51 @@ unsafe fn setup() -> Result<(), String> {
             brain_why: None,
             checks_tx,
             checks,
+            chatgpt_sign_in: ChatGptSignIn::Unchecked,
+            chatgpt_tx,
+            chatgpt_rx,
+            bg_tx,
+            bg_rx,
+            worker_tx: None,
+            draw_paused,
+            draw_board,
+            draw_overlay,
+            voice_player,
+            speaker,
+            mic: None,
+            mic_level_bits: Arc::new(AtomicU32::new(0)),
+            wants_live: false,
+            talk_held: false,
+            talk_vk: 0,
+            talk_hotkey_display: "Ctrl+Space".into(),
+            speech_install: SpeechInstall::new(),
+            speech_child: None,
+            memory,
+            app_notes: app_notes::Answer::default(),
+            app_notes_error: None,
+            update_status: None,
+            update_url: None,
+            esc_was_down: false,
+            enter_was_down: false,
             field_brushes: HashMap::new(),
             demo: onboarding::Demo::Idle,
             demo_instant: false,
-            hotkey_note: note,
+            hotkey_note: None,
             frames: 0,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|app| {
+            app.register_shortcuts();
+            app.model.notice = app.hotkey_note.clone();
             app.apply_theme();
+            app.sync_capture_affinity();
+            app.sync_draw_overlay_capture();
             app.add_tray(NIM_ADD);
             app.refresh_keys();
             app.refresh_disclosure();
+            if app.settings.update_daily {
+                app.check_updates(false);
+            }
             if app.settings.onboarded {
                 app.check_brain();
             } else {
@@ -429,6 +504,21 @@ unsafe fn setup() -> Result<(), String> {
         SetTimer(Some(popover), TIMER_FRAME, 16, None);
         Ok(())
     }
+}
+
+fn make_drop_icon(renderer: &Renderer, palette: &Palette, px: f32) -> Option<HICON> {
+    let k = (px - 2.0) / 22.0;
+    let mut scene = Scene::default();
+    scene.push(crate::ui::draw::Op::Drop {
+        x: 1.0 - 3.0 * k,
+        y: 1.0 - 3.0 * k,
+        size: 28.0 * k,
+        state: BuddyState::Idle,
+        shimmer: None,
+    });
+    let surface = Surface::new(renderer, px, px, 1.0).ok()?;
+    surface.paint(renderer, &scene, palette).ok()?;
+    surface.icon().ok()
 }
 
 /// Run `f` with the app unless it is already borrowed (a message sent
@@ -582,6 +672,20 @@ impl App {
                 MENU_COMPANION,
                 PCWSTR(wide(&tr("Show the companion")).as_ptr()),
             );
+            if !self.draw_board.is_empty() {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    MENU_CLEAR_DRAWINGS,
+                    PCWSTR(wide(&tr("Clear drawings")).as_ptr()),
+                );
+            }
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_UPDATE,
+                PCWSTR(wide(&tr("Check for Updates\u{2026}")).as_ptr()),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, PCWSTR(wide(&tr("Quit Freefall")).as_ptr()));
             let mut p = POINT::default();
@@ -606,6 +710,15 @@ impl App {
                     self.store.save_settings(&self.settings);
                     if !self.settings.show_companion {
                         let _ = ShowWindow(self.companion.hwnd, SW_HIDE);
+                    }
+                }
+                MENU_CLEAR_DRAWINGS => self.clear_drawings_by_user(),
+                MENU_UPDATE => {
+                    self.check_updates(true);
+                    self.open_page(PageKind::Settings);
+                    if let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Settings) {
+                        self.pages[i].settings.tab = 6;
+                        self.layout_page(i);
                     }
                 }
                 MENU_QUIT => PostQuitMessage(0),
@@ -690,23 +803,16 @@ impl App {
             if self.visible() {
                 let mut r = RECT::default();
                 let _ = GetWindowRect(self.popover, &mut r);
+                let w = (popover::WIDTH * scale).ceil() as i32;
                 let h = (self.scene.height * scale).ceil() as i32;
-                if r.bottom - r.top != h {
+                if r.right - r.left != w || r.bottom - r.top != h {
                     let y = self.anchor_bottom.map(|b| b - h).unwrap_or(r.top);
-                    let _ = SetWindowPos(
-                        self.popover,
-                        None,
-                        r.left,
-                        y,
-                        r.right - r.left,
-                        h,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
+                    let _ = SetWindowPos(self.popover, None, r.left, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             }
             if let Some(f) = self.scene.field {
                 if self.edit_font_scale != scale {
-                    let family = wide("Segoe UI Variable Text");
+                    let family = wide(system::edit_font_family(false));
                     let font = CreateFontW(
                         -(13.0 * scale).round() as i32,
                         0,
@@ -773,17 +879,32 @@ impl App {
                 }
             }
             Hit::Mic => {
-                self.model.notice = Some("Voice isn't on Windows yet. Type what you want, then press Enter.".into());
-                // SAFETY: as above.
-                unsafe {
-                    let _ = SetFocus(Some(self.edit));
+                if self.model.listening {
+                    self.stop_listening();
+                } else {
+                    self.start_listening();
                 }
             }
+            Hit::LiveToggle => self.set_live(!self.model.live),
+            Hit::InsertAnswer => self.insert_answer(),
+            Hit::DownloadUpdate => self.open_update_url(),
+            Hit::DismissUpdate => self.model.update_note = None,
+            Hit::ConfirmApprove => self.reply_confirm(true),
+            Hit::ConfirmCancel => self.reply_confirm(false),
             Hit::Mode(m) => {
-                if m != Mode::Drive && !self.model.busy() {
+                if m == Mode::Drive && !self.settings.drive_consent {
+                    self.open_page(PageKind::Settings);
+                    if let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Settings) {
+                        self.pages[i].settings.tab = 3;
+                        self.layout_page(i);
+                    }
+                    return;
+                }
+                if !self.model.busy() {
                     self.model.mode = m;
                     self.settings.mode = m;
                     self.store.save_settings(&self.settings);
+                    self.reset_session();
                 }
             }
             Hit::CopyAnswer => {
@@ -803,7 +924,16 @@ impl App {
                 self.model.answer_note = None;
             }
             Hit::DismissNotice => self.model.notice = None,
-            Hit::Stop => self.stop.store(true, Ordering::SeqCst),
+            Hit::Stop => {
+                self.stop.store(true, Ordering::SeqCst);
+                self.stop_speech();
+                if self.model.live {
+                    self.set_live(false);
+                }
+                if let Some(tx) = self.worker_tx.take() {
+                    let _ = tx.send(WorkerCmd::Stop);
+                }
+            }
             Hit::History => self.open_page(PageKind::History),
             Hit::Quit => {
                 // SAFETY: ends the message loop.
@@ -841,61 +971,25 @@ impl App {
     }
 
     fn start_task(&mut self, text: String) {
-        self.start_task_in(text, None);
+        self.start_task_in(text, None, false);
     }
 
     /// Run a task; `forced` overrides the mode (the practice dry run). The
     /// Demo model always runs as a dry run or Guide.
-    fn start_task_in(&mut self, text: String, forced: Option<Mode>) {
-        self.stop = Arc::new(AtomicBool::new(false));
-        let stop = self.stop.clone();
-        let tx = self.sender.clone();
-        let hwnd = self.popover.0 as isize;
-        let mode = crate::ui::brain::effective_mode(forced.unwrap_or(self.model.mode), &self.settings.provider);
-        let wait = self.brain_to_wait_for();
-        let target = if mode == Mode::Background {
-            LAST_FOREGROUND.get()
-        } else {
-            0
-        };
-        let brain = self.settings.brain.clone();
-        std::thread::Builder::new()
-            .name("freefall-task".into())
-            .spawn(move || {
-                let mut emit = |e: SessionEvent| {
-                    let _ = tx.send(e);
-                    // SAFETY: wakes the UI thread; the window outlives the app's tasks.
-                    unsafe {
-                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
-                    }
-                };
-                if let Some((host, port)) = wait {
-                    // The brain the app just started: wait until it listens.
-                    let until = Instant::now() + App::BRAIN_WAIT;
-                    while Instant::now() < until && !listening(&host, port) {
-                        std::thread::sleep(Duration::from_millis(500));
-                    }
-                }
-                match prepare(mode, target, stop) {
-                    Ok((cfg, backends, monitor)) => worker::run(
-                        cfg,
-                        || WsTransport::connect(&brain, Duration::from_secs(5)),
-                        backends,
-                        monitor,
-                        &text,
-                        Duration::from_secs(worker::TASK_SECONDS),
-                        &mut emit,
-                    ),
-                    Err(e) => {
-                        emit(SessionEvent::Submitted { text });
-                        emit(SessionEvent::Ended {
-                            error: Some(e),
-                            stopped: false,
-                        });
-                    }
-                }
-            })
-            .ok();
+    pub(super) fn start_task_in(&mut self, text: String, forced: Option<Mode>, replay: bool) {
+        if forced.is_some() {
+            // Forced mode (e.g. Dry-run demo or replay) gets a fresh session in that mode.
+            self.reset_session();
+        }
+        self.ensure_session(forced);
+        if !self.send_worker(WorkerCmd::Submit {
+            text: text.clone(),
+            replay,
+        }) {
+            self.reset_session();
+            self.ensure_session(forced);
+            let _ = self.send_worker(WorkerCmd::Submit { text, replay });
+        }
     }
 
     /// Is the brain there? Start it if the app can and it is not.
@@ -930,15 +1024,57 @@ impl App {
         while let Ok(c) = self.checks.try_recv() {
             self.key_checked(c);
         }
+        self.drain_bg_messages();
+        let now = self.now();
+        let unix = unix_now();
         while let Ok(e) = self.events.try_recv() {
             let unreachable = matches!(e, SessionEvent::Unreachable { .. });
             let end = match &e {
-                SessionEvent::Ended { error, .. } => Some(error.clone()),
+                SessionEvent::Ended { error, stopped } => Some((error.clone(), *stopped)),
                 _ => None,
             };
+            match &e {
+                SessionEvent::Said { text } => self.speak_if_enabled(text),
+                SessionEvent::TaskUpdated { title, state, origin } => {
+                    if state == "active" && origin.as_deref() == Some("user") && self.demo != onboarding::Demo::Running
+                    {
+                        self.record_memory_if_needed(title, true);
+                    }
+                }
+                SessionEvent::Draw(action) => {
+                    let _ = self.draw_board.add_action(action.clone(), now);
+                }
+                SessionEvent::InkDraw(ink) => {
+                    let bounds = self
+                        .draw_overlay
+                        .as_ref()
+                        .map(|o| o.primary_bounds())
+                        .unwrap_or([0.0, 0.0, 1920.0, 1080.0]);
+                    self.draw_board.add_ink(ink, bounds, now);
+                }
+                SessionEvent::LiveState { on: false, .. } => {
+                    self.wants_live = false;
+                    if !self.model.listening {
+                        self.mic = None;
+                        self.mic_level_bits.store(0, Ordering::Relaxed);
+                    }
+                    self.voice_player.flush();
+                }
+                SessionEvent::Unreachable { .. } => {
+                    self.worker_tx = None;
+                    if !self.model.listening {
+                        self.mic = None;
+                    }
+                }
+                _ => {}
+            }
             ended |= end.is_some();
-            self.model.apply(e, self.now(), unix_now());
-            if let Some(error) = end {
+            self.model.apply(e, now, unix);
+            if let Some((error, stopped)) = end {
+                if stopped {
+                    self.worker_tx = None;
+                    self.stop_speech();
+                }
                 self.demo_ended(error);
             }
             if unreachable && self.brain_failed && self.brain_why.is_some() {
@@ -994,6 +1130,40 @@ impl App {
         let now = self.now();
         let before = self.model.buddy;
         self.model.tick(now);
+        if let Some(expired_id) = self.model.tick_confirm(1.0 / 60.0) {
+            let _ = self.send_worker(WorkerCmd::ConfirmReply {
+                id: expired_id,
+                approved: false,
+            });
+            self.model.set_buddy(BuddyState::Paused, "Timed out", now);
+            self.relayout();
+        }
+        self.tick_voice();
+        // Global Esc / Enter handling for ConfirmPill and single-Esc drawing clear.
+        // SAFETY: plain read of key state.
+        let (esc_down, enter_down) = unsafe {
+            (
+                GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0,
+                GetAsyncKeyState(VK_RETURN.0 as i32) < 0,
+            )
+        };
+        let esc_edge = esc_down && !self.esc_was_down;
+        let enter_edge = enter_down && !self.enter_was_down;
+        self.esc_was_down = esc_down;
+        self.enter_was_down = enter_down;
+        if self.model.confirm.is_some() {
+            if esc_edge {
+                self.reply_confirm(false);
+            } else if enter_edge && !self.visible() {
+                self.reply_confirm(true);
+            }
+        } else if esc_edge {
+            self.stop_speech();
+            if !self.draw_board.is_empty() {
+                self.clear_drawings_by_user();
+            }
+        }
+
         self.frames = self.frames.wrapping_add(1);
         if self.frames % 30 == 0 {
             self.poll_brain();
@@ -1002,15 +1172,36 @@ impl App {
         if before != self.model.buddy {
             self.refresh_tray();
         }
-        if self.visible() && (self.model.busy() || before != self.model.buddy) {
+        if self.visible() && (self.model.busy() || self.model.confirm.is_some() || before != self.model.buddy) {
             self.relayout();
         }
         self.tick_companion(now);
+        let mut cur = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cur);
+        }
+        if let Some(ov) = self.draw_overlay.as_mut() {
+            let actions = ov.step(
+                &mut self.draw_board,
+                now,
+                (cur.x as f32, cur.y as f32),
+                &self.renderer,
+                &self.palette,
+            );
+            for act in actions {
+                match act {
+                    OverlayAction::Dismissed(ev) => self.send_draw_event(ev),
+                    OverlayAction::Copy(txt) => {
+                        let _ = system::copy(self.popover, &txt);
+                    }
+                }
+            }
+        }
     }
 
     fn tick_companion(&mut self, now: f64) {
         let c = &mut self.companion;
-        if !self.settings.show_companion {
+        if !self.settings.show_companion && self.model.confirm.is_none() {
             return;
         }
         let mut p = POINT::default();
@@ -1019,24 +1210,39 @@ impl App {
             let _ = GetCursorPos(&mut p);
         }
         let scale = system::scale_at(p) as f64;
-        // Over the pill's stop button the companion holds still and takes the click.
         let local = (
             ((p.x - c.origin.0) as f64 / scale) as f32,
             ((p.y - c.origin.1) as f64 / scale) as f32,
         );
-        let over = c.scene.hit(local.0, local.1) == Some(Hit::Stop);
+        let hit = c.scene.hit(local.0, local.1);
+        let interactive = matches!(
+            hit,
+            Some(Hit::Stop | Hit::ConfirmApprove | Hit::ConfirmCancel | Hit::ConfirmBody)
+        );
+        if let Some(conf) = self.model.confirm.as_mut() {
+            conf.hovering = matches!(hit, Some(Hit::ConfirmApprove | Hit::ConfirmCancel | Hit::ConfirmBody));
+        }
         let state = self.model.buddy;
         let dt = 1.0 / 60.0;
-        let target = (
-            p.x as f64 + crate::ui::theme::buddy::REST_OFFSET.0 as f64 * scale,
-            p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * scale,
-        );
+        let target = if let Some(ft) = &self.model.flight_target {
+            (ft.x, ft.y)
+        } else {
+            (
+                p.x as f64 + crate::ui::theme::buddy::REST_OFFSET.0 as f64 * scale,
+                p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * scale,
+            )
+        };
         if c.tip.0 < -900.0 {
             c.tip = target;
         }
-        let follow = self.settings.follow_pointer || state != BuddyState::Idle;
-        if companion::follows(state) && follow && !over {
-            let k = 120.0;
+        let follow = self.settings.follow_pointer || state != BuddyState::Idle || self.model.flight_target.is_some();
+        let speed_mul = self.settings.cursor_speed.factor();
+        if (companion::follows(state) || self.model.flight_target.is_some())
+            && follow
+            && !interactive
+            && self.model.confirm.is_none()
+        {
+            let k = 120.0 * speed_mul * speed_mul;
             let damp = 2.0 * f64::sqrt(k) * 0.72;
             let ax = k * (target.0 - c.tip.0) - damp * c.velocity.0;
             let ay = k * (target.1 - c.tip.1) - damp * c.velocity.1;
@@ -1049,15 +1255,18 @@ impl App {
         if c.surface.as_ref().is_none_or(|x| x.scale != s) {
             c.surface = Surface::new(&self.renderer, companion::WIDTH, companion::HEIGHT, s).ok();
         }
-        c.hover_stop = over;
-        c.scene = companion::layout(
+        c.hover = hit;
+        c.scene = companion::layout_full(
             state,
             &self.model.buddy_text,
+            self.model.confirm.as_ref(),
+            self.model.bubble.as_ref(),
+            self.model.mic_level,
             now - self.model.buddy_since,
             now,
             &self.palette,
             &self.renderer,
-            over,
+            hit,
         );
         c.origin = (
             (c.tip.0 - companion::TIP.0 as f64 * scale).round() as i32,
@@ -1069,11 +1278,11 @@ impl App {
             let _ = surface.present(c.hwnd, c.origin.0, c.origin.1);
             // SAFETY: our own window's style and visibility.
             unsafe {
-                if over == c.click_through {
-                    c.click_through = !over;
+                if interactive == c.click_through {
+                    c.click_through = !interactive;
                     let ex = GetWindowLongPtrW(c.hwnd, GWL_EXSTYLE);
                     let t = WS_EX_TRANSPARENT.0 as isize;
-                    SetWindowLongPtrW(c.hwnd, GWL_EXSTYLE, if over { ex & !t } else { ex | t });
+                    SetWindowLongPtrW(c.hwnd, GWL_EXSTYLE, if interactive { ex & !t } else { ex | t });
                 }
                 if !IsWindowVisible(c.hwnd).as_bool() {
                     let _ = ShowWindow(c.hwnd, SW_SHOWNOACTIVATE);
@@ -1146,14 +1355,21 @@ impl App {
             ) else {
                 return;
             };
-            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            if let Some(icon) = self.tray_icon {
+            let aff = if self.settings.let_model_see_freefall && self.settings.capture_mode != CaptureMode::App {
+                WDA_NONE
+            } else {
+                WDA_EXCLUDEFROMCAPTURE
+            };
+            let _ = SetWindowDisplayAffinity(hwnd, aff);
+            if let Some(icon) = self.app_icon_small.or(self.tray_icon) {
                 SendMessageW(
                     hwnd,
                     WM_SETICON,
                     Some(WPARAM(ICON_SMALL as usize)),
                     Some(LPARAM(icon.0 as isize)),
                 );
+            }
+            if let Some(icon) = self.app_icon_big.or(self.tray_icon) {
                 SendMessageW(
                     hwnd,
                     WM_SETICON,
@@ -1174,6 +1390,7 @@ impl App {
                 max_scroll: 0.0,
             });
             self.style_page(self.pages.len() - 1);
+            self.on_page_opened(kind);
             self.layout_page(self.pages.len() - 1);
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(hwnd);
@@ -1183,17 +1400,19 @@ impl App {
     /// Title bar in the page's own colours, so window and content read as one.
     fn style_page(&self, i: usize) {
         let mut p = self.palette;
+        let mut caption_color = p.surface;
         if self.pages[i].kind == PageKind::Onboarding {
             let o = onboarding::Ob::new(p.appearance);
             p.surface = o.surface;
             p.ink = o.ink;
+            caption_color = o.sky[0];
         }
         let hwnd = self.pages[i].hwnd;
         // SAFETY: window attributes on our own window.
         unsafe {
             let dark: i32 = (p.appearance == crate::ui::theme::Appearance::Dark) as i32;
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
-            let caption = COLORREF(p.surface.colorref());
+            let caption = COLORREF(caption_color.colorref());
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
             let text = COLORREF(p.ink.colorref());
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as *const _, 4);
@@ -1213,38 +1432,56 @@ impl App {
             data_dir: &data_dir,
             version: &version,
             brain_note: note.as_deref(),
+            chatgpt: &self.chatgpt_sign_in,
+            speech: &self.speech_install,
+            memory: &self.memory.contents,
+            app_notes: &self.app_notes,
+            app_notes_error: self.app_notes_error.as_deref(),
+            update_status: self.update_status.as_deref(),
+            shortcut_note: self.hotkey_note.as_deref(),
             key_saved: &key_saved,
         };
         let pg = &self.pages[i];
-        let mut max_scroll = 0.0;
+        let max_scroll;
         let scene = match pg.kind {
             PageKind::Onboarding => {
                 let (s, m) = self.onboarding_scene(pg);
                 max_scroll = m;
                 s
             }
-            PageKind::History => history::layout(
-                &self.model.history,
-                &pg.history,
-                &self.palette,
-                &self.renderer,
-                unix_now(),
-                system::utc_offset(),
-            ),
-            PageKind::Settings => settings::layout(
-                &self.settings,
-                &self.model,
-                &facts,
-                &pg.settings,
-                &self.palette,
-                &self.renderer,
-            ),
+            PageKind::History => {
+                let s = history::layout(
+                    &self.model.history,
+                    &pg.history,
+                    &self.palette,
+                    &self.renderer,
+                    unix_now(),
+                    system::utc_offset(),
+                );
+                max_scroll = (s.content_height - history::HEIGHT).max(0.0);
+                s
+            }
+            PageKind::Settings => {
+                let s = settings::layout(
+                    &self.settings,
+                    &self.model,
+                    &facts,
+                    &pg.settings,
+                    &self.palette,
+                    &self.renderer,
+                );
+                max_scroll = (s.content_height - settings::HEIGHT).max(0.0);
+                s
+            }
         };
         let pg = &mut self.pages[i];
         pg.scene = scene;
         pg.max_scroll = max_scroll;
         if pg.setup.scroll > max_scroll {
             pg.setup.scroll = max_scroll;
+        }
+        if pg.settings.scroll > max_scroll {
+            pg.settings.scroll = max_scroll;
         }
         // SAFETY: repaint request for our own window.
         unsafe {
@@ -1273,25 +1510,36 @@ impl App {
                 self.pages[i].history.copied = false;
             }
             Hit::Replay => {
+                let visible = history::filtered_indices(&self.model.history, &self.pages[i].history.query);
                 let sel = self.pages[i].history.selected;
-                if let Some(r) = self.model.history.get(sel).cloned()
+                let idx = if visible.contains(&sel) {
+                    Some(sel)
+                } else {
+                    visible.first().copied()
+                };
+                if let Some(r) = idx.and_then(|k| self.model.history.get(k)).cloned()
                     && !self.model.busy()
                     && self.model.consent
                 {
                     self.model.mode = Mode::DryRun;
                     self.settings.mode = Mode::DryRun;
                     self.store.save_settings(&self.settings);
-                    self.start_task(r.title);
+                    self.start_task_in(r.prompt().to_string(), Some(Mode::DryRun), true);
                     self.show_popover();
                 }
             }
             Hit::CopyLog => {
+                let visible = history::filtered_indices(&self.model.history, &self.pages[i].history.query);
                 let sel = self.pages[i].history.selected;
-                if let Some(r) = self.model.history.get(sel) {
+                let idx = if visible.contains(&sel) {
+                    Some(sel)
+                } else {
+                    visible.first().copied()
+                };
+                if let Some(r) = idx.and_then(|k| self.model.history.get(k)) {
                     self.pages[i].history.copied = system::copy(self.pages[i].hwnd, &history::log(r));
                 }
             }
-            Hit::Tab(t) => self.pages[i].settings.tab = t,
             Hit::Toggle(setting) => self.toggle(setting),
             Hit::RunOnboarding => {
                 let hwnd = self.pages[i].hwnd;
@@ -1322,7 +1570,9 @@ impl App {
                 }
             }
             Hit::Retry => self.retry_brain(),
-            _ => {}
+            other => {
+                let _ = self.settings_click(i, other);
+            }
         }
         self.relayout_pages();
         self.relayout();
@@ -1332,7 +1582,8 @@ impl App {
     fn open_models(&mut self) {
         self.open_page(PageKind::Settings);
         if let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Settings) {
-            self.pages[i].settings.tab = 1;
+            self.pages[i].settings.tab = 2;
+            self.pages[i].settings.scroll = 0.0;
             self.layout_page(i);
         }
     }
@@ -1379,6 +1630,13 @@ impl App {
             WM_KEYDOWN if self.pages[i].kind == PageKind::Onboarding => {
                 self.onboarding_key(i, wparam.0 as u16);
                 Some(LRESULT(0))
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if self.pages[i].kind == PageKind::Settings => {
+                if self.record_shortcut_key(i, wparam.0 as u16) {
+                    Some(LRESULT(0))
+                } else {
+                    None
+                }
             }
             WM_PAINT => {
                 let palette = self.palette;
@@ -1431,14 +1689,15 @@ impl App {
                 if pg.kind == PageKind::Onboarding {
                     pg.setup.scroll = (pg.setup.scroll - delta).clamp(0.0, pg.max_scroll);
                     self.layout_page(i);
+                } else if pg.kind == PageKind::Settings {
+                    pg.settings.scroll = (pg.settings.scroll - delta).clamp(0.0, pg.max_scroll);
+                    self.layout_page(i);
                 } else if pg.kind == PageKind::History {
-                    if (pt.x as f32 / pg.scale) < 230.0 {
-                        let max = (n * 34.0 + 3.0 * 24.0 + 24.0 - history::HEIGHT).max(0.0);
+                    if (pt.x as f32 / pg.scale) < 240.0 {
+                        let max = (n * 34.0 + 3.0 * 24.0 + 64.0 - history::HEIGHT).max(0.0);
                         pg.history.list_scroll = (pg.history.list_scroll - delta).clamp(0.0, max);
                     } else {
-                        let steps = self.model.history.get(pg.history.selected).map_or(0, |r| r.steps.len()) as f32;
-                        let max = (steps * 40.0 + 160.0 - history::HEIGHT).max(0.0);
-                        pg.history.detail_scroll = (pg.history.detail_scroll - delta).clamp(0.0, max);
+                        pg.history.detail_scroll = (pg.history.detail_scroll - delta).clamp(0.0, pg.max_scroll);
                     }
                     self.layout_page(i);
                 }
@@ -1482,9 +1741,34 @@ impl App {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // SAFETY: removes our icon.
+        self.reset_session();
+        self.mic = None;
+        self.speaker.shutdown();
+        self.voice_player.shutdown();
+        self.cancel_speech_download();
+        self.draw_overlay = None;
+        self.unregister_shortcuts();
+        // SAFETY: clean up hooks, tray icon, icons, and GDI objects owned by this app.
         unsafe {
+            if !self.win_event_hook.is_invalid() {
+                let _ = UnhookWinEvent(self.win_event_hook);
+            }
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
+            if let Some(icon) = self.tray_icon.take() {
+                let _ = DestroyIcon(icon);
+            }
+            if let Some(icon) = self.app_icon_big.take() {
+                let _ = DestroyIcon(icon);
+            }
+            if let Some(icon) = self.app_icon_small.take() {
+                let _ = DestroyIcon(icon);
+            }
+            if !self.edit_brush.is_invalid() {
+                let _ = DeleteObject(self.edit_brush.into());
+            }
+            if !self.edit_font.is_invalid() {
+                let _ = DeleteObject(self.edit_font.into());
+            }
         }
         self.stop_brain();
         self.free_brushes();
@@ -1492,11 +1776,18 @@ impl App {
     }
 }
 
-/// On the task thread: the session's config, the Windows backends and the
-/// user monitor (Esc twice, takeover) plus the Stop button.
-fn prepare(
+/// On the session worker thread: full client config (Private mode, Drive consent,
+/// interactive confirmations, drawing & voice capabilities), Windows backends,
+/// and user monitor (Esc twice, takeover, Stop button).
+#[allow(clippy::too_many_arguments)]
+fn prepare_full(
     mode: Mode,
     target_hwnd: isize,
+    private_app_name: Option<&str>,
+    drive_consent: bool,
+    confirmations: Option<bool>,
+    drawing_on: bool,
+    drawings_visible: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<
     (
@@ -1509,7 +1800,26 @@ fn prepare(
     win::init()?;
     let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
     cfg.mode = mode;
-    let binding = if mode == Mode::Background {
+    cfg.drive_consent = drive_consent;
+    cfg.confirm = if confirmations == Some(false) {
+        freefall_client_core::safety::ConfirmPolicy::Approve
+    } else {
+        freefall_client_core::safety::ConfirmPolicy::Ask
+    };
+    cfg.confirmations = confirmations;
+    cfg.extra_capabilities.push("live".into());
+    cfg.extra_capabilities.push("voice.out".into());
+    if drawing_on {
+        cfg.extra_capabilities.push("draw".into());
+        if drawings_visible {
+            cfg.extra_capabilities.push("draw.visible".into());
+        }
+    }
+
+    let binding = if let Some(name) = private_app_name {
+        let b = win::find_target(name).map_err(|_| format!("Private mode: open {name} first, then try again."))?;
+        Some((b, name.to_string()))
+    } else if mode == Mode::Background {
         if target_hwnd == 0 {
             return Err("Background mode acts in one app: click into it, then open Freefall again.".into());
         }
@@ -1522,6 +1832,7 @@ fn prepare(
     } else {
         None
     };
+
     let backends = win::backends(binding.as_ref().map(|b| b.0), mode == Mode::Background)?;
     if let Some((b, name)) = &binding {
         let displays = backends.capture.displays();
@@ -1618,11 +1929,36 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             a.hide_popover();
             LRESULT(0)
         }),
-        WM_APP_OPEN | WM_HOTKEY => with_app(|a| {
-            if a.visible() && msg == WM_HOTKEY {
-                a.hide_popover();
-            } else {
-                a.show_popover();
+        WM_APP_OPEN => with_app(|a| {
+            a.show_popover();
+            LRESULT(0)
+        }),
+        WM_HOTKEY => with_app(|a| {
+            match wparam.0 as i32 {
+                HOTKEY_OPEN_ID => {
+                    if a.visible() {
+                        a.hide_popover();
+                    } else {
+                        a.show_popover();
+                    }
+                }
+                HOTKEY_TALK_ID => {
+                    if !a.model.listening {
+                        a.talk_held = true;
+                        a.start_listening();
+                    }
+                }
+                HOTKEY_STOP_ID => {
+                    a.stop.store(true, Ordering::SeqCst);
+                    a.stop_speech();
+                    if a.model.live {
+                        a.set_live(false);
+                    }
+                    if let Some(tx) = a.worker_tx.take() {
+                        let _ = tx.send(WorkerCmd::Stop);
+                    }
+                }
+                _ => {}
             }
             LRESULT(0)
         }),
@@ -1813,8 +2149,20 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     if msg == WM_LBUTTONUP
         && let Some(r) = with_app(|a| {
             let (x, y) = dip(lparam, a.companion.surface.as_ref().map_or(1.0, |s| s.scale));
-            if a.companion.scene.hit(x, y) == Some(Hit::Stop) {
-                a.stop.store(true, Ordering::SeqCst);
+            match a.companion.scene.hit(x, y) {
+                Some(Hit::Stop) => {
+                    a.stop.store(true, Ordering::SeqCst);
+                    a.stop_speech();
+                    if a.model.live {
+                        a.set_live(false);
+                    }
+                    if let Some(tx) = a.worker_tx.take() {
+                        let _ = tx.send(WorkerCmd::Stop);
+                    }
+                }
+                Some(Hit::ConfirmApprove) => a.reply_confirm(true),
+                Some(Hit::ConfirmCancel) => a.reply_confirm(false),
+                _ => {}
             }
             LRESULT(0)
         })

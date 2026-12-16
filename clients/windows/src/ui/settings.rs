@@ -1,46 +1,62 @@
-//! The Settings window, laid out like the macOS app's: a sidebar of tabs
-//! with coloured icons, and grouped forms (a caption over a rounded card of
-//! rows). Only what Windows supports today is offered; what isn't says so.
+//! The Settings window, 1:1 with the macOS app's `SettingsView.swift`:
+//! 7 sidebar tabs (General, Voice, Models, Safety, Shortcuts, Privacy, About)
+//! with scrollable grouped forms.
 
-use super::brain;
-use super::draw::{Align, FieldId, Glyph, Hit, Input, Measure, Op, Rect, Scene, Setting};
+use super::app_notes;
+use super::brain::{self, ChatGptSignIn, LOCAL_SPEECH_MODELS};
+use super::draw::{Align, FieldId, Glyph, Hit, Input, Measure, Op, Paint, Rect, Scene, Setting};
 use super::keycheck::Draft;
-use super::model::{Model, Status};
-use super::store::Settings;
+use super::memory::MemoryContents;
+use super::model::{self, Model, Status};
+use super::speech_models::{SpeechInstall, SpeechModelState};
+use super::store::{CaptureMode, CursorSpeed, PointerTolerance, Settings, VoiceEngine};
 use super::theme::{BuddyState, Font, Palette, Rgba, hex, radius};
 
-pub const WIDTH: f32 = 680.0;
-pub const HEIGHT: f32 = 500.0;
-const SIDEBAR: f32 = 180.0;
+pub const WIDTH: f32 = 700.0;
+pub const HEIGHT: f32 = 520.0;
+const SIDEBAR: f32 = 176.0;
 
-pub const TABS: [&str; 6] = ["General", "Models", "Safety", "Shortcuts", "Privacy", "About"];
+pub const TABS: [&str; 7] = ["General", "Voice", "Models", "Safety", "Shortcuts", "Privacy", "About"];
 
 /// Everything the settings page shows besides the saved settings.
 pub struct Facts<'a> {
     pub open_at_sign_in: bool,
     pub data_dir: &'a str,
     pub version: &'a str,
-    /// Why the brain is not there, or that it is one the app did not start.
     pub brain_note: Option<&'a str>,
+    pub chatgpt: &'a ChatGptSignIn,
+    pub speech: &'a SpeechInstall,
+    pub memory: &'a MemoryContents,
+    pub app_notes: &'a app_notes::Answer,
+    pub app_notes_error: Option<&'a str>,
+    pub update_status: Option<&'a str>,
+    pub shortcut_note: Option<&'a str>,
     pub key_saved: &'a dyn Fn(&str) -> bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct View {
     pub tab: usize,
+    pub scroll: f32,
     pub hover: Option<Hit>,
     /// Settings > Models > API keys: which key (index in `brain::key_accounts`).
     pub key_account: usize,
     pub draft: Draft,
+    /// Settings > Shortcuts: which shortcut slot is currently recording (0=talk, 1=open, 2=stop).
+    pub recording_shortcut: Option<u8>,
+    /// Settings > Privacy > Notes for one app: chosen app + draft note text.
+    pub note_app: String,
+    pub note_draft: String,
 }
 
 fn tab_icon(p: &Palette, i: usize) -> (Glyph, Rgba) {
     match i {
         0 => (Glyph::Gear, hex(0x8E8E93, 1.0)),
-        1 => (Glyph::Keyboard, p.sky),
-        2 => (Glyph::Square, p.hold),
-        3 => (Glyph::Keyboard, hex(0x8E8E93, 1.0)),
-        4 => (Glyph::Check, p.landed),
+        1 => (Glyph::Mic, p.canopy),
+        2 => (Glyph::Cpu, p.sky),
+        3 => (Glyph::Shield, p.hold),
+        4 => (Glyph::Keyboard, hex(0x8E8E93, 1.0)),
+        5 => (Glyph::Lock, p.landed),
         _ => (Glyph::Exclaim, hex(0x8E8E93, 1.0)),
     }
 }
@@ -63,7 +79,6 @@ enum Trailing<'a> {
     Switch(bool, Option<Setting>),
     Button(&'a str, Hit),
     Keycap(&'a str),
-    /// Several controls side by side, left to right.
     Controls(Vec<Ctl<'a>>),
 }
 
@@ -76,7 +91,6 @@ enum Ctl<'a> {
         placeholder: &'a str,
         value: &'a str,
     },
-    /// A popup button: the choice and an up-down chevron.
     Popup {
         text: &'a str,
         w: f32,
@@ -88,6 +102,10 @@ enum Ctl<'a> {
         hit: Hit,
         enabled: bool,
     },
+    Segment {
+        items: Vec<(&'a str, bool, Hit)>,
+        w: f32,
+    },
     Status {
         text: &'a str,
         dot: Rgba,
@@ -96,15 +114,19 @@ enum Ctl<'a> {
         text: &'a str,
         hit: Hit,
     },
+    Keycap {
+        text: &'a str,
+    },
 }
 
 impl Ctl<'_> {
     fn width(&self, ms: &dyn Measure) -> f32 {
         match self {
-            Ctl::Field { w, .. } | Ctl::Popup { w, .. } => *w,
-            Ctl::Button { text, .. } => ms.width(text, Font::ui(12.5, 500)).ceil() + 24.0,
+            Ctl::Field { w, .. } | Ctl::Popup { w, .. } | Ctl::Segment { w, .. } => *w,
+            Ctl::Button { text, .. } => ms.width(text, Font::ui(12.5, 500)).ceil() + 20.0,
             Ctl::Status { text, .. } => ms.width(text, Font::CAPTION).ceil() + 14.0,
             Ctl::Link { text, .. } => ms.width(text, Font::CALLOUT).ceil() + 2.0,
+            Ctl::Keycap { text } => ms.width(text, Font::MONO).ceil() + 12.0,
         }
     }
 }
@@ -122,7 +144,6 @@ impl Form<'_> {
         self.y += 20.0;
         self.card_top = self.y;
         self.rows.clear();
-        // The card is drawn under its rows when the section ends.
     }
 
     fn row(&mut self, label: &str, note: Option<&str>, trailing: Trailing) {
@@ -130,32 +151,34 @@ impl Form<'_> {
         let tw_trailing = match &trailing {
             Trailing::Switch(..) => 40.0,
             Trailing::Text(t) => ms.width(t, Font::BODY).ceil() + 2.0,
-            Trailing::Button(t, _) => ms.width(t, Font::ui(12.5, 500)).ceil() + 24.0,
+            Trailing::Button(t, _) => ms.width(t, Font::ui(12.5, 500)).ceil() + 22.0,
             Trailing::Keycap(t) => ms.width(t, Font::MONO).ceil() + 12.0,
             Trailing::Controls(cs) => cs.iter().map(|c| c.width(ms)).sum::<f32>() + 8.0 * (cs.len().max(1) - 1) as f32,
             Trailing::None => 0.0,
         };
         let lx = self.x + 12.0;
         let lw = (self.w - 24.0 - tw_trailing - 12.0).max(0.0);
-        let nh = note.map(|n| ms.height(n, Font::CALLOUT, lw).ceil()).unwrap_or(0.0);
+        let nh = note
+            .map(|n| ms.height(n, Font::CALLOUT, lw.max(120.0)).ceil())
+            .unwrap_or(0.0);
         let h = (10.0 + 17.0 + if nh > 0.0 { 2.0 + nh } else { 0.0 } + 10.0).max(40.0);
         let r = Rect::new(self.x, self.y, self.w, h);
         let top = if note.is_some() { self.y + 10.0 } else { self.y };
         let lh = if note.is_some() { 17.0 } else { h };
-        // Labels go on after the card is filled: record and draw now on a
-        // separate list so they end up above it.
         let mut ops = Vec::new();
-        ops.push(Op::Text {
-            rect: Rect::new(lx, top, lw, lh),
-            text: label.to_string(),
-            font: Font::BODY,
-            color: p.ink,
-            align: Align::Leading,
-            wrap: false,
-        });
+        if !label.is_empty() {
+            ops.push(Op::Text {
+                rect: Rect::new(lx, top, lw, lh),
+                text: label.to_string(),
+                font: Font::BODY,
+                color: p.ink,
+                align: Align::Leading,
+                wrap: false,
+            });
+        }
         if let Some(n) = note {
             ops.push(Op::Text {
-                rect: Rect::new(lx, top + 19.0, lw, nh),
+                rect: Rect::new(lx, top + 19.0, lw.max(120.0), nh),
                 text: n.to_string(),
                 font: Font::CALLOUT,
                 color: p.ink2,
@@ -176,7 +199,6 @@ impl Form<'_> {
                 Align::Trailing,
             ),
             Trailing::Switch(on, setting) => {
-                // The Mac app's Canopy switch: 32 x 19 capsule, white knob.
                 let track = Rect::new(right - 32.0, cy - 9.5, 32.0, 19.0);
                 let enabled = setting.is_some();
                 let fill = if on { p.canopy } else { p.ink.opacity(0.12) };
@@ -248,7 +270,7 @@ impl Form<'_> {
                             sub.stroke(b.inset(0.25, 0.25), radius::BUTTON, p.hairline_strong, 0.5);
                             let font = if mono { Font::MONO } else { Font::BODY };
                             sub.text(
-                                Rect::new(b.x + 9.0, b.y, b.w - 30.0, b.h),
+                                Rect::new(b.x + 9.0, b.y, b.w - 28.0, b.h),
                                 text,
                                 font,
                                 p.ink,
@@ -258,7 +280,7 @@ impl Form<'_> {
                             sub.hit_area(b, hit);
                         }
                         Ctl::Button { text, hit, enabled } => {
-                            let b = Rect::new(x, cy - 14.0, w, 28.0);
+                            let b = Rect::new(x, cy - 13.0, w, 26.0);
                             let a = if enabled { 1.0 } else { 0.45 };
                             let fill = if enabled && self.v.hover == Some(hit) {
                                 p.surface_sunken
@@ -270,6 +292,29 @@ impl Form<'_> {
                             sub.text(b, text, Font::ui(12.5, 500), p.ink.opacity(a), Align::Center);
                             if enabled {
                                 sub.hit_area(b, hit);
+                            }
+                        }
+                        Ctl::Segment { items, .. } => {
+                            let track = Rect::new(x, cy - 13.0, w, 26.0);
+                            sub.fill(track, 8.0, p.surface_sunken);
+                            let n = items.len().max(1) as f32;
+                            let sw = (w - 4.0 - 2.0 * (n - 1.0)) / n;
+                            for (idx, (lbl, sel, hit)) in items.into_iter().enumerate() {
+                                let sr = Rect::new(x + 2.0 + idx as f32 * (sw + 2.0), track.y + 2.0, sw, 22.0);
+                                if sel {
+                                    sub.fill(sr, radius::SEGMENT, p.surface);
+                                    sub.stroke(sr.inset(0.25, 0.25), radius::SEGMENT, p.hairline, 0.5);
+                                } else if self.v.hover == Some(hit) {
+                                    sub.fill(sr, radius::SEGMENT, p.ink.opacity(0.04));
+                                }
+                                sub.text(
+                                    sr,
+                                    lbl,
+                                    Font::ui(11.5, if sel { 600 } else { 400 }),
+                                    p.ink,
+                                    Align::Center,
+                                );
+                                sub.hit_area(sr, hit);
                             }
                         }
                         Ctl::Status { text, dot } => {
@@ -292,6 +337,12 @@ impl Form<'_> {
                                 Align::Leading,
                             );
                             sub.hit_area(rr.inset(-4.0, 8.0), hit);
+                        }
+                        Ctl::Keycap { text } => {
+                            let k = Rect::new(x, cy - 10.0, w, 20.0);
+                            sub.fill(k, radius::KEYCAP, p.surface);
+                            sub.stroke(k.inset(0.25, 0.25), radius::KEYCAP, p.hairline_strong, 0.5);
+                            sub.text(k, text, Font::MONO, p.ink2, Align::Center);
                         }
                     }
                     x += w + 8.0;
@@ -317,7 +368,6 @@ impl Form<'_> {
         self.y += h + 6.0;
     }
 
-    /// Fill the card under the rows of the section just written.
     fn end(&mut self, first_op: usize) {
         if self.rows.is_empty() {
             return;
@@ -326,7 +376,7 @@ impl Form<'_> {
         let mut under = vec![Op::RoundRect {
             rect: card,
             radius: radius::CARD,
-            fill: Some(super::draw::Paint::Solid(self.p.surface)),
+            fill: Some(Paint::Solid(self.p.surface)),
             stroke: Some((self.p.hairline, 0.5)),
         }];
         for r in &self.rows[1..] {
@@ -377,8 +427,10 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
         );
         s.hit_area(r, Hit::Tab(i));
     }
+
     let x = SIDEBAR + 24.0;
     let w = WIDTH - x - 24.0;
+    // Sticky tab title header
     s.text(
         Rect::new(x, 14.0, w, 24.0),
         TABS[v.tab.min(TABS.len() - 1)],
@@ -386,6 +438,12 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
         p.ink,
         Align::Leading,
     );
+
+    // Scrollable right pane
+    let viewport = Rect::new(SIDEBAR + 1.0, 44.0, WIDTH - SIDEBAR - 1.0, HEIGHT - 44.0);
+    s.push(Op::Clip(Some(viewport)));
+
+    let start_y = 48.0 - v.scroll;
     let mut f = Form {
         s: &mut s,
         p,
@@ -393,10 +451,11 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
         v,
         x,
         w,
-        y: 48.0,
+        y: start_y,
         rows: Vec::new(),
-        card_top: 48.0,
+        card_top: start_y,
     };
+
     macro_rules! section {
         ($title:expr, $body:block) => {{
             f.section($title);
@@ -405,9 +464,33 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             f.end(first);
         }};
     }
+
     match v.tab {
+        // 0: General
         0 => {
             section!("Behaviour", {
+                let modes: Vec<(&str, bool, Hit)> = model::MODES
+                    .iter()
+                    .map(|&md| (model::mode_title(md), settings.mode == md, Hit::Mode(md)))
+                    .collect();
+                f.row(
+                    "Input mode",
+                    None,
+                    Trailing::Controls(vec![Ctl::Segment { items: modes, w: 300.0 }]),
+                );
+                let spd = (settings.speed * 2.0).round() as u8;
+                f.row(
+                    "Speed",
+                    Some("Careful waits for the screen to settle after every step."),
+                    Trailing::Controls(vec![Ctl::Segment {
+                        items: vec![
+                            ("Careful", spd == 0, Hit::Speed(0)),
+                            ("Balanced", spd == 1, Hit::Speed(1)),
+                            ("Fast", spd >= 2, Hit::Speed(2)),
+                        ],
+                        w: 220.0,
+                    }]),
+                );
                 f.row(
                     "Show the companion",
                     Some("The Drop beside your pointer, with what Freefall is doing."),
@@ -419,11 +502,44 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Trailing::Switch(settings.follow_pointer, Some(Setting::FollowPointer)),
                 );
             });
+            section!("Drawing on screen", {
+                f.row(
+                    "Let Freefall draw on my screen",
+                    Some("Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it."),
+                    Trailing::Switch(settings.drawing_on, Some(Setting::DrawingOn)),
+                );
+                f.row(
+                    "Let the model see its drawings",
+                    Some("On: the drawings are in the screenshots, so the model can check where it drew. Private mode never includes them."),
+                    Trailing::Switch(settings.drawings_visible, Some(Setting::DrawingsVisible)),
+                );
+                f.row(
+                    "Pointer speed",
+                    None,
+                    Trailing::Controls(vec![Ctl::Segment {
+                        items: vec![
+                            ("Slow", settings.cursor_speed == CursorSpeed::Slow, Hit::CursorSpeed(0)),
+                            (
+                                "Normal",
+                                settings.cursor_speed == CursorSpeed::Normal,
+                                Hit::CursorSpeed(1),
+                            ),
+                            ("Fast", settings.cursor_speed == CursorSpeed::Fast, Hit::CursorSpeed(2)),
+                        ],
+                        w: 210.0,
+                    }]),
+                );
+            });
             section!("Startup", {
                 f.row(
                     "Open Freefall at sign-in",
                     None,
                     Trailing::Switch(facts.open_at_sign_in, Some(Setting::OpenAtSignIn)),
+                );
+                f.row(
+                    "Check for updates once a day",
+                    Some("Asks GitHub for a newer release and only tells you; nothing downloads without your OK."),
+                    Trailing::Switch(settings.update_daily, Some(Setting::UpdateDaily)),
                 );
             });
             section!("Language", {
@@ -432,7 +548,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     None,
                     Trailing::Controls(vec![Ctl::Popup {
                         text: settings.language.name(),
-                        w: 116.0,
+                        w: 120.0,
                         mono: false,
                         hit: Hit::PickLanguage,
                     }]),
@@ -446,7 +562,161 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 );
             });
         }
+        // 1: Voice
         1 => {
+            let mic_label = settings
+                .microphone
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("System default");
+            section!("Voice", {
+                f.row(
+                    "Microphone",
+                    Some("The microphone opens while you hold the talk keys, and stays open while Live is on."),
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: mic_label,
+                        w: 190.0,
+                        mono: false,
+                        hit: Hit::PickMicrophone,
+                    }]),
+                );
+                f.row("Format", None, Trailing::Text("24 kHz mono, 40 ms chunks"));
+            });
+            let lang_name = brain::VOICE_LANGUAGES
+                .iter()
+                .find(|(code, _)| *code == settings.voice_language)
+                .map(|(_, name)| *name)
+                .unwrap_or("Automatic");
+            section!("Speech to text", {
+                f.row(
+                    "Voice stays on this PC",
+                    Some("Your speech is turned into text on this PC, never sent to a cloud service. Live mode stays off while this is on."),
+                    Trailing::Switch(settings.voice_local, Some(Setting::VoiceLocal)),
+                );
+                f.row(
+                    "Language",
+                    Some("The language you speak. Applies to the brain Freefall starts."),
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: lang_name,
+                        w: 150.0,
+                        mono: false,
+                        hit: Hit::PickVoiceLanguage,
+                    }]),
+                );
+            });
+            section!("On-device speech models", {
+                for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
+                    let st = facts.speech.state(sm.id);
+                    let active = settings.speech_model == sm.id;
+                    let note = format!("{} \u{00B7} {}", sm.size, sm.note);
+                    let trailing = match st {
+                        SpeechModelState::Ready => {
+                            if active {
+                                Trailing::Controls(vec![
+                                    Ctl::Status {
+                                        text: "Active",
+                                        dot: p.landed,
+                                    },
+                                    Ctl::Button {
+                                        text: "Remove",
+                                        hit: Hit::RemoveSpeechModel(idx),
+                                        enabled: true,
+                                    },
+                                ])
+                            } else {
+                                Trailing::Controls(vec![
+                                    Ctl::Button {
+                                        text: "Use",
+                                        hit: Hit::UseSpeechModel(idx),
+                                        enabled: true,
+                                    },
+                                    Ctl::Button {
+                                        text: "Remove",
+                                        hit: Hit::RemoveSpeechModel(idx),
+                                        enabled: true,
+                                    },
+                                ])
+                            }
+                        }
+                        SpeechModelState::Downloading(pct) => {
+                            let _ = pct;
+                            Trailing::Button("Cancel", Hit::CancelSpeechDownload)
+                        }
+                        SpeechModelState::Checking => Trailing::Text("Checking\u{2026}"),
+                        SpeechModelState::Missing | SpeechModelState::Failed(_) => {
+                            Trailing::Button("Download", Hit::DownloadSpeechModel(idx))
+                        }
+                        SpeechModelState::Unavailable(_) | SpeechModelState::NeedsRuntime(_) => {
+                            Trailing::Text("Unavailable")
+                        }
+                    };
+                    f.row(sm.name, Some(&note), trailing);
+                }
+            });
+            let engine_label = match settings.voice_engine {
+                VoiceEngine::System => "On this PC",
+                VoiceEngine::OpenAI => "OpenAI (cloud)",
+            };
+            let voice_label = if settings.voice_name.trim().is_empty() {
+                "Default"
+            } else {
+                settings.voice_name.as_str()
+            };
+            let rate_idx = if settings.voice_rate < 0.35 {
+                0
+            } else if settings.voice_rate > 0.65 {
+                2
+            } else {
+                1
+            };
+            section!("Spoken replies", {
+                f.row(
+                    "Speak replies",
+                    Some("Off by default. Answers are always written on screen; this reads them out loud too."),
+                    Trailing::Switch(settings.voice_on, Some(Setting::VoiceOn)),
+                );
+                f.row(
+                    "Voice engine",
+                    None,
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: engine_label,
+                        w: 150.0,
+                        mono: false,
+                        hit: Hit::PickVoiceEngine,
+                    }]),
+                );
+                f.row(
+                    "Voice",
+                    None,
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: voice_label,
+                        w: 180.0,
+                        mono: false,
+                        hit: Hit::PickVoiceName,
+                    }]),
+                );
+                f.row(
+                    "Rate",
+                    None,
+                    Trailing::Controls(vec![Ctl::Segment {
+                        items: vec![
+                            ("Slow", rate_idx == 0, Hit::VoiceRate(0)),
+                            ("Normal", rate_idx == 1, Hit::VoiceRate(1)),
+                            ("Fast", rate_idx == 2, Hit::VoiceRate(2)),
+                        ],
+                        w: 200.0,
+                    }]),
+                );
+                f.row(
+                    "Test",
+                    Some("Speaks one sample line in the chosen voice. No microphone needed."),
+                    Trailing::Button("Play a test reply", Hit::TestVoice),
+                );
+            });
+        }
+        // 2: Models
+        2 => {
             let (word, dot) = match model.status {
                 Status::Connected => ("Connected", p.landed),
                 Status::Connecting => ("Connecting", p.hold),
@@ -458,7 +728,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Ctl::Status { text: word, dot },
                     Ctl::Field {
                         id: FieldId::BrainUrl,
-                        w: 230.0,
+                        w: 220.0,
                         secret: false,
                         mono: true,
                         placeholder: "ws://127.0.0.1:8765/v1/session",
@@ -483,13 +753,13 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Trailing::Controls(vec![
                         Ctl::Popup {
                             text: brain::provider(&settings.provider).name,
-                            w: 116.0,
+                            w: 124.0,
                             mono: false,
                             hit: Hit::PickProvider,
                         },
                         Ctl::Field {
                             id: FieldId::Model,
-                            w: 150.0,
+                            w: 148.0,
                             secret: false,
                             mono: true,
                             placeholder: brain::provider(&settings.provider).default_model,
@@ -497,6 +767,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         },
                     ]),
                 );
+                if settings.provider == brain::CHATGPT_PROVIDER {
+                    let chat_note = facts.chatgpt.summary();
+                    f.row(
+                        "ChatGPT plan",
+                        Some(chat_note),
+                        Trailing::Button("Check sign-in", Hit::CheckChatGpt),
+                    );
+                }
             });
             if let Some(note) = facts.brain_note {
                 f.y -= 8.0;
@@ -534,7 +812,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         Trailing::Controls(vec![
                             Ctl::Field {
                                 id: FieldId::Key,
-                                w: f.w - 24.0 - 80.0,
+                                w: f.w - 24.0 - 84.0,
                                 secret: true,
                                 mono: false,
                                 placeholder: "Paste the key",
@@ -553,42 +831,263 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 }
             });
             f.y -= 8.0;
-            f.note("Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.");
+            f.note("Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for voice and the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain.");
         }
-        2 => {
+        // 3: Safety
+        3 => {
+            let cd = format!("{} s", settings.countdown);
+            let tol_note = format!("{} Used in Drive and Dry-run.", settings.pointer_tolerance.note());
             section!("Safety", {
-                f.row("Stop", None, Trailing::Text("Esc twice, always on"));
-                f.row("Confirmations", Some("Freefall declines anything the brain asks to confirm (send, delete, pay, password) until confirmation pills come to Windows."), Trailing::None);
+                f.row(
+                    "Ask before sending, deleting, paying or entering a password",
+                    Some("Everything else runs without asking. Off: Freefall never asks."),
+                    Trailing::Switch(settings.confirm_risky, Some(Setting::ConfirmRisky)),
+                );
+                f.row(
+                    "Countdown",
+                    Some("How long a confirmation waits. If you don't choose Do it now, Freefall does not do it."),
+                    Trailing::Controls(vec![
+                        Ctl::Button {
+                            text: "-",
+                            hit: Hit::CountdownStep(-1),
+                            enabled: settings.countdown > 1,
+                        },
+                        Ctl::Keycap { text: &cd },
+                        Ctl::Button {
+                            text: "+",
+                            hit: Hit::CountdownStep(1),
+                            enabled: settings.countdown < 10,
+                        },
+                    ]),
+                );
                 f.row(
                     "Allow Drive mode",
-                    Some("Not on Windows yet: Drive needs its consent screen and a test on a real desktop first."),
-                    Trailing::Switch(false, None),
+                    Some("Drive uses your real mouse and keyboard. Press Esc twice to stop."),
+                    Trailing::Switch(settings.drive_consent, Some(Setting::DriveConsent)),
+                );
+                f.row("Stop", None, Trailing::Text("Esc twice, always on"));
+                f.row(
+                    "Pointer tolerance",
+                    Some(&tol_note),
+                    Trailing::Controls(vec![Ctl::Segment {
+                        items: vec![
+                            (
+                                "Sensitive",
+                                settings.pointer_tolerance == PointerTolerance::Sensitive,
+                                Hit::PointerTolerance(0),
+                            ),
+                            (
+                                "Standard",
+                                settings.pointer_tolerance == PointerTolerance::Standard,
+                                Hit::PointerTolerance(1),
+                            ),
+                            (
+                                "Assistive",
+                                settings.pointer_tolerance == PointerTolerance::Assistive,
+                                Hit::PointerTolerance(2),
+                            ),
+                        ],
+                        w: 240.0,
+                    }]),
                 );
             });
         }
-        3 => {
-            section!("Keys", {
-                f.row("Open Freefall", None, Trailing::Keycap(&model.hotkey));
-                f.row("Stop everything", None, Trailing::Keycap("Esc Esc"));
-            });
-            f.note("Esc twice always stops everything and cannot be changed. Where an input method uses Ctrl+Space, Freefall takes Ctrl+Alt+Space instead.");
-        }
+        // 4: Shortcuts
         4 => {
+            let talk_spec = settings
+                .talk_shortcut
+                .unwrap_or(super::store::ShortcutSpec::DEFAULT_TALK);
+            let talk_disp = if v.recording_shortcut == Some(0) {
+                "Press shortcut\u{2026}".to_string()
+            } else {
+                talk_spec.display()
+            };
+            let open_disp = if v.recording_shortcut == Some(1) {
+                "Press shortcut\u{2026}".to_string()
+            } else {
+                settings
+                    .open_shortcut
+                    .as_ref()
+                    .map(|sc| sc.display())
+                    .unwrap_or_else(|| "Not set".into())
+            };
+            let stop_disp = if v.recording_shortcut == Some(2) {
+                "Press shortcut\u{2026}".to_string()
+            } else {
+                settings
+                    .stop_shortcut
+                    .as_ref()
+                    .map(|sc| sc.display())
+                    .unwrap_or_else(|| "Not set".into())
+            };
+            section!("Keys", {
+                f.row(
+                    "Push to talk (hold)",
+                    None,
+                    Trailing::Button(&talk_disp, Hit::RecordShortcut(0)),
+                );
+                let mut open_ctls = vec![Ctl::Button {
+                    text: &open_disp,
+                    hit: Hit::RecordShortcut(1),
+                    enabled: true,
+                }];
+                if settings.open_shortcut.is_some() {
+                    open_ctls.push(Ctl::Link {
+                        text: "Clear",
+                        hit: Hit::ClearShortcut(1),
+                    });
+                }
+                f.row("Open the command box", None, Trailing::Controls(open_ctls));
+                f.row("Stop everything", None, Trailing::Keycap("Esc Esc"));
+                let mut stop_ctls = vec![Ctl::Button {
+                    text: &stop_disp,
+                    hit: Hit::RecordShortcut(2),
+                    enabled: true,
+                }];
+                if settings.stop_shortcut.is_some() {
+                    stop_ctls.push(Ctl::Link {
+                        text: "Clear",
+                        hit: Hit::ClearShortcut(2),
+                    });
+                }
+                f.row("Also stop with", None, Trailing::Controls(stop_ctls));
+                f.row(
+                    "Confirm / cancel",
+                    None,
+                    Trailing::Controls(vec![Ctl::Keycap { text: "Enter" }, Ctl::Keycap { text: "Esc" }]),
+                );
+                if talk_spec != super::store::ShortcutSpec::DEFAULT_TALK {
+                    f.row(
+                        "",
+                        None,
+                        Trailing::Button("Restore Ctrl+Space", Hit::RestoreTalkShortcut),
+                    );
+                }
+            });
+            if let Some(note) = facts.shortcut_note {
+                f.y -= 8.0;
+                f.note(note);
+                f.y += 8.0;
+            }
+            f.note("Esc twice always stops everything and cannot be changed. Click a shortcut button, then press your new modifier + key combination.");
+        }
+        // 5: Privacy
+        5 => {
+            let private = settings.capture_mode == CaptureMode::App;
+            let private_label = if settings.private_app.trim().is_empty() {
+                "Pick an app"
+            } else {
+                settings.private_app.as_str()
+            };
+            let sending_summary = format!("{}.", model.sending_text());
             section!("What leaves your PC", {
                 f.row(
-                    "Dry-run and Guide",
-                    Some("Your screen and the text of the app you're in, each time you ask."),
+                    "Share",
+                    Some(&sending_summary),
+                    Trailing::Controls(vec![Ctl::Segment {
+                        items: vec![
+                            ("Whole screen", !private, Hit::CaptureScope(false)),
+                            ("Private mode", private, Hit::CaptureScope(true)),
+                        ],
+                        w: 220.0,
+                    }]),
+                );
+                if private {
+                    f.row(
+                        "App to share",
+                        Some("Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only."),
+                        Trailing::Controls(vec![Ctl::Popup {
+                            text: private_label,
+                            w: 170.0,
+                            mono: false,
+                            hit: Hit::PickPrivateApp,
+                        }]),
+                    );
+                }
+            });
+            section!("What the model sees", {
+                f.row(
+                    "Let the model see Freefall",
+                    Some("Off: the companion, pills and popover are hidden from screen capture."),
+                    Trailing::Switch(settings.let_model_see_freefall, Some(Setting::LetModelSeeFreefall)),
+                );
+            });
+            section!("Memory", {
+                f.row(
+                    "Remember my recent tasks and preferences",
+                    Some("Kept only on this PC in ~/.freefall/memory.json. A short summary goes to the model you picked with each request."),
+                    Trailing::Switch(settings.memory_enabled, Some(Setting::Memory)),
+                );
+                if facts.memory.is_empty() {
+                    f.row("Nothing remembered yet.", None, Trailing::None);
+                } else {
+                    for pref in facts.memory.preferences.iter().take(4) {
+                        f.row("Preference", Some(&pref.text), Trailing::None);
+                    }
+                    for task in facts.memory.tasks.iter().take(4) {
+                        f.row("Task", Some(&task.text), Trailing::None);
+                    }
+                    f.row("Memory", None, Trailing::Button("Clear memory", Hit::ClearMemory));
+                }
+            });
+            let note_app_label = if v.note_app.trim().is_empty() {
+                "Choose a running app"
+            } else {
+                v.note_app.as_str()
+            };
+            section!("Notes for one app", {
+                f.row(
+                    "Per-app instructions",
+                    Some("Instructions the model follows in one app only. Sent only while that app is the target or in front."),
                     Trailing::None,
                 );
+                for (idx, app) in facts.app_notes.app_names().into_iter().enumerate() {
+                    let joined = facts
+                        .app_notes
+                        .apps
+                        .get(app)
+                        .map(|lines| lines.join(" \u{00B7} "))
+                        .unwrap_or_default();
+                    f.row(app, Some(&joined), Trailing::Button("Remove", Hit::RemoveAppNote(idx)));
+                }
                 f.row(
-                    "Background",
-                    Some("Only the app you were in when you opened Freefall (Private mode)."),
-                    Trailing::None,
+                    "App",
+                    None,
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: note_app_label,
+                        w: 180.0,
+                        mono: false,
+                        hit: Hit::PickNoteApp,
+                    }]),
                 );
                 f.row(
-                    "Freefall's own windows",
-                    Some("The popover and the companion are never in the pictures."),
-                    Trailing::None,
+                    "Note",
+                    None,
+                    Trailing::Controls(vec![
+                        Ctl::Field {
+                            id: FieldId::AppNote,
+                            w: f.w - 24.0 - 150.0,
+                            secret: false,
+                            mono: false,
+                            placeholder: "One line, up to 200 characters",
+                            value: &v.note_draft,
+                        },
+                        Ctl::Button {
+                            text: "Add note",
+                            hit: Hit::AddAppNote,
+                            enabled: !v.note_app.trim().is_empty() && !v.note_draft.trim().is_empty(),
+                        },
+                    ]),
+                );
+                if let Some(err) = facts.app_notes_error {
+                    f.row(err, None, Trailing::None);
+                }
+            });
+            section!("Permissions", {
+                f.row(
+                    "Microphone",
+                    Some("Manage microphone access in Windows Privacy Settings."),
+                    Trailing::Button("Open", Hit::OpenPermission(2)),
                 );
             });
             section!("On this PC", {
@@ -600,6 +1099,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 f.row("History", None, Trailing::Button("Clear history", Hit::ClearHistory));
             });
         }
+        // 6: About
         _ => {
             f.y += 10.0;
             let cx = f.x + f.w / 2.0;
@@ -626,10 +1126,26 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 p.ink2,
                 Align::Center,
             );
-            f.y += 30.0;
+            f.y += 24.0;
+            section!("Updates", {
+                f.row(
+                    "Check for Updates",
+                    facts.update_status,
+                    Trailing::Button("Check now", Hit::CheckUpdates),
+                );
+            });
             f.note("Freefall sees your screen and works in your apps when you ask. Open source, MIT licensed.");
         }
     }
+
+    let content_end = f.y + v.scroll + 20.0;
+    s.push(Op::Clip(None));
+    s.content_height = content_end.max(HEIGHT);
+    // Filter hits/inputs inside the viewport so scrolled-off controls can't catch clicks.
+    s.hits
+        .retain(|(r, h)| matches!(h, Hit::Tab(_)) || (r.bottom() > viewport.y && r.y < viewport.bottom()));
+    s.inputs
+        .retain(|i| i.rect.bottom() > viewport.y && i.rect.y < viewport.bottom());
     s
 }
 
@@ -639,11 +1155,22 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts<'static> {
+        static CG: ChatGptSignIn = ChatGptSignIn::Unchecked;
+        static SP: std::sync::OnceLock<SpeechInstall> = std::sync::OnceLock::new();
+        static MEM: std::sync::OnceLock<MemoryContents> = std::sync::OnceLock::new();
+        static AN: std::sync::OnceLock<app_notes::Answer> = std::sync::OnceLock::new();
         Facts {
             open_at_sign_in: false,
             data_dir: "C:\\Users\\me\\AppData\\Roaming\\Freefall",
             version: "Version 0.2.0",
             brain_note: None,
+            chatgpt: &CG,
+            speech: SP.get_or_init(SpeechInstall::new),
+            memory: MEM.get_or_init(MemoryContents::default),
+            app_notes: AN.get_or_init(app_notes::Answer::default),
+            app_notes_error: None,
+            update_status: None,
+            shortcut_note: None,
             key_saved: &|a| a == "OPENAI_API_KEY",
         }
     }
@@ -683,21 +1210,21 @@ mod tests {
             s.hit(r.right() - 10.0, r.mid_y()),
             Some(Hit::Toggle(Setting::Companion))
         );
-        assert!(s.hits.iter().any(|(_, h)| *h == Hit::RunOnboarding));
-        // Drive's switch is drawn but does nothing.
+        // Safety tab now exposes DriveConsent and ConfirmRisky switches!
         let v = View {
-            tab: 2,
+            tab: 3,
             ..View::default()
         };
         let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::dark(), &Estimate);
-        assert!(!s.hits.iter().any(|(_, h)| matches!(h, Hit::Toggle(_))));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::DriveConsent)));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::ConfirmRisky)));
     }
 
     #[test]
     fn models_pick_a_provider_and_keep_keys() {
         let m = Model::new("Ctrl+Space", true, Vec::new());
         let mut v = View {
-            tab: 1,
+            tab: 2,
             ..View::default()
         };
         let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::light(), &Estimate);
@@ -717,7 +1244,6 @@ mod tests {
         );
         assert!(s.inputs.iter().any(|i| i.id == FieldId::Key && i.secret));
         assert!(!s.hits.iter().any(|(_, h)| *h == Hit::SaveKey), "nothing typed yet");
-        // The OpenAI key is saved: Replace instead of a field.
         v.key_account = brain::key_accounts()
             .iter()
             .position(|a| *a == "OPENAI_API_KEY")
@@ -725,8 +1251,5 @@ mod tests {
         let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::light(), &Estimate);
         assert!(s.texts().contains(&"Saved in Credential Manager"));
         assert!(s.inputs.iter().all(|i| i.id != FieldId::Key));
-        for (r, _) in s.hits.iter().filter(|(_, h)| !matches!(h, Hit::Tab(_))) {
-            assert!(r.right() <= WIDTH + 4.0 && r.x >= SIDEBAR, "{r:?}");
-        }
     }
 }

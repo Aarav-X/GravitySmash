@@ -64,7 +64,9 @@ fn field_id(n: usize) -> FieldId {
     match n {
         0 => FieldId::BrainUrl,
         1 => FieldId::Model,
-        _ => FieldId::Key,
+        2 => FieldId::Key,
+        3 => FieldId::AppNote,
+        _ => FieldId::HistorySearch,
     }
 }
 
@@ -73,6 +75,8 @@ fn field_index(id: FieldId) -> usize {
         FieldId::BrainUrl => 0,
         FieldId::Model => 1,
         FieldId::Key => 2,
+        FieldId::AppNote => 3,
+        FieldId::HistorySearch => 4,
     }
 }
 
@@ -93,11 +97,15 @@ impl App {
         let config = system::brain_config_text();
         let env = |k: &str| std::env::var(k).ok();
         let ollama = disclosure::base_url("ollama", &env, config.as_deref());
+        let live_spec = (self.model.live || self.wants_live).then_some(self.settings.live_provider.as_str());
+        let voice_local = self.settings.voice_stays_local();
         let recipients = disclosure::recipients(
             &self.settings.provider,
             &self.settings.model,
+            live_spec,
             self.key_saved("OPENAI_API_KEY"),
             ollama.as_deref(),
+            voice_local,
         );
         let consent = &self.settings.disclosure;
         self.model.consent = consent.covers(&recipients);
@@ -106,10 +114,13 @@ impl App {
         } else {
             None
         };
-        self.model.disclosure = disclosure::first_run(&recipients);
+        self.model.disclosure = disclosure::first_run(&recipients, voice_local, self.settings.memory_enabled);
         self.model.recipients = recipients;
+        self.model.provider_scripted = brain::provider(&self.settings.provider).scripted();
         let saved = self.saved_keys.clone();
-        self.model.offer = choice::offer(&self.settings.provider, &|a| saved.contains(&a));
+        self.model.offer = choice::offer(&self.settings.provider, self.chatgpt_sign_in.usable(), &|a| {
+            saved.contains(&a)
+        });
     }
 
     /// "I understand": the consent grows to name everyone who receives data now.
@@ -204,17 +215,21 @@ impl App {
     // ---- the brain the app starts ----
 
     fn brain_keys(&self) -> Vec<(String, String)> {
-        brain::brain_key_accounts(&self.settings.provider)
+        brain::brain_key_accounts(&self.settings.provider, &self.settings.live_provider)
             .into_iter()
             .map(|a| (a.to_string(), keys::read(a).unwrap_or_default()))
             .collect()
     }
 
     fn wanted_fingerprint(&self) -> u64 {
-        brain::fingerprint(
-            &brain::spec(&self.settings.provider, &self.settings.model),
-            &self.brain_keys(),
-        )
+        let mut keys = self.brain_keys();
+        if let Some(stt) = self.settings.stt_spec() {
+            keys.push(("__stt".into(), stt.into()));
+        }
+        if !self.settings.voice_language.is_empty() {
+            keys.push(("__lang".into(), self.settings.voice_language.clone()));
+        }
+        brain::fingerprint(&brain::spec(&self.settings.provider, &self.settings.model), &keys)
     }
 
     pub(super) fn log_path() -> std::path::PathBuf {
@@ -243,7 +258,13 @@ impl App {
         use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new(&python);
         cmd.args(&flags)
-            .args(brain::serve_arguments(&host, port, &spec))
+            .args(brain::serve_arguments_with_voice(
+                &host,
+                port,
+                &spec,
+                self.settings.stt_spec(),
+                (!self.settings.voice_language.is_empty()).then_some(self.settings.voice_language.as_str()),
+            ))
             .envs(brain::child_environment(&keys))
             .creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */)
             // The brain quits when this pipe closes: with the app, even after a crash.
@@ -437,11 +458,29 @@ impl App {
         }
     }
 
+    pub(super) fn check_chatgpt_plan(&mut self) {
+        self.chatgpt_sign_in = brain::ChatGptSignIn::Unchecked;
+        let tx = self.chatgpt_tx.clone();
+        let hwnd = self.popover.0 as isize;
+        std::thread::spawn(move || {
+            let status = system::check_codex_sign_in();
+            let _ = tx.send(status);
+            // SAFETY: wakes UI thread.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
     pub(super) fn onboarding_scene(&self, pg: &Page) -> (crate::ui::draw::Scene, f32) {
         let st = &pg.setup;
         let saved = self.saved_keys.clone();
         let key_saved = move |a: &str| saved.contains(&a);
         let open_at_sign_in = system::opens_at_sign_in();
+        let config = system::brain_config_text();
+        let env = |k: &str| std::env::var(k).ok();
+        let local_base = disclosure::base_url("ollama", &env, config.as_deref());
+        let sending_text = self.model.sending_text();
         let demo_note = match self.demo {
             Demo::Running => self
                 .model
@@ -456,10 +495,15 @@ impl App {
             provider: &self.settings.provider,
             model: &self.settings.model,
             key_saved: &key_saved,
+            chatgpt_sign_in: self.chatgpt_sign_in,
+            local_base_url: local_base.as_deref(),
             recipients: &self.model.recipients,
             disclosure: &self.model.disclosure,
             disclosure_new: self.model.disclosure_new.as_deref(),
             consent: self.model.consent,
+            capture_mode: self.settings.capture_mode,
+            private_app: &self.settings.private_app,
+            sending_text: &sending_text,
             draft: &st.draft,
             grants: if st.flow.step == Step::Permissions {
                 system::permissions()
@@ -468,13 +512,19 @@ impl App {
             },
             check: st.check,
             mode: self.model.mode,
+            confirm_risky: self.settings.confirm_risky,
+            voice_local: self.settings.voice_local,
+            voice_on: self.settings.voice_on,
+            voice_engine: self.settings.voice_engine,
+            talk_hotkey: &self.talk_hotkey_display,
             open_at_sign_in,
-            show_companion: self.settings.show_companion,
+            memory_enabled: self.settings.memory_enabled,
             hotkey: &self.model.hotkey,
             hotkey_note: self.hotkey_note.as_deref(),
             guide: st.guide,
             demo: &self.demo,
             demo_note,
+            clock: self.now(),
             hover: st.hover,
             scroll: st.scroll,
             height: client_height(pg.hwnd, pg.scale).unwrap_or(onboarding::HEIGHT),
@@ -512,8 +562,24 @@ impl App {
 
     pub(super) fn onboarding_click(&mut self, i: usize, hit: Hit) {
         match hit {
+            Hit::ModelCard(n) => match n {
+                0 => {
+                    if self.chatgpt_sign_in.usable() {
+                        self.choose_provider(brain::CHATGPT_PROVIDER);
+                    }
+                }
+                1 => self.choose_provider("OpenAI"),
+                2 => {
+                    if onboarding::model_kind(&self.settings.provider) != onboarding::ModelKind::Other {
+                        self.choose_provider("OpenRouter");
+                    }
+                }
+                3 => self.choose_provider("Local"),
+                _ => {}
+            },
+            Hit::CheckChatGpt => self.check_chatgpt_plan(),
             Hit::Provider(n) => {
-                if let Some((name, _)) = onboarding::MANUAL.get(n) {
+                if let Some(name) = onboarding::OTHER_PROVIDERS.get(n) {
                     self.choose_provider(name);
                 }
             }
@@ -532,11 +598,45 @@ impl App {
                 self.pages[i].setup.draft.begin_replacement();
                 self.pages[i].setup.check = Phase::Idle;
             }
+            Hit::CaptureScope(private) => {
+                self.settings.capture_mode = if private {
+                    crate::ui::store::CaptureMode::App
+                } else {
+                    crate::ui::store::CaptureMode::Screen
+                };
+                self.store.save_settings(&self.settings);
+                self.sync_capture_model();
+            }
+            Hit::PickPrivateApp => self.pick_private_app(i, hit),
+            Hit::VoiceLocal(local) => {
+                self.settings.voice_local = local;
+                if local && self.model.live {
+                    self.set_live(false);
+                }
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+            }
+            Hit::VoiceEngine(openai) => {
+                self.settings.voice_engine = if openai {
+                    crate::ui::store::VoiceEngine::OpenAI
+                } else {
+                    crate::ui::store::VoiceEngine::System
+                };
+                self.settings.voice_name.clear();
+                self.store.save_settings(&self.settings);
+            }
+            Hit::TestVoice => self.play_test_reply(None),
             Hit::Primary => {
-                if self.pages[i].setup.flow.step == Step::Share {
+                let cur = self.pages[i].setup.flow.step;
+                if cur == Step::Share {
                     self.accept_disclosure();
                 }
                 self.move_flow(i, |f, c| f.next(c));
+                if self.pages.get(i).is_some_and(|p| p.setup.flow.step == Step::Model)
+                    && self.chatgpt_sign_in == brain::ChatGptSignIn::Unchecked
+                {
+                    self.check_chatgpt_plan();
+                }
             }
             Hit::Back => self.move_flow(i, |f, _| f.back()),
             Hit::Skip => self.move_flow(i, |f, c| f.skip(c)),
@@ -562,6 +662,30 @@ impl App {
         }
     }
 
+    pub(super) fn pick_private_app(&mut self, i: usize, hit: Hit) {
+        let apps = system::running_apps(&self.settings.private_app);
+        let mut items: Vec<&str> = vec!["Pick an app"];
+        items.extend(apps.iter().map(String::as_str));
+        let checked = if self.settings.private_app.is_empty() {
+            Some(0)
+        } else {
+            apps.iter()
+                .position(|a| a.eq_ignore_ascii_case(&self.settings.private_app))
+                .map(|idx| idx + 1)
+        };
+        if let Some(sel) = self.popup(i, hit, &items, checked) {
+            self.settings.private_app = if sel == 0 { String::new() } else { apps[sel - 1].clone() };
+            self.store.save_settings(&self.settings);
+            self.sync_capture_model();
+        }
+    }
+
+    pub(super) fn sync_capture_model(&mut self) {
+        self.model.capture_mode = self.settings.capture_mode;
+        self.model.private_app = self.settings.private_app.clone();
+        self.refresh_disclosure();
+    }
+
     /// The practice dry run on your own screen: the picked model in a dry
     /// run, or the instant command with no key.
     fn run_demo(&mut self, i: usize) {
@@ -577,7 +701,7 @@ impl App {
         } else {
             onboarding::INSTANT_DEMO
         };
-        self.start_task_in(text.to_string(), Some(Mode::DryRun));
+        self.start_task_in(text.to_string(), Some(Mode::DryRun), false);
     }
 
     /// A task ended: if it was the practice run, say how it went.
@@ -597,6 +721,7 @@ impl App {
     pub(super) fn tick_guide(&mut self) {
         let now = self.now();
         let mut changed = Vec::new();
+        let mut speak_demo = false;
         for (i, pg) in self.pages.iter_mut().enumerate() {
             if let Some(start) = pg.setup.guide_start {
                 let g = Guide::at(now - start);
@@ -606,8 +731,22 @@ impl App {
                 }
                 if g == Guide::Done {
                     pg.setup.guide_start = None;
+                    if self.settings.voice_on {
+                        speak_demo = true;
+                    }
                 }
             }
+            // Gently animate the Welcome Drop float.
+            if pg.kind == PageKind::Onboarding
+                && pg.setup.flow.step == Step::Welcome
+                && self.frames % 2 == 0
+                && !changed.contains(&i)
+            {
+                changed.push(i);
+            }
+        }
+        if speak_demo {
+            self.play_test_reply(Some("Found one result: Jev Lindqvist."));
         }
         // The permissions page follows what is switched on in Windows
         // Settings meanwhile, about once a second (as on macOS).
@@ -766,11 +905,7 @@ impl App {
             // SAFETY: placing and filling our own control.
             unsafe {
                 if f.font_scale != scale {
-                    let family = wide(if f.mono {
-                        "Cascadia Mono"
-                    } else {
-                        "Segoe UI Variable Text"
-                    });
+                    let family = wide(system::edit_font_family(f.mono));
                     let size = if f.mono { 12.0 } else { 13.0 };
                     let font = CreateFontW(
                         -(size * scale).round() as i32,
@@ -824,7 +959,7 @@ impl App {
         Some(String::from_utf16_lossy(&buf[..n]))
     }
 
-    fn clear_field(&mut self, i: usize, id: FieldId) {
+    pub(super) fn clear_field(&mut self, i: usize, id: FieldId) {
         if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == id) {
             // SAFETY: our own control.
             unsafe {
@@ -843,27 +978,38 @@ impl App {
         }
     }
 
-    /// A field's text changed (EN_CHANGE): keys are drafts the buttons read.
+    /// A field's text changed (EN_CHANGE): keys, notes, and history search update live.
     pub(super) fn field_changed(&mut self, i: usize, id: FieldId) {
-        if id != FieldId::Key {
-            return;
-        }
         let text = self.field_text(i, id).unwrap_or_default();
-        let pg = &mut self.pages[i];
-        match pg.kind {
-            PageKind::Onboarding => {
-                pg.setup.draft.value = text;
-                pg.setup.draft.save_failed = false;
-                if pg.setup.check != Phase::Checking {
-                    pg.setup.check = Phase::Idle;
+        match id {
+            FieldId::Key => {
+                let pg = &mut self.pages[i];
+                match pg.kind {
+                    PageKind::Onboarding => {
+                        pg.setup.draft.value = text;
+                        pg.setup.draft.save_failed = false;
+                        if pg.setup.check != Phase::Checking {
+                            pg.setup.check = Phase::Idle;
+                        }
+                    }
+                    _ => {
+                        pg.settings.draft.value = text;
+                        pg.settings.draft.save_failed = false;
+                    }
                 }
+                self.layout_page(i);
             }
-            _ => {
-                pg.settings.draft.value = text;
-                pg.settings.draft.save_failed = false;
+            FieldId::AppNote => {
+                self.pages[i].settings.note_draft = text;
+                self.layout_page(i);
             }
+            FieldId::HistorySearch => {
+                self.pages[i].history.query = text;
+                self.pages[i].history.list_scroll = 0.0;
+                self.layout_page(i);
+            }
+            _ => {}
         }
-        self.layout_page(i);
     }
 
     /// Enter in a field, or the field lost the focus: apply it.
@@ -879,7 +1025,8 @@ impl App {
                 }
                 _ => self.save_settings_key(i),
             },
-            FieldId::Key => {}
+            FieldId::AppNote if enter => self.add_app_note(i),
+            FieldId::Key | FieldId::AppNote | FieldId::HistorySearch => {}
         }
         self.relayout_pages();
         self.relayout();
@@ -997,6 +1144,52 @@ impl App {
                 self.brain_failed = false;
             }
             Setting::OpenAtSignIn => system::set_open_at_sign_in(!system::opens_at_sign_in()),
+            Setting::DriveConsent => {
+                self.settings.drive_consent = !self.settings.drive_consent;
+                self.model.drive_consent = self.settings.drive_consent;
+                if !self.settings.drive_consent && self.settings.mode == Mode::Drive {
+                    self.settings.mode = Mode::Background;
+                    self.model.mode = Mode::Background;
+                }
+            }
+            Setting::ConfirmRisky => self.settings.confirm_risky = !self.settings.confirm_risky,
+            Setting::DrawingOn => {
+                self.settings.drawing_on = !self.settings.drawing_on;
+                self.set_drawing_paused(!self.settings.drawing_on);
+            }
+            Setting::DrawingsVisible => {
+                self.settings.drawings_visible = !self.settings.drawings_visible;
+                self.sync_draw_overlay_capture();
+            }
+            Setting::LetModelSeeFreefall => {
+                self.settings.let_model_see_freefall = !self.settings.let_model_see_freefall;
+                self.sync_capture_affinity();
+            }
+            Setting::Memory => {
+                self.settings.memory_enabled = !self.settings.memory_enabled;
+                self.refresh_disclosure();
+            }
+            Setting::PrivateMode => {
+                self.settings.capture_mode = match self.settings.capture_mode {
+                    crate::ui::store::CaptureMode::Screen => crate::ui::store::CaptureMode::App,
+                    crate::ui::store::CaptureMode::App => crate::ui::store::CaptureMode::Screen,
+                };
+                self.sync_capture_model();
+            }
+            Setting::VoiceLocal => {
+                self.settings.voice_local = !self.settings.voice_local;
+                if self.settings.voice_local && self.model.live {
+                    self.set_live(false);
+                }
+                self.brain_settings_changed();
+            }
+            Setting::VoiceOn => {
+                self.settings.voice_on = !self.settings.voice_on;
+                if !self.settings.voice_on {
+                    self.stop_speech();
+                }
+            }
+            Setting::UpdateDaily => self.settings.update_daily = !self.settings.update_daily,
         }
         self.store.save_settings(&self.settings);
     }

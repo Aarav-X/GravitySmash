@@ -96,8 +96,10 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
+/// Capabilities supported by full clients. Minimal clients (like CLI) advertise
+/// a subset.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+pub const FULL_CAPABILITIES: [&str; 6] = ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -185,14 +187,20 @@ pub struct SessionCreate {
     pub modes: Vec<Mode>,
     pub mode: Mode,
     pub input_backend: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_app: Option<String>,
     pub capabilities: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_notes: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -324,6 +332,10 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    #[serde(default)]
+    pub routines: Option<bool>,
+    #[serde(default)]
+    pub voice_local: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -348,6 +360,15 @@ pub struct ElementRef {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WireImage {
+    pub png: String,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WireCommand {
     pub cmd_id: String,
     pub line: String,
@@ -361,6 +382,10 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    #[serde(default)]
+    pub ax_only: Option<bool>,
+    #[serde(default)]
+    pub image: Option<WireImage>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -402,19 +427,33 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
-/// A decoded brain event. Events this skeleton does not act on stay `Other`.
+pub use brain::{
+    AnswerInsert, ClockReport, DrawBy, DrawEvent, DrawKind, Empty, InkDraw, InkShape, InputTextAppend, LiveActivity,
+    LiveStart, LiveState, LiveTranscript, MemorySet, SafetyEvent, SafetyOutcome, SafetyTarget, Speaker,
+};
+
+/// A decoded brain event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
     SessionCreated(SessionCreated),
     Label(LabelUpdated),
     Commands(Commands),
+    SafetyStarted(SafetyEvent),
+    SafetyFinished(SafetyEvent),
     ConfirmRequest(ConfirmRequest),
+    InkDraw(InkDraw),
     Say(Say),
-    Error(ErrorEvent),
-    AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    ClockReport(ClockReport),
+    Error(ErrorEvent),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
+    AxQuery(AxQuery),
     Other(String),
 }
 
@@ -438,11 +477,18 @@ impl BrainEvent {
                 }
                 BrainEvent::Commands(batch)
             }
+            ev::SAFETY_STARTED => BrainEvent::SafetyStarted(data(&env)?),
+            ev::SAFETY_FINISHED => BrainEvent::SafetyFinished(data(&env)?),
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
+            ev::INK_DRAW => BrainEvent::InkDraw(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
-            ev::ERROR => BrainEvent::Error(data(&env)?),
-            ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::CLOCK_REPORT => BrainEvent::ClockReport(data(&env)?),
+            ev::ERROR => BrainEvent::Error(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
+            ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
@@ -499,7 +545,16 @@ mod tests {
         assert!(BrainEvent::parse(r#"{"type":"nope","data":{}}"#).is_err());
         assert_eq!(
             BrainEvent::parse(r#"{"type":"clock.report","data":{"cmd_id":"c"}}"#).unwrap(),
-            BrainEvent::Other("clock.report".into())
+            BrainEvent::ClockReport(ClockReport {
+                cmd_id: "c".into(),
+                obs: None,
+                net: None,
+                inf: None,
+                line: None,
+                disp: None,
+                app: None,
+                fb: None,
+            })
         );
     }
 }

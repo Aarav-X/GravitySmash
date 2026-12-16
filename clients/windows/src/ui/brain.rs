@@ -27,10 +27,121 @@ impl Provider {
     }
 }
 
-/// The macOS list, less the ChatGPT plan: the brain cannot check that the
-/// Codex CLI is safe to run on Windows (it needs file ownership checks), so
-/// it refuses that provider here.
-pub const PROVIDERS: [Provider; 7] = [
+/// The provider name for the user's ChatGPT subscription via Codex CLI.
+pub const CHATGPT_PROVIDER: &str = "ChatGPT plan";
+
+/// The explainer shown next to the ChatGPT plan option.
+pub const CHATGPT_EXPLAINER: &str = "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in.";
+
+/// Default loopback Whisper server URL for "Voice stays on this PC".
+pub const VOICE_LOCAL_URL: &str = "http://127.0.0.1:8178/v1";
+
+/// Spoken languages offered in Settings > Voice (ISO 639-1; empty = auto-detect).
+pub const VOICE_LANGUAGES: [(&str, &str); 13] = [
+    ("", "Detect automatically"),
+    ("en", "English"),
+    ("zh", "Chinese"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("pt", "Portuguese (Brazil)"),
+    ("ar", "Arabic"),
+    ("hi", "Hindi"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("ru", "Russian"),
+    ("it", "Italian"),
+];
+
+/// On-device speech models managed by `freefall speech-model`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalSpeechModel {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub size: &'static str,
+    pub note: &'static str,
+    pub is_default: bool,
+}
+
+pub const LOCAL_SPEECH_MODELS: [LocalSpeechModel; 4] = [
+    LocalSpeechModel {
+        id: "parakeet:v3",
+        name: "Parakeet v3",
+        size: "670 MB",
+        note: "Fast, accurate, 25 European languages.",
+        is_default: true,
+    },
+    LocalSpeechModel {
+        id: "canary:180m-flash",
+        name: "Canary 180M Flash",
+        size: "580 MB",
+        note: "Lightweight multilingual model (English, German, French, Spanish).",
+        is_default: false,
+    },
+    LocalSpeechModel {
+        id: "whisper:small",
+        name: "Whisper Small",
+        size: "250 MB",
+        note: "Smallest download, 99 languages including Chinese.",
+        is_default: false,
+    },
+    LocalSpeechModel {
+        id: "whisper:turbo",
+        name: "Whisper Turbo",
+        size: "1.1 GB",
+        note: "Best accuracy across 99 languages including Chinese.",
+        is_default: false,
+    },
+];
+
+/// Status of the local Codex CLI sign-in (`codex login status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChatGptSignIn {
+    #[default]
+    Unchecked,
+    Missing,
+    ChatGpt,
+    ApiKey,
+    SignedOut,
+    Unknown,
+}
+
+impl ChatGptSignIn {
+    pub fn summary(self) -> &'static str {
+        match self {
+            ChatGptSignIn::Unchecked => "Checking for the Codex CLI",
+            ChatGptSignIn::Missing => "Codex CLI not found. Install it, then run codex login in Terminal.",
+            ChatGptSignIn::ChatGpt => "Codex CLI found, signed in with ChatGPT.",
+            ChatGptSignIn::ApiKey => {
+                "Codex is signed in with an API key, not a ChatGPT plan. Run codex login and pick ChatGPT."
+            }
+            ChatGptSignIn::SignedOut => "Codex CLI found but not signed in. Run codex login in Terminal.",
+            ChatGptSignIn::Unknown => "Codex CLI found; could not tell if it is signed in.",
+        }
+    }
+
+    pub fn usable(self) -> bool {
+        self == ChatGptSignIn::ChatGpt
+    }
+}
+
+/// Classify `codex login status` output into a category; raw output is never kept.
+pub fn classify_codex_login(exit_code: i32, output: &str) -> ChatGptSignIn {
+    let t = output.to_ascii_lowercase();
+    if exit_code != 0 || t.contains("not logged in") {
+        return ChatGptSignIn::SignedOut;
+    }
+    if t.contains("chatgpt") {
+        return ChatGptSignIn::ChatGpt;
+    }
+    if t.contains("api key") {
+        return ChatGptSignIn::ApiKey;
+    }
+    ChatGptSignIn::Unknown
+}
+
+/// Every provider the macOS app offers, including the ChatGPT plan (via Codex CLI).
+pub const PROVIDERS: [Provider; 8] = [
     Provider {
         name: "OpenRouter",
         vendor: "openrouter",
@@ -74,6 +185,13 @@ pub const PROVIDERS: [Provider; 7] = [
         key_hint: "Runs on this PC with Ollama, no key needed",
     },
     Provider {
+        name: CHATGPT_PROVIDER,
+        vendor: "chatgpt",
+        key_account: None,
+        default_model: "default",
+        key_hint: "Uses your own Codex CLI (codex login), no API key",
+    },
+    Provider {
         name: "Demo",
         vendor: "fake",
         key_account: None,
@@ -104,9 +222,9 @@ pub fn spec(provider_name: &str, model: &str) -> String {
 }
 
 /// The mode a session really gets. The Demo model is always a dry run (its
-/// script would click and type blindly) or Guide (which never acts); Drive
-/// is not on Windows yet.
-pub fn effective_mode(requested: Mode, provider_name: &str) -> Mode {
+/// script would click and type blindly) or Guide (which never acts), and
+/// Drive needs consent.
+pub fn effective_mode(requested: Mode, provider_name: &str, drive_consent: bool) -> Mode {
     if provider(provider_name).scripted() {
         return if requested == Mode::Guide {
             Mode::Guide
@@ -114,19 +232,25 @@ pub fn effective_mode(requested: Mode, provider_name: &str) -> Mode {
             Mode::DryRun
         };
     }
-    if requested == Mode::Drive {
+    if requested == Mode::Drive && !drive_consent {
         return Mode::Background;
     }
     requested
 }
 
 /// The keys handed to the brain the app starts: the selected provider's,
-/// and the OpenAI key, which the brain uses for its safety checker (it falls
-/// back to an offline checker without one). Other saved keys stay in
-/// Credential Manager.
-pub fn brain_key_accounts(provider_name: &str) -> Vec<&'static str> {
+/// the Live model's key, and the OpenAI key, which the brain uses for
+/// push-to-talk speech-to-text and the safety checker (it falls back to an
+/// offline checker without one). Other saved keys stay in Credential Manager.
+pub fn brain_key_accounts(provider_name: &str, live_provider: &str) -> Vec<&'static str> {
+    let live_vendor = live_provider.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let live_key = match live_vendor.as_str() {
+        "gemini-live" | "gemini" => Some("GEMINI_API_KEY"),
+        "openai-realtime" | "realtime" | "openai" => Some("OPENAI_API_KEY"),
+        _ => None,
+    };
     let mut out = Vec::new();
-    for a in [provider(provider_name).key_account, Some("OPENAI_API_KEY")]
+    for a in [provider(provider_name).key_account, live_key, Some("OPENAI_API_KEY")]
         .into_iter()
         .flatten()
     {
@@ -294,7 +418,19 @@ pub fn local_endpoint(url: &str) -> Option<(String, u16)> {
 
 /// `serve` arguments for the brain the app starts.
 pub fn serve_arguments(host: &str, port: u16, provider_spec: &str) -> Vec<String> {
-    [
+    serve_arguments_with_voice(host, port, provider_spec, None, None)
+}
+
+/// `serve` arguments including optional STT spec (`whisper-local` or on-device
+/// speech model id) and ISO 639-1 speech language.
+pub fn serve_arguments_with_voice(
+    host: &str,
+    port: u16,
+    provider_spec: &str,
+    stt: Option<&str>,
+    stt_language: Option<&str>,
+) -> Vec<String> {
+    let mut args: Vec<String> = [
         "-m",
         "freefall.cli",
         "serve",
@@ -307,7 +443,16 @@ pub fn serve_arguments(host: &str, port: u16, provider_spec: &str) -> Vec<String
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect()
+    .collect();
+    if let Some(s) = stt.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--stt".into());
+        args.push(s.into());
+    }
+    if let Some(l) = stt_language.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--stt-language".into());
+        args.push(l.into());
+    }
+    args
 }
 
 pub const NOT_INSTALLED: &str =
@@ -353,22 +498,31 @@ mod tests {
         assert_eq!(spec("Local", " llava "), "ollama:llava");
         assert_eq!(spec("Demo", "demo"), "fake:demo");
         assert_eq!(key_accounts().len(), 5);
-        assert!(!PROVIDERS.iter().any(|p| p.vendor == "chatgpt"));
+        assert!(PROVIDERS.iter().any(|p| p.vendor == "chatgpt"));
+        assert_eq!(
+            classify_codex_login(0, "Logged in using ChatGPT"),
+            ChatGptSignIn::ChatGpt
+        );
+        assert_eq!(classify_codex_login(1, "Not logged in"), ChatGptSignIn::SignedOut);
     }
 
     #[test]
     fn the_demo_model_never_acts() {
-        assert_eq!(effective_mode(Mode::Background, "Demo"), Mode::DryRun);
-        assert_eq!(effective_mode(Mode::Guide, "Demo"), Mode::Guide);
-        assert_eq!(effective_mode(Mode::Background, "OpenAI"), Mode::Background);
-        assert_eq!(effective_mode(Mode::Drive, "OpenAI"), Mode::Background);
+        assert_eq!(effective_mode(Mode::Background, "Demo", false), Mode::DryRun);
+        assert_eq!(effective_mode(Mode::Guide, "Demo", false), Mode::Guide);
+        assert_eq!(effective_mode(Mode::Background, "OpenAI", false), Mode::Background);
+        assert_eq!(effective_mode(Mode::Drive, "OpenAI", false), Mode::Background);
+        assert_eq!(effective_mode(Mode::Drive, "OpenAI", true), Mode::Drive);
     }
 
     #[test]
     fn keys_for_the_brain() {
-        assert_eq!(brain_key_accounts("Anthropic"), ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]);
-        assert_eq!(brain_key_accounts("OpenAI"), ["OPENAI_API_KEY"]);
-        assert_eq!(brain_key_accounts("Demo"), ["OPENAI_API_KEY"]);
+        assert_eq!(
+            brain_key_accounts("Anthropic", "gemini-live:gemini-4-live"),
+            ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"]
+        );
+        assert_eq!(brain_key_accounts("OpenAI", ""), ["OPENAI_API_KEY"]);
+        assert_eq!(brain_key_accounts("Demo", ""), ["OPENAI_API_KEY"]);
         let env = child_environment(&[
             ("OPENAI_API_KEY".into(), "".into()),
             ("ANTHROPIC_API_KEY".into(), "sk-ant".into()),

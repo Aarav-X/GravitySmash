@@ -20,27 +20,39 @@ pub struct Offer {
     pub note: String,
 }
 
-/// The Demo model, or a provider whose key is not saved.
-pub fn needs_real_model(provider: &str, key_saved: &dyn Fn(&str) -> bool) -> bool {
+/// The Demo model, a ChatGPT plan that isn't signed in, or a provider whose key is not saved.
+pub fn needs_real_model(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> bool) -> bool {
     let p = brain::provider(provider);
     if p.scripted() {
         return true;
+    }
+    if p.vendor == "chatgpt" {
+        return !chatgpt_usable;
     }
     p.key_account.is_some_and(|a| !key_saved(a))
 }
 
 /// The offer for the selected provider, None when it can already work: a
-/// provider whose key is saved first, else Settings.
-pub fn offer(provider: &str, key_saved: &dyn Fn(&str) -> bool) -> Option<Offer> {
-    if !needs_real_model(provider, key_saved) {
+/// signed-in ChatGPT plan first, then a provider whose key is saved, else Settings.
+pub fn offer(provider: &str, chatgpt_usable: bool, key_saved: &dyn Fn(&str) -> bool) -> Option<Offer> {
+    if !needs_real_model(provider, chatgpt_usable, key_saved) {
         return None;
     }
     let p = brain::provider(provider);
     let why = if p.scripted() {
         DEMO_NOTICE.to_string()
+    } else if p.vendor == "chatgpt" {
+        "ChatGPT plan needs Codex CLI signed in with ChatGPT.".to_string()
     } else {
         format!("{} needs a key before it can work.", p.name)
     };
+    if chatgpt_usable && p.vendor != "chatgpt" {
+        return Some(Offer {
+            provider: Some(brain::CHATGPT_PROVIDER),
+            title: "Use my ChatGPT plan".into(),
+            note: format!("{why} Codex CLI is signed in with ChatGPT on this PC."),
+        });
+    }
     if let Some(ready) = brain::PROVIDERS.iter().find(|q| q.key_account.is_some_and(key_saved)) {
         return Some(Offer {
             provider: Some(ready.name),
@@ -86,21 +98,24 @@ mod tests {
     fn offers() {
         let none = |_: &str| false;
         let anthropic = |a: &str| a == "ANTHROPIC_API_KEY";
-        assert_eq!(offer("Local", &none), None);
-        assert_eq!(offer("Anthropic", &anthropic), None);
-        let o = offer("Demo", &anthropic).unwrap();
+        assert_eq!(offer("Local", false, &none), None);
+        assert_eq!(offer("Anthropic", false, &anthropic), None);
+        let o = offer("Demo", false, &anthropic).unwrap();
         assert_eq!(o.provider, Some("Anthropic"));
         assert_eq!(o.title, "Use Anthropic");
         assert!(o.note.starts_with("This is the Demo model."));
         assert!(o.note.ends_with("Your Anthropic key is already saved."));
-        let o = offer("OpenAI", &none).unwrap();
+        let o = offer("Demo", true, &anthropic).unwrap();
+        assert_eq!(o.provider, Some(brain::CHATGPT_PROVIDER));
+        assert_eq!(o.title, "Use my ChatGPT plan");
+        let o = offer("OpenAI", false, &none).unwrap();
         assert_eq!(o.provider, None);
         assert_eq!(o.title, "Pick a real model");
         assert_eq!(
             o.note,
             "OpenAI needs a key before it can work. Paste it in Settings > Models, or pick another model."
         );
-        assert_eq!(offer("Demo", &none).unwrap().note, DEMO_NOTICE);
+        assert_eq!(offer("Demo", false, &none).unwrap().note, DEMO_NOTICE);
     }
 
     #[test]
