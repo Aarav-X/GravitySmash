@@ -1207,6 +1207,39 @@ def test_live_stop_answers_a_queued_call_unless_the_provider_cancelled_it(provid
     asyncio.run(run())
 
 
+def test_live_stop_finishes_while_a_queued_cancellation_reply_is_stalled(monkeypatch):
+    monkeypatch.setattr("freefall.server.session.LIVE_TOOL_STOP_WAIT_S", 0.1)
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        stalled, release = asyncio.Event(), asyncio.Event()
+        replies = asyncio.Queue()
+
+        async def send(call_id, name, result):
+            if call_id == "status":
+                stalled.set()
+                await release.wait()
+            replies.put_nowait((call_id, result))
+
+        s.live.backend.send_tool_result = send
+        try:
+            async with asyncio.timeout(3):
+                for op in ("stop", "status"):
+                    await s.live._on_event(LiveEvent("tool_call", call_id=op, name="task", args={"op": op}))
+                await stalled.wait()
+                assert await replies.get() == ("stop", {"ok": True})
+                assert not s.stopping
+                release.set()
+                await asyncio.gather(*s.live.tasks, return_exceptions=True)
+                assert replies.get_nowait() == ("status", {"ok": False, "error": "stopped by the user"})
+                assert replies.empty()
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_closing_a_session_does_not_reply_to_a_queued_live_call():
     async def run():
         s, _ = local_session()
