@@ -1518,6 +1518,7 @@ class Brain:
         pointer = self._cursor_px(frame)
         options = control.build_options(frame, table, request, platform=self.cfg.platform, pointer=pointer)
         question = control.action_question(options)
+        questions = [question, *control.coordinate_questions(frame.width, frame.height)]
         context = control.decider_context(
             request=request,
             frame=frame,
@@ -1557,7 +1558,7 @@ class Brain:
             elements=len(table) if table else 0,
             options=[o.label for o in options],
         )
-        answers = await self._decide([question], text=context, images=[frame])
+        answers = await self._decide(questions, text=context, images=[frame])
         if not answers:
             raise RuntimeError(f"decider {name} gave no action")
         answer = next((a for a in answers if a.name == question.name), answers[0])
@@ -1566,11 +1567,20 @@ class Brain:
             choice = getattr(answer, "choice", None)
             raise RuntimeError(f"decider chose an action that is not on the list: {str(choice)[:80]!r}")
         self.print(f"choose: {option.label}")
-        self._log("choice", turn=turn, option=option.label, lines=list(option.lines))
+        if option.kind == "coordinate":
+            point = control.coordinate_from_answers(answers, frame.width, frame.height)
+            if point is None:
+                raise RuntimeError(f"decider {name} chose a coordinate click but gave no x/y estimate")
+            lines = (f"click {point[0]} {point[1]}",)
+            self.print(f"coordinate: {point[0]} {point[1]}")
+            self._log("choice", turn=turn, option=option.label, lines=list(lines), x=point[0], y=point[1])
+        else:
+            lines = option.lines
+            self._log("choice", turn=turn, option=option.label, lines=list(lines))
         now = self.clock.now()
         n_cmds = 0
         stopped = False
-        for line in option.lines:
+        for line in lines:
             p = parse_line(
                 line, width=frame.width, height=frame.height, index=n_cmds, elements=table if table else None
             )
@@ -1610,7 +1620,7 @@ class Brain:
             control="decider",
             commands=n_cmds,
             choice=option.label,
-            text="\n".join(option.lines),
+            text="\n".join(lines),
         )
         return n_cmds, stopped or self.killswitch.stopped
 

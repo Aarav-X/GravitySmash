@@ -16,6 +16,7 @@ the newest wording.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -30,11 +31,17 @@ from ..types import Frame
 # huge prompt; the client puts actionable and enabled elements first.
 MAX_OPTIONS = 64
 MAX_ELEMENT_OPTIONS = 36
-GRID_COLS = 4
-GRID_ROWS = 3
 MAX_TYPING_CHARS = min(MAX_TYPE_CHARS, 300)
 
 QUESTION_NAME = "next_action"
+COORDINATE_LABEL = "click at the target's coordinates"
+COORD_X_NAME = "coordinate_x"
+COORD_Y_NAME = "coordinate_y"
+# Horizontal and vertical bands for the coordinate-picking questions. With
+# probabilities over every band, the expected band centre gives an x,y pair;
+# without probabilities, the chosen band's centre is used.
+COORD_X_BINS = 16
+COORD_Y_BINS = 12
 
 _TEXT_ROLES = {"textfield", "textarea", "searchfield", "combobox", "field"}
 _SKIP_ROLES = {
@@ -79,7 +86,7 @@ _DESTINATION = re.compile(
 class Option:
     label: str  # exact choice sent to the decider
     lines: tuple[str, ...]  # command lines the choice stands for
-    kind: str = "action"  # action | done
+    kind: str = "action"  # action | coordinate | done
 
 
 def _role(el: dict) -> str:
@@ -161,6 +168,12 @@ class _Options:
         self._lines.add(lines)
         self.items.append(Option(label, lines, kind))
 
+    def add_coordinate(self, label: str) -> None:
+        if len(self.items) >= self.limit:
+            return
+        self._labels.add(label)
+        self.items.append(Option(label, (), "coordinate"))
+
 
 def build_options(
     frame: Frame,
@@ -174,7 +187,7 @@ def build_options(
     """Candidate actions for this screen and request, plus a final `done`."""
     w, h = max(1, frame.width), max(1, frame.height)
     cx, cy = _pointer_px(pointer, w, h)
-    opts = _Options(max_options - 1)  # always leave room for done
+    opts = _Options(max_options - 2)  # always leave room for coordinate click and done
     req = _clean_text(request)
     text = typing_text(req)
 
@@ -235,7 +248,11 @@ def build_options(
                 if actionables >= MAX_ELEMENT_OPTIONS:
                     break
 
-    # 4. Basic navigation and editing keys, plus scrolling at the pointer.
+    # 4. A coordinate click: the decider can click a target the accessibility
+    #    table does not name. The x/y band questions give the pixel estimate.
+    opts.add_coordinate(COORDINATE_LABEL)
+
+    # 5. Basic navigation and editing keys, plus scrolling at the pointer.
     mod = "cmd" if resolve_platform(platform) == "macos" else "control"
     page = max(120, int(h * 0.85))
     step = max(120, int(h * 0.4))
@@ -258,21 +275,84 @@ def build_options(
     ]:
         opts.add(label, (line,))
 
-    # 5. Coarse click grid: lets the decider click a visible target that the
-    #    accessibility table does not name.
-    for row in range(GRID_ROWS):
-        for col in range(GRID_COLS):
-            x = int((col + 0.5) * w / GRID_COLS)
-            y = int((row + 0.5) * h / GRID_ROWS)
-            x = min(max(0, x), w - 1)
-            y = min(max(0, y), h - 1)
-            opts.add(
-                f"click {x} {y} (screen column {col + 1}/{GRID_COLS}, row {row + 1}/{GRID_ROWS})",
-                (f"click {x} {y}",),
-            )
-
     opts.items.append(Option("done", ('done "request complete"',), "done"))
     return opts.items
+
+
+def _band_layout(size: int, bins: int, axis: str) -> list[tuple[str, int, int]]:
+    """`[(label, lo, hi), ...]` covering 0..size-1 in `bins` ordered bands."""
+    size = max(1, size)
+    n = max(2, min(bins, max(2, size)))
+    edges = [round(i * size / n) for i in range(n + 1)]
+    layout = []
+    for i in range(n):
+        lo = min(edges[i], size - 1)
+        hi = min(max(lo, edges[i + 1] - 1), size - 1)
+        layout.append((f"{axis} band {i + 1}/{n}: {lo}-{hi} px", lo, hi))
+    return layout
+
+
+def coordinate_questions(width: int, height: int) -> list[Question]:
+    """X and Y band choices: probability-weighted coordinates for a raw click."""
+    x_labels = [label for label, _, _ in _band_layout(width, COORD_X_BINS, "x")]
+    y_labels = [label for label, _, _ in _band_layout(height, COORD_Y_BINS, "y")]
+    return [
+        Question(
+            name=COORD_X_NAME,
+            kind="choice",
+            instructions=(
+                f"Used only if the chosen action is '{COORDINATE_LABEL}'. The screen is "
+                f"{width}x{height} pixels. Which horizontal coordinate band (x pixels, 0 = left edge, "
+                f"{max(0, width - 1)} = right edge) contains the centre of the target to click? "
+                "Choose the most likely band and give probabilities over all bands."
+            ),
+            options=x_labels,
+        ),
+        Question(
+            name=COORD_Y_NAME,
+            kind="choice",
+            instructions=(
+                f"Used only if the chosen action is '{COORDINATE_LABEL}'. The screen is "
+                f"{width}x{height} pixels. Which vertical coordinate band (y pixels, 0 = top edge, "
+                f"{max(0, height - 1)} = bottom edge) contains the centre of the target to click? "
+                "Choose the most likely band and give probabilities over all bands."
+            ),
+            options=y_labels,
+        ),
+    ]
+
+
+def _axis_coordinate(answer, layout: list[tuple[str, int, int]], size: int) -> int | None:
+    if answer is None:
+        return None
+    probs = getattr(answer, "probabilities", None)
+    if isinstance(probs, dict):
+        weighted = []
+        for label, lo, hi in layout:
+            value = probs.get(label)
+            if type(value) in (int, float) and math.isfinite(value) and value > 0:
+                weighted.append((float(value), (lo + hi) / 2))
+        total = sum(weight for weight, _ in weighted)
+        if total > 0:
+            value = sum(weight * center for weight, center in weighted) / total
+            return min(max(0, int(round(value))), max(0, size - 1))
+    choice = getattr(answer, "choice", None)
+    if isinstance(choice, str):
+        norm = " ".join(choice.split()).casefold()
+        for label, lo, hi in layout:
+            if " ".join(label.split()).casefold() == norm:
+                return min(max(0, int(round((lo + hi) / 2))), max(0, size - 1))
+    return None
+
+
+def coordinate_from_answers(answers, width: int, height: int) -> tuple[int, int] | None:
+    """(x, y) from the `coordinate_x` / `coordinate_y` answers, or None."""
+    by_name = {getattr(a, "name", None): a for a in answers}
+    x = _axis_coordinate(by_name.get(COORD_X_NAME), _band_layout(width, COORD_X_BINS, "x"), max(1, width))
+    y = _axis_coordinate(by_name.get(COORD_Y_NAME), _band_layout(height, COORD_Y_BINS, "y"), max(1, height))
+    if x is None or y is None:
+        return None
+    return x, y
 
 
 def action_question(options: list[Option]) -> Question:
@@ -284,6 +364,8 @@ def action_question(options: list[Option]) -> Question:
             "screenshot and the available actions on the current screen. Choose the single "
             "action that makes the most progress toward the request. Prefer an element action "
             "(press #N, type #N, focus #N) over a raw screen click when it matches the target. "
+            f"Choose '{COORDINATE_LABEL}' only when no element action matches; the separate "
+            "coordinate questions then locate that target's centre in pixels. "
             "Choose 'done' only when the request is completely finished. Never repeat an action "
             "shown under Recent actions unless the screen has changed."
         ),

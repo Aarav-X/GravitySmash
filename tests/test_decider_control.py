@@ -6,7 +6,14 @@ import pytest
 
 from freefall.audio import FakeSTT, VoicePipeline
 from freefall.brain import Brain, BrainConfig
-from freefall.brain.control import build_options, chosen_option, typing_text
+from freefall.brain.control import (
+    COORDINATE_LABEL,
+    build_options,
+    chosen_option,
+    coordinate_from_answers,
+    coordinate_questions,
+    typing_text,
+)
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.commands import Command, parse_line
@@ -65,21 +72,57 @@ def test_options_list_elements_text_actions_and_done():
     opts = build_options(f, t, "search for Jev in the browser", platform="macos")
     labels = [o.label for o in opts]
     assert len(labels) == len(set(labels))
-    assert 'type "Jev"' in [o.lines[0] for o in opts]
+    assert 'type "Jev"' in [o.lines[0] for o in opts if o.lines]
     assert any(o.lines == ('type #1 "Jev"',) for o in opts)
     assert any(o.lines == ("press #2",) for o in opts)
     # Disabled and static text elements are not offered as actions.
     assert not any("#3" in label or "#4" in label for label in labels)
     # Every offered line is a valid command line against this table.
     for o in opts[:-1]:
+        if o.kind == "coordinate":
+            continue
         for line in o.lines:
             p = parse_line(line, width=W, height=H, elements=t)
             assert isinstance(p, Command), (line, p)
     assert opts[-1].label == "done" and opts[-1].kind == "done"
     assert any(o.lines == ("press return",) for o in opts)
-    assert any(o.lines[0].startswith("click ") for o in opts)
+    coordinate = [o for o in opts if o.kind == "coordinate"]
+    assert [o.label for o in coordinate] == [COORDINATE_LABEL] and coordinate[0].lines == ()
     assert chosen_option(Answer("next_action", "choice", choice='type "Jev"'), opts).lines == ('type "Jev"',)
+    assert chosen_option(Answer("next_action", "choice", choice=COORDINATE_LABEL), opts).kind == "coordinate"
     assert chosen_option(Answer("next_action", "choice", choice="nope"), opts) is None
+
+
+def _mid(label):
+    lo, _, hi = label.split(": ")[1].split(" px")[0].partition("-")
+    return (int(lo) + int(hi)) / 2
+
+
+def test_coordinate_questions_weighted_x_and_y():
+    xq, yq = coordinate_questions(1280, 840)
+    assert (xq.name, yq.name) == ("coordinate_x", "coordinate_y")
+    assert len(xq.options) == 16 and len(yq.options) == 12
+    assert len(set(xq.options + yq.options)) == len(xq.options) + len(yq.options)
+    x_labels, y_labels = xq.options, yq.options
+    probs_x = {label: 0.0 for label in x_labels}
+    probs_x[x_labels[2]] = 3.0
+    probs_x[x_labels[3]] = 1.0
+    probs_y = {label: 0.0 for label in y_labels}
+    probs_y[y_labels[4]] = 1.0
+    answers = [
+        Answer(xq.name, "choice", choice=x_labels[2], probabilities=probs_x),
+        Answer(yq.name, "choice", choice=y_labels[4], probabilities=probs_y),
+    ]
+    expected = (round((3 * _mid(x_labels[2]) + _mid(x_labels[3])) / 4), round(_mid(y_labels[4])))
+    assert coordinate_from_answers(answers, 1280, 840) == expected
+    # Without probabilities, the chosen band's centre is used.
+    chosen = [
+        Answer(xq.name, "choice", choice=x_labels[5]),
+        Answer(yq.name, "choice", choice=y_labels[6]),
+    ]
+    assert coordinate_from_answers(chosen, 1280, 840) == (round(_mid(x_labels[5])), round(_mid(y_labels[6])))
+    assert coordinate_from_answers(chosen[:1], 1280, 840) is None
+    assert coordinate_from_answers([], 1280, 840) is None
 
 
 def test_text_fields_focus_when_there_is_no_text_to_type():
@@ -92,7 +135,7 @@ def test_text_fields_focus_when_there_is_no_text_to_type():
 def test_instant_command_is_offered():
     clock = SessionClock()
     opts = build_options(frame(clock), None, "scroll down", platform="macos")
-    assert any(o.lines[0].startswith("scroll ") for o in opts)
+    assert any(o.lines and o.lines[0].startswith("scroll ") for o in opts)
     open_opts = build_options(frame(clock), None, "open Safari", platform="macos")
     assert any(o.lines == ('open "Safari"',) for o in open_opts)
 
@@ -100,10 +143,11 @@ def test_instant_command_is_offered():
 class ScriptedDecider:
     name = "scripted"
 
-    def __init__(self, choices, risk=0.0, done=0.9):
+    def __init__(self, choices, risk=0.0, done=0.9, coordinates=None):
         self.choices = list(choices)
         self.risk = risk
         self.done = done
+        self.coordinates = dict(coordinates or {})
         self.calls = []
 
     async def decide(self, questions, *, text="", images=(), state=None):
@@ -117,8 +161,13 @@ class ScriptedDecider:
         )
         out = []
         for q in questions:
-            if q.name == "next_action":
-                choice = self.choices.pop(0) if self.choices else "done"
+            if q.kind == "choice":
+                if q.name == "next_action":
+                    choice = self.choices.pop(0) if self.choices else "done"
+                elif q.name in ("coordinate_x", "coordinate_y"):
+                    choice = self.coordinates.get(q.name) or (q.options[0] if q.options else None)
+                else:
+                    choice = q.options[0] if q.options else None
                 out.append(Answer(q.name, q.kind, choice=choice, backend=self.name))
             elif q.name == "risk":
                 out.append(Answer(q.name, q.kind, score=self.risk, backend=self.name))
@@ -168,12 +217,37 @@ def test_brain_chooses_element_action_then_done():
     assert result.status == "done" and result.turns == 2 and result.commands == 2
     assert [t.command for t in result.timings] == ["press #2", 'done "request complete"']
     first = decider.calls[0]
-    assert first["names"] == ["next_action"] and first["images"] == 1
+    assert first["names"] == ["next_action", "coordinate_x", "coordinate_y"] and first["images"] == 1
     assert 'press #2 button "Search"' in first["options"][0]
     assert "done" in first["options"][0]
     assert any(o.startswith("type #1") for o in first["options"][0])
+    assert len(first["options"][1]) == 16 and len(first["options"][2]) == 12
     assert "Task: search for Jev in the browser" in first["text"]
     assert result.commands == 2
+
+
+def test_brain_coordinate_click_uses_x_and_y_estimates():
+    xq, yq = coordinate_questions(W, H)
+    x_label, y_label = xq.options[5], yq.options[4]
+    decider = ScriptedDecider(
+        [COORDINATE_LABEL],
+        coordinates={"coordinate_x": x_label, "coordinate_y": y_label},
+    )
+    brain, _ = make_brain(decider)
+    result = asyncio.run(brain.run("click the blue button"))
+    expected = coordinate_from_answers(
+        [
+            Answer("coordinate_x", "choice", choice=x_label),
+            Answer("coordinate_y", "choice", choice=y_label),
+        ],
+        W,
+        H,
+    )
+    # The decider runs once per turn; the first turn's chosen lines are the click.
+    assert decider.calls[0]["names"] == ["next_action", "coordinate_x", "coordinate_y"]
+    assert decider.choices == []
+    assert result.status == "done"
+    assert result.timings[0].command == f"click {expected[0]} {expected[1]}"
 
 
 def test_brain_runs_chosen_instant_typing():
