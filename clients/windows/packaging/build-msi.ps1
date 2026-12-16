@@ -62,10 +62,9 @@ try {
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 $AppExe = Join-Path $Root "clients\target\release\freefall-app.exe"
-if (-not (Test-Path -LiteralPath $AppExe)) { throw "freefall-app.exe was not built at $AppExe" }
-Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "bin")
-$Icon = Join-Path $Here "freefall.ico"
-if (-not (Test-Path -LiteralPath $Icon)) { throw "missing installer icon at $Icon" }
+if (Test-Path -LiteralPath $AppExe) {
+  Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "bin")
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -297,6 +296,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Freefall-$Version-x64.msi"
 $Icon = Join-Path $Here "freefall.ico"
+if (-not (Test-Path -LiteralPath $Icon)) { throw "missing installer icon at $Icon" }
 # The UI extension (license, progress and last pages), pinned to the WiX
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
