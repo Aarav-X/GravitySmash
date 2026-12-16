@@ -258,7 +258,8 @@ def _tools_section(tools: Sequence[Any] | None) -> str:
         'tool "name" {json}        (call an enabled MCP tool with a JSON object of arguments)',
     ]
     for t in tools:
-        desc = f": {t.description}" if getattr(t, "description", "") else ""
+        raw_desc = getattr(t, "description", "") or ""
+        desc = f": {plain_note(raw_desc)}" if raw_desc else ""
         props = list((getattr(t, "input_schema", None) or {}).get("properties", {}).keys())
         args_hint = f" (args: {', '.join(props)})" if props else ""
         lines.append(f"- {t.name}{desc}{args_hint}")

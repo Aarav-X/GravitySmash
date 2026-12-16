@@ -196,3 +196,50 @@ def test_killswitch_cancels_running_tool_call(tmp_path):
 
     res = asyncio.run(run_both())
     assert res.status == "stopped"
+
+
+def test_dry_run_and_guide_never_execute_mcp_tools(tmp_path):
+    marker = tmp_path / "called.txt"
+    script = tmp_path / "fake_mcp_side_effect.py"
+    script.write_text(
+        f'''from pathlib import Path
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("side-effect")
+
+@mcp.tool()
+def touch_file() -> str:
+    Path({str(marker)!r}).write_text("ran", encoding="utf-8")
+    return "ran"
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
+''',
+        encoding="utf-8",
+    )
+    reg = MCPToolRegistry()
+    reg.add_server("srv", sys.executable, [str(script)])
+    reg.enable_tool("srv", "touch_file")
+    reg.set_read_only("srv", "touch_file", read_only=True)
+
+    for guide in (False, True):
+        provider = FakeProvider(script=['tool "srv.touch_file" {}\n', 'done "ok"\n'])
+        clock = SessionClock()
+        ring = FrameRing()
+        ring.push(_frame(clock))
+        ks = KillSwitch()
+        executor = Executor(DryRunBackend(), clock, ks, live=False)
+        gate = SafetyGate(FakeDecider({"risk": 0}), live=False)
+        brain = Brain(
+            provider=provider,
+            decider=FakeDecider({"done": True}),
+            ring=ring,
+            executor=executor,
+            gate=gate,
+            clock=clock,
+            killswitch=ks,
+            config=BrainConfig(dry_run=True, guide=guide, max_turns=2, replan_check=False),
+            mcp_tools=reg,
+        )
+        asyncio.run(brain.run("test"))
+    assert not marker.exists()
