@@ -51,7 +51,8 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from ..tool_lane import labels, wrap
+from .prompt import build_context, system_prompt, tools_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -173,6 +174,8 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # Tool lane: `call` lines that may run in one task (refused past it).
+    max_tool_calls: int = 8
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -350,8 +353,14 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        tools=None,
     ):
         self.provider = provider
+        # Tool lane for `call SERVER.TOOL {json}` lines (tool_lane.ToolLane);
+        # None = no tools here: the prompt has no `call` and every call is refused.
+        self.tools = tools
+        self.tool_output: list[str] = []  # fenced results of the last turn's call, for the next context
+        self._tool_calls = 0
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
@@ -1234,6 +1243,8 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
+        if "call_checked" not in timing.extra and self.refuses_call(cmd, timing, assessment):
+            return
         if cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1257,6 +1268,11 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
+            return
+        if cmd.verb == "call":
+            if assessment is not None:
+                assessment.cancel()  # made before the tool's annotations were attached
+            await self._call(cmd, timing, frame)
             return
         # A note belongs to the task at dispatch, even if the active task
         # changes while we wait for the client to accept the command. A CLI
@@ -1413,6 +1429,98 @@ class Brain:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
+        self._finish_timing(timing)
+
+    def refuses_call(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> bool:
+        """Check a `call` line once: is it one of the tools this brain offers,
+        and within the task's budget? True: refused here with feedback, and
+        the run goes on (nothing left this computer)."""
+        if cmd.verb != "call":
+            return False
+        timing.extra["call_checked"] = True
+        name = f"{cmd.args['server']}.{cmd.args['tool']}"
+        if self.tools is None:
+            why = "no tools are set up here; use the screen"
+        elif self.tools.get(cmd.args["server"], cmd.args["tool"]) is None:
+            why = f"{name} is not one of your tools"
+        elif self._tool_calls >= self.cfg.max_tool_calls:
+            why = f"this task has used its {self.cfg.max_tool_calls} tool calls; go on without tools"
+        else:
+            return False
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["soft"] = True
+        self.confirmed.append(f"{cmd.as_written} (refused: {why})")
+        self.feedback.append(f"{cmd.as_written} refused: {why}")
+        self.print(f"  REFUSED {cmd.raw}: {why}")
+        self._log("tool_refused", line=cmd.raw, reason=why)
+        self._finish_timing(timing)
+        return True
+
+    async def _call(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
+        """Gate and run one tool call (`refuses_call` passed). The gate lets a
+        read-only tool through and asks for any other, showing the line: the
+        server, the tool and the JSON that will be sent. Dry-run plans the
+        call and never makes it. The result, or the error, goes to the
+        planner on the next turn as fenced untrusted text."""
+        a = cmd.args
+        tool = self.tools.get(a["server"], a["tool"])
+        name = f"{tool.server}.{tool.name}"
+        # Seam for screen redaction: a label such as [EMAIL_1] stands for a
+        # value the model never saw. Until labels are put back here (after the
+        # user's yes), a call that carries one always asks.
+        hidden = labels(a["arguments"])
+        a["read_only"] = tool.read_only and not hidden
+        a["asks_because"] = (
+            f"the arguments carry {', '.join(hidden[:3])}, hidden from the model" if hidden else tool.asks_because
+        )
+        self._tool_calls += 1
+        context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+        verdict = await self._finalize(cmd, await self.gate.assess(cmd, frame, context))
+        timing.extra["verdict"] = verdict.action
+        timing.dispatched_t = self.clock.now()
+        record = dict(server=tool.server, tool=tool.name, arguments=a["arguments"], read_only=a["read_only"])
+        if verdict.action == "deny":
+            self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
+            self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
+            self._log("tool_call", **record, verdict="deny", status="not run", reason=verdict.reason)
+            self._finish_timing(timing)
+            if self.stops_on_refused_line:
+                self.killswitch.trigger("call declined")  # the user said no to the plan (as for a declined click)
+            return
+        if self._stopping():
+            self._skip_stopped(cmd, timing)
+            return
+        chars = 0
+        if self.cfg.dry_run:
+            status = "planned, not run: dry-run" + (", would ask user" if verdict.action == "confirm" else "")
+            self.feedback.append(f"{name} was not called (dry-run), so it has no result. Go on with the task.")
+        else:
+            start = time.monotonic()
+            running = asyncio.ensure_future(self.tools.call(tool, a["arguments"]))
+            while not (await asyncio.wait({running}, timeout=0.05))[0]:
+                if self._stopping():
+                    # Esc twice, a takeover or a stop: drop the call. The
+                    # server may already have acted on it, so say so.
+                    running.cancel()
+                    await asyncio.gather(running, return_exceptions=True)
+                    self._log("tool_call", **record, verdict=verdict.action, status="stopped while running")
+                    self.confirmed.append(f"{cmd.as_written} (stopped while running: it may or may not have happened)")
+                    self.print(f"  STOPPED {cmd.raw}: the call was cut off; its server may still have run it")
+                    self._finish_timing(timing)
+                    return
+            text, failed = running.result()
+            timing.extra["tool_ms"] = round(1000 * (time.monotonic() - start), 1)
+            chars = len(text)
+            self.tool_output.append(wrap(name, text, failed))
+            status = "tool error, see below" if failed else "ok, result below"
+        self.confirmed.append(f"{cmd.as_written} ({status})")
+        self.print(
+            f"  tool {name}: {status} | gate: {verdict.action}" + (f" [{verdict.reason}]" if verdict.reason else "")
+        )
+        self._log("tool_call", **record, verdict=verdict.action, status=status.split(",")[0], result_chars=chars)
         self._finish_timing(timing)
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
@@ -1630,6 +1738,12 @@ class Brain:
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
+        offered: list[str] = []
+        if self.tools is not None and not self.cfg.guide:
+            for problem in await self.tools.ready():  # lists each server's allowed tools, once
+                self.print(f"tools: {problem}")
+                self._log("tool_server_error", error=problem)
+            offered = self.tools.lines()
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -1651,6 +1765,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            tool_output=self.tool_output,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1658,6 +1773,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
+        self.tool_output = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
@@ -1671,7 +1787,7 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
-        messages = [Message("system", prompt), Message("user", context)]
+        messages = [Message("system", prompt + tools_prompt(offered)), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1686,7 +1802,13 @@ class Brain:
             elements=len(table) if table else 0,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(
+            width=frame.width,
+            height=frame.height,
+            space=self.space,
+            elements=table if table else None,
+            calls=bool(offered),  # no tool offered: `call` stays prose
+        )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -1721,9 +1843,10 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        called = False  # a `call` was queued: its result is not known until the next turn
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, called
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1731,6 +1854,12 @@ class Brain:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
+                    continue
+                if called:
+                    # Lines after a call were written without its result.
+                    self.print(f"ignored after call: {p.raw}")
+                    self._log("after_call", turn=turn, raw=p.raw)
+                    self.feedback.append(f"{p.raw!r} did not run. A call ends the turn: its result comes first.")
                     continue
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
@@ -1757,6 +1886,7 @@ class Brain:
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb == "done":
                     done_queued = True
+                called = p.verb == "call"
 
         guard = StreamGuard()
         try:
@@ -2139,6 +2269,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._tool_calls = 0
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
