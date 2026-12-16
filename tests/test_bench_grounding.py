@@ -319,3 +319,142 @@ def test_raw_candidate_size_binds_a_snapshot_even_if_the_center_stays_put():
     after = bench._signature(c)
     assert before["request_sha256"] == after["request_sha256"]
     assert before["candidates_sha256"] != after["candidates_sha256"]
+
+
+def test_popover_changes_only_the_candidate_order():
+    a, b = list(bench.popover_cases()), list(bench.popover_cases(lower_first=True))
+    assert len(a) == len(b) == 60
+    assert len({row["id"] for row in a + b}) == 120
+    assert Counter(row["field"] for row in a) == {"title": 20, "label": 20, "placeholder": 20}
+    assert Counter(row["popover_position"] for row in a) == {"above": 30, "below": 30}
+    for upper, lower in zip(a, b, strict=True):
+        assert upper["query"] == lower["query"] and upper["target"] == lower["target"]
+        left = list(upper["table"].elements.items())
+        assert left == list(reversed(lower["table"].elements.items()))
+        (_, behind), (_, front) = left if upper["popover_position"] == "below" else reversed(left)
+        assert (front["y"] > behind["y"]) == (upper["popover_position"] == "below")
+        assert front["layer"] == "popover" and "layer" not in behind
+        assert behind[upper["field"]] == front[upper["field"]]
+        assert target_ref(upper) == target_ref(lower)
+        assert bench._signature(upper)["candidates_sha256"] != bench._signature(lower)["candidates_sha256"]
+        original = bench._signature(upper)
+        front.pop("layer")
+        assert bench._signature(upper)["candidates_sha256"] != original["candidates_sha256"]
+
+
+def test_popover_comparison_distinguishes_identical_labels_by_layer(monkeypatch):
+    monkeypatch.setattr(bench, "choose", lambda c: {"ref": next(iter(c["table"].elements))})
+    old = bench.snapshot(popover=True)
+    monkeypatch.setattr(bench, "choose", lambda c: {"ref": target_ref(c)})
+    new = bench.snapshot(popover=True)
+    new["trials"].reverse()
+    report = bench.compare(old, new)
+    assert report["popover"] and len(report["trials"]) == 60
+    group = report["summary"]["all"]
+    assert group["upper_first"]["fixed"] == group["lower_first"]["fixed"] == 30
+    assert group["upper_first"]["before"] == {"wrong_target": 30, "passed": 30}
+    assert group["lower_first"]["after"] == {"passed": 60}
+    assert len(group["order_sensitive"]["before"]) == 60 and not group["order_sensitive"]["after"]
+    assert "position_sensitive" not in group
+    for field in ("title", "label", "placeholder"):
+        assert report["summary"][field]["upper_first"]["fixed"] == 10
+    for row in report["trials"]:
+        order = "upper_first" if row["popover_position"] == "below" else "lower_first"
+        first, second = row[order]["before"], row[order]["after"]
+        assert first["label"] == second["label"] and first["label"]
+        assert first["layer"] == "window" and second["layer"] == "popover"
+
+
+def test_always_picking_the_lower_button_is_consistent_but_wrong_half_the_time(monkeypatch):
+    monkeypatch.setattr(
+        bench, "choose", lambda c: {"ref": max(c["table"].elements, key=lambda n: c["table"].get(n)["y"])}
+    )
+    fixed = bench.snapshot(popover=True)
+    report = bench.compare(fixed, fixed)["summary"]
+    assert not report["all"]["order_sensitive"]["after"]
+    for order in ("upper_first", "lower_first"):
+        assert report["all"][order]["after"] == {"passed": 30, "wrong_target": 30}
+        assert report["popover_below"][order]["after"] == {"passed": 30}
+        assert report["popover_above"][order]["after"] == {"wrong_target": 30}
+
+
+def test_popover_live_find_uses_markers_and_never_scores_a_question_as_a_hit(monkeypatch):
+    from freefall.live.agent import LiveAgent
+
+    async def ask(self, target):
+        return {"ok": False, "found": False, "clarify": True}
+
+    genuine = bench.snapshot(popover=True, live_find=True)
+    monkeypatch.setattr(LiveAgent, "tool_find", ask)
+    question = bench.snapshot(popover=True, live_find=True)
+    report = bench.compare(genuine, question)
+    assert report["source"] == "live_find" and len(genuine["trials"]) == 120
+    assert report["summary"]["all"]["upper_first"]["after"] == {"unneeded_clarification": 60}
+    with pytest.raises(ValueError):
+        bench.compare(bench.snapshot(popover=True), question)
+
+
+@pytest.mark.parametrize("changed", ["missing", "layer", "mode", "type", "ambiguous", "mixed"])
+def test_popover_input_must_be_complete_and_identical(changed):
+    base = bench.snapshot(popover=True)
+    other = json.loads(json.dumps(base))
+    if changed == "missing":
+        other["trials"].pop()
+    if changed == "layer":
+        c = next(bench.popover_cases())
+        c["table"].elements[target_ref(c)].pop("layer")
+        other["trials"][0].update(bench._signature(c))
+    if changed == "mode":
+        other.pop("popover")
+    if changed == "type":
+        other["popover"] = 1
+    if changed == "ambiguous":
+        other["ambiguous"] = True
+    if changed == "mixed":
+        other = bench.snapshot()
+    with pytest.raises(ValueError):
+        bench.compare(base, other)
+
+
+def test_popover_is_an_ax_snapshot_option(tmp_path, capsys):
+    path = tmp_path / "popover.json"
+    assert bench.main(["--snapshot", "--popover"]) == 0
+    path.write_text(capsys.readouterr().out)
+    assert bench.main(["--compare", str(path), str(path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["all"]["upper_first"]["paired"] == 60
+    for args in ([], ["--export", str(tmp_path / "pack")], ["--snapshot", "--ambiguous"], ["--snapshot", "--mirror"]):
+        with pytest.raises(SystemExit):
+            bench.main(["--popover", *args])
+
+
+@pytest.mark.parametrize("bad_ref", ["wrong-position", "absent", "unknown", "wrong-query"])
+def test_marker_alone_cannot_prove_the_reference_points_at_the_popover(monkeypatch, bad_ref):
+    from freefall.live.agent import LiveAgent
+    from freefall.live.resolve import Found
+
+    async def broken(self, target):
+        await self.s.emit("ink.draw", params=dict(x=41, y=76, w=28, h=28))
+        point = Found(55, 90, "front", "ax", 0)
+        if bad_ref == "wrong-position":
+            self.refs["t1"] = Found(55, 30, "behind", "ax", 0)
+        if bad_ref == "wrong-query":
+            self.refs["t1"] = ("something else", point)
+        if bad_ref == "unknown":
+            self.refs["t2"] = point
+        return {"ok": True, "found": True, "ref": "t1"}
+
+    monkeypatch.setattr(LiveAgent, "tool_find", broken)
+    with pytest.raises(ValueError):
+        bench.snapshot(popover=True, live_find=True)
+
+
+@pytest.mark.parametrize("key,extra", [("ref", "1"), ("request_sha256", '"wrong"')])
+def test_repeated_json_keys_cannot_replace_a_miss_or_mismatched_input(key, extra, tmp_path, capsys):
+    path = tmp_path / "ambiguous.json"
+    snapshot = json.dumps(bench.snapshot(popover=True))
+    assert f'"{key}":' in snapshot
+    path.write_text(snapshot.replace(f'"{key}":', f'"{key}": {extra}, "{key}":', 1))
+    with pytest.raises(SystemExit):
+        bench.main(["--compare", str(path), str(path)])
+    assert capsys.readouterr().out == ""

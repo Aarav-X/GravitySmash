@@ -9,12 +9,12 @@ import json
 import math
 from collections import Counter
 from io import BytesIO
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from freefall.elements import parse_table
+from freefall.elements import ElementTable, parse_table
 from freefall.live.resolve import match_ax
 
 NAMES = (
@@ -32,6 +32,10 @@ NAMES = (
 CHANGES = ("base", "renumber", "trim", "unlabeled", "hidden")
 VIEWS = ("elements", "pixels", "both")
 SIZE = (800, 600)
+NAME_FIELDS = ("title", "label", "placeholder")
+POPOVER_POSITIONS = ("below", "above")
+ORDERS = ("upper_first", "lower_first")
+ORIENTATIONS = ("default", "mirror")
 
 
 def cases(mirror=False, ambiguous=False):
@@ -73,6 +77,34 @@ def cases(mirror=False, ambiguous=False):
                     table=table,
                     target=None if ambiguous or change == "hidden" else wanted,
                 )
+
+
+def popover_cases(lower_first=False):
+    """For each foreground position, change only the AX enumeration order."""
+    for name, _ in NAMES:
+        for field, position in product(NAME_FIELDS, POPOVER_POSITIONS):
+            common = dict(role="AXButton", x=10, w=90, h=20, **{field: name})
+            upper = dict(common, y=20)
+            lower = dict(common, y=80)
+            front = lower if position == "below" else upper
+            front["layer"] = "popover"
+            records = [(1, upper), (2, lower)]
+            if lower_first:
+                records.reverse()
+            # Direct AX replies can carry layer on revisions whose table
+            # parser does not yet preserve it. Feed the same raw records.
+            table = ElementTable("fixture", 1, *SIZE, dict(records))
+            key = hashlib.sha256(f"popover-v1-{name}-{field}-{position}-{lower_first}".encode()).hexdigest()[:12]
+            yield dict(
+                id=key,
+                query=name + " button",
+                field=field,
+                popover_position=position,
+                change="popover",
+                density="sparse",
+                table=table,
+                target=front,
+            )
 
 
 def pixels(case):
@@ -173,13 +205,20 @@ class RequestMismatch(ValueError):
     """The prediction does not name the same exported request."""
 
 
+def _unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
 def load(path, mirror=False, ambiguous=False):
     generated = {case["id"]: case for case in cases(mirror, ambiguous)}
     predictions = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        row = json.loads(line)
+        row = json.loads(line, object_pairs_hook=_unique_keys)
         key = (row["id"], row["view"])
         if key in predictions or row["view"] not in VIEWS or not isinstance(row["response"], dict):
             raise ValueError("invalid or duplicate prediction")
@@ -267,12 +306,21 @@ async def _live_find(case):
     reply = await agent.tool_find(case["query"])
     if not isinstance(reply, dict) or type(reply.get("clarify", False)) is not bool:
         raise ValueError("invalid find reply")
-    if reply.get("found") is False and "ref" not in reply and not markers:
+    if reply.get("found") is False and "ref" not in reply and not markers and not agent.refs:
         if reply.get("clarify") is True:
             return {"clarify": True}
         if reply.get("ok") is True:
             return {"abstain": True}
-    if reply.get("found") is True and reply.get("ok") is True and reply.get("ref") and not reply.get("clarify"):
+    if reply.get("found") is True and reply.get("ok") is True and not reply.get("clarify"):
+        # A correct marker cannot rescue a reference to the wrong control.
+        ref = reply.get("ref")
+        saved = agent.refs.get(ref) if isinstance(ref, str) and ref.strip() else None
+        if isinstance(saved, tuple):  # Some revisions retain the original query too.
+            if len(saved) != 2 or saved[0] != case["query"]:
+                raise ValueError("reference query mismatch")
+            saved = saved[1]
+        if markers != [[getattr(saved, "x", None), getattr(saved, "y", None)]]:
+            raise ValueError("reference and marker disagree")
         for n, control in controls.items():
             if markers == [point(control)]:
                 return {"ref": n}
@@ -282,34 +330,52 @@ async def _live_find(case):
 def _signature(case):
     # The exported lines contain centers. The matcher also gets the complete
     # AX records, including sizes and their original order.
-    request, _ = inputs(case, "elements")
     records = json.dumps(list(case["table"].elements.items()), sort_keys=True, separators=(",", ":"))
+    if case["change"] == "popover":
+        # No text export for this fixture. Older versions of lines() omit
+        # layer, so use the actual lookup arguments on both revisions.
+        raw = json.dumps([case["id"], case["query"], records], separators=(",", ":"))
+        request_sha = hashlib.sha256(raw.encode()).hexdigest()
+    else:
+        request, _ = inputs(case, "elements")
+        request_sha = request["request_sha256"]
     return dict(
         id=case["id"],
-        request_sha256=request["request_sha256"],
+        request_sha256=request_sha,
         candidates_sha256=hashlib.sha256(records.encode()).hexdigest(),
     )
 
 
-def snapshot(ambiguous=False, live_find=False):
-    """Record both orientations, leaving scoring to a single common checkout."""
+def _sets(ambiguous, popover):
+    if popover:
+        if ambiguous:
+            raise ValueError("one case set at a time")
+        return zip(ORDERS, (popover_cases(), popover_cases(lower_first=True)), strict=True)
+    return zip(ORIENTATIONS, (cases(False, ambiguous), cases(True, ambiguous)), strict=True)
+
+
+def snapshot(ambiguous=False, live_find=False, *, popover=False):
+    """Record both variants, leaving scoring to a single common checkout."""
 
     async def collect():
         trials = []
-        for mirror in (False, True):
-            for case in cases(mirror, ambiguous):
+        for _, group in _sets(ambiguous, popover):
+            for case in group:
                 row = _signature(case)
                 row["response"] = await _live_find(case) if live_find else choose(case)
                 trials.append(row)
         return trials
 
-    return dict(
+    result = dict(
         schema="grounding-snapshot-v1",
         source="live_find" if live_find else "match_ax",
         view="elements",
         ambiguous=ambiguous,
         trials=asyncio.run(collect()),
     )
+    if popover:
+        result["popover"] = True
+    return result
 
 
 def _observations(data, generated):
@@ -333,16 +399,20 @@ def _observations(data, generated):
             raise ValueError("invalid response")
         result = dict(status=status, response=response)
         if "ref" in response:
-            result["label"] = case["table"].elements[response["ref"]].get("title", "")
+            chosen = case["table"].elements[response["ref"]]
+            result["label"] = chosen.get(case.get("field", "title"), "")
+            if case["change"] == "popover":
+                result["layer"] = chosen.get("layer", "window")
         observed[row["id"]] = result
     if observed.keys() != generated.keys():
         raise ValueError("incomplete snapshot")
     return observed
 
 
-def _changes(group, ambiguous):
+def _changes(group, ambiguous, popover=False):
     summary = {}
-    for direction in ("default", "mirror"):
+    directions = ORDERS if popover else ORIENTATIONS
+    for direction in directions:
         trials = [r[direction] for r in group]
         pairs = [(r["before"]["status"], r["after"]["status"]) for r in trials]
         summary[direction] = dict(
@@ -353,16 +423,17 @@ def _changes(group, ambiguous):
             fixed=sum(a != "passed" and b == "passed" for a, b in pairs),
             regressed=sum(a == "passed" and b != "passed" for a, b in pairs),
         )
-    # IDs and ref numbers change on a flip. Compare the selected label and
-    # outcome. Swapping identical names gives no positional evidence.
+    # Ref numbers alone are not a decision. The two popover labels are
+    # identical, so compare the selected layer instead.
+    key = "layer" if popover else "label"
     sensitive = {}
     for side in ("before", "after"):
         sensitive[side] = []
         for r in group:
-            a, b = r["default"][side], r["mirror"][side]
-            if (a["status"], a.get("label")) != (b["status"], b.get("label")):
-                sensitive[side].append(r["default"]["id"])
-    summary["position_sensitive"] = None if ambiguous else sensitive
+            a, b = (r[d][side] for d in directions)
+            if (a["status"], a.get(key)) != (b["status"], b.get(key)):
+                sensitive[side].append(r[directions[0]]["id"])
+    summary["order_sensitive" if popover else "position_sensitive"] = None if ambiguous else sensitive
     return summary
 
 
@@ -375,29 +446,43 @@ def compare(before, after):
             or data.get("view") != "elements"
             or data.get("source") not in ("match_ax", "live_find")
             or type(data.get("ambiguous")) is not bool
+            or type(data.get("popover", False)) is not bool
         ):
             raise ValueError("invalid snapshot")
     ambiguous = before["ambiguous"]
-    if after["ambiguous"] != ambiguous or before["source"] != after["source"]:
+    popover = before.get("popover", False)
+    if after["ambiguous"] != ambiguous or before["source"] != after["source"] or after.get("popover", False) != popover:
         raise ValueError("different observation modes")
     layouts = {}
     generated = {}
-    for direction in ("default", "mirror"):
-        for c in cases(direction == "mirror", ambiguous):
-            key = (c["query"], c["density"], c["change"])
+    for direction, group in _sets(ambiguous, popover):
+        for c in group:
+            variant = (c["popover_position"], c["field"]) if popover else (c["density"], c["change"])
+            key = (c["query"], *variant)
             layouts.setdefault(key, {})[direction] = c["id"]
             generated[c["id"]] = c
     left, right = _observations(before, generated), _observations(after, generated)
     trials = []
-    for (query, density, change), ids in layouts.items():
-        row = dict(query=query, density=density, change=change)
+    for (query, layout, change), ids in layouts.items():
+        row = (
+            dict(query=query, popover_position=layout, field=change)
+            if popover
+            else dict(query=query, density=layout, change=change)
+        )
         for direction, key in ids.items():
             row[direction] = dict(id=key, before=left[key], after=right[key])
         trials.append(row)
-    summary = {"all": _changes(trials, ambiguous)}
-    for change in ("ambiguous",) if ambiguous else CHANGES:
-        summary[change] = _changes([r for r in trials if r["change"] == change], ambiguous)
-    return dict(
+    summary = {"all": _changes(trials, ambiguous, popover)}
+    groups = ("ambiguous",) if ambiguous else CHANGES
+    if popover:
+        groups = NAME_FIELDS
+        for position in POPOVER_POSITIONS:
+            subset = [r for r in trials if r["popover_position"] == position]
+            summary["popover_" + position] = _changes(subset, ambiguous, popover)
+    field = "field" if popover else "change"
+    for change in groups:
+        summary[change] = _changes([r for r in trials if r[field] == change], ambiguous, popover)
+    result = dict(
         schema="grounding-comparison-v1",
         source=before["source"],
         view="elements",
@@ -405,6 +490,9 @@ def compare(before, after):
         summary=summary,
         trials=trials,
     )
+    if popover:
+        result["popover"] = True
+    return result
 
 
 def main(argv=None):
@@ -417,19 +505,24 @@ def main(argv=None):
     p.add_argument("--live-find", action="store_true", help="observe Live's find tool in a synthetic --snapshot")
     p.add_argument("--mirror", action="store_true", help="put the intended control above the distractor")
     p.add_argument("--ambiguous", action="store_true", help="two identically labeled targets require clarification")
+    p.add_argument("--popover", action="store_true", help="swap AX order in a same-name popover --snapshot")
     args = p.parse_args(argv)
     if args.live_find and not args.snapshot:
         p.error("--live-find requires --snapshot")
+    if args.popover and (not args.snapshot or args.ambiguous):
+        p.error("--popover needs --snapshot and is separate from --ambiguous")
     if args.mirror and (args.snapshot or args.compare):
         p.error("snapshots already cover both orientations")
     if args.compare and args.ambiguous:
         p.error("--compare reads the case set from both snapshots")
     try:
         if args.compare:
-            snapshots = [json.loads(path.read_text(encoding="utf-8")) for path in args.compare]
+            snapshots = [
+                json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys) for path in args.compare
+            ]
             print(json.dumps(compare(*snapshots), indent=2))
         elif args.snapshot:
-            print(json.dumps(snapshot(args.ambiguous, args.live_find), indent=2))
+            print(json.dumps(snapshot(args.ambiguous, args.live_find, popover=args.popover), indent=2))
         elif args.export:
             export(args.export, args.mirror, args.ambiguous)
         else:

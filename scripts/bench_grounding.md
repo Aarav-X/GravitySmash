@@ -41,13 +41,14 @@ be used separately.
 
 - The default records `match_ax`. A missing point is an abstention.
 - `--live-find` runs the actual Live `find` tool against an in-memory AX
-  reply with choice and vision disabled. It reads the marker into memory
-  and never draws or acts on a desktop. Only an explicit `clarify: true`
+  reply with choice and vision disabled. The saved reference and the one
+  in-memory marker must point at the same control. The script never draws
+  or acts on a desktop. Only an explicit `clarify: true`
   with no marker or reference counts as a request for clarification.
   This measures the tool reply. No model speaks to a user.
 - The scorer checks the request digest and a second digest covering the
   complete ordered AX records, including widths and heights. It rejects
-  mixed observation modes, invalid replies, duplicate IDs, missing cases
+  mixed observation modes, invalid replies, duplicate JSON keys or IDs, missing cases
   and mismatched inputs before reporting any improvements. Keep the
   revisions alongside the snapshots. The digests detect input drift and
   accidental joins, and do not authenticate who produced a response.
@@ -63,6 +64,40 @@ outcome changed on the flip. A change in reference number alone does not
 count. For identical names this field is null because exchanging them
 leaves the same visible controls. In `trials`, each query, density and
 change has both orientations with the two responses side by side.
+
+## Check which same-name button wins in a popover
+
+The two controls have the same visible name. One is in the window and
+the other is in an open popover. The popover is the intended target.
+Each snapshot places the popover below and above the window control.
+For each placement it reverses the AX reply while keeping both points
+fixed. This isolates
+the input-order problem reported in [#789](https://github.com/walidboulanouar/freefall/pull/789#issuecomment-7766786453).
+
+```sh
+PYTHONPATH=../before/src python scripts/bench_grounding.py --snapshot --popover > pop-before.json
+PYTHONPATH=../after/src python scripts/bench_grounding.py --snapshot --popover > pop-after.json
+python scripts/bench_grounding.py --compare pop-before.json pop-after.json
+```
+
+Each file contains both placements and both orders. Use the same script for all three
+commands. To test the Live tool, add `--live-find` to both snapshots.
+The checker supplies raw AX records directly, including the layer.
+It does not test whether a client detected or transmitted that layer.
+Older table formatters can omit layer text, so the request digest for
+this set uses the query and ordered raw records instead of printed lines.
+
+Read `summary.popover_below.upper_first` and `lower_first` separately.
+Each has 30 cases, ten names in each of `title`, `label` and `placeholder`.
+The `popover_above` group reverses which control is in front. There
+are 120 observations in total. See `summary.all` for both placements.
+`order_sensitive` lists upper-first IDs where changing the order changed
+the selected layer or the outcome. Zero alone is insufficient. A matcher
+that always selects the lower button is consistent and gets 30/60
+in each order. Check the pass counts for both placements too.
+
+This option is only for AX snapshots. Use `--ambiguous` separately for
+two controls in the same layer, where a question is the desired response.
 
 ## Evaluate other strategies offline
 
