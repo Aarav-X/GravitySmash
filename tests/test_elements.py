@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from freefall.brain.loop import windows_button_press
 from freefall.brain.prompt import build_context, system_prompt
 from freefall.commands import Command, LineParser, Rejected, describe_command, parse_line
 from freefall.config import Config
@@ -421,3 +422,17 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+def test_windows_button_routing_before_dispatch():
+    button = dict(SEARCH, role="button")
+    t = table(button)
+    click = parse_line("click 105 18", index=3)
+    press = windows_button_press(click, t)
+    assert press.verb == "el_press" and press.raw == "press #2"
+    assert press.args["table"] == "t1" and press.index == 3 and press.as_written == click.raw
+    for other in (None, table(FIELD), table(button, dict(button, n=4)), table(dict(button, enabled=False))):
+        assert windows_button_press(click, other) is click
+    for line in ("click 90 11", "click 105 18 right", "click 105 18 x2", "double 105 18", "press #2"):
+        original = parse_line(line, elements=t)
+        assert windows_button_press(original, t) is original
