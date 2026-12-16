@@ -208,7 +208,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
     async def test_responses_incremental(self):
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):
-                yield b'data: {"type":"response.output_text.delta","delta":"one"}\n\n'
+                yield 'data: {"type":"response.output_text.delta","delta":"one\u2028two"}\n\n'.encode("utf-8")
                 yield b'data: {"type":"response.failed"}\n\n'
 
         def handle(request):
@@ -223,7 +223,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
                 images=[FRAME],
                 tools=[ToolSpec("test", "Test")],
             )
-            self.assertEqual(await anext(stream), "one")
+            self.assertEqual(await anext(stream), "one\u2028two")
             with self.assertRaises(RuntimeError):
                 await anext(stream)
 

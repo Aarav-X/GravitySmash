@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, AsyncIterator
 
 import httpx
@@ -77,9 +78,32 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact_provider_text(text)[:limit]
 
 
+async def _sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
+    """Only CR, LF and CRLF end SSE lines. HTTPX's aiter_lines also splits Unicode text."""
+    parts: list[str] = []
+    trailing_cr = False
+    async for chunk in resp.aiter_text():
+        if not chunk:
+            continue
+        # Emit CR immediately, then absorb a possible LF in the next chunk.
+        if trailing_cr:
+            chunk = chunk.removeprefix("\n")
+        trailing_cr = chunk.endswith("\r")
+        start = 0
+        for match in re.finditer(r"\r\n?|\n", chunk):
+            parts.append(chunk[start : match.start()])
+            yield "".join(parts)
+            parts.clear()
+            start = match.end()
+        if start < len(chunk):
+            parts.append(chunk[start:])
+    if parts:
+        yield "".join(parts)
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
-    async for line in resp.aiter_lines():
+    async for line in _sse_lines(resp):
         if not line:
             yield None
         elif line.startswith("data:"):

@@ -7,7 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
-from ._http import _safe_error_text
+from ._http import _safe_error_text, _sse_lines
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
@@ -66,7 +66,7 @@ class OpenAIResponses:
                     reason = _safe_error_text(await response.aread(), limit=200)
                     raise ProviderError(f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""))
                 saw_event = False
-                async for line in response.aiter_lines():
+                async for line in _sse_lines(response):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
