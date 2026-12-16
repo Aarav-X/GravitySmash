@@ -1375,6 +1375,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tts",
+ "zbus 5.13.2",
 ]
 
 [[package]]
