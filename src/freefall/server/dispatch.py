@@ -508,10 +508,13 @@ class SessionBrain(Brain):
                 self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):
+        cmd_id = timing.extra.get("cmd_id")
+        if not cmd_id:
+            return
         c = timing.clocks()
         await self.executor.s.emit(
             "clock.report",
-            cmd_id=timing.extra["cmd_id"],
+            cmd_id=cmd_id,
             obs=c["observation"],
             net=c["transport"],
             inf=c["inference"],
