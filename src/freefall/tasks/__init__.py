@@ -8,6 +8,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+# Rows kept in `history` (task add, activate and done). Nothing reads the
+# table, so a cap is all that stops it growing with the install.
+HISTORY_ROWS = 5000
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,6 +152,13 @@ class TaskStore:
         self.db.execute(
             "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
             (task_id, self.session, kind, text, time.time()),
+        )
+        # Keep the newest HISTORY_ROWS in the same transaction: every task
+        # writes three rows here and nothing reads the table, so an install
+        # would otherwise grow it for as long as the file lives.
+        self.db.execute(
+            "DELETE FROM history WHERE id <= (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            (HISTORY_ROWS,),
         )
         self.db.commit()
 
