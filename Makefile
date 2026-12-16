@@ -115,7 +115,7 @@ test-gate-parity: venv
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-gate
 
 test-clients: venv
-	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
+	FREEFALL_PYTHON="$(abspath $(PY))" cargo test --locked --manifest-path $(CLIENTS)
 
 test-windows:
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-windows
@@ -137,7 +137,7 @@ check-linux:
 
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
-	FREEFALL_PYTHON=$(abspath $(PY)) clients/linux/scripts/e2e.sh
+	FREEFALL_PYTHON="$(abspath $(PY))" clients/linux/scripts/e2e.sh
 
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
@@ -226,7 +226,7 @@ ci-rust: venv
 	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
 		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_TARGET) -- -D warnings
-	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
+	FREEFALL_PYTHON="$(abspath $(PY))" $(CARGO) test --locked --manifest-path $(CLIENTS)
 
 # A bare @State attribute fails to build with the macOS 27 SDK under Command
 # Line Tools (it is a macro there whose plugin ships only with Xcode, #386).
