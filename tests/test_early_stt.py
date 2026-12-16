@@ -459,3 +459,24 @@ def test_a_blank_early_transcript_falls_back_to_the_whole_recording():
         assert stt.calls == [43200, 43680]  # exactly, no padding to a window
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("packet_ms", "snapshot_ms"), [(30, 510), (40, 520)])
+def test_post_snapshot_tone_is_detected_on_the_same_window_grid(packet_ms, snapshot_ms):
+    """A short tone after the snapshot must not disappear at 40 ms packet boundaries."""
+
+    async def run():
+        stt = CountingSTT()
+        early = EarlyTranscriber(stt, RATE)
+        pcm = voiced(240) + quiet(300) + tone(15, -48) + quiet(45)
+        packet_bytes = RATE * packet_ms // 1000 * 2
+        for offset in range(0, len(pcm), packet_bytes):
+            end = offset + packet_bytes
+            early.feed(pcm[offset:end], pcm[:end])
+            await asyncio.sleep(0)
+
+        assert await early.take() is None
+        await stt.transcribe(pcm, RATE)  # the caller retries the whole recording
+        assert stt.calls == [RATE * snapshot_ms // 1000 * 2, len(pcm)]
+
+    asyncio.run(run())
