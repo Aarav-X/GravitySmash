@@ -151,7 +151,7 @@ they are.
   screen), then asks for tasks and runs each one with `freefall-windows` in
   dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
   the build writes them with CRLF line ends. Apps and features lists Freefall
-  with links to the project and its issues, and removes it.
+  with a link to this fork on GitHub, and removes it.
 - **Updates.** Each time the Start menu entry starts a brain, `freefall.cmd`
   first runs `python -m freefall.winupdate`. It asks this repo's GitHub
   releases once (5-second timeout; one GET with no user or machine id) for a

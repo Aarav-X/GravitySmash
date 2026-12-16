@@ -72,8 +72,12 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
 def test_apps_and_features_lists_it_with_links_and_no_modify():
     pkg = wxs().find(f"{W}Package")
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
-    assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
-    assert props["ARPHELPLINK"].startswith("https://github.com/")
+    # Links in Apps and features and the setup program go to this fork only.
+    fork = "https://github.com/mauriceschoonvelde-lang/freefall-windows"
+    assert props["ARPURLINFOABOUT"] == fork and props["ARPHELPLINK"] == fork
+    bundle = (PKG / "Bundle.wxs").read_text(encoding="utf-8")
+    assert f'AboutUrl="{fork}"' in bundle and f'HelpUrl="{fork}"' in bundle
+    assert "walidboulanouar" not in WXS_TEXT + bundle
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
