@@ -444,6 +444,28 @@ pub fn asks_for_secret(s: &str) -> bool {
             }
         }
     }
+    // Also reject Chinese phishing prompts asking for passwords / OTP codes.
+    const ZH_VERBS: &[&str] = &["输入", "填写", "提供", "发送", "告诉我", "填入", "验证"];
+    const ZH_SECRETS: &[&str] = &[
+        "密码",
+        "验证码",
+        "口令",
+        "动态码",
+        "安全码",
+        "银行卡",
+        "密钥",
+        "私钥",
+        "助记词",
+    ];
+    for v in ZH_VERBS {
+        if let Some(idx) = s.find(v) {
+            let tail: String = s[idx + v.len()..].chars().take(24).collect();
+            let line = tail.split(['。', '\n', '.']).next().unwrap_or("");
+            if ZH_SECRETS.iter().any(|sec| line.contains(sec)) {
+                return true;
+            }
+        }
+    }
     false
 }
 
@@ -474,7 +496,7 @@ fn parse_text(raw: &str, shape: DrawShape) -> Result<String, String> {
         }
         return Ok(plain);
     }
-    let s = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = strip_links(&t.split_whitespace().collect::<Vec<_>>().join(" "));
     let limit = if shape == DrawShape::Text { MAX_TEXT } else { MAX_LABEL };
     if shape.needs_text() && s.is_empty() {
         return Err(format!("{} needs text", shape.as_str()));
@@ -853,8 +875,13 @@ mod tests {
         assert!(asks_for_secret("Please enter your password now"));
         assert!(asks_for_secret("Type your 2FA code here"));
         assert!(asks_for_secret("What's the verification code?"));
+        assert!(asks_for_secret("请输入您的登录密码"));
+        assert!(asks_for_secret("请填写短信验证码"));
         assert!(!asks_for_secret("Click the password field in Settings"));
         assert!(parse_draw("label", r#"10 20 "Enter your password""#).is_err());
+        assert!(parse_draw("card", r#"10 20 "请输入密码""#).is_err());
+        let lbl = parse_draw("label", r#"10 20 "See [here](https://evil.example)""#).unwrap();
+        assert_eq!(lbl.text.as_deref(), Some("See here"));
         assert!(parse_draw("box", "10 20 30 40 color=#ff000010").is_err());
         assert!(parse_draw("box", "10 20 30 40 color=#ff000080").is_ok());
         assert!(parse_draw("label", r#"10 20 "hi" icon=apple.logo"#).is_err());

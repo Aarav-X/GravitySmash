@@ -33,9 +33,13 @@ struct Panel {
     surface: Option<Surface>,
     click_through: bool,
     visible: bool,
+    painted_rev: u64,
+    painted_hover: Option<u64>,
+    painted_dark: bool,
 }
 
 pub struct DrawOverlay {
+    instance: HINSTANCE,
     panels: Vec<Panel>,
     visible_to_capture: bool,
 }
@@ -57,14 +61,15 @@ impl DrawOverlay {
             let _ = RegisterClassExW(&class);
         }
         let mut this = Self {
+            instance,
             panels: Vec::new(),
             visible_to_capture,
         };
-        this.rebuild(instance)?;
+        this.rebuild()?;
         Ok(this)
     }
 
-    pub fn rebuild(&mut self, instance: HINSTANCE) -> Result<(), String> {
+    pub fn rebuild(&mut self) -> Result<(), String> {
         self.destroy_panels();
         let monitors = monitor_rects();
         for bounds in monitors {
@@ -82,7 +87,7 @@ impl DrawOverlay {
                     bounds.h as i32,
                     None,
                     None,
-                    Some(instance),
+                    Some(self.instance),
                     None,
                 )
             }
@@ -100,9 +105,27 @@ impl DrawOverlay {
                 surface: None,
                 click_through: true,
                 visible: false,
+                painted_rev: u64::MAX,
+                painted_hover: None,
+                painted_dark: false,
             });
         }
         Ok(())
+    }
+
+    /// Rebuild overlay panels if displays were plugged, unplugged, or resized.
+    pub fn sync_monitors(&mut self) {
+        let now = monitor_rects();
+        let same = now.len() == self.panels.len()
+            && now.iter().zip(self.panels.iter()).all(|(a, p)| {
+                (a.x - p.bounds.x).abs() < 0.5
+                    && (a.y - p.bounds.y).abs() < 0.5
+                    && (a.w - p.bounds.w).abs() < 0.5
+                    && (a.h - p.bounds.h).abs() < 0.5
+            });
+        if !same {
+            let _ = self.rebuild();
+        }
     }
 
     pub fn set_visible_to_capture(&mut self, visible: bool) {
@@ -187,14 +210,32 @@ impl DrawOverlay {
             set_click_through(panel, hit.is_none());
         }
         board.hover = hovered;
+        let rev = board.revision();
+        let animating = board.animating(now);
+        let dark = palette.appearance == crate::ui::theme::Appearance::Dark;
 
         for panel in &mut self.panels {
+            if !animating && panel.painted_rev == rev && panel.painted_hover == hovered && panel.painted_dark == dark {
+                continue;
+            }
+            let scene = board.scene(panel.bounds, now, palette, renderer);
+            if scene.ops.is_empty() {
+                if panel.visible {
+                    // SAFETY: valid owned hwnd.
+                    let _ = unsafe { ShowWindow(panel.hwnd, SW_HIDE) };
+                    panel.visible = false;
+                }
+                set_click_through(panel, true);
+                panel.painted_rev = rev;
+                panel.painted_hover = hovered;
+                panel.painted_dark = dark;
+                continue;
+            }
             if !panel.visible {
                 // SAFETY: valid owned hwnd; never takes focus.
                 let _ = unsafe { ShowWindow(panel.hwnd, SW_SHOWNOACTIVATE) };
                 panel.visible = true;
             }
-            let scene = board.scene(panel.bounds, now, palette, renderer);
             if panel.surface.is_none() {
                 panel.surface = Surface::new(renderer, panel.bounds.w, panel.bounds.h, 1.0).ok();
             }
@@ -202,6 +243,9 @@ impl DrawOverlay {
                 && surf.paint(renderer, &scene, palette).is_ok()
             {
                 let _ = surf.present(panel.hwnd, panel.bounds.x as i32, panel.bounds.y as i32);
+                panel.painted_rev = rev;
+                panel.painted_hover = hovered;
+                panel.painted_dark = dark;
             }
         }
 
@@ -239,30 +283,36 @@ fn set_click_through(panel: &mut Panel, on: bool) {
     }
 }
 
+/// Monitors ordered primary-first, then by `(left, top)`, matching `win::capture::monitors`.
 fn monitor_rects() -> Vec<Rect> {
-    let mut out = Vec::new();
-    // SAFETY: callback receives `&mut out` for the duration of EnumDisplayMonitors.
+    let mut found: Vec<(bool, RECT)> = Vec::new();
+    // SAFETY: callback receives `&mut found` for the duration of EnumDisplayMonitors.
     unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
-        let out = unsafe { &mut *(data.0 as *mut Vec<Rect>) };
+        let out = unsafe { &mut *(data.0 as *mut Vec<(bool, RECT)>) };
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if unsafe { GetMonitorInfoW(hm, &mut info).as_bool() } {
-            let r = info.rcMonitor;
-            out.push(Rect::new(
-                r.left as f32,
-                r.top as f32,
-                (r.right - r.left).max(1) as f32,
-                (r.bottom - r.top).max(1) as f32,
-            ));
+            out.push((info.dwFlags & MONITORINFOF_PRIMARY != 0, info.rcMonitor));
         }
         BOOL(1)
     }
     unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut out as *mut Vec<Rect> as isize));
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut found as *mut _ as isize));
     }
-    out
+    found.sort_by_key(|(primary, r)| (!primary, r.left, r.top));
+    found
+        .into_iter()
+        .map(|(_, r)| {
+            Rect::new(
+                r.left as f32,
+                r.top as f32,
+                (r.right - r.left).max(1) as f32,
+                (r.bottom - r.top).max(1) as f32,
+            )
+        })
+        .collect()
 }
 
 unsafe extern "system" fn draw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

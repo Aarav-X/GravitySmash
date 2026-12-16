@@ -135,7 +135,8 @@ pub fn layout_full(
         shimmer: (state == BuddyState::Thinking).then(|| ((clock % 1.1) / 1.1) as f32),
     });
 
-    if let Some(b) = bubble
+    if confirm.is_none()
+        && let Some(b) = bubble
         && b.opacity(clock) > 0.02
     {
         speech_bubble(&mut s, b, clock, p, ms, cx + 24.0, cy);
@@ -273,6 +274,9 @@ fn speech_bubble(s: &mut Scene, b: &Bubble, clock: f64, p: &Palette, ms: &dyn Me
     let alpha = b.opacity(clock);
     let visible = b.visible_chars(clock);
     let shown: String = b.text.chars().take(visible).collect();
+    if shown.is_empty() && !b.transcript {
+        return;
+    }
     let max_w = (WIDTH - left - 12.0).min(216.0);
     let tw = (max_w - 24.0).max(40.0);
     let line_w = ms.width(&shown, Font::BUBBLE).ceil().min(tw) + 4.0;
@@ -302,8 +306,9 @@ fn speech_bubble(s: &mut Scene, b: &Bubble, clock: f64, p: &Palette, ms: &dyn Me
     s.wrapped(Rect::new(r.x + 12.0, r.y + 8.0, bw - 24.0, th), shown, Font::BUBBLE, fg);
     if b.transcript && (clock % 1.0) < 0.5 {
         let cx_cur = (r.x + 12.0 + line_w).min(r.right() - 8.0);
+        let cy_cur = if th > 22.0 { r.bottom() - 8.0 - 14.0 } else { r.y + 8.0 };
         s.push(Op::RoundRect {
-            rect: Rect::new(cx_cur, r.y + 8.0, 1.5, 14.0),
+            rect: Rect::new(cx_cur, cy_cur, 1.5, 14.0),
             radius: 0.5,
             fill: Some(Paint::Solid(p.canopy.opacity(alpha))),
             stroke: None,
@@ -412,5 +417,31 @@ mod tests {
     fn the_tip_rests_beside_the_pointer() {
         let (x, y) = origin_for_pointer(500.0, 300.0);
         assert_eq!((x + TIP.0, y + TIP.1), (524.0, 320.0));
+    }
+
+    #[test]
+    fn confirm_pill_suppresses_overlapping_speech_bubble() {
+        let c = ConfirmPending {
+            id: "k2".into(),
+            summary: "Delete file".into(),
+            total: 5.0,
+            remaining: 4.0,
+            hovering: false,
+        };
+        let b = Bubble::say("Should stay hidden behind confirm".into(), 0.0);
+        let s = layout_full(
+            BuddyState::Waiting,
+            "Waiting",
+            Some(&c),
+            Some(&b),
+            0.0,
+            0.5,
+            1.0,
+            &Palette::light(),
+            &Estimate,
+            None,
+        );
+        assert!(s.texts().contains(&"Delete file"));
+        assert!(!s.texts().iter().any(|t| t.contains("Should stay hidden")));
     }
 }

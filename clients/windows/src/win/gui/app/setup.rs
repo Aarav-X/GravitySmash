@@ -169,7 +169,8 @@ impl App {
         }
         self.settings.brain = t.to_string();
         self.store.save_settings(&self.settings);
-        // A brain the app started serves the old address: stop it.
+        // A brain the app started serves the old address: stop it and drop any old session.
+        self.reset_session();
         self.stop_brain();
         self.brain_failed = false;
         self.check_brain();
@@ -199,13 +200,13 @@ impl App {
             brain::SettingsChange::Nothing => {}
             brain::SettingsChange::Reconnect => self.check_brain(),
             brain::SettingsChange::Restart => {
-                if self.brain_fingerprint == Some(self.wanted_fingerprint()) {
-                    return;
+                if self.brain_fingerprint != Some(self.wanted_fingerprint()) {
+                    self.reset_session();
+                    self.stop_brain();
+                    self.brain_failed = false;
+                    self.brain_why = None;
+                    self.check_brain();
                 }
-                self.stop_brain();
-                self.brain_failed = false;
-                self.brain_why = None;
-                self.check_brain();
             }
         }
         self.relayout_pages();
@@ -281,7 +282,7 @@ impl App {
             Ok(child) => {
                 self.brain = Some(child);
                 self.brain_started = Some(Instant::now());
-                self.brain_fingerprint = Some(brain::fingerprint(&spec, &keys));
+                self.brain_fingerprint = Some(self.wanted_fingerprint());
                 self.brain_bundled = bundled;
                 self.brain_port = port;
                 self.brain_secrets = keys.into_iter().map(|(_, v)| v).filter(|v| !v.is_empty()).collect();
@@ -606,6 +607,9 @@ impl App {
                 };
                 self.store.save_settings(&self.settings);
                 self.sync_capture_model();
+                self.sync_draw_overlay_capture();
+                self.sync_capture_affinity();
+                self.reset_session();
             }
             Hit::PickPrivateApp => self.pick_private_app(i, hit),
             Hit::VoiceLocal(local) => {
@@ -624,6 +628,7 @@ impl App {
                 };
                 self.settings.voice_name.clear();
                 self.store.save_settings(&self.settings);
+                self.refresh_disclosure();
             }
             Hit::TestVoice => self.play_test_reply(None),
             Hit::Primary => {
@@ -653,9 +658,13 @@ impl App {
                 }
             }
             Hit::Mode(m) => {
+                if m == Mode::Drive && !self.settings.drive_consent {
+                    return;
+                }
                 self.model.mode = m;
                 self.settings.mode = m;
                 self.store.save_settings(&self.settings);
+                self.reset_session();
             }
             Hit::Input(id) => self.focus_field(i, id),
             _ => {}
@@ -674,9 +683,16 @@ impl App {
                 .map(|idx| idx + 1)
         };
         if let Some(sel) = self.popup(i, hit, &items, checked) {
-            self.settings.private_app = if sel == 0 { String::new() } else { apps[sel - 1].clone() };
+            self.settings.private_app = if sel == 0 {
+                String::new()
+            } else {
+                apps.get(sel - 1).cloned().unwrap_or_default()
+            };
             self.store.save_settings(&self.settings);
             self.sync_capture_model();
+            self.sync_draw_overlay_capture();
+            self.sync_capture_affinity();
+            self.reset_session();
         }
     }
 
@@ -769,16 +785,20 @@ impl App {
             Hit::PickProvider => {
                 let names: Vec<&str> = brain::PROVIDERS.iter().map(|p| p.name).collect();
                 let current = names.iter().position(|n| *n == self.settings.provider);
-                if let Some(n) = self.popup(i, hit, &names, current) {
-                    self.choose_provider(names[n]);
+                if let Some(n) = self.popup(i, hit, &names, current)
+                    && let Some(&name) = names.get(n)
+                {
+                    self.choose_provider(name);
                 }
             }
             Hit::PickKeyAccount => {
                 let accounts = brain::key_accounts();
                 let current = self.pages[i].settings.key_account;
-                if let Some(n) = self.popup(i, hit, &accounts, Some(current)) {
-                    self.pages[i].settings.key_account = n;
-                    self.pages[i].settings.draft = Draft::default();
+                if let Some(n) = self.popup(i, hit, &accounts, Some(current))
+                    && let Some(pg) = self.pages.get_mut(i)
+                {
+                    pg.settings.key_account = n;
+                    pg.settings.draft = Draft::default();
                 }
             }
             Hit::SaveKey => self.save_settings_key(i),
@@ -1080,9 +1100,10 @@ impl App {
 
     pub(super) fn destroy_fields(&mut self, i: usize) {
         for f in self.pages[i].fields.drain(..) {
-            if !f.font.is_invalid() {
-                // SAFETY: our own font; the control goes with its parent.
-                unsafe {
+            // SAFETY: remove our subclass before the parent destroys the child, then free our font.
+            unsafe {
+                let _ = RemoveWindowSubclass(f.hwnd, Some(field_proc), field_index(f.id));
+                if !f.font.is_invalid() {
                     let _ = DeleteObject(f.font.into());
                 }
             }
@@ -1151,8 +1172,12 @@ impl App {
                     self.settings.mode = Mode::Background;
                     self.model.mode = Mode::Background;
                 }
+                self.reset_session();
             }
-            Setting::ConfirmRisky => self.settings.confirm_risky = !self.settings.confirm_risky,
+            Setting::ConfirmRisky => {
+                self.settings.confirm_risky = !self.settings.confirm_risky;
+                self.reset_session();
+            }
             Setting::DrawingOn => {
                 self.settings.drawing_on = !self.settings.drawing_on;
                 self.set_drawing_paused(!self.settings.drawing_on);
@@ -1160,6 +1185,7 @@ impl App {
             Setting::DrawingsVisible => {
                 self.settings.drawings_visible = !self.settings.drawings_visible;
                 self.sync_draw_overlay_capture();
+                self.reset_session();
             }
             Setting::LetModelSeeFreefall => {
                 self.settings.let_model_see_freefall = !self.settings.let_model_see_freefall;
@@ -1168,6 +1194,7 @@ impl App {
             Setting::Memory => {
                 self.settings.memory_enabled = !self.settings.memory_enabled;
                 self.refresh_disclosure();
+                self.sync_memory_to_worker();
             }
             Setting::PrivateMode => {
                 self.settings.capture_mode = match self.settings.capture_mode {
@@ -1175,6 +1202,9 @@ impl App {
                     crate::ui::store::CaptureMode::App => crate::ui::store::CaptureMode::Screen,
                 };
                 self.sync_capture_model();
+                self.sync_draw_overlay_capture();
+                self.sync_capture_affinity();
+                self.reset_session();
             }
             Setting::VoiceLocal => {
                 self.settings.voice_local = !self.settings.voice_local;

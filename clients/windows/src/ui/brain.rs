@@ -348,13 +348,15 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
             rest = &rest[n..];
             continue;
         }
-        if boundary && let Some(tail) = rest.strip_prefix("Bearer ") {
+        if boundary && rest.len() >= 7 && rest.is_char_boundary(7) && rest[..7].eq_ignore_ascii_case("bearer ") {
+            let tail = &rest[7..];
             let n = tail
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || "._~+/=-".contains(*c))
                 .count();
             if n >= 6 {
-                out.push_str("Bearer [redacted]");
+                out.push_str(&rest[..7]);
+                out.push_str("[redacted]");
                 rest = &tail[n..];
                 continue;
             }
@@ -370,29 +372,37 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
 /// and a valid port, no fragment.
 pub fn valid_brain_url(value: &str) -> bool {
     let v = value.trim();
+    if v.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
     let Some((scheme, rest)) = v.split_once("://") else {
         return false;
     };
     if !matches!(scheme.to_ascii_lowercase().as_str(), "ws" | "wss") || v.contains('#') {
         return false;
     }
-    let authority = rest.split('/').next().unwrap_or("");
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    let (host, port) = split_host_port(authority);
+    let Some((host, port)) = split_host_port(authority) else {
+        return false;
+    };
     !host.is_empty() && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
 }
 
-fn split_host_port(authority: &str) -> (&str, Option<&str>) {
+fn split_host_port(authority: &str) -> Option<(&str, Option<&str>)> {
     if let Some(rest) = authority.strip_prefix('[') {
         // [::1]:8765
-        let (h, tail) = rest.split_once(']').unwrap_or((rest, ""));
-        return (h, tail.strip_prefix(':'));
+        let (h, tail) = rest.split_once(']')?;
+        if tail.is_empty() {
+            return Some((h, None));
+        }
+        return tail.strip_prefix(':').map(|p| (h, Some(p)));
     }
     match authority.rsplit_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
+        Some((h, p)) => Some((h, Some(p))),
+        None => Some((authority, None)),
     }
 }
 
@@ -403,7 +413,7 @@ pub fn local_endpoint(url: &str) -> Option<(String, u16)> {
         return None;
     }
     let rest = url.trim().split_once("://")?.1;
-    let (host, port) = split_host_port(rest.split('/').next()?);
+    let (host, port) = split_host_port(rest.split(['/', '?']).next()?)?;
     let host = host.to_ascii_lowercase();
     if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
         return None;
@@ -555,6 +565,10 @@ mod tests {
         assert!(!valid_brain_url("ws://:8765"));
         assert!(!valid_brain_url("ws://u:p@host/ws"));
         assert!(!valid_brain_url("ws://host:99999/ws"));
+        assert!(!valid_brain_url("ws://[::1/ws"));
+        assert!(!valid_brain_url("ws://[::1]extra/ws"));
+        assert!(!valid_brain_url("ws://127.0.0.1:8765/ws bad"));
+        assert!(valid_brain_url("ws://127.0.0.1:8765?token=1"));
         assert_eq!(
             local_endpoint("ws://localhost:9000/ws"),
             Some(("127.0.0.1".into(), 9000))
@@ -579,10 +593,13 @@ mod tests {
             "Using the brain already running at ws://x/ws."
         );
         let r = redact(
-            "bad key sk-abcdefghijkl and Bearer abc.def-123 and mysecretvalue",
+            "bad key sk-abcdefghijkl and Bearer abc.def-123 and bearer xyz987654 and mysecretvalue",
             &["mysecretvalue".into()],
         );
-        assert_eq!(r, "bad key [redacted] and Bearer [redacted] and [redacted]");
+        assert_eq!(
+            r,
+            "bad key [redacted] and Bearer [redacted] and bearer [redacted] and [redacted]"
+        );
         assert_eq!(redact("task-1234567890", &[]), "task-1234567890");
     }
 

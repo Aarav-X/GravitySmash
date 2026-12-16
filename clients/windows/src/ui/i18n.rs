@@ -317,6 +317,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("Only {q}", "仅 {0}"),
     ("{n} of 6  \u{b7}  {0}", "第 {0}/6 步 \u{b7} {1}"),
     ("in {n} s", "{0} 秒后"),
+    ("{size} \u{00B7} Downloading {pct}%", "{0} \u{00B7} 正在下载 {1}%"),
     ("Downloading {n}%", "正在下载 {0}%"),
     ("New version {q} is available.", "有新版本 {0} 可用。"),
     ("Freefall {q} is available.", "Freefall {0} 新版本可用。"),
@@ -1215,6 +1216,15 @@ const ZH: &[(&str, &str)] = &[
     ("Check for Updates", "检查更新"),
     ("Check now", "立即检查"),
     ("Clear drawings", "清除屏幕标注"),
+    ("Setup guide\u{2026}", "设置引导\u{2026}"),
+    (
+        "Install the local-stt extra (onnx-asr) in the brain runtime",
+        "请在 Brain 环境中安装 local-stt（onnx-asr）扩展",
+    ),
+    (
+        "On-device speech needs Python 3.12 or 3.13",
+        "本机语音识别需要 Python 3.12 或 3.13",
+    ),
     ("Search history", "搜索历史记录"),
     ("No matching tasks", "没有匹配的任务"),
     ("to talk from any app", "在任意应用中说话"),
@@ -1244,6 +1254,64 @@ const ZH: &[(&str, &str)] = &[
     ("Checking for updates\u{2026}", "正在检查更新\u{2026}"),
     ("Could not check for updates right now.", "暂时无法检查更新。"),
     ("Freefall brain runtime not found.", "未找到 Freefall 大脑运行环境。"),
+    (
+        "Hi, this is Freefall. Answers appear on screen, and I can read them out loud too.",
+        "你好，我是 Freefall。回答会显示在屏幕上，我也可以把它们读出来。",
+    ),
+    ("Found one result: Jev Lindqvist.", "找到 1 条结果：Jev Lindqvist。"),
+    // Voice languages, local speech model notes, pointer tolerance & runtime notices
+    ("Spanish", "西班牙语"),
+    ("French", "法语"),
+    ("German", "德语"),
+    ("Portuguese (Brazil)", "葡萄牙语（巴西）"),
+    ("Arabic", "阿拉伯语"),
+    ("Hindi", "印地语"),
+    ("Japanese", "日语"),
+    ("Korean", "韩语"),
+    ("Russian", "俄语"),
+    ("Italian", "意大利语"),
+    (
+        "Fast, accurate, 25 European languages.",
+        "快速准确，支持 25 种欧洲语言。",
+    ),
+    (
+        "Lightweight multilingual model (English, German, French, Spanish).",
+        "轻量多语种模型（英、德、法、西语）。",
+    ),
+    (
+        "Smallest download, 99 languages including Chinese.",
+        "体积最小，支持含中文在内的 99 种语言。",
+    ),
+    (
+        "Best accuracy across 99 languages including Chinese.",
+        "准确率最高，支持含中文在内的 99 种语言。",
+    ),
+    ("Download failed", "下载失败"),
+    ("Not available on this PC", "此电脑暂不支持"),
+    ("The download stopped. Try again.", "下载已中断，请重试。"),
+    ("Small mouse nudges stop Drive at once.", "轻微移动鼠标即立刻停止接管。"),
+    (
+        "Ignores accidental bump; deliberate movement stops Drive.",
+        "忽略轻微误触；明显移动鼠标时停止接管。",
+    ),
+    (
+        "Allows wider pointer drift before taking over.",
+        "允许更大幅度的指针漂移后再接管。",
+    ),
+    ("Insert did not run", "未能插入内容"),
+    (
+        "Private mode inserts only into the shared app; switch to it first",
+        "隐私模式仅可插入到已共享的应用，请先切换到该应用",
+    ),
+    (
+        "Include Ctrl, Alt, Shift or Win in a shortcut.",
+        "快捷键需包含 Ctrl、Alt、Shift 或 Win 修饰键。",
+    ),
+    ("No speech heard", "未检测到语音"),
+    ("Still transcribing, try again", "仍在转写中，请稍后再试"),
+    ("No audio: hold the talk keys", "未录到声音：请按住说话快捷键"),
+    ("Could not update app notes.", "无法更新单应用说明。"),
+    ("Could not read notes response.", "无法读取笔记响应。"),
 ];
 
 #[cfg(test)]

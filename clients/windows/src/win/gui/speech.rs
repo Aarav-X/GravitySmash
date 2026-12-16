@@ -18,7 +18,7 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::core::{PCWSTR, w};
 
@@ -64,13 +64,14 @@ impl Speaker {
                         SapiCmd::Speak { text, voice, rate } => {
                             if let Some(ref sp) = voice_obj {
                                 let _ = sp.SetRate(rate);
-                                if !voice.trim().is_empty()
-                                    && let Some(tok) = find_sapi_token(&voice)
-                                {
+                                if voice.trim().is_empty() {
+                                    let _ = sp.SetVoice(None);
+                                } else if let Some(tok) = find_sapi_token(&voice) {
                                     let _ = sp.SetVoice(&tok);
                                 }
                                 let w = wide(&text);
-                                let _ = sp.Speak(PCWSTR(w.as_ptr()), SPF_ASYNC.0 as u32, None);
+                                let _ =
+                                    sp.Speak(PCWSTR(w.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
                             }
                         }
                         SapiCmd::Stop => {
@@ -104,9 +105,16 @@ impl Speaker {
         }
         let limited: String = trimmed.chars().take(4_000).collect();
         if cfg.engine == VoiceEngine::OpenAI
-            && let Some(key) = cfg.openai_key.as_deref().map(str::trim).filter(|k| !k.is_empty())
+            && let Some(key) = cfg
+                .openai_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty() && !k.chars().any(char::is_control))
         {
-            let epoch = self.epoch.load(Ordering::SeqCst);
+            // Cancel any in-flight stream so two HTTP responses never interleave PCM chunks.
+            let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            self.player.flush();
+            let _ = self.sapi_tx.send(SapiCmd::Stop);
             let epoch_ref = self.epoch.clone();
             let player = self.player.clone();
             let sapi_tx = self.sapi_tx.clone();
@@ -132,6 +140,9 @@ impl Speaker {
             });
             return;
         }
+        // Cancel any active OpenAI TTS stream so SAPI5 and cloud audio never overlap.
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.player.flush();
         let _ = self.sapi_tx.send(SapiCmd::Speak {
             text: limited,
             voice: cfg.voice.clone(),
@@ -171,11 +182,14 @@ pub fn list_system_voices() -> Vec<String> {
         for i in 0..count {
             if let Ok(tok) = enumerator.Item(i)
                 && let Ok(name) = tok.GetStringValue(PCWSTR::null())
-                && let Ok(s) = name.to_string()
             {
-                let trimmed = s.trim().to_string();
-                if !trimmed.is_empty() {
-                    out.push(trimmed);
+                let parsed = name.to_string();
+                CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+                if let Ok(s) = parsed {
+                    let trimmed = s.trim().to_string();
+                    if !trimmed.is_empty() {
+                        out.push(trimmed);
+                    }
                 }
             }
         }
@@ -193,10 +207,14 @@ unsafe fn find_sapi_token(want: &str) -> Option<ISpObjectToken> {
         for i in 0..count {
             if let Ok(tok) = enumerator.Item(i)
                 && let Ok(name) = tok.GetStringValue(PCWSTR::null())
-                && let Ok(s) = name.to_string()
-                && s.trim().eq_ignore_ascii_case(want.trim())
             {
-                return Some(tok);
+                let parsed = name.to_string();
+                CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+                if let Ok(s) = parsed
+                    && s.trim().eq_ignore_ascii_case(want.trim())
+                {
+                    return Some(tok);
+                }
             }
         }
     }
@@ -274,6 +292,20 @@ fn stream_openai_tts(
                 size_of::<u32>(),
             )),
         );
+        // Never follow redirects that could forward the Authorization header elsewhere.
+        let never: u32 = windows::Win32::Networking::WinHttp::WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if WinHttpSetOption(
+            Some(request.0),
+            windows::Win32::Networking::WinHttp::WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(std::slice::from_raw_parts(
+                &never as *const u32 as *const u8,
+                size_of::<u32>(),
+            )),
+        )
+        .is_err()
+        {
+            return false;
+        }
         let headers: Vec<u16> = format!("Authorization: Bearer {key}\r\nContent-Type: application/json\r\n")
             .encode_utf16()
             .collect();

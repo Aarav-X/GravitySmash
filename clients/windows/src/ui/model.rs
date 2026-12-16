@@ -320,6 +320,8 @@ pub struct Model {
     pub notice: Option<String>,
     pub update_note: Option<String>,
     pub confirm: Option<ConfirmPending>,
+    /// Settings > Safety > Countdown cap in seconds (0 falls back to 10 s).
+    pub confirm_countdown_s: f64,
     pub bubble: Option<Bubble>,
     pub flight_target: Option<FlightTarget>,
     /// The shortcut that opens the ask box, in words ("Ctrl+Shift+Space").
@@ -450,6 +452,12 @@ impl Model {
                 self.brain_note = Some(note);
                 self.live = false;
                 self.live_detail = None;
+                self.listening = false;
+                self.confirm = None;
+                self.flight_target = None;
+                if self.answer_note.as_deref() == Some("Inserting\u{2026}") {
+                    self.answer_note = None;
+                }
             }
             SessionEvent::Submitted { text } => {
                 self.answer = None;
@@ -473,7 +481,7 @@ impl Model {
                     if !title.trim().is_empty() && state != "done" {
                         t.title = short_title(&title);
                     }
-                } else if state == "active" && !title.trim().is_empty() {
+                } else if matches!(state.as_str(), "active" | "running" | "in_progress") && !title.trim().is_empty() {
                     self.current = Some(Task {
                         title: short_title(&title),
                         full_prompt: title,
@@ -565,7 +573,7 @@ impl Model {
                 summary,
                 countdown_s,
             } => {
-                let secs = countdown_s.max(1.0);
+                let secs = confirm_wait(countdown_s, self.confirm_countdown_s);
                 self.confirm = Some(ConfirmPending {
                     id,
                     summary: summary.clone(),
@@ -645,7 +653,23 @@ impl Model {
             SessionEvent::Ended { error, stopped } => {
                 self.confirm = None;
                 self.flight_target = None;
-                let Some(mut t) = self.current.take() else { return };
+                if self.answer_note.as_deref() == Some("Inserting\u{2026}") {
+                    self.answer_note = if error.is_none() && !stopped {
+                        Some("Inserted".into())
+                    } else {
+                        None
+                    };
+                }
+                let Some(mut t) = self.current.take() else {
+                    if stopped {
+                        self.set_buddy(BuddyState::Idle, "", now);
+                    } else if let Some(err) = error {
+                        self.answer = Some(problem_words(&err));
+                        self.answer_is_problem = true;
+                        self.set_buddy(BuddyState::Error, &pill_words(&problem_words(&err)), now);
+                    }
+                    return;
+                };
                 for s in t.steps.iter_mut() {
                     if matches!(s.status, StepStatus::Active | StepStatus::Waiting) {
                         s.status = StepStatus::Todo;
@@ -724,7 +748,10 @@ fn cut_words(text: &str, max: usize) -> String {
         return text.to_string();
     }
     let cut: String = text.chars().take(max).collect();
-    let at = cut.rfind(' ').filter(|&i| i > max / 2).unwrap_or(cut.len());
+    let at = cut
+        .rfind(' ')
+        .filter(|&i| cut[..i].chars().count() > max / 2)
+        .unwrap_or(cut.len());
     format!("{}\u{2026}", cut[..at].trim_end())
 }
 
@@ -741,6 +768,19 @@ pub fn problem_words(err: &str) -> String {
         return "The brain stopped this task.".into();
     }
     e.to_string()
+}
+
+/// The confirmation pill waits the shorter of the brain's countdown and Settings
+/// (matching macOS `ClientSession.confirmWait`). Missing or non-finite values fall
+/// back to the 10 s cap; minimum wait is 1 s.
+pub fn confirm_wait(requested: f64, limit: f64) -> f64 {
+    let cap = if limit.is_finite() && limit > 0.0 { limit } else { 10.0 };
+    let asked = if requested.is_finite() && requested > 0.0 {
+        requested
+    } else {
+        cap
+    };
+    asked.min(cap).max(1.0)
 }
 
 /// A step in words, as the Mac app says it ("Clicked", "Typed \"Jev\"").
@@ -1013,5 +1053,119 @@ mod tests {
             m.sending_text(),
             "Private: Notepad only, shared with Anthropic and OpenAI when you ask"
         );
+    }
+
+    #[test]
+    fn voice_running_task_and_unreachable_cleanup() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "Open Notepad".into(),
+                state: "running".into(),
+                origin: Some("user".into()),
+            },
+            1.0,
+            1000,
+        );
+        assert!(m.current.is_some());
+        m.apply(
+            SessionEvent::ConfirmRequested {
+                id: "cf_1".into(),
+                summary: "Send".into(),
+                countdown_s: 3.0,
+            },
+            2.0,
+            1001,
+        );
+        assert!(m.confirm.is_some());
+        m.listening = true;
+        m.apply(
+            SessionEvent::Unreachable {
+                note: "lost brain".into(),
+            },
+            3.0,
+            1002,
+        );
+        assert!(m.confirm.is_none());
+        assert!(!m.listening);
+        assert!(m.flight_target.is_none());
+
+        // Stopped when no current task still returns buddy to Idle.
+        m.current = None;
+        m.set_buddy(BuddyState::Thinking, "Thinking", 4.0);
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: true,
+            },
+            5.0,
+            1004,
+        );
+        assert_eq!(m.buddy, BuddyState::Idle);
+    }
+
+    #[test]
+    fn confirm_wait_caps_to_settings_and_handles_invalid_values() {
+        assert_eq!(confirm_wait(15.0, 3.0), 3.0);
+        assert_eq!(confirm_wait(2.0, 5.0), 2.0);
+        assert_eq!(confirm_wait(f64::NAN, 4.0), 4.0);
+        assert_eq!(confirm_wait(0.0, 0.0), 10.0);
+        assert_eq!(confirm_wait(0.2, 5.0), 1.0);
+
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.confirm_countdown_s = 3.0;
+        m.apply(
+            SessionEvent::ConfirmRequested {
+                id: "cf_cap".into(),
+                summary: "Send email".into(),
+                countdown_s: 30.0,
+            },
+            1.0,
+            1000,
+        );
+        let c = m.confirm.unwrap();
+        assert_eq!(c.total, 3.0);
+        assert_eq!(c.remaining, 3.0);
+    }
+
+    #[test]
+    fn cut_words_handles_cjk_char_boundaries_and_insert_note_lifecycle() {
+        // 45 CJK chars with an early ASCII space at char 10 must not chop off 75% of the title.
+        let s = format!("{} {}", "中".repeat(10), "文".repeat(35));
+        let cut = pill_words(&s);
+        assert!(cut.chars().count() >= 35, "cut too aggressively: {cut}");
+
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.answer = Some("Hello".into());
+        m.answer_note = Some("Inserting\u{2026}".into());
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            1.0,
+            1000,
+        );
+        assert_eq!(m.answer_note.as_deref(), Some("Inserted"));
+
+        // Failed insert keeps its specific error note on subsequent Ended.
+        m.answer_note = Some("Inserting\u{2026}".into());
+        m.apply(
+            SessionEvent::BrainError {
+                code: "insert".into(),
+                message: "Insert did not run".into(),
+            },
+            2.0,
+            1001,
+        );
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            2.1,
+            1001,
+        );
+        assert_eq!(m.answer_note.as_deref(), Some("Insert did not run"));
     }
 }

@@ -44,6 +44,15 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
 
+/// Top-level window ownership, including Store/UWP frames (`ApplicationFrameHost`).
+fn top_owned_by(h: HWND, target: TargetBinding) -> bool {
+    if h.0.is_null() {
+        return false;
+    }
+    let (pid, _) = probe::owner_of(h);
+    pid == target.pid && probe::start_time(pid) == Some(target.start_time)
+}
+
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
@@ -239,7 +248,7 @@ impl WinInput {
                 events,
                 (cursor.x as f64, cursor.y as f64),
                 &on_target,
-                owned_by(front, target),
+                top_owned_by(front, target),
             )?;
         }
         let (screen, layout) = screen_and_layout();
@@ -319,7 +328,9 @@ impl WinInput {
 fn open_target_windows(name: &str) -> Result<(), String> {
     use std::path::{Path, PathBuf};
     use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    };
     use windows::core::{PCWSTR, w};
 
     use crate::ui::open_target::{self, OpenTarget};
@@ -345,7 +356,7 @@ fn open_target_windows(name: &str) -> Result<(), String> {
                 )
             };
             if res.0 as isize <= 32 {
-                return Err(format!("open: could not open link {url}"));
+                return Err(format!("open_failed: could not open link {url}"));
             }
             Ok(())
         }
@@ -364,20 +375,22 @@ fn open_target_windows(name: &str) -> Result<(), String> {
                 )
             };
             if res.0 as isize <= 32 {
-                return Err(format!("open: could not open folder {s}"));
+                return Err(format!("open_failed: could not open folder {s}"));
             }
             Ok(())
         }
         OpenTarget::App(app) => {
-            // 1. Focus an already-running window of this app if present.
+            // 1. Focus an already-running window of this app if present (only restore if minimized).
             let wins = probe::windows();
             if let Ok(binding) = winlist::find_target(&wins, &app, &probe::image_path)
                 && let Some((hwnd_raw, _)) = winlist::paint_order(&wins, binding).last()
             {
                 let h = probe::hwnd(*hwnd_raw);
-                // SAFETY: bringing existing app window to front.
+                // SAFETY: bringing existing app window to front without un-maximizing it.
                 unsafe {
-                    let _ = ShowWindow(h, SW_RESTORE);
+                    if IsIconic(h).as_bool() {
+                        let _ = ShowWindow(h, SW_RESTORE);
+                    }
                     let _ = SetForegroundWindow(h);
                 }
                 return Ok(());
@@ -417,38 +430,59 @@ fn open_target_windows(name: &str) -> Result<(), String> {
                     return Ok(());
                 }
             }
-            Err(format!("open: app {app:?} not found"))
+            Err(format!("open_not_found: app {app:?} not found"))
         }
     }
 }
 
 fn find_start_menu_shortcut(app: &str) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
-    let want = format!("{}.lnk", app.trim().to_ascii_lowercase());
-    let mut roots = Vec::new();
+    let needle = app.trim().to_lowercase();
+    let needle = needle.strip_suffix(".exe").unwrap_or(&needle).trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let allow_fuzzy = needle.chars().count() >= 3 || (!needle.is_ascii() && needle.chars().count() >= 2);
+    let mut stack: Vec<(PathBuf, usize)> = Vec::new();
     if let Some(ad) = std::env::var_os("APPDATA") {
-        roots.push(PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"));
+        stack.push((PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs"), 0));
     }
     if let Some(pd) = std::env::var_os("ProgramData") {
-        roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
+        stack.push((PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"), 0));
     }
-    let mut stack = roots;
-    while let Some(dir) = stack.pop() {
+    let mut fuzzy_matches: Vec<PathBuf> = Vec::new();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 6 {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
             let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case(&want))
+            if ft.is_dir() && !ft.is_symlink() {
+                stack.push((path, depth + 1));
+            } else if ft.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             {
-                return Some(path);
+                let low = stem.to_lowercase();
+                if low == needle {
+                    return Some(path);
+                }
+                if allow_fuzzy && low.contains(needle) {
+                    fuzzy_matches.push(path);
+                }
             }
         }
     }
-    None
+    if fuzzy_matches.len() == 1 {
+        fuzzy_matches.into_iter().next()
+    } else {
+        None
+    }
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
@@ -467,14 +501,25 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    let mut pad_seen = false;
     for chunk in clean.chunks_exact(4) {
+        if pad_seen {
+            return None;
+        }
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
+        if chunk[2] == b'=' {
+            if chunk[3] != b'=' {
+                return None;
+            }
+            pad_seen = true;
+        } else {
             let c = val(chunk[2])?;
             out.push((b << 4) | (c >> 2));
-            if chunk[3] != b'=' {
+            if chunk[3] == b'=' {
+                pad_seen = true;
+            } else {
                 let d = val(chunk[3])?;
                 out.push((c << 6) | d);
             }
@@ -540,13 +585,24 @@ fn copy_png_to_clipboard(png: &[u8]) -> Result<(), String> {
         let mut w_px = 0u32;
         let mut h_px = 0u32;
         conv.GetSize(&mut w_px, &mut h_px).ok()?;
+        if w_px == 0 || h_px == 0 || (w_px as u64).saturating_mul(h_px as u64) > 16_000_000 {
+            return None;
+        }
         let stride = w_px.checked_mul(4)?;
-        let mut pixels = vec![0u8; (stride as usize).checked_mul(h_px as usize)?];
-        conv.CopyPixels(std::ptr::null(), stride, &mut pixels).ok()?;
+        let row_len = stride as usize;
+        let total = row_len.checked_mul(h_px as usize)?;
+        let mut top_down = vec![0u8; total];
+        conv.CopyPixels(std::ptr::null(), stride, &mut top_down).ok()?;
+        // Standard Windows CF_DIB is bottom-up (positive biHeight) for maximum paste compatibility.
+        let mut pixels = vec![0u8; total];
+        for y in 0..(h_px as usize) {
+            let src_y = (h_px as usize) - 1 - y;
+            pixels[y * row_len..(y + 1) * row_len].copy_from_slice(&top_down[src_y * row_len..(src_y + 1) * row_len]);
+        }
         let hdr = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: w_px as i32,
-            biHeight: -(h_px as i32),
+            biHeight: h_px as i32,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -563,24 +619,50 @@ fn copy_png_to_clipboard(png: &[u8]) -> Result<(), String> {
         Some(out)
     })();
 
-    // SAFETY: Win32 clipboard sequence; clipboard takes ownership of handles passed to SetClipboardData.
+    // SAFETY: Win32 clipboard sequence; retry briefly if another app holds the clipboard.
     unsafe {
-        OpenClipboard(None).map_err(|e| format!("clipboard: {e}"))?;
+        let mut opened = false;
+        let mut last_err = String::new();
+        for _ in 0..5 {
+            match OpenClipboard(None) {
+                Ok(()) => {
+                    opened = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("clipboard: {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+        }
+        if !opened {
+            return Err(last_err);
+        }
         let _ = EmptyClipboard();
+        let mut wrote = false;
         let png_fmt = RegisterClipboardFormatW(w!("PNG"));
         if png_fmt != 0
             && let Some(h) = alloc_copy(png)
-            && SetClipboardData(png_fmt, Some(h)).is_err()
         {
-            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(h.0)));
+            if SetClipboardData(png_fmt, Some(h)).is_ok() {
+                wrote = true;
+            } else {
+                let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(h.0)));
+            }
         }
         if let Some(dib) = dib_bytes
             && let Some(h) = alloc_copy(&dib)
-            && SetClipboardData(CF_DIB.0 as u32, Some(h)).is_err()
         {
-            let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(h.0)));
+            if SetClipboardData(CF_DIB.0 as u32, Some(h)).is_ok() {
+                wrote = true;
+            } else {
+                let _ = GlobalFree(Some(windows::Win32::Foundation::HGLOBAL(h.0)));
+            }
         }
         let _ = CloseClipboard();
+        if !wrote {
+            return Err("clipboard: could not write image".into());
+        }
     }
     Ok(())
 }

@@ -26,7 +26,7 @@ pub struct View {
 
 /// Indices into `records` matching `query` (case-insensitive substring over title, prompt, or steps).
 pub fn filtered_indices(records: &[Record], query: &str) -> Vec<usize> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim().to_lowercase();
     if q.is_empty() {
         return (0..records.len()).collect();
     }
@@ -34,9 +34,9 @@ pub fn filtered_indices(records: &[Record], query: &str) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, r)| {
-            r.title.to_ascii_lowercase().contains(&q)
-                || r.prompt().to_ascii_lowercase().contains(&q)
-                || r.steps.iter().any(|s| s.to_ascii_lowercase().contains(&q))
+            r.title.to_lowercase().contains(&q)
+                || r.prompt().to_lowercase().contains(&q)
+                || r.steps.iter().any(|s| s.to_lowercase().contains(&q))
         })
         .map(|(i, _)| i)
         .collect()
@@ -105,6 +105,12 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         return s;
     }
 
+    let active_idx = if visible.contains(&v.selected) {
+        v.selected
+    } else {
+        visible[0]
+    };
+
     // The list (clipped below the search bar).
     let list_clip = Rect::new(0.0, 44.0, SIDEBAR, HEIGHT - 44.0);
     s.push(Op::Clip(Some(list_clip)));
@@ -128,7 +134,7 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
         }
         if y + ROW > 44.0 && y < HEIGHT {
             let row = Rect::new(8.0, y, SIDEBAR - 16.0, ROW);
-            if i == v.selected {
+            if i == active_idx {
                 s.fill(row, 6.0, p.canopy.opacity(0.14));
             } else if v.hover == Some(Hit::Select(i)) {
                 s.fill(row, 6.0, p.ink.opacity(0.05));
@@ -165,18 +171,17 @@ pub fn layout(records: &[Record], v: &View, p: &Palette, ms: &dyn Measure, unix:
                 p.ink3,
                 Align::Leading,
             );
-            s.hit_area(row, Hit::Select(i));
+            let hit_top = row.y.max(list_clip.y);
+            let hit_bot = row.bottom().min(list_clip.bottom());
+            if hit_bot > hit_top {
+                s.hit_area(Rect::new(row.x, hit_top, row.w, hit_bot - hit_top), Hit::Select(i));
+            }
         }
         y += ROW;
     }
     s.push(Op::Clip(None));
 
     // The detail.
-    let active_idx = if visible.contains(&v.selected) {
-        v.selected
-    } else {
-        visible[0]
-    };
     let r = &records[active_idx];
     let x = SIDEBAR + 20.0;
     let w = WIDTH - x - 20.0;

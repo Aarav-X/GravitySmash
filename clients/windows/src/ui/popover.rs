@@ -256,7 +256,8 @@ fn talk_hint(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) ->
     };
     x += keycap(s, p, ms, x, cy, key) + 5.0;
     let rest = "to talk from any app";
-    let w = ms.width(rest, Font::CAPTION).ceil();
+    let avail = (WIDTH - PAD - x).max(0.0);
+    let w = ms.width(rest, Font::CAPTION).ceil().min(avail);
     s.text(Rect::new(x, y, w + 2.0, h), rest, Font::CAPTION, p.ink2, Align::Leading);
     let right = "Instant: \u{201C}scroll down\u{201D}";
     let rw = ms.width(right, Font::CAPTION).ceil() + 2.0;

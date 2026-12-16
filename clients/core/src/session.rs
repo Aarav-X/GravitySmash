@@ -18,7 +18,7 @@ use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerRule, UserEvent};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -35,6 +35,8 @@ pub struct ClientConfig {
     pub app_notes: Option<bool>,
     /// Extra capabilities advertised in session.create (e.g. "live", "voice.out", "draw", "draw.visible").
     pub extra_capabilities: Vec<String>,
+    /// Pointer takeover tolerance for Drive and Dry-run (Background keeps Standard).
+    pub pointer_rule: PointerRule,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
@@ -51,6 +53,7 @@ impl ClientConfig {
             confirmations: None,
             app_notes: None,
             extra_capabilities: Vec::new(),
+            pointer_rule: PointerRule::Standard,
             platform: platform_of(client_name).map(str::to_string),
         }
     }
@@ -122,6 +125,7 @@ pub struct Client<T: Transport> {
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
+        let arbiter = InputArbiter::with_rule(cfg.pointer_rule.effective(cfg.mode));
         Client {
             cfg,
             t,
@@ -136,7 +140,7 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
-            arbiter: InputArbiter::new(),
+            arbiter,
             queue: VecDeque::new(),
             wake: None,
             finished: Vec::new(),
@@ -274,14 +278,17 @@ impl<T: Transport> Client<T> {
     }
 
     /// Answer a pending interactive confirmation (`ConfirmPolicy::Ask`).
+    /// Ignores stale/duplicate replies whose `confirm_id` does not match the
+    /// currently pending request.
     pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
-        if self
+        let matches = self
             .pending_confirm
             .as_ref()
-            .is_some_and(|p| p.confirm_id == confirm_id)
-        {
-            self.pending_confirm = None;
+            .is_some_and(|p| p.confirm_id == confirm_id);
+        if !matches {
+            return Ok(());
         }
+        self.pending_confirm = None;
         let allow = approved && !self.stopped;
         self.log.push(format!("confirm {:?}: {}", allow, confirm_id));
         self.send(
@@ -291,6 +298,20 @@ impl<T: Transport> Client<T> {
                 approved: allow,
             },
         )
+    }
+
+    /// Fail-closed: deny any pending interactive confirmation immediately.
+    pub fn deny_pending_confirm(&mut self) {
+        if let Some(p) = self.pending_confirm.take() {
+            self.log.push(format!("confirm false (cancelled): {}", p.confirm_id));
+            let _ = self.send(
+                ev::CONFIRM_REPLY,
+                &ConfirmReply {
+                    confirm_id: p.confirm_id,
+                    approved: false,
+                },
+            );
+        }
     }
 
     pub fn set_voice_out(&mut self, handler: VoiceOutHandler) {
@@ -424,6 +445,7 @@ impl<T: Transport> Client<T> {
                 {
                     cb(ts, seq, payload);
                 }
+                self.run_queue()?;
                 return Ok(None);
             }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
@@ -431,6 +453,9 @@ impl<T: Transport> Client<T> {
         };
         let event = BrainEvent::parse(&text)?;
         self.handle(&event)?;
+        if !self.queue.is_empty() {
+            self.run_queue()?;
+        }
         Ok(Some(event))
     }
 
@@ -456,6 +481,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) => {
                 if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped {
+                    self.deny_pending_confirm();
                     self.log.push(format!("confirm ask: {}", r.summary));
                     self.pending_confirm = Some(r.clone());
                 } else {
@@ -699,10 +725,8 @@ impl<T: Transport> Client<T> {
     /// Execute a drawing overlay command in any mode (never posts input).
     fn run_draw(&mut self, c: &WireCommand, spec: DrawSpec) -> Result<Value, String> {
         let mapping = self.mapping_for(c.frame_seq.or(c.seq));
-        if spec.element.is_none()
-            && !spec.nums.is_empty()
-            && let Some(m) = mapping
-        {
+        if spec.element.is_none() && !spec.nums.is_empty() {
+            let m = mapping.ok_or("no_frame_mapping")?;
             draw::check_bounds(&spec, m.frame[0] as i64, m.frame[1] as i64).map_err(|e| format!("bad_command: {e}"))?;
         }
         let element_rect = if let Some(n) = spec.element {
@@ -825,15 +849,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
-                if let Some(p) = self.pending_confirm.take() {
-                    let _ = self.send(
-                        ev::CONFIRM_REPLY,
-                        &ConfirmReply {
-                            confirm_id: p.confirm_id,
-                            approved: false,
-                        },
-                    );
-                }
+                self.deny_pending_confirm();
                 NackScope::Escape
             }
         };
@@ -874,11 +890,18 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::CLIENT_STATE, &state)
     }
+
+    /// Convenience wrapper that reads `self.b.input.held()` and sends `client.state`.
+    pub fn send_current_state(&mut self, pointer: Point, frontmost: Option<TargetBinding>) -> Result<(), String> {
+        let held = self.b.input.held();
+        self.send_state(held, pointer, frontmost)
+    }
 }
 
-/// Exit, an error or a panic: never leave a key or button down.
+/// Exit, an error or a panic: never leave a key, button, or confirmation dangling.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
+        self.deny_pending_confirm();
         let _ = self.release_input();
     }
 }

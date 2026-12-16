@@ -15,11 +15,10 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! On-screen drawing (`box`, `circle`, `arrow`, `step`, `label`, `card`, `pen`,
+//! `marker`, `erase`, `clear`, `answer`; `x-draw` in
+//! `protocol/freefall-protocol.v1.json`) is parsed into [`Line::Draw`] /
+//! [`Line::ClearInk`] when the client advertises the `draw` capability.
 
 use crate::draw::{self, DrawSpec};
 
@@ -369,8 +368,8 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 int(toks.next())?,
                 int(toks.next())?,
             );
-            if w <= 0 || h <= 0 {
-                return Err("copy needs positive W H".into());
+            if x < 0 || y < 0 || w <= 0 || h <= 0 {
+                return Err("copy needs non-negative X Y and positive W H".into());
             }
             Line::Copy { x, y, w, h }
         }
@@ -540,10 +539,22 @@ mod tests {
             "scroll 0 0 0 2147483648",
             r#"open """#,
             "open \"a\nb\"",
+            "copy -1 0 10 10",
+            "copy 0 -5 10 10",
+            "copy 0 0 0 10",
             "rm -rf /",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+        assert_eq!(
+            parse("copy 0 0 100 50").unwrap(),
+            Line::Copy {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 50
+            }
+        );
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
     }

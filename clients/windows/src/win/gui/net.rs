@@ -42,6 +42,10 @@ pub fn status(r: &Request) -> Option<u16> {
     // SAFETY: WinHTTP calls with buffers and handles that live through them.
     unsafe {
         WinHttpCrackUrl(&url, 0, &mut parts).ok()?;
+        if parts.nScheme.0 != 1 && parts.nScheme.0 != 2 {
+            // Only HTTP (1) or HTTPS (2).
+            return None;
+        }
         let secure = parts.nScheme.0 == 2; // INTERNET_SCHEME_HTTPS
         host.truncate(parts.dwHostNameLength as usize);
         host.push(0);
@@ -87,17 +91,21 @@ pub fn status(r: &Request) -> Option<u16> {
                 size_of::<u32>(),
             )),
         );
-        // A redirect could carry the key somewhere else: never follow one.
-        let never: u32 = 0; // WINHTTP_OPTION_REDIRECT_POLICY_NEVER
-        let _ = WinHttpSetOption(
+        // A redirect could carry the key somewhere else: fail closed if disabling redirects fails.
+        let never: u32 = windows::Win32::Networking::WinHttp::WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(
             Some(request.0),
             windows::Win32::Networking::WinHttp::WINHTTP_OPTION_REDIRECT_POLICY,
             Some(std::slice::from_raw_parts(
                 &never as *const u32 as *const u8,
                 size_of::<u32>(),
             )),
-        );
+        )
+        .ok()?;
         for (k, v) in &r.headers {
+            if k.chars().any(|c| c.is_control()) || v.chars().any(|c| c.is_control()) {
+                return None;
+            }
             let line: Vec<u16> = format!("{k}: {v}").encode_utf16().collect();
             WinHttpAddRequestHeaders(request.0, &line, WINHTTP_ADDREQ_FLAG_ADD).ok()?;
         }

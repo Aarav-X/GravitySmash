@@ -115,11 +115,17 @@ impl MemoryStore {
     pub fn save(&self) -> Result<(), String> {
         fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let data = serde_json::to_vec_pretty(&self.contents).map_err(|e| e.to_string())?;
-        let tmp = self.dir.join(".memory.json.tmp");
-        fs::write(&tmp, data).map_err(|e| e.to_string())?;
+        let tmp = self.dir.join(format!(".memory.{}.tmp", std::process::id()));
+        if let Err(e) = fs::write(&tmp, data) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         if let Err(e) = fs::rename(&tmp, self.path()) {
             let _ = fs::remove_file(self.path());
-            fs::rename(&tmp, self.path()).map_err(|_| e.to_string())?;
+            if fs::rename(&tmp, self.path()).is_err() {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.to_string());
+            }
         }
         Ok(())
     }
@@ -159,6 +165,14 @@ pub fn stated_preference(text: &str) -> Option<String> {
             return Some(t[p.len()..].to_string());
         }
     }
+    for p in ["记住：", "记住:", "请记住", "记住"] {
+        if let Some(rest) = t.strip_prefix(p) {
+            let r = rest.trim();
+            if !r.is_empty() {
+                return Some(r.to_string());
+            }
+        }
+    }
     for p in [
         "i prefer ",
         "i always ",
@@ -171,6 +185,11 @@ pub fn stated_preference(text: &str) -> Option<String> {
         "my name is ",
     ] {
         if lower.starts_with(p) {
+            return Some(t.to_string());
+        }
+    }
+    for p in ["我习惯", "我喜欢", "我常用", "我总是", "我从不", "叫我", "我的名字是"] {
+        if t.starts_with(p) {
             return Some(t.to_string());
         }
     }
@@ -193,9 +212,25 @@ fn looks_secret(word: &str) -> bool {
 
 pub fn clean(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    if ["password", "passcode", "api key", "secret", "token"]
-        .iter()
-        .any(|k| lower.contains(k))
+    if [
+        "password",
+        "passcode",
+        "api key",
+        "secret",
+        "token",
+        "cvv",
+        "ssn",
+        "credit card",
+        "otp",
+        "密码",
+        "验证码",
+        "密钥",
+        "私钥",
+        "口令",
+        "银行卡",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
     {
         return None;
     }
@@ -217,13 +252,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut store = MemoryStore::open(dir.clone());
         store.record("Remember that I use Chrome", 100);
-        store.record("Enter my password supersecret", 101);
-        store.record("Check email with sk_live_1234567890abcdefghij", 102);
-        assert_eq!(store.contents.preferences.len(), 1);
-        assert_eq!(store.contents.preferences[0].text, "I use Chrome");
-        assert_eq!(store.contents.tasks.len(), 2);
+        store.record("记住：我喜欢深色模式", 101);
+        store.record("Enter my password supersecret", 102);
+        store.record("请帮我输入验证码 884422", 103);
+        store.record("Check email with sk_live_1234567890abcdefghij", 104);
+        assert_eq!(store.contents.preferences.len(), 2);
+        assert_eq!(store.contents.preferences[0].text, "我喜欢深色模式");
+        assert_eq!(store.contents.preferences[1].text, "I use Chrome");
+        assert_eq!(store.contents.tasks.len(), 3);
         assert!(!store.context().contains("sk_live_"));
         assert!(!store.context().contains("password"));
+        assert!(!store.context().contains("验证码"));
         store.clear();
         assert!(store.contents.is_empty());
         let _ = fs::remove_dir_all(&dir);

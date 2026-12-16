@@ -129,6 +129,8 @@ pub enum Plan {
     Send { request: Request, custom: bool },
     /// Save without sending the key anywhere: a base URL the brain would refuse.
     SaveUnchecked,
+    /// Malformed key (e.g. contains newlines or control characters): refuse without sending.
+    Invalid,
     /// Nothing to check.
     None,
 }
@@ -138,6 +140,9 @@ pub fn plan(provider: &str, key: &str, base_url: Option<&str>, allow_cleartext: 
     let Some(r) = route(provider).filter(|_| !k.is_empty()) else {
         return Plan::None;
     };
+    if k.chars().any(|c| c.is_control()) {
+        return Plan::Invalid;
+    }
     let custom = base_url.map(|b| b.trim().trim_matches('/')).unwrap_or("");
     let is_custom = !custom.is_empty() && custom != r.base;
     if is_custom && !brain_allows(custom, allow_cleartext) {
@@ -181,6 +186,7 @@ pub fn check(
 ) -> Verdict {
     match plan(provider, key, base_url, allow_cleartext) {
         Plan::None => Verdict::Unreachable,
+        Plan::Invalid => Verdict::Refused,
         Plan::SaveUnchecked => Verdict::NotVerified,
         Plan::Send { request, custom } => verdict(send(&request), custom),
     }
@@ -254,6 +260,16 @@ mod tests {
         );
         assert_eq!(plan("Local", "k", None, false), Plan::None);
         assert_eq!(plan("OpenAI", "  ", None, false), Plan::None);
+        assert_eq!(plan("OpenAI", "sk-abc\r\nX-Evil: 1", None, false), Plan::Invalid);
+        let mut called = false;
+        assert_eq!(
+            check("OpenAI", "sk-abc\nnext", None, false, |_| {
+                called = true;
+                Some(200)
+            }),
+            Verdict::Refused
+        );
+        assert!(!called);
     }
 
     #[test]

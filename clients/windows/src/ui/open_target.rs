@@ -119,7 +119,14 @@ pub fn resolve(name: &str, home: &Path, is_dir: &dyn Fn(&Path) -> bool) -> Resul
         return Ok(OpenTarget::Folder(dir));
     }
     let as_path = if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
-        home.join(rest)
+        let rel = Path::new(rest);
+        if rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+        {
+            return Err("bad_command: invalid folder path".into());
+        }
+        home.join(rel)
     } else if trimmed == "~" {
         home.to_path_buf()
     } else {
@@ -128,7 +135,9 @@ pub fn resolve(name: &str, home: &Path, is_dir: &dyn Fn(&Path) -> bool) -> Resul
     if (as_path.is_absolute() || trimmed.starts_with('~')) && is_dir(&as_path) {
         return Ok(OpenTarget::Folder(as_path));
     }
-    if trimmed.contains(['/', '\\', ':', ';', '&', '|', '`', '$', '>', '<', '"', '\'']) {
+    if trimmed.contains(['/', '\\', ':', ';', '&', '|', '`', '$', '%', '^', '>', '<', '"', '\''])
+        || trimmed.contains("..")
+    {
         return Err("bad_command: open target is not an existing folder or app name".into());
     }
     Ok(OpenTarget::App(trimmed.to_string()))
@@ -167,5 +176,8 @@ mod tests {
             OpenTarget::App("Notepad".into())
         );
         assert!(resolve("cmd.exe /c dir & calc", home, &|_| false).is_err());
+        assert!(resolve("~/../Windows", home, &|_| true).is_err());
+        assert!(resolve("%COMSPEC%", home, &|_| false).is_err());
+        assert!(resolve("foo^bar", home, &|_| false).is_err());
     }
 }

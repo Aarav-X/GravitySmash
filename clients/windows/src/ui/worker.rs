@@ -9,10 +9,14 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::Backends;
-use freefall_client_core::protocol::{BrainEvent, DrawEvent};
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::{BrainEvent, DrawEvent, Point};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig, DrawAction, UserMonitor, VoiceOutHandler};
 use freefall_client_core::transport::Transport;
+
+/// Reads the live pointer position and frontmost app binding for `client.state`.
+pub type StateProbe = Box<dyn FnMut() -> (Point, Option<TargetBinding>) + Send>;
 
 use super::model::{SessionEvent, StepClocks};
 use crate::hooks;
@@ -151,6 +155,7 @@ pub fn run_persistent<T: Transport>(
     initial_memory: Option<&str>,
     cmds: Receiver<WorkerCmd>,
     voice_out: Option<VoiceOutHandler>,
+    mut state_probe: Option<StateProbe>,
     draw_paused: Arc<AtomicBool>,
     emit: &mut dyn FnMut(SessionEvent),
 ) {
@@ -198,6 +203,13 @@ pub fn run_persistent<T: Transport>(
     {
         let _ = c.send_memory(mem);
     }
+    let mut push_state = |c: &mut Client<T>| {
+        if let Some(probe) = state_probe.as_mut() {
+            let (pt, front) = probe();
+            let _ = c.send_current_state(pt, front);
+        }
+    };
+    push_state(&mut c);
 
     let mut reported = c.results.len();
     let mut said = c.said.len();
@@ -207,11 +219,16 @@ pub fn run_persistent<T: Transport>(
     let mut last_frame = Instant::now() - Duration::from_secs(10);
 
     loop {
-        while let Ok(cmd) = cmds.try_recv() {
+        let mut drained = 0usize;
+        while drained < 64
+            && let Ok(cmd) = cmds.try_recv()
+        {
+            drained += 1;
             match cmd {
                 WorkerCmd::Submit { text, replay } => {
                     emit(SessionEvent::Submitted { text: text.clone() });
                     task_active = true;
+                    push_state(&mut c);
                     let _ = c.capture_once();
                     last_frame = Instant::now();
                     if let Err(e) = c.send_text_ex(&text, replay) {
@@ -226,11 +243,22 @@ pub fn run_persistent<T: Transport>(
                     let _ = c.reply_confirm(&id, approved);
                 }
                 WorkerCmd::AnswerInsert { text } => {
-                    let _ = c.send_answer_insert(&text);
+                    task_active = true;
+                    push_state(&mut c);
+                    let _ = c.capture_once();
+                    last_frame = Instant::now();
+                    if let Err(e) = c.send_answer_insert(&text) {
+                        task_active = false;
+                        emit(SessionEvent::Ended {
+                            error: Some(e),
+                            stopped: false,
+                        });
+                    }
                 }
                 WorkerCmd::AudioChunk(pcm) => {
                     if !listening_voice && !live_on {
                         listening_voice = true;
+                        push_state(&mut c);
                         let _ = c.capture_once();
                         last_frame = Instant::now();
                     }
@@ -238,12 +266,21 @@ pub fn run_persistent<T: Transport>(
                 }
                 WorkerCmd::AudioEnd => {
                     listening_voice = false;
+                    task_active = true;
+                    push_state(&mut c);
                     let _ = c.capture_once();
                     last_frame = Instant::now();
-                    let _ = c.send_audio_end();
+                    if let Err(e) = c.send_audio_end() {
+                        task_active = false;
+                        emit(SessionEvent::Ended {
+                            error: Some(e),
+                            stopped: false,
+                        });
+                    }
                 }
                 WorkerCmd::LiveStart { provider, speak } => {
                     live_on = true;
+                    push_state(&mut c);
                     let _ = c.capture_once();
                     last_frame = Instant::now();
                     let _ = c.send_live_start(provider, speak);
@@ -259,9 +296,15 @@ pub fn run_persistent<T: Transport>(
                     let _ = c.send_draw_event(&ev);
                 }
                 WorkerCmd::Stop => {
+                    c.deny_pending_confirm();
                     let _ = c.release_input();
                     if live_on {
                         let _ = c.send_live_stop();
+                        emit(SessionEvent::LiveState {
+                            on: false,
+                            provider: None,
+                            error: None,
+                        });
                     }
                     if task_active {
                         emit(SessionEvent::Ended {
@@ -272,6 +315,7 @@ pub fn run_persistent<T: Transport>(
                     return;
                 }
                 WorkerCmd::Shutdown => {
+                    c.deny_pending_confirm();
                     let _ = c.release_input();
                     if live_on {
                         let _ = c.send_live_stop();
@@ -282,6 +326,14 @@ pub fn run_persistent<T: Transport>(
         }
 
         if let Err(e) = c.poll_user() {
+            c.deny_pending_confirm();
+            if live_on {
+                emit(SessionEvent::LiveState {
+                    on: false,
+                    provider: None,
+                    error: None,
+                });
+            }
             if task_active {
                 emit(SessionEvent::Ended {
                     error: Some(e),
@@ -291,6 +343,15 @@ pub fn run_persistent<T: Transport>(
             return;
         }
         if c.stopped() {
+            c.deny_pending_confirm();
+            if live_on {
+                let _ = c.send_live_stop();
+                emit(SessionEvent::LiveState {
+                    on: false,
+                    provider: None,
+                    error: None,
+                });
+            }
             if task_active {
                 emit(SessionEvent::Ended {
                     error: None,
@@ -302,6 +363,14 @@ pub fn run_persistent<T: Transport>(
         let event = match c.pump(Duration::from_millis(50)) {
             Ok(ev) => ev,
             Err(e) => {
+                c.deny_pending_confirm();
+                if live_on {
+                    emit(SessionEvent::LiveState {
+                        on: false,
+                        provider: None,
+                        error: None,
+                    });
+                }
                 if task_active {
                     emit(SessionEvent::Ended {
                         error: Some(e.clone()),
@@ -315,8 +384,27 @@ pub fn run_persistent<T: Transport>(
             }
         };
         if let Some(ev) = &event {
-            if let BrainEvent::LiveState(ls) = ev {
-                live_on = ls.on;
+            match ev {
+                BrainEvent::LiveState(ls) => {
+                    live_on = ls.on;
+                }
+                BrainEvent::TaskUpdated(t) if matches!(t.state.as_str(), "active" | "running" | "in_progress") => {
+                    task_active = true;
+                }
+                BrainEvent::Error(err) if task_active => {
+                    // Brain failed before/during a task (e.g. missing STT key): ensure UI does not stay stuck.
+                    task_active = false;
+                    let _ = emit_brain_event(&c, ev, emit);
+                    let ended_err = (err.code != "insert").then(|| err.message.clone());
+                    emit(SessionEvent::Ended {
+                        error: ended_err,
+                        stopped: false,
+                    });
+                    flush_draws(&draw_queue, emit);
+                    flush_results(&c, &mut reported, &mut said, emit);
+                    continue;
+                }
+                _ => {}
             }
             if let Some(res) = emit_brain_event(&c, ev, emit) {
                 if task_active {
@@ -331,6 +419,15 @@ pub fn run_persistent<T: Transport>(
         flush_draws(&draw_queue, emit);
         flush_results(&c, &mut reported, &mut said, emit);
         if c.stopped() {
+            c.deny_pending_confirm();
+            if live_on {
+                let _ = c.send_live_stop();
+                emit(SessionEvent::LiveState {
+                    on: false,
+                    provider: None,
+                    error: None,
+                });
+            }
             if task_active {
                 emit(SessionEvent::Ended {
                     error: None,
@@ -340,6 +437,7 @@ pub fn run_persistent<T: Transport>(
             return;
         }
         if (task_active || live_on) && last_frame.elapsed() >= Duration::from_secs(1) {
+            push_state(&mut c);
             let _ = c.capture_once();
             last_frame = Instant::now();
         }
@@ -684,5 +782,154 @@ mod tests {
             backends,
         );
         assert!(matches!(e, SessionEvent::Unreachable { note } if note.contains("isn't running")));
+    }
+
+    #[test]
+    fn persistent_voice_task_emits_ended_and_stop_denies_pending_confirm() {
+        let (transport, mut brain) = mem_pair();
+        brain_script(
+            &mut brain,
+            &[
+                (ev::SESSION_CREATED, json!({"session": "s_1", "brain": "test"})),
+                (
+                    ev::TASK_UPDATED,
+                    json!({"task_id": 1, "state": "running", "title": "Voice"}),
+                ),
+                (
+                    ev::TASK_UPDATED,
+                    json!({"task_id": 1, "state": "done", "title": "Voice"}),
+                ),
+                (
+                    ev::CONFIRM_REQUEST,
+                    json!({"confirm_id": "cf_1", "summary": "Send email", "countdown_s": 5.0}),
+                ),
+            ],
+        );
+        let (backends, _) = fakes::backends(None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(WorkerCmd::AudioChunk(vec![0u8; 320])).unwrap();
+        tx.send(WorkerCmd::AudioEnd).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut events = Vec::new();
+        let tx_stop = tx.clone();
+        run_persistent(
+            cfg,
+            || Ok(transport),
+            backends,
+            with_stop(Box::new(Vec::new), stop),
+            None,
+            rx,
+            None,
+            None,
+            paused,
+            &mut |e| {
+                if matches!(e, SessionEvent::ConfirmRequested { .. }) {
+                    let _ = tx_stop.send(WorkerCmd::Stop);
+                }
+                events.push(e);
+            },
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            SessionEvent::Ended {
+                error: None,
+                stopped: false
+            }
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::ConfirmRequested { id, .. } if id == "cf_1"))
+        );
+        // Brain must receive fail-closed confirm.reply(approved=false) on Stop.
+        let mut saw_deny = false;
+        while let Ok(Some(inc)) = brain.recv(Duration::from_millis(5)) {
+            match inc {
+                freefall_client_core::transport::Incoming::Closed => break,
+                freefall_client_core::transport::Incoming::Text(msg)
+                    if msg.contains("\"confirm.reply\"") && msg.contains("\"approved\":false") =>
+                {
+                    saw_deny = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_deny, "expected fail-closed confirm.reply on Stop");
+    }
+
+    #[test]
+    fn persistent_worker_sends_client_state_and_reports_brain_errors_as_failed() {
+        use freefall_client_core::privacy::{CaptureScope, TargetBinding};
+        let target = TargetBinding {
+            pid: 42,
+            start_time: 99,
+        };
+        let (transport, mut brain) = mem_pair();
+        brain_script(
+            &mut brain,
+            &[
+                (ev::SESSION_CREATED, json!({"session": "s_2", "brain": "test"})),
+                (ev::ERROR, json!({"code": "missing_key", "message": "No OpenAI key"})),
+            ],
+        );
+        let (backends, _) = fakes::backends(Some(target));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(WorkerCmd::Submit {
+            text: "open notepad".into(),
+            replay: false,
+        })
+        .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: target,
+            name: "Notepad".into(),
+        };
+        let probe: StateProbe = Box::new(move || (Point { x: 100.0, y: 200.0 }, Some(target)));
+        let tx_done = tx.clone();
+        let mut events = Vec::new();
+        run_persistent(
+            cfg,
+            || Ok(transport),
+            backends,
+            with_stop(Box::new(Vec::new), stop),
+            None,
+            rx,
+            None,
+            Some(probe),
+            paused,
+            &mut |e| {
+                if matches!(e, SessionEvent::Ended { .. }) {
+                    let _ = tx_done.send(WorkerCmd::Shutdown);
+                }
+                events.push(e);
+            },
+        );
+        // BrainError mid-task must emit Ended with error: Some(...) rather than green Done.
+        assert!(events.iter().any(|e| matches!(
+            e,
+            SessionEvent::Ended {
+                error: Some(msg),
+                stopped: false
+            } if msg.contains("No OpenAI key")
+        )));
+        let mut saw_state = false;
+        while let Ok(Some(inc)) = brain.recv(Duration::from_millis(5)) {
+            match inc {
+                freefall_client_core::transport::Incoming::Closed => break,
+                freefall_client_core::transport::Incoming::Text(msg)
+                    if msg.contains("\"client.state\"") && msg.contains("\"frontmost_app\":\"Notepad\"") =>
+                {
+                    saw_state = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_state, "expected client.state with frontmost_app for Private mode");
     }
 }

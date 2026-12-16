@@ -47,7 +47,7 @@ impl SpeechModelState {
         if let Some(rest) = s.strip_prefix("needs-runtime") {
             let msg = rest.trim();
             return Some(SpeechModelState::NeedsRuntime(if msg.is_empty() {
-                "Install sherpa-onnx in the brain runtime".into()
+                "Install the local-stt extra (onnx-asr) in the brain runtime".into()
             } else {
                 msg.to_string()
             }));
@@ -70,11 +70,20 @@ pub struct SpeechInstall {
     pub states: HashMap<String, SpeechModelState>,
     /// The model currently being downloaded, if any.
     pub working: Option<String>,
+    /// True when `speech-model status` reported `needs-runtime` (missing local-stt extra).
+    pub needs_runtime: bool,
+    /// True when `speech-model status` reported `unavailable` (unsupported Python version).
+    pub unavailable: bool,
 }
 
 impl SpeechInstall {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn begin_refresh(&mut self) {
+        self.needs_runtime = false;
+        self.unavailable = false;
     }
 
     pub fn state(&self, id: &str) -> SpeechModelState {
@@ -93,9 +102,37 @@ impl SpeechInstall {
         LOCAL_SPEECH_MODELS.iter().find(|m| m.id == id)
     }
 
-    /// Feed a `speech-model status` line: `"<spec> <state...>"`.
+    /// Feed a `speech-model status` line: standalone `"unavailable"` / `"needs-runtime"`
+    /// or per-model `"<spec> <state...>"`.
     pub fn feed_status(&mut self, line: &str) {
-        let mut parts = line.trim().splitn(2, char::is_whitespace);
+        let trimmed = line.trim();
+        if trimmed == "unavailable" {
+            self.unavailable = true;
+            for m in LOCAL_SPEECH_MODELS {
+                if self.working.as_deref() != Some(m.id) {
+                    self.states.insert(
+                        m.id.to_string(),
+                        SpeechModelState::Unavailable("On-device speech needs Python 3.12 or 3.13".into()),
+                    );
+                }
+            }
+            return;
+        }
+        if trimmed == "needs-runtime" {
+            self.needs_runtime = true;
+            for m in LOCAL_SPEECH_MODELS {
+                if self.working.as_deref() != Some(m.id) {
+                    self.states.insert(
+                        m.id.to_string(),
+                        SpeechModelState::NeedsRuntime(
+                            "Install the local-stt extra (onnx-asr) in the brain runtime".into(),
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
         let Some(id) = parts.next() else { return };
         let Some(rest) = parts.next() else { return };
         if self.working.as_deref() == Some(id) {
@@ -105,13 +142,20 @@ impl SpeechInstall {
             return;
         }
         if let Some(st) = SpeechModelState::parse_line(rest) {
-            self.states.insert(id.to_string(), st);
+            let final_state = if self.needs_runtime && st == SpeechModelState::Missing {
+                SpeechModelState::NeedsRuntime("Install the local-stt extra (onnx-asr) in the brain runtime".into())
+            } else {
+                st
+            };
+            self.states.insert(id.to_string(), final_state);
         }
     }
 
     /// Begin downloading model `id`.
     pub fn begin(&mut self, id: &str) -> bool {
         if self.working.is_some()
+            || self.unavailable
+            || self.needs_runtime
             || Self::find_model(id).is_none()
             || self.states.get(id) == Some(&SpeechModelState::Ready)
         {
@@ -211,5 +255,20 @@ mod tests {
         assert!((openai_speed(0.5) - 1.0).abs() < 1e-6);
         assert!((openai_speed(0.0) - 0.5).abs() < 1e-6);
         assert!((openai_speed(1.0) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn standalone_needs_runtime_and_unavailable_block_downloads() {
+        let mut sm = SpeechInstall::new();
+        sm.begin_refresh();
+        sm.feed_status("needs-runtime");
+        sm.feed_status("parakeet:v3 missing");
+        assert!(matches!(sm.state("parakeet:v3"), SpeechModelState::NeedsRuntime(_)));
+        assert!(!sm.begin("parakeet:v3"));
+
+        sm.begin_refresh();
+        sm.feed_status("unavailable");
+        assert!(matches!(sm.state("parakeet:v3"), SpeechModelState::Unavailable(_)));
+        assert!(!sm.begin("parakeet:v3"));
     }
 }

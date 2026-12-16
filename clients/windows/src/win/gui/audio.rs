@@ -57,12 +57,23 @@ pub fn list_microphones() -> Vec<String> {
 }
 
 fn device_id_for(preferred: &str) -> u32 {
-    if preferred.trim().is_empty() {
+    let want = preferred.trim();
+    if want.is_empty() {
         return WAVE_MAPPER;
     }
-    for (idx, name) in list_microphones().into_iter().enumerate() {
-        if name.eq_ignore_ascii_case(preferred.trim()) {
-            return idx as u32;
+    // SAFETY: WinMM query on integer indices 0..count so returned index matches WinMM device ID.
+    unsafe {
+        let count = waveInGetNumDevs();
+        for i in 0..count {
+            let mut caps = WAVEINCAPSW::default();
+            if waveInGetDevCapsW(i as usize, &mut caps, size_of::<WAVEINCAPSW>() as u32) == 0 {
+                let pname = caps.szPname;
+                let end = pname.iter().position(|&c| c == 0).unwrap_or(pname.len());
+                let name = String::from_utf16_lossy(&pname[..end]).trim().to_string();
+                if name.eq_ignore_ascii_case(want) {
+                    return i;
+                }
+            }
         }
     }
     WAVE_MAPPER
@@ -113,12 +124,8 @@ impl MicCapture {
                 unsafe { waveInOpen(Some(&mut hwi), dev_id, &fmt, Some(ev.0 as usize), None, CALLBACK_EVENT) };
             if open_res != 0 {
                 let _ = ready_tx.send(Err(format!("microphone unavailable (WinMM error {open_res})")));
-                unsafe {
-                    let _ = CloseHandle(ev);
-                }
                 return;
             }
-            let _ = ready_tx.send(Ok(()));
 
             let mut bufs: Vec<Vec<u8>> = (0..RING_BUFFERS).map(|_| vec![0u8; CHUNK_BYTES]).collect();
             let mut hdrs: Vec<WAVEHDR> = bufs
@@ -130,13 +137,39 @@ impl MicCapture {
                 })
                 .collect();
 
+            let mut start_err = None;
             unsafe {
                 for hdr in &mut hdrs {
-                    let _ = waveInPrepareHeader(hwi, hdr, size_of::<WAVEHDR>() as u32);
-                    let _ = waveInAddBuffer(hwi, hdr, size_of::<WAVEHDR>() as u32);
+                    let pr = waveInPrepareHeader(hwi, hdr, size_of::<WAVEHDR>() as u32);
+                    if pr != 0 {
+                        start_err = Some(format!("microphone buffer prepare failed (WinMM error {pr})"));
+                        break;
+                    }
+                    let ar = waveInAddBuffer(hwi, hdr, size_of::<WAVEHDR>() as u32);
+                    if ar != 0 {
+                        start_err = Some(format!("microphone queue failed (WinMM error {ar})"));
+                        break;
+                    }
                 }
-                let _ = waveInStart(hwi);
+                if start_err.is_none() {
+                    let sr = waveInStart(hwi);
+                    if sr != 0 {
+                        start_err = Some(format!("microphone start failed (WinMM error {sr})"));
+                    }
+                }
             }
+            if let Some(err) = start_err {
+                unsafe {
+                    let _ = waveInReset(hwi);
+                    for hdr in &mut hdrs {
+                        let _ = waveInUnprepareHeader(hwi, hdr, size_of::<WAVEHDR>() as u32);
+                    }
+                    let _ = waveInClose(hwi);
+                }
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+            let _ = ready_tx.send(Ok(()));
 
             while !stop_bg.load(Ordering::Relaxed) {
                 unsafe {
@@ -168,7 +201,6 @@ impl MicCapture {
                     let _ = waveInUnprepareHeader(hwi, hdr, size_of::<WAVEHDR>() as u32);
                 }
                 let _ = waveInClose(hwi);
-                let _ = CloseHandle(ev);
             }
         });
 
@@ -180,10 +212,16 @@ impl MicCapture {
             }),
             Ok(Err(e)) => {
                 let _ = thread.join();
+                unsafe {
+                    let _ = CloseHandle(HANDLE(ev_raw as *mut core::ffi::c_void));
+                }
                 Err(e)
             }
             Err(_) => {
                 let _ = thread.join();
+                unsafe {
+                    let _ = CloseHandle(HANDLE(ev_raw as *mut core::ffi::c_void));
+                }
                 Err("microphone failed to start".into())
             }
         }
@@ -192,11 +230,16 @@ impl MicCapture {
     fn stop_inner(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
-            // SAFETY: thread hasn't exited yet or is exiting; signal wakes WaitForSingleObject.
+            // SAFETY: event handle is owned by MicCapture and closed only after thread joins.
+            let h = HANDLE(self.event as *mut core::ffi::c_void);
             unsafe {
-                let _ = SetEvent(HANDLE(self.event as *mut core::ffi::c_void));
+                let _ = SetEvent(h);
             }
             let _ = t.join();
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            self.event = 0;
         }
     }
 }
@@ -279,12 +322,27 @@ impl VoicePlayer {
                 }
             };
 
+            let mut idle_ticks = 0u32;
             loop {
                 let msg = match rx.recv_timeout(std::time::Duration::from_millis(40)) {
                     Ok(m) => m,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(handle) = hwo {
                             reclaim(handle, &mut active);
+                            if active.is_empty() {
+                                idle_ticks = idle_ticks.saturating_add(1);
+                                // Release the output device after ~5 seconds of silence.
+                                if idle_ticks >= 125
+                                    && let Some(h) = hwo.take()
+                                {
+                                    unsafe {
+                                        let _ = waveOutClose(h);
+                                    }
+                                    idle_ticks = 0;
+                                }
+                            } else {
+                                idle_ticks = 0;
+                            }
                         }
                         continue;
                     }
@@ -295,23 +353,45 @@ impl VoicePlayer {
                         if pcm.len() < 2 {
                             continue;
                         }
+                        idle_ticks = 0;
                         let even = pcm.len() - (pcm.len() % 2);
                         if !open_device(&mut hwo) {
                             continue;
                         }
                         let handle = hwo.unwrap();
                         reclaim(handle, &mut active);
+                        if active.len() >= 256 {
+                            // Guard against unbounded memory if the audio endpoint stalls.
+                            flush_all(&mut hwo, &mut active);
+                        }
+                        let Some(handle) = hwo else { continue };
                         let mut data = pcm[..even].to_vec().into_boxed_slice();
                         let mut hdr = Box::new(WAVEHDR {
                             lpData: windows::core::PSTR(data.as_mut_ptr()),
                             dwBufferLength: data.len() as u32,
                             ..Default::default()
                         });
+                        let mut write_failed = false;
                         unsafe {
-                            if waveOutPrepareHeader(handle, &mut *hdr, size_of::<WAVEHDR>() as u32) == 0
-                                && waveOutWrite(handle, &mut *hdr, size_of::<WAVEHDR>() as u32) == 0
-                            {
-                                active.push_back(ActiveBuffer { _data: data, hdr });
+                            if waveOutPrepareHeader(handle, &mut *hdr, size_of::<WAVEHDR>() as u32) == 0 {
+                                if waveOutWrite(handle, &mut *hdr, size_of::<WAVEHDR>() as u32) == 0 {
+                                    active.push_back(ActiveBuffer { _data: data, hdr });
+                                } else {
+                                    let _ = waveOutUnprepareHeader(handle, &mut *hdr, size_of::<WAVEHDR>() as u32);
+                                    write_failed = true;
+                                }
+                            } else {
+                                write_failed = true;
+                            }
+                        }
+                        if write_failed {
+                            // Endpoint disconnected or invalidated (e.g. headset unplugged):
+                            // close and let the next chunk reopen the current default device.
+                            flush_all(&mut hwo, &mut active);
+                            if let Some(h) = hwo.take() {
+                                unsafe {
+                                    let _ = waveOutClose(h);
+                                }
                             }
                         }
                     }

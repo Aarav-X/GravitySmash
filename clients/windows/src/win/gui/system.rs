@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -76,12 +76,20 @@ pub fn has_east_asian_ime() -> bool {
     })
 }
 
-/// Put `text` on the clipboard.
+/// Put `text` on the clipboard (retrying briefly when another app holds it).
 pub fn copy(owner: HWND, text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: the clipboard owns the memory once SetClipboardData succeeds.
+    // SAFETY: the clipboard owns the memory once SetClipboardData succeeds; otherwise we free it.
     unsafe {
-        if OpenClipboard(Some(owner)).is_err() {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(Some(owner)).is_ok() {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !opened {
             return false;
         }
         let ok = (|| {
@@ -89,11 +97,18 @@ pub fn copy(owner: HWND, text: &str) -> bool {
             let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
             let p = GlobalLock(mem) as *mut u16;
             if p.is_null() {
+                let _ = GlobalFree(Some(mem));
                 return None;
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
             let _ = GlobalUnlock(mem);
-            SetClipboardData(13 /* CF_UNICODETEXT */, Some(HANDLE(mem.0))).ok()
+            match SetClipboardData(13 /* CF_UNICODETEXT */, Some(HANDLE(mem.0))) {
+                Ok(h) => Some(h),
+                Err(_) => {
+                    let _ = GlobalFree(Some(mem));
+                    None
+                }
+            }
         })()
         .is_some();
         let _ = CloseClipboard();
@@ -290,7 +305,7 @@ pub fn running_apps(saved: &str) -> Vec<String> {
         out.push(saved.to_string());
     }
     for w in crate::win::probe::raw_windows() {
-        if !w.visible || w.iconic || w.cloaked {
+        if !w.visible || w.cloaked {
             continue;
         }
         let pid = w.pid;
@@ -310,6 +325,7 @@ pub fn running_apps(saved: &str) -> Vec<String> {
             || stem.eq_ignore_ascii_case("SearchHost")
             || stem.eq_ignore_ascii_case("StartMenuExperienceHost")
             || stem.eq_ignore_ascii_case("freefall-app")
+            || stem.eq_ignore_ascii_case("freefall-windows")
         {
             continue;
         }

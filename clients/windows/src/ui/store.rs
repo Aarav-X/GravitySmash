@@ -78,6 +78,14 @@ impl PointerTolerance {
             PointerTolerance::Assistive => 64.0,
         }
     }
+
+    pub fn to_rule(self) -> freefall_client_core::safety::PointerRule {
+        match self {
+            PointerTolerance::Sensitive => freefall_client_core::safety::PointerRule::Sensitive,
+            PointerTolerance::Standard => freefall_client_core::safety::PointerRule::Standard,
+            PointerTolerance::Assistive => freefall_client_core::safety::PointerRule::Assistive,
+        }
+    }
 }
 
 /// A saved keyboard shortcut (Win32 VK + MOD_* bitmask, stored as portable fields).
@@ -304,7 +312,13 @@ impl Settings {
             self.mode = Mode::Background;
         }
         self.countdown = self.countdown.clamp(1, 10);
+        if !self.speed.is_finite() {
+            self.speed = 0.5;
+        }
         self.speed = self.speed.clamp(0.0, 1.0);
+        if !self.voice_rate.is_finite() {
+            self.voice_rate = 0.5;
+        }
         self.voice_rate = self.voice_rate.clamp(0.0, 1.0);
         if self.consent && self.disclosure.accepted.is_none() {
             // That card named no company: it covers a setup that sends nothing.
@@ -375,15 +389,29 @@ fn read<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(p).ok()?).ok()
 }
 
-/// Write to a temporary file, then rename: a crash never leaves half a file.
+/// Write to a PID-scoped temporary file, then rename with brief retry on Windows lock contention.
 fn write<T: Serialize + ?Sized>(dir: &Path, p: &Path, v: &T) {
     let Ok(bytes) = serde_json::to_vec_pretty(v) else {
         return;
     };
     let _ = std::fs::create_dir_all(dir);
-    let tmp = p.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, p);
+    let tmp = p.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    for attempt in 0..3 {
+        if std::fs::rename(&tmp, p).is_ok() {
+            return;
+        }
+        if attempt == 2 {
+            let _ = std::fs::remove_file(p);
+            if std::fs::rename(&tmp, p).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
@@ -451,6 +479,15 @@ mod tests {
                 .unwrap()
                 .contains("\"consent\"")
         );
+        // Non-finite floats sanitize safely back to 0.5.
+        let bad = Settings {
+            speed: f32::NAN,
+            voice_rate: f32::INFINITY,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert!((bad.speed - 0.5).abs() < 1e-6);
+        assert!((bad.voice_rate - 0.5).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

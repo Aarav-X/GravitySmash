@@ -11,15 +11,16 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use freefall_client_core::protocol::{DrawEvent, Mode};
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::{DrawEvent, Mode, Point};
 use freefall_client_core::transport::WsTransport;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
     UnregisterHotKey, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    GetCursorPos, GetForegroundWindow, PostMessageW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
 use super::{App, HOTKEY_OPEN_ID, HOTKEY_STOP_ID, HOTKEY_TALK_ID, LAST_FOREGROUND, PageKind, WM_APP_EVENT, unix_now};
@@ -95,8 +96,14 @@ impl App {
         self.talk_vk = talk.vk;
         self.model.talk_hotkey = self.talk_hotkey_display.clone();
 
-        // 2. Open command box shortcut
-        if let Some(open) = self.settings.open_shortcut {
+        // 2. Open command box shortcut (always registered so keyboard opening works out of the box)
+        let default_open = if talk == ShortcutSpec::DEFAULT_OPEN {
+            ShortcutSpec::FALLBACK_TALK
+        } else {
+            ShortcutSpec::DEFAULT_OPEN
+        };
+        let open = self.settings.open_shortcut.unwrap_or(default_open);
+        if open != talk {
             if register_spec(self.popover, HOTKEY_OPEN_ID, open).is_ok() {
                 self.model.hotkey = open.display();
             } else {
@@ -109,7 +116,7 @@ impl App {
                 }
             }
         } else {
-            self.model.hotkey = self.talk_hotkey_display.clone();
+            self.model.hotkey = talk.display();
         }
 
         // 3. Optional extra Stop shortcut
@@ -168,22 +175,25 @@ impl App {
     }
 
     pub(super) fn ensure_session(&mut self, forced_mode: Option<Mode>) {
-        if self.worker_tx.is_some() {
-            return;
-        }
-        self.stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = self.stop.clone();
-        let draw_paused = self.draw_paused.clone();
-        let tx = self.sender.clone();
-        let hwnd = self.popover.0 as isize;
-        let (cmd_tx, cmd_rx) = channel::<WorkerCmd>();
-        self.worker_tx = Some(cmd_tx);
-
         let mode = brain::effective_mode(
             forced_mode.unwrap_or(self.model.mode),
             &self.settings.provider,
             self.settings.drive_consent,
         );
+        if self.worker_tx.is_some() && self.worker_alive.load(Ordering::Acquire) && self.worker_mode == Some(mode) {
+            return;
+        }
+        self.reset_session();
+        self.stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = self.stop.clone();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.worker_alive = alive.clone();
+        let draw_paused = self.draw_paused.clone();
+        let tx = self.sender.clone();
+        let hwnd = self.popover.0 as isize;
+        let (cmd_tx, cmd_rx) = channel::<WorkerCmd>();
+        self.worker_tx = Some(cmd_tx);
+        self.worker_mode = Some(mode);
         let wait = self.brain_to_wait_for();
         let private_app = (self.settings.capture_mode == CaptureMode::App
             && !self.settings.private_app.trim().is_empty())
@@ -198,6 +208,7 @@ impl App {
         let confirmations = Some(self.settings.confirm_risky);
         let drawing_on = self.settings.drawing_on;
         let drawings_visible = self.settings.drawings_visible && self.settings.capture_mode != CaptureMode::App;
+        let pointer_rule = self.settings.pointer_tolerance.to_rule();
         let initial_memory = self
             .settings
             .memory_enabled
@@ -208,6 +219,13 @@ impl App {
         std::thread::Builder::new()
             .name("freefall-session".into())
             .spawn(move || {
+                struct AliveGuard(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for AliveGuard {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _alive_guard = AliveGuard(alive);
                 let mut emit = |e: SessionEvent| {
                     let _ = tx.send(e);
                     unsafe {
@@ -228,11 +246,31 @@ impl App {
                     confirmations,
                     drawing_on,
                     drawings_visible,
+                    pointer_rule,
                     stop,
                 ) {
                     Ok((cfg, backends, monitor)) => {
                         let voice_cb = Box::new(move |_ts: f64, _seq: u32, pcm: &[u8]| {
                             player.play(pcm.to_vec());
+                        });
+                        let state_probe: worker::StateProbe = Box::new(|| {
+                            let mut pt = POINT::default();
+                            // SAFETY: plain cursor and foreground queries.
+                            let fg = unsafe {
+                                let _ = GetCursorPos(&mut pt);
+                                GetForegroundWindow()
+                            };
+                            let front = (!fg.is_invalid()).then(|| {
+                                let (pid, _) = crate::win::probe::owner_of(fg);
+                                crate::win::probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time })
+                            });
+                            (
+                                Point {
+                                    x: pt.x as f64,
+                                    y: pt.y as f64,
+                                },
+                                front.flatten(),
+                            )
                         });
                         worker::run_persistent(
                             cfg,
@@ -242,6 +280,7 @@ impl App {
                             initial_memory.as_deref(),
                             cmd_rx,
                             Some(voice_cb),
+                            Some(state_probe),
                             draw_paused,
                             &mut emit,
                         );
@@ -255,6 +294,8 @@ impl App {
     }
 
     pub(super) fn reset_session(&mut self) {
+        self.worker_alive.store(false, Ordering::Release);
+        self.worker_mode = None;
         if let Some(tx) = self.worker_tx.take() {
             let _ = tx.send(WorkerCmd::Shutdown);
         }
@@ -295,11 +336,11 @@ impl App {
     // ---- Voice (Mic, Live, TTS, Speech Models) ----
 
     pub(super) fn play_test_reply(&mut self, custom: Option<&str>) {
-        let text =
-            custom.unwrap_or("Hi, this is Freefall. Answers appear on screen, and I can read them out loud too.");
+        let raw = custom.unwrap_or("Hi, this is Freefall. Answers appear on screen, and I can read them out loud too.");
+        let text = crate::ui::i18n::tr(raw);
         let cfg = self.speak_config();
         self.speaker.stop();
-        self.speaker.speak(text, &cfg);
+        self.speaker.speak(&text, &cfg);
     }
 
     pub(super) fn speak_if_enabled(&mut self, text: &str) {
@@ -323,8 +364,8 @@ impl App {
         }
     }
 
-    pub(super) fn start_listening(&mut self) {
-        if self.model.listening {
+    pub(super) fn start_listening(&mut self, hold_key: bool) {
+        if self.model.listening || self.model.live {
             return;
         }
         if !self.model.consent {
@@ -346,12 +387,14 @@ impl App {
         ) {
             Ok(cap) => {
                 self.mic = Some(cap);
+                self.talk_held = hold_key;
                 self.model.listening = true;
                 self.model
                     .set_buddy(crate::ui::theme::BuddyState::Listening, "Listening", self.now());
                 self.relayout();
             }
             Err(e) => {
+                self.talk_held = false;
                 self.model.notice = Some(e);
                 self.relayout();
             }
@@ -518,6 +561,7 @@ impl App {
     }
 
     pub(super) fn refresh_speech_models(&mut self) {
+        self.speech_install.begin_refresh();
         let Some((py, flags)) = self.brain_python() else { return };
         let tx = self.bg_tx.clone();
         let hwnd = self.popover.0 as isize;
@@ -726,11 +770,14 @@ impl App {
     }
 
     pub(super) fn open_update_url(&self) {
+        const FALLBACK: &str = "https://github.com/freefall-ai/freefall/releases";
         let url = self
             .update_url
             .as_deref()
-            .unwrap_or("https://github.com/freefall-ai/freefall/releases");
-        system::open_settings(url);
+            .and_then(|u| crate::ui::open_target::validate_link(u).ok().flatten())
+            .filter(|u| u.starts_with("https://"))
+            .unwrap_or_else(|| FALLBACK.to_string());
+        system::open_settings(&url);
     }
 
     pub(super) fn drain_bg_messages(&mut self) {
@@ -754,6 +801,20 @@ impl App {
                 }
                 BgMsg::SpeechRemoved(id) => {
                     self.speech_install.removed(&id);
+                    if self.settings.speech_model == id {
+                        let fallback = self
+                            .speech_install
+                            .installed()
+                            .into_iter()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string();
+                        self.settings.speech_model = fallback;
+                        self.store.save_settings(&self.settings);
+                        if self.settings.voice_local {
+                            self.brain_settings_changed();
+                        }
+                    }
                 }
                 BgMsg::AppNotes(Ok(ans)) => {
                     self.app_notes = ans;
@@ -818,10 +879,12 @@ impl App {
                     _ => PointerTolerance::Standard,
                 };
                 self.store.save_settings(&self.settings);
+                self.reset_session();
             }
             Hit::CountdownStep(delta) => {
                 let next = (self.settings.countdown as i32 + delta as i32).clamp(1, 10) as u8;
                 self.settings.countdown = next;
+                self.model.confirm_countdown_s = next as f64;
                 self.store.save_settings(&self.settings);
             }
             Hit::PickMicrophone => {
@@ -833,8 +896,25 @@ impl App {
                     Some(name) => mics.iter().position(|m| m.eq_ignore_ascii_case(name)).map(|k| k + 1),
                 };
                 if let Some(sel) = self.popup(i, hit, &items, cur) {
-                    self.settings.microphone = if sel == 0 { None } else { Some(mics[sel - 1].clone()) };
+                    self.settings.microphone = if sel == 0 { None } else { mics.get(sel - 1).cloned() };
                     self.store.save_settings(&self.settings);
+                    if self.model.live
+                        && let Some(tx) = self.worker_tx.clone()
+                    {
+                        self.mic = None;
+                        let level_ref = self.mic_level_bits.clone();
+                        let pref = self.settings.microphone.as_deref().unwrap_or("");
+                        match MicCapture::start(
+                            pref,
+                            Box::new(move |pcm, lv| {
+                                level_ref.store(lv.to_bits(), Ordering::Relaxed);
+                                let _ = tx.send(WorkerCmd::AudioChunk(pcm));
+                            }),
+                        ) {
+                            Ok(cap) => self.mic = Some(cap),
+                            Err(e) => self.model.notice = Some(e),
+                        }
+                    }
                 }
             }
             Hit::PickVoiceLanguage => {
@@ -842,8 +922,10 @@ impl App {
                 let cur = brain::VOICE_LANGUAGES
                     .iter()
                     .position(|(c, _)| *c == self.settings.voice_language);
-                if let Some(sel) = self.popup(i, hit, &names, cur) {
-                    self.settings.voice_language = brain::VOICE_LANGUAGES[sel].0.to_string();
+                if let Some(sel) = self.popup(i, hit, &names, cur)
+                    && let Some(&(code, _)) = brain::VOICE_LANGUAGES.get(sel)
+                {
+                    self.settings.voice_language = code.to_string();
                     self.store.save_settings(&self.settings);
                     self.brain_settings_changed();
                 }
@@ -859,6 +941,7 @@ impl App {
                     };
                     self.settings.voice_name.clear();
                     self.store.save_settings(&self.settings);
+                    self.refresh_disclosure();
                 }
             }
             Hit::PickVoiceName => {
@@ -880,7 +963,7 @@ impl App {
                     self.settings.voice_name = if sel == 0 {
                         String::new()
                     } else {
-                        voices[sel - 1].clone()
+                        voices.get(sel - 1).cloned().unwrap_or_default()
                     };
                     self.store.save_settings(&self.settings);
                 }
@@ -930,27 +1013,35 @@ impl App {
                 self.sync_capture_affinity();
                 self.reset_session();
             }
-            Hit::PickPrivateApp => {
-                self.pick_private_app(i, hit);
-                self.reset_session();
-            }
+            Hit::PickPrivateApp => self.pick_private_app(i, hit),
             Hit::ClearMemory => {
                 self.memory.clear();
                 self.sync_memory_to_worker();
             }
             Hit::PickNoteApp => {
-                let apps = system::running_apps(&self.pages[i].settings.note_app);
+                let current_note_app = self
+                    .pages
+                    .get(i)
+                    .map(|p| p.settings.note_app.clone())
+                    .unwrap_or_default();
+                let apps = system::running_apps(&current_note_app);
                 let mut items: Vec<&str> = vec!["Choose a running app"];
                 items.extend(apps.iter().map(String::as_str));
-                let cur = if self.pages[i].settings.note_app.is_empty() {
+                let cur = if current_note_app.is_empty() {
                     Some(0)
                 } else {
                     apps.iter()
-                        .position(|a| a.eq_ignore_ascii_case(&self.pages[i].settings.note_app))
+                        .position(|a| a.eq_ignore_ascii_case(&current_note_app))
                         .map(|k| k + 1)
                 };
-                if let Some(sel) = self.popup(i, hit, &items, cur) {
-                    self.pages[i].settings.note_app = if sel == 0 { String::new() } else { apps[sel - 1].clone() };
+                if let Some(sel) = self.popup(i, hit, &items, cur)
+                    && let Some(pg) = self.pages.get_mut(i)
+                {
+                    pg.settings.note_app = if sel == 0 {
+                        String::new()
+                    } else {
+                        apps.get(sel - 1).cloned().unwrap_or_default()
+                    };
                 }
             }
             Hit::AddAppNote => self.add_app_note(i),

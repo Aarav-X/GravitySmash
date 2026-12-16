@@ -195,15 +195,17 @@ impl Renderer {
         unsafe {
             let g = self.factory.CreatePathGeometry()?;
             let sink = g.Open()?;
-            sink.BeginFigure(v(points[0].0, points[0].1), D2D1_FIGURE_BEGIN_FILLED);
-            for p in &points[1..] {
-                sink.AddLine(v(p.0, p.1));
+            if let Some(first) = points.first() {
+                sink.BeginFigure(v(first.0, first.1), D2D1_FIGURE_BEGIN_FILLED);
+                for p in &points[1..] {
+                    sink.AddLine(v(p.0, p.1));
+                }
+                sink.EndFigure(if closed {
+                    D2D1_FIGURE_END_CLOSED
+                } else {
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN
+                });
             }
-            sink.EndFigure(if closed {
-                D2D1_FIGURE_END_CLOSED
-            } else {
-                windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN
-            });
             sink.Close()?;
             Ok(g)
         }
@@ -211,15 +213,40 @@ impl Renderer {
 
     /// Draw `scene` (DIPs) on `rt`, which is between BeginDraw and EndDraw.
     pub fn draw(&self, rt: &ID2D1RenderTarget, scene: &Scene, p: &Palette) -> windows::core::Result<()> {
-        // SAFETY: drawing calls on a live render target.
+        // SAFETY: drawing calls on a live render target; clip stack always balanced on return.
+        let mut clip_depth = 0usize;
         unsafe {
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             for op in &scene.ops {
-                self.op(rt, op, p)?;
+                match op {
+                    Op::Clip(Some(r)) => {
+                        rt.PushAxisAlignedClip(&rectf(*r), D2D1_ANTIALIAS_MODE_ALIASED);
+                        clip_depth += 1;
+                    }
+                    Op::Clip(None) => {
+                        if clip_depth > 0 {
+                            rt.PopAxisAlignedClip();
+                            clip_depth -= 1;
+                        }
+                    }
+                    _ => {
+                        if let Err(e) = self.op(rt, op, p) {
+                            while clip_depth > 0 {
+                                rt.PopAxisAlignedClip();
+                                clip_depth -= 1;
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
             }
+            while clip_depth > 0 {
+                rt.PopAxisAlignedClip();
+                clip_depth -= 1;
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     fn solid(&self, rt: &ID2D1RenderTarget, c: Rgba) -> windows::core::Result<ID2D1Brush> {
@@ -314,7 +341,14 @@ impl Renderer {
                     }
                 }
                 Op::Line { from, to, color, width } => {
-                    rt.DrawLine(v(from.0, from.1), v(to.0, to.1), &self.solid(rt, *color)?, *width, None);
+                    let style = (*width >= 1.5).then_some(&self.round);
+                    rt.DrawLine(
+                        v(from.0, from.1),
+                        v(to.0, to.1),
+                        &self.solid(rt, *color)?,
+                        *width,
+                        style,
+                    );
                 }
                 Op::Text {
                     rect,
@@ -422,6 +456,7 @@ impl Renderer {
             }
             // Highlight: a small white ellipse tilted -45 degrees.
             let (hx, hy) = (x + 12.5 * k, y + 12.5 * k);
+            let spec = self.solid(rt, Rgba::WHITE.opacity(0.35))?;
             rt.SetTransform(&Matrix3x2::rotation_around(-45.0, v(hx, hy)));
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
@@ -429,7 +464,7 @@ impl Renderer {
                     radiusX: 4.5 * k,
                     radiusY: 3.0 * k,
                 },
-                &self.solid(rt, Rgba::WHITE.opacity(0.35))?,
+                &spec,
             );
             rt.SetTransform(&Matrix3x2::identity());
             rt.DrawGeometry(&g, &self.solid(rt, Rgba::WHITE.opacity(0.95))?, 1.6 * k, &self.round);

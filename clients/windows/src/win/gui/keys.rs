@@ -19,19 +19,27 @@ fn target(account: &str) -> Vec<u16> {
 pub fn save(account: &str, value: &str) -> bool {
     let mut name = target(account);
     let mut user = wide(account);
-    let blob: Vec<u8> = value.as_bytes().to_vec();
+    let mut blob: Vec<u8> = value.as_bytes().to_vec();
+    let Ok(size) = u32::try_from(blob.len()) else {
+        return false;
+    };
     let cred = CREDENTIALW {
         Flags: CRED_FLAGS(0),
         Type: CRED_TYPE_GENERIC,
         TargetName: PWSTR(name.as_mut_ptr()),
-        CredentialBlobSize: blob.len() as u32,
-        CredentialBlob: blob.as_ptr() as *mut u8,
+        CredentialBlobSize: size,
+        CredentialBlob: blob.as_mut_ptr(),
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         UserName: PWSTR(user.as_mut_ptr()),
         ..Default::default()
     };
     // SAFETY: every pointer in `cred` points at locals that outlive the call.
-    unsafe { CredWriteW(&cred, 0).is_ok() }
+    let ok = unsafe { CredWriteW(&cred, 0).is_ok() };
+    for b in &mut blob {
+        // SAFETY: volatile zeroing of our own Vec buffer before drop.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    ok
 }
 
 /// The key for `account`, if one is saved.
@@ -41,13 +49,30 @@ pub fn read(account: &str) -> Option<String> {
     // SAFETY: CredReadW fills `p`, which we free with CredFree.
     unsafe {
         CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &mut p).ok()?;
+        if p.is_null() {
+            return None;
+        }
         let c = &*p;
-        let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec();
+        let bytes = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+        };
         CredFree(p as *const _);
         String::from_utf8(bytes).ok().filter(|v| !v.is_empty())
     }
 }
 
 pub fn has(account: &str) -> bool {
-    read(account).is_some()
+    if let Some(mut v) = read(account) {
+        // SAFETY: zero UTF-8 bytes in place before dropping the temporary secret.
+        unsafe {
+            for b in v.as_bytes_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        true
+    } else {
+        false
+    }
 }

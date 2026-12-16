@@ -42,7 +42,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    NOTIFYICONIDENTIFIER, SetWindowSubclass, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+    NOTIFYICONIDENTIFIER, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -92,6 +92,7 @@ const MENU_SETTINGS: usize = 4;
 const MENU_HISTORY: usize = 5;
 const MENU_UPDATE: usize = 6;
 const MENU_CLEAR_DRAWINGS: usize = 7;
+const MENU_ONBOARDING: usize = 8;
 const EM_SETSEL: u32 = 0x00B1;
 
 thread_local! {
@@ -114,6 +115,7 @@ struct Companion {
     surface: Option<Surface>,
     /// The Drop's tip, physical pixels.
     tip: (f64, f64),
+    tip_ready: bool,
     velocity: (f64, f64),
     click_through: bool,
     hover: Option<Hit>,
@@ -203,6 +205,8 @@ struct App {
     bg_tx: Sender<BgMsg>,
     bg_rx: Receiver<BgMsg>,
     worker_tx: Option<Sender<WorkerCmd>>,
+    worker_alive: Arc<AtomicBool>,
+    worker_mode: Option<Mode>,
     draw_paused: Arc<AtomicBool>,
     draw_board: DrawBoard,
     draw_overlay: Option<DrawOverlay>,
@@ -223,6 +227,7 @@ struct App {
     update_url: Option<String>,
     esc_was_down: bool,
     enter_was_down: bool,
+    last_tick: f64,
     field_brushes: HashMap<u32, HBRUSH>,
     demo: onboarding::Demo,
     demo_instant: bool,
@@ -392,6 +397,7 @@ unsafe fn setup() -> Result<(), String> {
         model.drive_consent = settings.drive_consent;
         model.capture_mode = settings.capture_mode;
         model.private_app = settings.private_app.clone();
+        model.confirm_countdown_s = settings.countdown as f64;
         let (checks_tx, checks) = channel();
         let (chatgpt_tx, chatgpt_rx) = channel();
         let (bg_tx, bg_rx) = channel();
@@ -422,7 +428,8 @@ unsafe fn setup() -> Result<(), String> {
             companion: Companion {
                 hwnd: companion,
                 surface: None,
-                tip: (-1000.0, -1000.0),
+                tip: (0.0, 0.0),
+                tip_ready: false,
                 velocity: (0.0, 0.0),
                 click_through: true,
                 hover: None,
@@ -454,6 +461,8 @@ unsafe fn setup() -> Result<(), String> {
             bg_tx,
             bg_rx,
             worker_tx: None,
+            worker_alive: Arc::new(AtomicBool::new(false)),
+            worker_mode: None,
             draw_paused,
             draw_board,
             draw_overlay,
@@ -474,6 +483,7 @@ unsafe fn setup() -> Result<(), String> {
             update_url: None,
             esc_was_down: false,
             enter_was_down: false,
+            last_tick: 0.0,
             field_brushes: HashMap::new(),
             demo: onboarding::Demo::Idle,
             demo_instant: false,
@@ -661,6 +671,12 @@ impl App {
                 MENU_SETTINGS,
                 PCWSTR(wide(&tr("Settings\u{2026}")).as_ptr()),
             );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_ONBOARDING,
+                PCWSTR(wide(&tr("Setup guide\u{2026}")).as_ptr()),
+            );
             let check = if self.settings.show_companion {
                 MF_CHECKED
             } else {
@@ -705,12 +721,14 @@ impl App {
                 MENU_OPEN => self.show_popover(),
                 MENU_HISTORY => self.open_page(PageKind::History),
                 MENU_SETTINGS => self.open_page(PageKind::Settings),
+                MENU_ONBOARDING => self.open_onboarding(true),
                 MENU_COMPANION => {
                     self.settings.show_companion = !self.settings.show_companion;
                     self.store.save_settings(&self.settings);
                     if !self.settings.show_companion {
                         let _ = ShowWindow(self.companion.hwnd, SW_HIDE);
                     }
+                    self.relayout_pages();
                 }
                 MENU_CLEAR_DRAWINGS => self.clear_drawings_by_user(),
                 MENU_UPDATE => {
@@ -882,7 +900,7 @@ impl App {
                 if self.model.listening {
                     self.stop_listening();
                 } else {
-                    self.start_listening();
+                    self.start_listening(false);
                 }
             }
             Hit::LiveToggle => self.set_live(!self.model.live),
@@ -924,16 +942,7 @@ impl App {
                 self.model.answer_note = None;
             }
             Hit::DismissNotice => self.model.notice = None,
-            Hit::Stop => {
-                self.stop.store(true, Ordering::SeqCst);
-                self.stop_speech();
-                if self.model.live {
-                    self.set_live(false);
-                }
-                if let Some(tx) = self.worker_tx.take() {
-                    let _ = tx.send(WorkerCmd::Stop);
-                }
-            }
+            Hit::Stop => self.stop_everything(),
             Hit::History => self.open_page(PageKind::History),
             Hit::Quit => {
                 // SAFETY: ends the message loop.
@@ -1052,6 +1061,14 @@ impl App {
                         .unwrap_or([0.0, 0.0, 1920.0, 1080.0]);
                     self.draw_board.add_ink(ink, bounds, now);
                 }
+                SessionEvent::LiveActivity {
+                    user: true,
+                    active: true,
+                    ..
+                }
+                | SessionEvent::LiveActivity { interrupted: true, .. } => {
+                    self.voice_player.flush();
+                }
                 SessionEvent::LiveState { on: false, .. } => {
                     self.wants_live = false;
                     if !self.model.listening {
@@ -1062,9 +1079,12 @@ impl App {
                 }
                 SessionEvent::Unreachable { .. } => {
                     self.worker_tx = None;
-                    if !self.model.listening {
-                        self.mic = None;
-                    }
+                    self.worker_mode = None;
+                    self.mic = None;
+                    self.talk_held = false;
+                    self.mic_level_bits.store(0, Ordering::Relaxed);
+                    self.wants_live = false;
+                    self.voice_player.flush();
                 }
                 _ => {}
             }
@@ -1073,6 +1093,7 @@ impl App {
             if let Some((error, stopped)) = end {
                 if stopped {
                     self.worker_tx = None;
+                    self.worker_mode = None;
                     self.stop_speech();
                 }
                 self.demo_ended(error);
@@ -1128,9 +1149,15 @@ impl App {
 
     fn tick(&mut self) {
         let now = self.now();
+        let dt = if self.last_tick > 0.0 {
+            (now - self.last_tick).clamp(0.001, 0.1)
+        } else {
+            1.0 / 60.0
+        };
+        self.last_tick = now;
         let before = self.model.buddy;
         self.model.tick(now);
-        if let Some(expired_id) = self.model.tick_confirm(1.0 / 60.0) {
+        if let Some(expired_id) = self.model.tick_confirm(dt) {
             let _ = self.send_worker(WorkerCmd::ConfirmReply {
                 id: expired_id,
                 approved: false,
@@ -1139,7 +1166,9 @@ impl App {
             self.relayout();
         }
         self.tick_voice();
-        // Global Esc / Enter handling for ConfirmPill and single-Esc drawing clear.
+        // Global Esc cancels ConfirmPill / clears drawings; Enter approves ConfirmPill ONLY
+        // when Freefall's popover is open or the pointer is hovering ConfirmPill (never
+        // when the user is typing in another application).
         // SAFETY: plain read of key state.
         let (esc_down, enter_down) = unsafe {
             (
@@ -1151,10 +1180,11 @@ impl App {
         let enter_edge = enter_down && !self.enter_was_down;
         self.esc_was_down = esc_down;
         self.enter_was_down = enter_down;
-        if self.model.confirm.is_some() {
+        if let Some(conf) = self.model.confirm.as_ref() {
+            let hovering_confirm = conf.hovering;
             if esc_edge {
                 self.reply_confirm(false);
-            } else if enter_edge && !self.visible() {
+            } else if enter_edge && (self.visible() || hovering_confirm) {
                 self.reply_confirm(true);
             }
         } else if esc_edge {
@@ -1175,12 +1205,15 @@ impl App {
         if self.visible() && (self.model.busy() || self.model.confirm.is_some() || before != self.model.buddy) {
             self.relayout();
         }
-        self.tick_companion(now);
+        self.tick_companion(now, dt);
         let mut cur = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut cur);
         }
         if let Some(ov) = self.draw_overlay.as_mut() {
+            if self.frames % 120 == 0 {
+                ov.sync_monitors();
+            }
             let actions = ov.step(
                 &mut self.draw_board,
                 now,
@@ -1199,7 +1232,7 @@ impl App {
         }
     }
 
-    fn tick_companion(&mut self, now: f64) {
+    fn tick_companion(&mut self, now: f64, dt: f64) {
         let c = &mut self.companion;
         if !self.settings.show_companion && self.model.confirm.is_none() {
             return;
@@ -1223,7 +1256,6 @@ impl App {
             conf.hovering = matches!(hit, Some(Hit::ConfirmApprove | Hit::ConfirmCancel | Hit::ConfirmBody));
         }
         let state = self.model.buddy;
-        let dt = 1.0 / 60.0;
         let target = if let Some(ft) = &self.model.flight_target {
             (ft.x, ft.y)
         } else {
@@ -1232,8 +1264,9 @@ impl App {
                 p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * scale,
             )
         };
-        if c.tip.0 < -900.0 {
+        if !c.tip_ready {
             c.tip = target;
+            c.tip_ready = true;
         }
         let follow = self.settings.follow_pointer || state != BuddyState::Idle || self.model.flight_target.is_some();
         let speed_mul = self.settings.cursor_speed.factor();
@@ -1268,10 +1301,19 @@ impl App {
             &self.renderer,
             hit,
         );
-        c.origin = (
-            (c.tip.0 - companion::TIP.0 as f64 * scale).round() as i32,
-            (c.tip.1 - companion::TIP.1 as f64 * scale).round() as i32,
-        );
+        let mut ox = (c.tip.0 - companion::TIP.0 as f64 * scale).round() as i32;
+        let mut oy = (c.tip.1 - companion::TIP.1 as f64 * scale).round() as i32;
+        if self.model.confirm.is_some() || self.model.bubble.is_some() {
+            let (work, _) = system::monitor_at(POINT {
+                x: c.tip.0.round() as i32,
+                y: c.tip.1.round() as i32,
+            });
+            let sw = (companion::WIDTH * s).ceil() as i32;
+            let sh = (companion::HEIGHT * s).ceil() as i32;
+            ox = ox.clamp(work.left, (work.right - sw).max(work.left));
+            oy = oy.clamp(work.top, (work.bottom - sh).max(work.top));
+        }
+        c.origin = (ox, oy);
         if let Some(surface) = &c.surface
             && surface.paint(&self.renderer, &c.scene, &self.palette).is_ok()
         {
@@ -1521,9 +1563,6 @@ impl App {
                     && !self.model.busy()
                     && self.model.consent
                 {
-                    self.model.mode = Mode::DryRun;
-                    self.settings.mode = Mode::DryRun;
-                    self.store.save_settings(&self.settings);
                     self.start_task_in(r.prompt().to_string(), Some(Mode::DryRun), true);
                     self.show_popover();
                 }
@@ -1554,8 +1593,10 @@ impl App {
             Hit::PickLanguage => {
                 let names: Vec<&str> = i18n::Lang::ALL.iter().map(|l| l.name()).collect();
                 let current = i18n::Lang::ALL.iter().position(|l| *l == self.settings.language);
-                if let Some(n) = self.popup(i, hit, &names, current) {
-                    self.set_language(i18n::Lang::ALL[n]);
+                if let Some(n) = self.popup(i, hit, &names, current)
+                    && let Some(&lang) = i18n::Lang::ALL.get(n)
+                {
+                    self.set_language(lang);
                 }
             }
             Hit::PickProvider | Hit::PickKeyAccount | Hit::SaveKey | Hit::ReplaceKey | Hit::Input(_) => {
@@ -1684,7 +1725,6 @@ impl App {
                 unsafe {
                     let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
                 }
-                let n = self.model.history.len() as f32;
                 let pg = &mut self.pages[i];
                 if pg.kind == PageKind::Onboarding {
                     pg.setup.scroll = (pg.setup.scroll - delta).clamp(0.0, pg.max_scroll);
@@ -1694,7 +1734,8 @@ impl App {
                     self.layout_page(i);
                 } else if pg.kind == PageKind::History {
                     if (pt.x as f32 / pg.scale) < 240.0 {
-                        let max = (n * 34.0 + 3.0 * 24.0 + 64.0 - history::HEIGHT).max(0.0);
+                        let filtered = history::filtered_indices(&self.model.history, &pg.history.query).len() as f32;
+                        let max = (filtered * 34.0 + 3.0 * 24.0 + 64.0 - history::HEIGHT).max(0.0);
                         pg.history.list_scroll = (pg.history.list_scroll - delta).clamp(0.0, max);
                     } else {
                         pg.history.detail_scroll = (pg.history.detail_scroll - delta).clamp(0.0, pg.max_scroll);
@@ -1739,6 +1780,25 @@ impl App {
         }
     }
 
+    fn stop_everything(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.stop_speech();
+        self.mic = None;
+        self.talk_held = false;
+        self.model.listening = false;
+        self.mic_level_bits.store(0, Ordering::Relaxed);
+        self.model.confirm = None;
+        if self.model.live {
+            self.set_live(false);
+        }
+        self.worker_mode = None;
+        if let Some(tx) = self.worker_tx.take() {
+            let _ = tx.send(WorkerCmd::Stop);
+        }
+        self.refresh_tray();
+        self.relayout();
+    }
+
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.reset_session();
@@ -1748,8 +1808,12 @@ impl App {
         self.cancel_speech_download();
         self.draw_overlay = None;
         self.unregister_shortcuts();
-        // SAFETY: clean up hooks, tray icon, icons, and GDI objects owned by this app.
+        for i in 0..self.pages.len() {
+            self.destroy_fields(i);
+        }
+        // SAFETY: clean up hooks, subclasses, tray icon, icons, and GDI objects owned by this app.
         unsafe {
+            let _ = RemoveWindowSubclass(self.edit, Some(edit_proc), 1);
             if !self.win_event_hook.is_invalid() {
                 let _ = UnhookWinEvent(self.win_event_hook);
             }
@@ -1788,6 +1852,7 @@ fn prepare_full(
     confirmations: Option<bool>,
     drawing_on: bool,
     drawings_visible: bool,
+    pointer_rule: freefall_client_core::safety::PointerRule,
     stop: Arc<AtomicBool>,
 ) -> Result<
     (
@@ -1801,6 +1866,7 @@ fn prepare_full(
     let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
     cfg.mode = mode;
     cfg.drive_consent = drive_consent;
+    cfg.pointer_rule = pointer_rule;
     cfg.confirm = if confirmations == Some(false) {
         freefall_client_core::safety::ConfirmPolicy::Approve
     } else {
@@ -1943,21 +2009,11 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     }
                 }
                 HOTKEY_TALK_ID => {
-                    if !a.model.listening {
-                        a.talk_held = true;
-                        a.start_listening();
+                    if !a.model.listening && !a.model.live {
+                        a.start_listening(true);
                     }
                 }
-                HOTKEY_STOP_ID => {
-                    a.stop.store(true, Ordering::SeqCst);
-                    a.stop_speech();
-                    if a.model.live {
-                        a.set_live(false);
-                    }
-                    if let Some(tx) = a.worker_tx.take() {
-                        let _ = tx.send(WorkerCmd::Stop);
-                    }
-                }
+                HOTKEY_STOP_ID => a.stop_everything(),
                 _ => {}
             }
             LRESULT(0)
@@ -2150,16 +2206,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         && let Some(r) = with_app(|a| {
             let (x, y) = dip(lparam, a.companion.surface.as_ref().map_or(1.0, |s| s.scale));
             match a.companion.scene.hit(x, y) {
-                Some(Hit::Stop) => {
-                    a.stop.store(true, Ordering::SeqCst);
-                    a.stop_speech();
-                    if a.model.live {
-                        a.set_live(false);
-                    }
-                    if let Some(tx) = a.worker_tx.take() {
-                        let _ = tx.send(WorkerCmd::Stop);
-                    }
-                }
+                Some(Hit::Stop) => a.stop_everything(),
                 Some(Hit::ConfirmApprove) => a.reply_confirm(true),
                 Some(Hit::ConfirmCancel) => a.reply_confirm(false),
                 _ => {}

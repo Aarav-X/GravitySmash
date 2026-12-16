@@ -208,3 +208,15 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_language_handles_windows_crt_locale_names(monkeypatch):
+    import locale
+
+    monkeypatch.delenv("FREEFALL_SPEECH_LANGUAGE", raising=False)
+    monkeypatch.delenv("LANG", raising=False)
+    monkeypatch.setattr(local_speech.sys, "platform", "win32")
+    monkeypatch.setattr(locale, "getlocale", lambda: ("Chinese (Simplified)_China", "936"))
+    assert local_speech.language(("en", "zh", "fr")) == "zh"
+    monkeypatch.setattr(locale, "getlocale", lambda: ("German_Germany", "1252"))
+    assert local_speech.language(("en", "de", "es", "fr")) == "de"

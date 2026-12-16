@@ -173,6 +173,7 @@ fn map_rect(x: i64, y: i64, w: i64, h: i64, m: Option<Mapping>) -> [f64; 4] {
 #[derive(Debug, Default)]
 pub struct DrawBoard {
     next_id: u64,
+    revision: u64,
     pub items: Vec<DrawItem>,
     pub paused: bool,
     pub hover: Option<u64>,
@@ -181,6 +182,22 @@ pub struct DrawBoard {
 impl DrawBoard {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn animating(&self, now: f64) -> bool {
+        self.items.iter().any(|it| {
+            it.progress(now) < 1.0
+                || it.opacity(now) < 1.0
+                || it.ttl.is_some_and(|life| now - it.created_at >= life - 0.05)
+        })
+    }
+
+    fn touch(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -192,6 +209,7 @@ impl DrawBoard {
             DrawAction::Clear => {
                 self.items.clear();
                 self.hover = None;
+                self.touch();
                 Ok(())
             }
             DrawAction::Draw {
@@ -210,6 +228,7 @@ impl DrawBoard {
                         let r = map_rect(spec.nums[0], spec.nums[1], spec.nums[2], spec.nums[3], mapping);
                         self.items.retain(|it| !rects_overlap(it.rect, r));
                     }
+                    self.touch();
                     return Ok(());
                 }
                 let item = self.build_item(spec, mapping, element_rect, display, now);
@@ -226,6 +245,7 @@ impl DrawBoard {
         if ink.shape == InkShape::Clear {
             self.items.clear();
             self.hover = None;
+            self.touch();
             return;
         }
         let num = |k: &str| ink.params.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -307,7 +327,8 @@ impl DrawBoard {
         now: f64,
     ) -> DrawItem {
         self.next_id += 1;
-        let ttl = (!spec.keep).then_some(DEFAULT_LIFE_S);
+        // Answer cards stay visible until dismissed by the user (X or Esc) or `clear`.
+        let ttl = (!spec.keep && spec.shape != DrawShape::Answer).then_some(DEFAULT_LIFE_S);
         let mut rect = [0.0; 4];
         let mut points = Vec::new();
         let mut anchor = (0.0, 0.0);
@@ -316,8 +337,8 @@ impl DrawBoard {
             rect = er;
             anchor = (er[0] + er[2] / 2.0, er[1] + er[3] / 2.0);
             if spec.shape == DrawShape::Arrow {
-                // Arrow pointing at the element from slightly above-left.
-                let from = ((er[0] - 48.0).max(8.0), (er[1] - 32.0).max(8.0));
+                // Arrow pointing at the element from slightly above-left (preserves negative multi-monitor coords).
+                let from = (er[0] - 48.0, er[1] - 32.0);
                 let to = (er[0] + 6.0, er[1] + er[3] * 0.4);
                 points = vec![from, to];
                 anchor = from;
@@ -411,12 +432,16 @@ impl DrawBoard {
             }
         }
         self.items.push(item);
+        self.touch();
         Ok(())
     }
 
     pub fn tick(&mut self, now: f64) -> bool {
         let before = self.items.len();
         self.items.retain(|it| !it.is_expired(now));
+        if before != self.items.len() {
+            self.touch();
+        }
         if let Some(h) = self.hover
             && !self.items.iter().any(|it| it.id == h)
         {
@@ -430,6 +455,7 @@ impl DrawBoard {
         if paused {
             self.items.clear();
             self.hover = None;
+            self.touch();
         }
         DrawEvent {
             kind: if paused { DrawKind::Paused } else { DrawKind::Resumed },
@@ -446,9 +472,11 @@ impl DrawBoard {
             .items
             .iter()
             .filter_map(|it| it.name().map(str::to_string))
+            .take(32)
             .collect();
         self.items.clear();
         self.hover = None;
+        self.touch();
         Some(DrawEvent {
             kind: DrawKind::Cleared,
             ids: (!ids.is_empty()).then_some(ids),
@@ -462,6 +490,7 @@ impl DrawBoard {
         if self.hover == Some(id) {
             self.hover = None;
         }
+        self.touch();
         let ids = it.name().map(|n| vec![n.to_string()]);
         Some(DrawEvent {
             kind: DrawKind::Dismissed,
@@ -481,12 +510,13 @@ impl DrawBoard {
     pub fn hit_test(&self, gx: f32, gy: f32, bounds: Rect, now: f64, ms: &dyn Measure) -> Option<BoardHit> {
         if let Some(h) = self.hover
             && let Some(it) = self.items.iter().find(|it| it.id == h && !it.is_card())
+            && item_on_display(it, bounds)
             && close_rect(it).inset(-3.0, -3.0).contains(gx, gy)
         {
             return Some(BoardHit::Close(h));
         }
         for it in self.items.iter().rev() {
-            if it.opacity(now) <= 0.25 {
+            if it.opacity(now) <= 0.25 || !item_on_display(it, bounds) {
                 continue;
             }
             if it.is_card() {
@@ -523,10 +553,10 @@ impl DrawBoard {
         let ox = bounds.x;
         let oy = bounds.y;
 
-        // 1. Shapes & connectors first.
+        // 1. Shapes & connectors first (only for items belonging to this display).
         for it in &self.items {
             let alpha = it.opacity(now);
-            if alpha <= 0.01 {
+            if alpha <= 0.01 || !item_on_display(it, bounds) {
                 continue;
             }
             if it.is_card() {
@@ -551,13 +581,30 @@ impl DrawBoard {
                 continue;
             }
             let alpha = it.opacity(now);
-            if alpha <= 0.01 {
+            if alpha <= 0.01 || !item_on_display(it, bounds) {
                 continue;
             }
             render_card(&mut s, it, bounds, ox, oy, alpha, p, ms);
         }
         s
     }
+}
+
+/// Whether `it` belongs on the monitor `bounds` (prevents multi-monitor card duplication
+/// and lets empty secondary monitors stay hidden).
+fn item_on_display(it: &DrawItem, bounds: Rect) -> bool {
+    if it.is_card() {
+        return bounds.contains(it.anchor.0 as f32, it.anchor.1 as f32);
+    }
+    let margin = 320.0_f64;
+    let expanded = [
+        it.rect[0] - margin,
+        it.rect[1] - margin,
+        it.rect[2] + margin * 2.0,
+        it.rect[3] + margin * 2.0,
+    ];
+    let display = [bounds.x as f64, bounds.y as f64, bounds.w as f64, bounds.h as f64];
+    rects_overlap(expanded, display)
 }
 
 fn rects_overlap(a: [f64; 4], b: [f64; 4]) -> bool {
@@ -591,7 +638,7 @@ fn label_rect(text: &str, ax: f32, ay: f32, ms: &dyn Measure) -> Rect {
 fn label_anchor(it: &DrawItem, bounds: Rect, ms: &dyn Measure) -> (f32, f32) {
     let text = it.spec.text.as_deref().unwrap_or("");
     let lr = label_rect(text, 0.0, 0.0, ms);
-    match it.spec.shape {
+    let (raw_x, raw_y) = match it.spec.shape {
         DrawShape::Arrow | DrawShape::Line => {
             let a = it.points.first().copied().unwrap_or(it.anchor);
             let b = it.points.last().copied().unwrap_or(it.anchor);
@@ -628,7 +675,12 @@ fn label_anchor(it: &DrawItem, bounds: Rect, ms: &dyn Measure) -> (f32, f32) {
                 }
             }
         }
-    }
+    };
+    let min_x = bounds.x + lr.w / 2.0 + 8.0;
+    let max_x = (bounds.right() - lr.w / 2.0 - 8.0).max(min_x);
+    let min_y = bounds.y + 8.0;
+    let max_y = (bounds.bottom() - lr.h - 8.0).max(min_y);
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
 
 fn close_rect(it: &DrawItem) -> Rect {
@@ -725,6 +777,15 @@ fn shape_hit(it: &DrawItem, gx: f32, gy: f32, bounds: Rect, ms: &dyn Measure) ->
                 }
             }
             let tol = (it.line_width() / 2.0 + 7.0).max(10.0);
+            if it.spec.shape == DrawShape::Arrow
+                && !it.spec.straight
+                && let (Some(&a), Some(&b)) = (it.points.first(), it.points.last())
+            {
+                let curved = quad_arrow_points((a.0 as f32, a.1 as f32), (b.0 as f32, b.1 as f32), 1.0);
+                return curved
+                    .windows(2)
+                    .any(|w| dist_to_segment(gx, gy, w[0].0, w[0].1, w[1].0, w[1].1) <= tol);
+            }
             it.points
                 .windows(2)
                 .any(|w| dist_to_segment(gx, gy, w[0].0 as f32, w[0].1 as f32, w[1].0 as f32, w[1].1 as f32) <= tol)
@@ -1230,5 +1291,69 @@ mod tests {
         let cleared = board.clear_by_user().unwrap();
         assert_eq!(cleared.kind, DrawKind::Cleared);
         assert!(board.is_empty());
+    }
+
+    #[test]
+    fn multi_display_isolation_negative_coords_and_persistent_answer() {
+        let mut board = DrawBoard::new();
+        let left_mon = Rect::new(-1920.0, 0.0, 1920.0, 1080.0);
+        let main_mon = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let ans = parse_draw("answer", r#"400 200 "Step 1: Click File""#).unwrap();
+        board
+            .add_action(
+                DrawAction::Draw {
+                    spec: ans,
+                    mapping: None,
+                    element_rect: None,
+                    display: 1,
+                },
+                0.0,
+            )
+            .unwrap();
+        // Answer card shows on main monitor only, NOT duplicated onto left monitor.
+        assert!(!board.scene(main_mon, 1.0, &Palette::light(), &Estimate).ops.is_empty());
+        assert!(board.scene(left_mon, 1.0, &Palette::light(), &Estimate).ops.is_empty());
+        // Answer card stays alive past DEFAULT_LIFE_S until user closes it.
+        board.tick(20.0);
+        assert_eq!(board.items.len(), 1);
+
+        // Element arrow on negative-X left monitor preserves negative coordinates.
+        let arrow = parse_draw("arrow", "#1").unwrap();
+        board
+            .add_action(
+                DrawAction::Draw {
+                    spec: arrow,
+                    mapping: None,
+                    element_rect: Some([-500.0, 300.0, 80.0, 24.0]),
+                    display: 2,
+                },
+                20.0,
+            )
+            .unwrap();
+        let item = board.items.last().unwrap();
+        assert!(item.points[0].0 < 0.0, "expected negative X on left monitor");
+        assert!(!board.scene(left_mon, 21.0, &Palette::light(), &Estimate).ops.is_empty());
+    }
+
+    #[test]
+    fn clear_by_user_caps_reported_ids_at_protocol_limit() {
+        let mut board = DrawBoard::new();
+        for idx in 0..40 {
+            let spec = parse_draw("box", &format!("10 10 40 40 @id{idx}")).unwrap();
+            board
+                .add_action(
+                    DrawAction::Draw {
+                        spec,
+                        mapping: None,
+                        element_rect: None,
+                        display: 1,
+                    },
+                    idx as f64 * 0.01,
+                )
+                .unwrap();
+        }
+        let ev = board.clear_by_user().unwrap();
+        let ids = ev.ids.unwrap();
+        assert!(ids.len() <= 32, "expected <= 32 draw ids, got {}", ids.len());
     }
 }

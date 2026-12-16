@@ -609,7 +609,17 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
                     let st = facts.speech.state(sm.id);
                     let active = settings.speech_model == sm.id;
-                    let note = format!("{} \u{00B7} {}", sm.size, sm.note);
+                    let note = match &st {
+                        SpeechModelState::Downloading(pct) => {
+                            format!("{} \u{00B7} Downloading {}%", sm.size, (pct * 100.0).round() as u32)
+                        }
+                        SpeechModelState::NeedsRuntime(msg)
+                        | SpeechModelState::Unavailable(msg)
+                        | SpeechModelState::Failed(msg) => {
+                            format!("{} \u{00B7} {}", sm.size, msg)
+                        }
+                        _ => format!("{} \u{00B7} {}", sm.size, sm.note),
+                    };
                     let trailing = match st {
                         SpeechModelState::Ready => {
                             if active {
@@ -639,10 +649,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                                 ])
                             }
                         }
-                        SpeechModelState::Downloading(pct) => {
-                            let _ = pct;
-                            Trailing::Button("Cancel", Hit::CancelSpeechDownload)
-                        }
+                        SpeechModelState::Downloading(_) => Trailing::Button("Cancel", Hit::CancelSpeechDownload),
                         SpeechModelState::Checking => Trailing::Text("Checking\u{2026}"),
                         SpeechModelState::Missing | SpeechModelState::Failed(_) => {
                             Trailing::Button("Download", Hit::DownloadSpeechModel(idx))
@@ -899,17 +906,19 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 .unwrap_or(super::store::ShortcutSpec::DEFAULT_TALK);
             let talk_disp = if v.recording_shortcut == Some(0) {
                 "Press shortcut\u{2026}".to_string()
+            } else if settings.talk_shortcut.is_none() && !model.talk_hotkey.is_empty() {
+                model.talk_hotkey.clone()
             } else {
                 talk_spec.display()
             };
             let open_disp = if v.recording_shortcut == Some(1) {
                 "Press shortcut\u{2026}".to_string()
+            } else if let Some(sc) = settings.open_shortcut {
+                sc.display()
+            } else if !model.hotkey.is_empty() {
+                model.hotkey.clone()
             } else {
-                settings
-                    .open_shortcut
-                    .as_ref()
-                    .map(|sc| sc.display())
-                    .unwrap_or_else(|| "Not set".into())
+                super::store::ShortcutSpec::DEFAULT_OPEN.display()
             };
             let stop_disp = if v.recording_shortcut == Some(2) {
                 "Press shortcut\u{2026}".to_string()
@@ -1087,7 +1096,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 f.row(
                     "Microphone",
                     Some("Manage microphone access in Windows Privacy Settings."),
-                    Trailing::Button("Open", Hit::OpenPermission(2)),
+                    Trailing::Button("Open Settings", Hit::OpenPermission(2)),
                 );
             });
             section!("On this PC", {
@@ -1141,11 +1150,23 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
     let content_end = f.y + v.scroll + 20.0;
     s.push(Op::Clip(None));
     s.content_height = content_end.max(HEIGHT);
-    // Filter hits/inputs inside the viewport so scrolled-off controls can't catch clicks.
-    s.hits
-        .retain(|(r, h)| matches!(h, Hit::Tab(_)) || (r.bottom() > viewport.y && r.y < viewport.bottom()));
+    // Clamp non-tab hits to the viewport and hide partially scrolled-off native
+    // EDIT inputs so they never paint over the sticky tab title header.
+    s.hits.retain_mut(|(r, h)| {
+        if matches!(h, Hit::Tab(_)) {
+            return true;
+        }
+        let top = r.y.max(viewport.y);
+        let bottom = r.bottom().min(viewport.bottom());
+        if bottom <= top {
+            return false;
+        }
+        r.y = top;
+        r.h = bottom - top;
+        true
+    });
     s.inputs
-        .retain(|i| i.rect.bottom() > viewport.y && i.rect.y < viewport.bottom());
+        .retain(|i| i.rect.y >= viewport.y && i.rect.bottom() <= viewport.bottom());
     s
 }
 
