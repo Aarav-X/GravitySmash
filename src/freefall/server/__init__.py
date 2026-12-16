@@ -74,6 +74,8 @@ class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+        self.control_tasks = set()
+        self.control_closing = False
         # A session that proves this token in session.create is the app that
         # started the brain: it may set the user's settings (Drive,
         # confirmations, the Live provider). A brain started with a token
@@ -164,6 +166,26 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+        if self.control_closing:
+            writer.close()
+            return
+        task = asyncio.current_task()
+        self.control_tasks.add(task)
+        try:
+            await self._control(reader, writer, token=token)
+        finally:
+            self.control_tasks.discard(task)
+            writer.close()
+
+    async def close_control(self):
+        """Cancel control requests before waiting for their listener to close."""
+        self.control_closing = True
+        tasks = self.control_tasks - {asyncio.current_task()}
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _control(self, reader, writer, *, token=None):
         try:
             async with asyncio.timeout(5):
                 line = await reader.readline()
@@ -182,11 +204,8 @@ class Hub:
             result = {"error": str(exc)}
         except Exception:
             result = {"error": "control request failed"}
-        try:
-            writer.write(json.dumps(result).encode() + b"\n")
-            await writer.drain()
-        finally:
-            writer.close()
+        writer.write(json.dumps(result).encode() + b"\n")
+        await writer.drain()
 
 
 class _WindowsControl:
@@ -199,9 +218,12 @@ class _WindowsControl:
     async def __aenter__(self):
         return self
 
+    def close(self):
+        self.server.close()
+
     async def __aexit__(self, *exc):
         self.path.unlink(missing_ok=True)
-        self.server.close()
+        self.close()
         await self.server.wait_closed()
         return False
 
@@ -258,4 +280,8 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
-            await asyncio.Future()
+            try:
+                await asyncio.Future()
+            finally:
+                control.close()
+                await hub.close_control()
