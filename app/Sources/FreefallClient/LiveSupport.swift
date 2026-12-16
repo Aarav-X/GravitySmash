@@ -38,16 +38,20 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        let (name, found, _) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
-        guard let a, let m = mapping else { return (nil, []) }
+    /// each listed element with its AX handle, plus the pixel rectangles of
+    /// secure text fields (which are never listed) so frame tags can avoid them.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int)
+        -> (String?, [(AXNode, AXElementInfo)], [CGRect])
+    {
+        guard let a, let m = mapping else { return (nil, [], []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
+        var secureRects: [CGRect] = []
         let windows = root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
@@ -70,7 +74,10 @@ public enum AXSearch {
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
             let role = n.role, subrole = n.subrole
-            if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
+            if isSecure(role: role, subrole: subrole) {
+                if let f = n.frame, let r = pixelRect(f, mapping: m) { secureRects.append(r) }
+                continue  // and nothing under it
+            }
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
             let title = n.title, label = n.label
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
@@ -99,7 +106,21 @@ public enum AXSearch {
                 stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
             }
         }
-        return (a.localizedName, out)
+        return (a.localizedName, out, secureRects)
+    }
+
+    /// An AX frame in Quartz points mapped to a clamped rectangle in frame
+    /// pixels (top-left origin); nil when fully outside the captured area.
+    static func pixelRect(_ f: CGRect, mapping m: Mapping) -> CGRect? {
+        guard m.display.widthPt > 0, m.display.heightPt > 0 else { return nil }
+        let sx = Double(m.shotW) / m.display.widthPt
+        let sy = Double(m.shotH) / m.display.heightPt
+        let x0 = max(0, min(Double(m.shotW), (Double(f.minX) - m.display.x) * sx))
+        let y0 = max(0, min(Double(m.shotH), (Double(f.minY) - m.display.y) * sy))
+        let x1 = max(0, min(Double(m.shotW), (Double(f.maxX) - m.display.x) * sx))
+        let y1 = max(0, min(Double(m.shotH), (Double(f.maxY) - m.display.y) * sy))
+        let r = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+        return r.width >= 1 && r.height >= 1 ? r : nil
     }
 
     /// The app's open menus, popovers, sheets and dialogs, found cheaply

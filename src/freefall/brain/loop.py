@@ -1493,6 +1493,17 @@ class Brain:
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         table = self.table
+        # Marks are only explained when the client drew them from the exact
+        # element table sent this turn: after an action the app changes and the
+        # table renumbers, so tags from an older table would point at the wrong
+        # #N ids in the list.
+        marks_table = frame.marks_table if frame.marks_table is not None else frame.meta.get("marks_table")
+        marks = (
+            bool(table)
+            and (frame.marks or frame.meta.get("marks") is True)
+            and isinstance(marks_table, str)
+            and marks_table == table.table
+        )
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -1533,6 +1544,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            marks=marks,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1552,6 +1564,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            marks=marks,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

@@ -283,6 +283,7 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        self.marks = bool(getattr(cfg, "marks", False))
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -424,8 +425,7 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
-        await self.emit(
-            "session.created",
+        created = dict(
             session=self.id,
             brain="freefall/0.2",
             provider=self.cfg.provider,
@@ -433,8 +433,12 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
-            **({"routines": True} if "routines" in self.capabilities else {}),
         )
+        if "routines" in self.capabilities:
+            created["routines"] = True
+        if self.marks:
+            created["marks"] = True
+        await self.emit("session.created", **created)
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
@@ -614,8 +618,11 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "media.frame.meta":
-                if type(d["seq"]) is not int or (
-                    "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
+                if (
+                    type(d["seq"]) is not int
+                    or ("display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF))
+                    or ("marks" in d and type(d["marks"]) is not bool)
+                    or ("marks_table" in d and type(d["marks_table"]) is not str)
                 ):
                     raise ValueError("invalid frame metadata")
                 for f in self.ring.latest(self.cfg.ring_size):
@@ -636,6 +643,16 @@ class Session:
                             and cap <= ts
                         ):
                             f.meta["captured"] = float(cap)
+                        # Set-of-Mark: only when the brain enabled them; the
+                        # table id ties the drawn tags to the exact element list
+                        # the model sees.
+                        if self.marks and d.get("marks") is True:
+                            f.marks = True
+                            table_id = d.get("marks_table")
+                            f.marks_table = table_id if isinstance(table_id, str) else None
+                            f.meta["marks"] = True
+                            if f.marks_table is not None:
+                                f.meta["marks_table"] = f.marks_table
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
