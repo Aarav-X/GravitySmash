@@ -156,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func commandView(on screen: NSScreen) -> PopoverView {
         PopoverView(state: state, openSettings: { [weak self] in self?.show("settings") },
                     openHistory: { [weak self] in self?.show("history") },
+                    closePopover: { [weak self] in self?.popover.performClose(nil) },
                     maximumHeight: CommandBox.maxHeight(visibleFrame: screen.visibleFrame))
     }
 

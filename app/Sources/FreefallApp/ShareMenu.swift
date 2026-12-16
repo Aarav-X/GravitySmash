@@ -7,6 +7,8 @@ import SwiftUI
 struct ShareMenu: View {
     @ObservedObject var state: AppState
     @ObservedObject var picker = WindowPicker.popover
+    /// Closes the popover, before the system picker opens.
+    var close: () -> Void = {}
 
     static let label = "What Freefall shares"
     static let hint = "Choose the whole screen, or one app for Private mode."
@@ -42,8 +44,7 @@ struct ShareMenu: View {
             }
             if WindowPicker.isAvailable {
                 Button(PickWindowButton.title) {
-                    picker.note = nil
-                    picker.present { [weak state] in state?.sharePickedApp($0) }
+                    picker.presentFromPopover(close: close) { [weak state] in state?.sharePickedApp($0) }
                 }
                     .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
             }
