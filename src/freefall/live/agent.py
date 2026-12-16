@@ -242,6 +242,19 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+# How long Live's close waits for its pumps to finish a send and stop. A
+# backend whose send ignores the cancellation is left behind: holding the
+# session's stop is worse (session.py waits the same brief time for Live tools).
+PUMP_CLOSE_WAIT_S = 2.0
+
+
+def _consume_result(task: asyncio.Task) -> None:
+    """Retrieve a pump's result: its failure is already in metrics.errors, and
+    an unretrieved task exception is noise in brain.log."""
+    if not task.cancelled():
+        task.exception()
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -310,7 +323,10 @@ class LiveAgent:
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
-        await asyncio.gather(*others, return_exceptions=True)
+            t.add_done_callback(_consume_result)
+        if others:
+            # Bounded: a send that never comes back must not hold the stop.
+            await asyncio.wait(others, timeout=PUMP_CLOSE_WAIT_S)
         await self.backend.close()
 
     def cancel_tools(self) -> list[asyncio.Task]:
