@@ -37,12 +37,17 @@ CAP_MS = 10.0
 ABORT_MS = 200.0
 
 
+# The search is timed in CPU time, not wall-clock time. On a shared runner the
+# wall clock also counts the time the process spent waiting to be scheduled, so
+# one of two texts can be charged for another job's work and look like growth:
+# a linear pattern then reports 0.4 -> 3.0 ms with nothing quadratic in it. CPU
+# time is the work the search itself did, which is what linear growth is about.
 def _ms(check, text: str, runs: int = 5) -> float:
     best = float("inf")
     for _ in range(runs):
-        start = time.perf_counter()
+        start = time.process_time()
         check(text)
-        best = min(best, time.perf_counter() - start)
+        best = min(best, time.process_time() - start)
     return best * 1000
 
 
@@ -87,8 +92,10 @@ def _sweep(say) -> None:
             for name, check in CHECKS.items():
                 label = f"{name} {prefix!a} + {unit!a}"
                 say(f"case {label}")
-                start = time.perf_counter()
-                aborted = next((n for n in DATA["sizes"] if _ms(check, prefix + unit * n, 1) > ABORT_MS), None)
+                start = time.process_time()
+                # Best of three: one reading taken while the CPU was busy with
+                # another job is not an exponential search.
+                aborted = next((n for n in DATA["sizes"] if _ms(check, prefix + unit * n, 3) > ABORT_MS), None)
                 if aborted is not None:
                     say(f"slow {label} x {aborted}: over {ABORT_MS} ms")
                     continue
@@ -105,7 +112,7 @@ def _sweep(say) -> None:
                         say(f"slow {label}: {what} {grown[0]:.2f} -> {grown[1]:.2f} ms")
                 if all(_ms(check, cap_text, runs) > CAP_MS for runs in TRIES):
                     say(f"slow {label}: over {CAP_MS} ms at the cap")
-                took = time.perf_counter() - start
+                took = time.process_time() - start
                 if took > CASE_S:
                     say(f"slow {label}: the case took {took:.1f} s")
     say("done")
