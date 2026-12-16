@@ -110,6 +110,21 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
     }
 }
 
+/// How to start a brain when the client could not reach one.
+pub const START_HINT: &str = "Start the brain first: run `freefall serve` in another terminal and leave it open, \
+     or use the Freefall AppImage, which starts one if none is running. If you pass --brain with another port, \
+     give the brain the same port (freefall serve --port N).";
+
+/// "cannot reach the brain" alone does not say what to do: add how to start
+/// one. Other errors stay unchanged.
+pub fn explain(error: String) -> String {
+    if error.starts_with("cannot reach the brain:") {
+        format!("{error}\n{START_HINT}")
+    } else {
+        error
+    }
+}
+
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
@@ -147,7 +162,7 @@ pub fn main() -> i32 {
         eprintln!("{}", disclosure(&a));
         run_real(&a, print)
     };
-    runner::exit_code(result)
+    runner::exit_code(result.map_err(explain))
 }
 
 /// The Linux backends for this session.
@@ -342,6 +357,18 @@ mod tests {
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
         assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+    }
+
+    #[test]
+    fn a_refused_brain_says_how_to_start_one() {
+        let refused = "cannot reach the brain: Connection refused (os error 111)".to_string();
+        let explained = explain(refused.clone());
+        assert!(explained.starts_with(&refused));
+        assert!(explained.contains("freefall serve"), "{explained}");
+        assert!(explained.contains("Freefall AppImage"), "{explained}");
+        assert!(explained.contains("--port"), "{explained}");
+        let other = "handshake failed: bad response".to_string();
+        assert_eq!(explain(other.clone()), other);
     }
 
     #[test]
