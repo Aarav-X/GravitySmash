@@ -26,6 +26,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
+from ..capture.gate import as_rgb
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -372,7 +373,8 @@ class LiveAgent:
             last_seq = f.seq
             try:
                 with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
+                    im.load()
+                    img = as_rgb(im)
             except Exception:
                 continue
             frac, box = diff_box(prev, img)

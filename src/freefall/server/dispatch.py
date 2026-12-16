@@ -8,6 +8,7 @@ from io import BytesIO
 
 from PIL import Image
 from .. import draw
+from ..capture.gate import as_rgb
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
@@ -66,7 +67,7 @@ def crop_png(frame, a):
         box = (max(0, a["x"]), max(0, a["y"]), min(img.width, a["x"] + a["w"]), min(img.height, a["y"] + a["h"]))
         if box[2] - box[0] < 2 or box[3] - box[1] < 2:
             return None
-        crop = img.crop(box).convert("RGB")
+        crop = as_rgb(img.crop(box))
         buf = BytesIO()
         crop.save(buf, "PNG")
     except Exception:
