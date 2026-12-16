@@ -518,7 +518,7 @@ class Brain:
         if cmd.verb not in SHOW_VERBS:
             return False
         if not self.cfg.draw and not self.cfg.app_client and not self.cfg.dry_run:
-            why = "no screen overlay is available; use say to describe the location instead"
+            why: str | None = "no screen overlay is available; use say to describe the location instead"
         elif cmd.verb in draw.ALL_DRAW_VERBS:
             why = self._draw_refusal(cmd)
         else:
