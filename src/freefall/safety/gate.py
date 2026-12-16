@@ -234,6 +234,8 @@ _WIN_SHELL = (
 )
 # Start-Process (also saps and start) starts the program named after it.
 _WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
+# cmd.exe's `call` runs the command after it (`call del x`, `cmd /c call del x`).
+_WIN_CALL = r"\bcall\s++"
 # PowerShell with an encoded command, which nobody can read before it runs:
 # -EncodedCommand in any shortened form (-e, -ec, -en ... -EncodedC), after
 # other switches and what Start-Process passes on.
@@ -250,7 +252,7 @@ _DEFENDER_OFF = (
     r"(?:d\w*+|exclusion\w*+)"
 )
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START})\s*+"""
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START}|{_WIN_CALL})\s*+"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
