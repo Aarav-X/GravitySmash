@@ -1,0 +1,346 @@
+//! The Windows app (`freefall-app`): a notification-area icon, a window to ask
+//! in, confirmations, the companion and push to talk, around one brain
+//! session. This module is the pure part (what the window shows, how the
+//! brain is started, which key the brain needs), tested on any OS; the Win32
+//! shell is `win/app.rs`.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+
+use freefall_client_core::protocol::{BrainEvent, Mode};
+
+pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
+pub const BRAIN_PORT: u16 = 8765;
+/// The model when none is saved: the scripted demo, no key and no network.
+pub const DEMO_MODEL: &str = "fake:demo";
+/// Confirmation countdown, seconds: as the macOS app (Settings > Safety, 1-10, default 3).
+pub const COUNTDOWN_S: f64 = 3.0;
+/// Where saved keys live in Windows Credential Manager: `Freefall:<ENV NAME>`.
+pub const CREDENTIAL_PREFIX: &str = "Freefall:";
+
+/// Worker thread -> window.
+#[derive(Debug)]
+pub enum ToUi {
+    /// The one-line state under the ask field.
+    Status(String),
+    /// A line for the history (a reply, a result, an error).
+    Line(String),
+    /// Where the next command acts (global physical pixels), and what it is.
+    Point(Option<[f64; 2]>, String),
+    /// Ask the person; send the answer on `reply` (false when the countdown ends).
+    Confirm {
+        summary: String,
+        seconds: f64,
+        reply: Sender<bool>,
+    },
+    /// The task ended: hide the companion.
+    Idle,
+}
+
+/// Window -> worker thread.
+#[derive(Debug)]
+pub enum ToWorker {
+    Task(String),
+    Stop,
+    Mode(Mode),
+    /// PCM16, 24 kHz, mono, while the talk keys are held.
+    Audio(Vec<u8>),
+    /// The talk keys were let go, with the pointer then.
+    AudioEnd(Option<[f64; 2]>),
+    /// Saved settings changed: a new session (and brain) on the next ask.
+    Reconfigure(Settings),
+    Quit,
+}
+
+/// What the app remembers between runs (never a key: keys are in Credential
+/// Manager). One `name=value` per line in `%APPDATA%\Freefall\app.txt`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub model: String,
+    pub mode: Mode,
+    pub drive_allowed: bool,
+    /// The person accepted what is sent and to whom (asked once, before any frame).
+    pub disclosed_to: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            model: DEMO_MODEL.into(),
+            mode: Mode::Background,
+            drive_allowed: false,
+            disclosed_to: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            let v = v.trim();
+            match k.trim() {
+                "model" if !v.is_empty() => s.model = v.into(),
+                "mode" => s.mode = Mode::parse(v).unwrap_or(s.mode),
+                "drive_allowed" => s.drive_allowed = v == "true",
+                "disclosed_to" if !v.is_empty() => s.disclosed_to = Some(v.into()),
+                _ => {}
+            }
+        }
+        if s.mode == Mode::Drive && !s.drive_allowed {
+            s.mode = Mode::Background;
+        }
+        s
+    }
+
+    pub fn format(&self) -> String {
+        format!(
+            "model={}\nmode={}\ndrive_allowed={}\ndisclosed_to={}\n",
+            self.model,
+            self.mode.as_str(),
+            self.drive_allowed,
+            self.disclosed_to.as_deref().unwrap_or_default()
+        )
+    }
+
+    /// Who gets the screen, voice and app text for this model.
+    pub fn provider(&self) -> String {
+        provider_name(&self.model)
+    }
+
+    /// The one-time disclosure must be accepted (again when the provider changes).
+    pub fn needs_disclosure(&self) -> bool {
+        self.disclosed_to.as_deref() != Some(self.provider().as_str())
+    }
+}
+
+pub fn provider_name(model: &str) -> String {
+    match model.split(':').next().unwrap_or_default() {
+        "openai" | "openai-realtime" => "OpenAI".into(),
+        "anthropic" => "Anthropic".into(),
+        "gemini" | "gemini-live" | "gemini-computer-use" => "Google".into(),
+        "openrouter" => "OpenRouter".into(),
+        "deepseek" => "DeepSeek".into(),
+        "fake" => "no one (the offline demo)".into(),
+        "ollama" | "lmstudio" | "vllm" => "a model on this computer".into(),
+        other => other.into(),
+    }
+}
+
+/// The disclosure, as the macOS app words it.
+pub fn disclosure(provider: &str) -> String {
+    format!(
+        "Freefall sends your screen, your voice and the text of the app you are using to {provider}, \
+         while it is running. Press Esc twice to stop everything."
+    )
+}
+
+/// What the window shows for a brain event, if anything.
+pub fn describe(event: &BrainEvent) -> Option<ToUi> {
+    match event {
+        BrainEvent::Label(l) => Some(ToUi::Status(l.label.clone())),
+        BrainEvent::Say(s) => Some(ToUi::Line(s.text.clone())),
+        BrainEvent::Error(e) => Some(ToUi::Line(format!("Error: {}", e.message))),
+        BrainEvent::TaskUpdated(t) => match t.state.as_str() {
+            "done" => Some(ToUi::Line(format!("Done: {}", t.title))),
+            "stopped" => Some(ToUi::Line(format!("Stopped: {}", t.title))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The task is over: done or stopped, or the brain went back to listening
+/// (as the core treats "Paused" and "Listening"). Frames stop here.
+pub fn task_ended(event: &BrainEvent) -> bool {
+    match event {
+        BrainEvent::TaskUpdated(t) => matches!(t.state.as_str(), "done" | "stopped"),
+        BrainEvent::Label(l) => matches!(l.label.as_str(), "Paused" | "Listening"),
+        _ => false,
+    }
+}
+
+/// How long a confirmation waits, as the macOS app: the brain's countdown,
+/// at most the person's limit; an unusable value takes the limit, then 10 s.
+pub fn confirm_wait(requested: f64, limit: f64) -> f64 {
+    let cap = if limit.is_finite() && limit > 0.0 { limit } else { 10.0 };
+    let asked = if requested.is_finite() && requested > 0.0 {
+        requested
+    } else {
+        cap
+    };
+    asked.min(cap)
+}
+
+/// The countdown pill's text.
+pub fn countdown_text(summary: &str, left: f64) -> String {
+    let left = left.ceil().max(0.0) as u64;
+    format!("{summary} in {left} s. Choose Now to do it; otherwise Freefall does not.")
+}
+
+/// The brain to start when nothing answers on the brain port: the installed
+/// one next to this app (`bin\..\brain\python`, as `freefall-brain.cmd`), else
+/// the Python in `FREEFALL_PYTHON` (a source checkout). Isolated (-I) for the
+/// installed copy, so nothing on the machine can load code into it.
+pub fn brain_launch(
+    exe: &Path,
+    model: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<(PathBuf, Vec<String>)> {
+    let serve = |mut args: Vec<String>| {
+        args.extend(["-m", "freefall.cli", "serve", "--provider", model].map(String::from));
+        args
+    };
+    let installed = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
+    if exists(&installed) {
+        return Some((installed, serve(vec!["-I".into(), "-B".into()])));
+    }
+    let python = PathBuf::from(env("FREEFALL_PYTHON").filter(|p| !p.trim().is_empty())?);
+    exists(&python).then(|| (python, serve(vec!["-B".into()])))
+}
+
+/// The environment variable a model's key goes in, as the brain reads it
+/// (`config.py`'s DEFAULT_KEY_ENVS); None for models that need no key.
+pub fn key_env(model: &str) -> Option<&'static str> {
+    match model.split(':').next().unwrap_or_default() {
+        "openai" | "openai-realtime" => Some("OPENAI_API_KEY"),
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        "gemini" | "gemini-live" | "gemini-computer-use" => Some("GEMINI_API_KEY"),
+        "openrouter" => Some("OPENROUTER_API_KEY"),
+        "deepseek" => Some("DEEPSEEK_API_KEY"),
+        _ => None,
+    }
+}
+
+/// The modes the window offers; Drive only after the person allowed it.
+pub fn modes(drive_allowed: bool) -> Vec<Mode> {
+    let mut m = vec![Mode::Background, Mode::DryRun, Mode::Guide];
+    if drive_allowed {
+        m.push(Mode::Drive);
+    }
+    m
+}
+
+pub fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::DryRun => "Dry-run: plans, clicks nothing",
+        Mode::Background => "Background: works in the app, pointer stays",
+        Mode::Guide => "Guide: explains and points, never acts",
+        Mode::Drive => "Drive: real mouse and keyboard",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::protocol::{ErrorEvent, LabelUpdated, Say, TaskUpdated};
+
+    #[test]
+    fn the_window_shows_labels_replies_errors_and_task_ends() {
+        let label = BrainEvent::Label(LabelUpdated {
+            label: "Thinking".into(),
+            detail: None,
+        });
+        assert!(matches!(describe(&label), Some(ToUi::Status(s)) if s == "Thinking"));
+        let say = BrainEvent::Say(Say { text: "Hi".into() });
+        assert!(matches!(describe(&say), Some(ToUi::Line(s)) if s == "Hi"));
+        let err = BrainEvent::Error(ErrorEvent {
+            code: "audio".into(),
+            message: "No speech heard".into(),
+        });
+        assert!(matches!(describe(&err), Some(ToUi::Line(s)) if s == "Error: No speech heard"));
+        let task = |state: &str| {
+            BrainEvent::TaskUpdated(TaskUpdated {
+                task_id: serde_json::json!(1),
+                state: state.into(),
+                title: "Search".into(),
+            })
+        };
+        assert!(matches!(describe(&task("done")), Some(ToUi::Line(s)) if s == "Done: Search"));
+        assert!(describe(&task("running")).is_none());
+        assert!(task_ended(&task("done")) && task_ended(&task("stopped")));
+        assert!(!task_ended(&task("running")));
+        assert!(task_ended(&BrainEvent::Label(LabelUpdated {
+            label: "Listening".into(),
+            detail: None
+        })));
+        assert!(!task_ended(&label), "Thinking is still working");
+    }
+
+    #[test]
+    fn a_confirmation_waits_like_the_mac_app_and_says_what_happens_at_zero() {
+        assert_eq!(confirm_wait(30.0, 3.0), 3.0);
+        assert_eq!(confirm_wait(2.0, 3.0), 2.0);
+        assert_eq!(confirm_wait(f64::NAN, 3.0), 3.0);
+        assert_eq!(confirm_wait(0.0, 0.0), 10.0);
+        let t = countdown_text("Press Search", 2.2);
+        assert!(t.starts_with("Press Search in 3 s"), "{t}");
+        assert!(t.contains("otherwise Freefall does not"), "{t}");
+    }
+
+    #[test]
+    fn the_installed_brain_wins_then_the_source_checkout() {
+        let exe = Path::new(r"C:\Program Files\Freefall\bin\freefall-app.exe");
+        let installed = Path::new(r"C:\Program Files\Freefall\brain\python\python.exe");
+        let none = |_: &str| None;
+        let (py, args) = brain_launch(exe, "fake:demo", &none, &|p| p == installed).unwrap();
+        assert_eq!(py, installed);
+        assert_eq!(
+            args,
+            ["-I", "-B", "-m", "freefall.cli", "serve", "--provider", "fake:demo"],
+            "isolated, as freefall-brain.cmd"
+        );
+        let dev = |k: &str| (k == "FREEFALL_PYTHON").then(|| r"C:\src\freefall\.venv\Scripts\python.exe".to_string());
+        let (py, args) = brain_launch(exe, "openai:x", &dev, &|p| !p.starts_with(r"C:\Program Files")).unwrap();
+        assert_eq!(py, Path::new(r"C:\src\freefall\.venv\Scripts\python.exe"));
+        assert_eq!(args[0], "-B");
+        assert!(
+            brain_launch(exe, "x", &none, &|_| false).is_none(),
+            "nothing found: say so, start nothing"
+        );
+        assert!(
+            brain_launch(exe, "x", &dev, &|_| false).is_none(),
+            "a missing python is not run"
+        );
+    }
+
+    #[test]
+    fn keys_go_in_the_variable_the_brain_reads() {
+        assert_eq!(
+            key_env("openrouter:google/gemini-3.1-flash-lite"),
+            Some("OPENROUTER_API_KEY")
+        );
+        assert_eq!(key_env("anthropic:claude-haiku-5-5"), Some("ANTHROPIC_API_KEY"));
+        assert_eq!(key_env("fake:demo"), None);
+        assert_eq!(key_env("ollama:llama4"), None, "local models need no key");
+    }
+
+    #[test]
+    fn settings_round_trip_and_never_start_in_drive_unless_allowed() {
+        let s = Settings {
+            model: "openrouter:google/gemini-3.1-flash-lite".into(),
+            mode: Mode::Guide,
+            drive_allowed: true,
+            disclosed_to: Some("OpenRouter".into()),
+        };
+        assert_eq!(Settings::parse(&s.format()), s);
+        assert_eq!(Settings::parse(""), Settings::default());
+        let sneaky = Settings::parse("mode=drive\ndrive_allowed=false\n");
+        assert_eq!(sneaky.mode, Mode::Background, "Drive needs its own consent");
+        assert!(!s.needs_disclosure());
+        let other = Settings {
+            model: "openai:gpt-6".into(),
+            ..s
+        };
+        assert!(other.needs_disclosure(), "a new provider is asked again");
+        assert!(disclosure("OpenAI").contains("your screen, your voice"));
+    }
+
+    #[test]
+    fn drive_is_offered_only_when_allowed() {
+        assert!(!modes(false).contains(&Mode::Drive));
+        assert_eq!(modes(true).last(), Some(&Mode::Drive));
+        assert_eq!(modes(false)[0], Mode::Background, "the app default, as on macOS");
+    }
+}

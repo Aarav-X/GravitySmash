@@ -1,0 +1,1212 @@
+//! The Win32 shell of `freefall-app` (decisions in `crate::app`): the window
+//! with the ask field, the notification-area icon, the confirmation pill, the
+//! companion, push to talk (WASAPI) and keys in Credential Manager. One worker
+//! thread owns the brain session; the window thread only draws and asks.
+
+use std::cell::RefCell;
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::safety::ConfirmPolicy;
+use freefall_client_core::session::{Client, ClientConfig};
+use freefall_client_core::transport::WsTransport;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, COLOR_BTNFACE, CreateSolidBrush, DEFAULT_GUI_FONT, DeleteObject, Ellipse, EndPaint, FillRect,
+    GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+};
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+    MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture, eConsole,
+};
+use windows::Win32::Security::Credentials::{
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+};
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_CONTROL, VK_SPACE,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::app::{self, Settings, ToUi, ToWorker};
+use crate::win;
+
+const WM_WAKE: u32 = WM_APP + 1;
+const WM_TRAY: u32 = WM_APP + 2;
+const ID_ASK: i32 = 101;
+const ID_SEND: i32 = 1; // IDOK: Enter in the ask field sends (IsDialogMessage)
+const ID_STOP: i32 = 102;
+const ID_MODE: i32 = 103;
+const ID_STATUS: i32 = 104;
+const ID_HISTORY: i32 = 105;
+const ID_MODEL: i32 = 106;
+const ID_KEY: i32 = 107;
+const ID_DRIVE: i32 = 108;
+const ID_SAVE: i32 = 109;
+const ID_NOW: i32 = 201;
+const ID_CANCEL: i32 = 202;
+const ID_QUIT: usize = 301;
+const ID_OPEN: usize = 302;
+const TIMER_TALK: usize = 1;
+const TIMER_COUNTDOWN: usize = 2;
+const HOTKEY_TALK: i32 = 1;
+const KEY: COLORREF = COLORREF(0x00FF00FF); // magenta: transparent in the companion
+
+/// The window thread's state (Win32 window procedures are free functions).
+struct Ui {
+    main: HWND,
+    overlay: HWND,
+    confirm: HWND,
+    worker: Sender<ToWorker>,
+    from_worker: Receiver<ToUi>,
+    settings: Settings,
+    talking: Option<Arc<AtomicBool>>,
+    post: Arc<dyn Fn(ToUi) + Send + Sync>,
+    pending: Option<(Sender<bool>, Instant, String)>,
+    point: Option<([f64; 2], String)>,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+/// The window state, unless a handler up the stack has it: setting a
+/// control's text or a message box re-enters the window procedure, and those
+/// nested notifications are skipped (worker messages wait in the channel).
+fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    UI.with(|u| u.try_borrow_mut().ok().and_then(|mut ui| ui.as_mut().map(f)))
+}
+
+fn settings_path() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("APPDATA")?)
+            .join("Freefall")
+            .join("app.txt"),
+    )
+}
+
+fn load_settings() -> Settings {
+    settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| Settings::parse(&t))
+        .unwrap_or_default()
+}
+
+fn save_settings(s: &Settings) {
+    if let Some(p) = settings_path() {
+        let _ = p.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(p, s.format());
+    }
+}
+
+// ------------------------------------------------------------ Credential Manager
+
+fn credential_target(env: &str) -> HSTRING {
+    HSTRING::from(format!("{}{env}", app::CREDENTIAL_PREFIX))
+}
+
+/// A saved key, read only to hand it to the brain this app starts.
+pub fn read_key(env: &str) -> Option<String> {
+    let target = credential_target(env);
+    let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: valid target string; the credential is freed with CredFree.
+    unsafe {
+        CredReadW(&target, CRED_TYPE_GENERIC, None, &mut cred).ok()?;
+        let c = &*cred;
+        let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+        let key = String::from_utf8(bytes.to_vec()).ok();
+        CredFree(cred as *const _);
+        key
+    }
+}
+
+fn write_key(env: &str, key: &str) -> Result<(), String> {
+    let target = credential_target(env);
+    let mut blob = key.as_bytes().to_vec();
+    let cred = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: windows::core::PWSTR(target.as_ptr() as *mut u16),
+        CredentialBlobSize: blob.len() as u32,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        ..Default::default()
+    };
+    // SAFETY: every pointer in `cred` outlives the call.
+    unsafe { CredWriteW(&cred, 0) }.map_err(|e| format!("Credential Manager: {e}"))
+}
+
+// ------------------------------------------------------------------- the brain
+
+fn brain_up() -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], app::BRAIN_PORT));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+/// Use a running brain as is (its own keys); otherwise start one with the
+/// saved model and only that model's key, as its environment.
+fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Child>, String> {
+    if brain_up() {
+        return Ok(None);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (python, args) = app::brain_launch(&exe, &settings.model, &|k| std::env::var(k).ok(), &|p| p.exists())
+        .ok_or("No brain found. Install Freefall with the MSI, or set FREEFALL_PYTHON to a Python with the brain.")?;
+    ui(ToUi::Status("Starting the brain".into()));
+    let mut cmd = Command::new(python);
+    cmd.args(args);
+    if let Some(env) = app::key_env(&settings.model)
+        && let Some(key) = read_key(env)
+    {
+        cmd.env(env, key);
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = cmd
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("brain: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if brain_up() {
+            return Ok(Some(child));
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("The brain stopped at start ({status}). Run freefall doctor."));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    Err("The brain did not start within 30 s.".into())
+}
+
+// ------------------------------------------------------------------ the worker
+
+/// Owns the session: connects on the first ask, runs tasks, sends frames
+/// while a task runs, and forwards what the window shows.
+fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut settings: Settings) {
+    if let Err(e) = win::init() {
+        return ui(ToUi::Line(e));
+    }
+    let monitor = match win::monitor::Monitor::start() {
+        Ok(m) => std::rc::Rc::new(m),
+        Err(e) => {
+            return ui(ToUi::Line(format!(
+                "Esc twice is not available ({e}), so nothing runs."
+            )));
+        }
+    };
+    let mut brain: Option<Child> = None;
+    let mut client: Option<Client<WsTransport>> = None;
+    let mut active = false;
+    let mut last_frame = Instant::now();
+    let connect = |settings: &Settings, brain: &mut Option<Child>| -> Result<Client<WsTransport>, String> {
+        if brain
+            .as_mut()
+            .is_none_or(|b| b.try_wait().map(|s| s.is_some()).unwrap_or(true))
+        {
+            *brain = ensure_brain(settings, &ui)?;
+        }
+        let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
+        cfg.mode = settings.mode;
+        cfg.drive_consent = settings.drive_allowed && settings.mode == Mode::Drive;
+        cfg.confirm = ConfirmPolicy::Ask;
+        let t = WsTransport::connect(app::BRAIN_URL, Duration::from_secs(5))?;
+        let backends = win::backends(None, settings.mode == Mode::Background)?;
+        let mut c = Client::new(cfg, t, backends);
+        let m = monitor.clone();
+        c.set_user_monitor(Box::new(move || m.drain()));
+        let ask = ui.clone();
+        c.set_confirm_asker(Box::new(move |r| {
+            let (tx, answer) = mpsc::channel();
+            let seconds = app::confirm_wait(r.countdown_s, app::COUNTDOWN_S);
+            ask(ToUi::Confirm {
+                summary: r.summary.clone(),
+                seconds,
+                reply: tx,
+            });
+            answer
+                .recv_timeout(Duration::from_secs_f64(seconds + 2.0))
+                .unwrap_or(false)
+        }));
+        let show = ui.clone();
+        c.set_command_observer(Box::new(move |cmd, at| show(ToUi::Point(at, cmd.line.clone()))));
+        let created = c.start(Duration::from_secs(5))?;
+        ui(ToUi::Status(format!("Connected to {}", created.brain)));
+        Ok(c)
+    };
+    loop {
+        let msg = match client {
+            Some(_) => rx.try_recv().ok(),
+            None => match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            },
+        };
+        let start = |client: &mut Option<Client<WsTransport>>, brain: &mut Option<Child>| {
+            if client.is_none() {
+                match connect(&settings, brain) {
+                    Ok(c) => *client = Some(c),
+                    Err(e) => ui(ToUi::Line(e)),
+                }
+            }
+        };
+        match msg {
+            Some(ToWorker::Quit) => break,
+            Some(ToWorker::Task(text)) => {
+                start(&mut client, &mut brain);
+                if let Some(c) = client.as_mut() {
+                    match c.capture_once().and_then(|_| c.send_text(&text)) {
+                        Ok(()) => (active, last_frame) = (true, Instant::now()),
+                        Err(e) => {
+                            ui(ToUi::Line(e));
+                            client = None;
+                        }
+                    }
+                }
+            }
+            Some(ToWorker::Audio(pcm)) => {
+                start(&mut client, &mut brain);
+                if let Some(c) = client.as_mut()
+                    && let Err(e) = c.send_audio(&pcm)
+                {
+                    ui(ToUi::Line(e));
+                }
+            }
+            Some(ToWorker::AudioEnd(pointer)) => {
+                if let Some(c) = client.as_mut() {
+                    match c.capture_once().and_then(|_| c.end_audio(pointer)) {
+                        Ok(()) => (active, last_frame) = (true, Instant::now()),
+                        Err(e) => ui(ToUi::Line(e)),
+                    }
+                }
+            }
+            Some(ToWorker::Stop) => {
+                // A new session: what was queued never runs, held keys are let go.
+                if let Some(mut c) = client.take() {
+                    c.release_input();
+                }
+                active = false;
+                ui(ToUi::Idle);
+                ui(ToUi::Status("Stopped".into()));
+            }
+            Some(ToWorker::Mode(m)) => {
+                settings.mode = m;
+                client = None;
+            }
+            Some(ToWorker::Reconfigure(s)) => {
+                let restart = s.model != settings.model;
+                settings = s;
+                client = None;
+                if restart && let Some(mut b) = brain.take() {
+                    let _ = b.kill();
+                }
+            }
+            None => {}
+        }
+        let Some(c) = client.as_mut() else { continue };
+        let step = c.poll_user().and_then(|_| c.pump(Duration::from_millis(50)));
+        if c.stopped() {
+            ui(ToUi::Line("Stopped: Esc pressed twice".into()));
+            ui(ToUi::Idle);
+            client = None;
+            active = false;
+            continue;
+        }
+        match step {
+            Ok(Some(event)) => {
+                if app::task_ended(&event) {
+                    active = false; // frames only while a task runs
+                    ui(ToUi::Idle);
+                }
+                if let Some(u) = app::describe(&event) {
+                    ui(u);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                ui(ToUi::Line(e));
+                ui(ToUi::Idle);
+                client = None;
+                active = false;
+                continue;
+            }
+        }
+        if active && last_frame.elapsed() >= Duration::from_secs(1) {
+            if let Some(c) = client.as_mut()
+                && let Err(e) = c.capture_once()
+            {
+                ui(ToUi::Line(e));
+            }
+            last_frame = Instant::now();
+        }
+    }
+    if let Some(mut b) = brain {
+        let _ = b.kill();
+    }
+}
+
+// --------------------------------------------------------------- push to talk
+
+/// Record the default microphone as PCM16 24 kHz mono (Windows converts)
+/// until `stop`, handing each chunk to `sink`.
+fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
+    let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
+    // SAFETY: COM calls on this thread's apartment; buffers are read only
+    // between GetBuffer and ReleaseBuffer.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(e("devices"))?;
+        let device = devices
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .map_err(e("no microphone"))?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(e("activate"))?;
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: 24_000,
+            nAvgBytesPerSec: 48_000,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                1_000_000, // 100 ms, in 100 ns units
+                0,
+                &format,
+                None,
+            )
+            .map_err(e("format"))?;
+        let capture: IAudioCaptureClient = client.GetService().map_err(e("capture"))?;
+        client.Start().map_err(e("start"))?;
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+            while capture.GetNextPacketSize().map_err(e("read"))? > 0 {
+                let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
+                capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                    .map_err(e("read"))?;
+                let bytes = frames as usize * 2;
+                let chunk = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    vec![0u8; bytes]
+                } else {
+                    std::slice::from_raw_parts(data, bytes).to_vec()
+                };
+                capture.ReleaseBuffer(frames).map_err(e("read"))?;
+                if !chunk.is_empty() {
+                    let _ = sink.send(ToWorker::Audio(chunk));
+                }
+            }
+        }
+        let _ = client.Stop();
+    }
+    Ok(())
+}
+
+fn talk_start(ui: &mut Ui) {
+    if ui.talking.is_some() {
+        return;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (flag, sink) = (stop.clone(), ui.worker.clone());
+    let report = ui.post.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = record(flag, sink) {
+            report(ToUi::Line(format!("{e}. Check Settings > Privacy > Microphone.")));
+        }
+    });
+    ui.talking = Some(stop);
+    set_text(
+        ui.main,
+        ID_STATUS,
+        "Listening: let go of the talk keys when you are done",
+    );
+    // SAFETY: a timer on our own window.
+    unsafe { SetTimer(Some(ui.main), TIMER_TALK, 30, None) };
+}
+
+fn talk_poll(ui: &mut Ui) {
+    // SAFETY: plain key state reads.
+    let held = unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
+    if held {
+        return;
+    }
+    // SAFETY: our own timer and a plain cursor read.
+    unsafe {
+        let _ = KillTimer(Some(ui.main), TIMER_TALK);
+    }
+    if let Some(stop) = ui.talking.take() {
+        stop.store(true, Ordering::Relaxed);
+        let mut p = POINT::default();
+        // SAFETY: valid out pointer.
+        let pointer = unsafe { GetCursorPos(&mut p) }.ok().map(|_| [p.x as f64, p.y as f64]);
+        // Let the recorder hand over its last chunk first.
+        let worker = ui.worker.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let _ = worker.send(ToWorker::AudioEnd(pointer));
+        });
+        set_text(ui.main, ID_STATUS, "Transcribing");
+    }
+}
+
+// ------------------------------------------------------------------- windows
+
+fn wide(s: &str) -> HSTRING {
+    HSTRING::from(s)
+}
+
+fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_STYLE, r: [i32; 4], id: i32) -> HWND {
+    // SAFETY: a child window of our own top-level window.
+    let h = unsafe {
+        CreateWindowExW(
+            ex,
+            class,
+            &wide(text),
+            WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE,
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+            Some(parent),
+            Some(HMENU(id as usize as *mut _)),
+            None,
+            None,
+        )
+    }
+    .unwrap_or_default();
+    // SAFETY: the stock GUI font, never deleted.
+    unsafe {
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+    }
+    h
+}
+
+fn item(parent: HWND, id: i32) -> HWND {
+    // SAFETY: a child of our own window, or null.
+    unsafe { GetDlgItem(Some(parent), id) }.unwrap_or_default()
+}
+
+fn set_text(parent: HWND, id: i32, text: &str) {
+    // SAFETY: a child of our own window.
+    unsafe {
+        let _ = SetWindowTextW(item(parent, id), &wide(text));
+    }
+}
+
+fn get_text(parent: HWND, id: i32) -> String {
+    let h = item(parent, id);
+    // SAFETY: the buffer holds len + 1 u16s.
+    unsafe {
+        let len = GetWindowTextLengthW(h).max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let n = GetWindowTextW(h, &mut buf).max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    }
+}
+
+fn append_history(main: HWND, line: &str) {
+    let h = item(main, ID_HISTORY);
+    // SAFETY: an edit control of ours; EM_SETSEL to the end then EM_REPLACESEL.
+    unsafe {
+        let len = GetWindowTextLengthW(h);
+        SendMessageW(h, EM_SETSEL, Some(WPARAM(len as usize)), Some(LPARAM(len as isize)));
+        let text = wide(&format!("{line}\r\n"));
+        SendMessageW(h, EM_REPLACESEL, Some(WPARAM(0)), Some(LPARAM(text.as_ptr() as isize)));
+    }
+}
+
+fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
+    let es = (ES_AUTOHSCROLL | ES_LEFT) as u32;
+    control(
+        h,
+        w!("STATIC"),
+        &format!("Ask Freefall, or hold {talk_keys} to talk. Esc twice stops everything."),
+        0,
+        Default::default(),
+        [12, 10, 456, 18],
+        0,
+    );
+    control(
+        h,
+        w!("EDIT"),
+        "",
+        es | WS_TABSTOP.0 | WS_BORDER.0,
+        Default::default(),
+        [12, 32, 300, 24],
+        ID_ASK,
+    );
+    control(
+        h,
+        w!("BUTTON"),
+        "Send",
+        BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [318, 32, 70, 24],
+        ID_SEND,
+    );
+    control(
+        h,
+        w!("BUTTON"),
+        "Stop",
+        BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [394, 32, 70, 24],
+        ID_STOP,
+    );
+    let combo = control(
+        h,
+        w!("COMBOBOX"),
+        "",
+        (CBS_DROPDOWNLIST as u32) | WS_TABSTOP.0 | WS_VSCROLL.0,
+        Default::default(),
+        [12, 64, 452, 200],
+        ID_MODE,
+    );
+    for (i, m) in app::modes(s.drive_allowed).into_iter().enumerate() {
+        // SAFETY: a combo box of ours; the strings are copied.
+        unsafe {
+            SendMessageW(
+                combo,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(wide(app::mode_name(m)).as_ptr() as isize)),
+            );
+            if m == s.mode {
+                SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(i)), None);
+            }
+        }
+    }
+    control(
+        h,
+        w!("STATIC"),
+        &format!("Idle. Screen goes to {} only while a task runs.", s.provider()),
+        0,
+        Default::default(),
+        [12, 94, 452, 18],
+        ID_STATUS,
+    );
+    control(
+        h,
+        w!("EDIT"),
+        "",
+        (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0 | WS_BORDER.0 | WS_TABSTOP.0,
+        Default::default(),
+        [12, 116, 452, 150],
+        ID_HISTORY,
+    );
+    control(
+        h,
+        w!("STATIC"),
+        "Model (vendor:model, or fake:demo with no key)",
+        0,
+        Default::default(),
+        [12, 276, 452, 18],
+        0,
+    );
+    control(
+        h,
+        w!("EDIT"),
+        &s.model,
+        es | WS_TABSTOP.0 | WS_BORDER.0,
+        Default::default(),
+        [12, 296, 452, 24],
+        ID_MODEL,
+    );
+    control(
+        h,
+        w!("STATIC"),
+        "Key (saved in Windows Credential Manager, given only to the brain)",
+        0,
+        Default::default(),
+        [12, 326, 452, 18],
+        0,
+    );
+    control(
+        h,
+        w!("EDIT"),
+        "",
+        es | ES_PASSWORD as u32 | WS_TABSTOP.0 | WS_BORDER.0,
+        Default::default(),
+        [12, 346, 452, 24],
+        ID_KEY,
+    );
+    control(
+        h,
+        w!("BUTTON"),
+        "Allow Drive mode (real mouse and keyboard)",
+        BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [12, 378, 330, 22],
+        ID_DRIVE,
+    );
+    if s.drive_allowed {
+        // SAFETY: a check box of ours.
+        unsafe { SendMessageW(item(h, ID_DRIVE), BM_SETCHECK, Some(WPARAM(1)), None) };
+    }
+    control(
+        h,
+        w!("BUTTON"),
+        "Save",
+        BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [394, 376, 70, 24],
+        ID_SAVE,
+    );
+}
+
+fn save_from_window(ui: &mut Ui) {
+    let model = get_text(ui.main, ID_MODEL).trim().to_string();
+    let key = get_text(ui.main, ID_KEY);
+    // SAFETY: a check box of ours.
+    let drive = unsafe { SendMessageW(item(ui.main, ID_DRIVE), BM_GETCHECK, None, None) }.0 == 1;
+    if drive && !ui.settings.drive_allowed {
+        let ok = message_box(
+            ui.main,
+            "Drive mode uses your real mouse and keyboard, like a person. Touching the mouse or keyboard takes over, and Esc twice stops everything. Allow it?",
+            MB_YESNO | MB_ICONWARNING,
+        ) == IDYES;
+        if !ok {
+            // SAFETY: a check box of ours.
+            unsafe { SendMessageW(item(ui.main, ID_DRIVE), BM_SETCHECK, Some(WPARAM(0)), None) };
+            return;
+        }
+    }
+    if !key.is_empty() {
+        let Some(env) = app::key_env(&model) else {
+            append_history(ui.main, "This model needs no key; the key was not saved.");
+            return;
+        };
+        if let Err(e) = write_key(env, &key) {
+            append_history(ui.main, &e);
+            return;
+        }
+        set_text(ui.main, ID_KEY, "");
+        append_history(ui.main, &format!("Key saved as {env} in Credential Manager."));
+    }
+    let mut s = ui.settings.clone();
+    s.model = if model.is_empty() {
+        app::DEMO_MODEL.into()
+    } else {
+        model
+    };
+    s.drive_allowed = drive;
+    if !drive && s.mode == Mode::Drive {
+        s.mode = Mode::Background;
+    }
+    save_settings(&s);
+    ui.settings = s.clone();
+    let _ = ui.worker.send(ToWorker::Reconfigure(s));
+    append_history(ui.main, "Saved. The next ask uses these settings.");
+}
+
+fn message_box(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    // SAFETY: plain strings, our own window as owner.
+    unsafe { MessageBoxW(Some(owner), &wide(text), w!("Freefall"), style | MB_SETFOREGROUND) }
+}
+
+fn on_command(ui: &mut Ui, id: i32, code: u32) {
+    match id {
+        ID_SEND => {
+            let text = get_text(ui.main, ID_ASK).trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            if ui.settings.needs_disclosure() {
+                let provider = ui.settings.provider();
+                if message_box(ui.main, &app::disclosure(&provider), MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
+                    return;
+                }
+                ui.settings.disclosed_to = Some(provider);
+                save_settings(&ui.settings);
+            }
+            set_text(ui.main, ID_ASK, "");
+            append_history(ui.main, &format!("> {text}"));
+            let _ = ui.worker.send(ToWorker::Task(text));
+        }
+        ID_STOP => {
+            let _ = ui.worker.send(ToWorker::Stop);
+        }
+        ID_MODE if code == CBN_SELCHANGE => {
+            // SAFETY: a combo box of ours.
+            let i = unsafe { SendMessageW(item(ui.main, ID_MODE), CB_GETCURSEL, None, None) }.0;
+            if let Some(m) = app::modes(ui.settings.drive_allowed).get(i as usize).copied() {
+                ui.settings.mode = m;
+                save_settings(&ui.settings);
+                let _ = ui.worker.send(ToWorker::Mode(m));
+            }
+        }
+        ID_SAVE => save_from_window(ui),
+        ID_NOW | ID_CANCEL => answer_confirm(ui, id == ID_NOW),
+        _ => {}
+    }
+}
+
+fn answer_confirm(ui: &mut Ui, approved: bool) {
+    if let Some((reply, _, _)) = ui.pending.take() {
+        let _ = reply.send(approved);
+    }
+    // SAFETY: our own windows.
+    unsafe {
+        let _ = KillTimer(Some(ui.main), TIMER_COUNTDOWN);
+        let _ = ShowWindow(ui.confirm, SW_HIDE);
+    }
+}
+
+fn countdown_tick(ui: &mut Ui) {
+    let Some((_, until, summary)) = &ui.pending else { return };
+    let left = until.saturating_duration_since(Instant::now()).as_secs_f64();
+    if left <= 0.0 {
+        return answer_confirm(ui, false); // as on macOS: no choice, not done
+    }
+    set_text(ui.confirm, ID_STATUS, &app::countdown_text(summary, left));
+}
+
+fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<bool>) {
+    if let Some((old, _, _)) = ui.pending.take() {
+        let _ = old.send(false);
+    }
+    ui.pending = Some((reply, Instant::now() + Duration::from_secs_f64(seconds), summary));
+    countdown_tick(ui);
+    // SAFETY: our own windows and timer.
+    unsafe {
+        let _ = ShowWindow(ui.confirm, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(
+            ui.confirm,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        SetTimer(Some(ui.main), TIMER_COUNTDOWN, 200, None);
+    }
+}
+
+fn show_point(ui: &mut Ui, at: Option<[f64; 2]>, line: String) {
+    ui.point = at.map(|p| (p, line));
+    // SAFETY: our own layered window.
+    unsafe {
+        match &ui.point {
+            Some((p, _)) => {
+                let _ = SetWindowPos(
+                    ui.overlay,
+                    Some(HWND_TOPMOST),
+                    p[0] as i32 - 14,
+                    p[1] as i32 - 14,
+                    360,
+                    32,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = InvalidateRect(Some(ui.overlay), None, true);
+            }
+            None => {
+                let _ = ShowWindow(ui.overlay, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn drain_worker(ui: &mut Ui) {
+    while let Ok(m) = ui.from_worker.try_recv() {
+        match m {
+            ToUi::Status(s) => set_text(ui.main, ID_STATUS, &s),
+            ToUi::Line(l) if !l.is_empty() => append_history(ui.main, &l),
+            ToUi::Line(_) => {}
+            ToUi::Point(at, line) => show_point(ui, at, line),
+            ToUi::Confirm {
+                summary,
+                seconds,
+                reply,
+            } => show_confirm(ui, summary, seconds, reply),
+            ToUi::Idle => show_point(ui, None, String::new()),
+        }
+    }
+}
+
+fn toggle_main(main: HWND) {
+    // SAFETY: our own window; shown above the notification area.
+    unsafe {
+        if IsWindowVisible(main).as_bool() {
+            let _ = ShowWindow(main, SW_HIDE);
+            return;
+        }
+        let mut area = RECT::default();
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut area as *mut _ as *mut _),
+            Default::default(),
+        );
+        let mut r = RECT::default();
+        let _ = GetWindowRect(main, &mut r);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let _ = SetWindowPos(
+            main,
+            Some(HWND_TOPMOST),
+            area.right - w - 12,
+            area.bottom - h - 12,
+            0,
+            0,
+            SWP_NOSIZE,
+        );
+        let _ = ShowWindow(main, SW_SHOW);
+        let _ = SetForegroundWindow(main);
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(item(main, ID_ASK)));
+    }
+}
+
+fn tray_menu(main: HWND) {
+    // SAFETY: a popup menu of ours, destroyed after use.
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open Freefall"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit"));
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let _ = SetForegroundWindow(main);
+        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, Some(0), main, None).0 as usize;
+        let _ = DestroyMenu(menu);
+        match chosen {
+            ID_OPEN => toggle_main(main),
+            ID_QUIT => {
+                let _ = DestroyWindow(main);
+            }
+            _ => {}
+        }
+    }
+}
+
+extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_WAKE => {
+            with_ui(drain_worker);
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            match lp.0 as u32 {
+                WM_LBUTTONUP => toggle_main(h),
+                WM_RBUTTONUP => tray_menu(h),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let (id, code) = ((wp.0 & 0xFFFF) as i32, (wp.0 >> 16) as u32);
+            with_ui(|ui| {
+                on_command(ui, id, code);
+                drain_worker(ui); // what arrived while a message box was up
+            });
+            LRESULT(0)
+        }
+        WM_HOTKEY if wp.0 as i32 == HOTKEY_TALK => {
+            with_ui(talk_start);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wp.0 {
+                TIMER_TALK => with_ui(talk_poll),
+                TIMER_COUNTDOWN => with_ui(countdown_tick),
+                _ => None,
+            };
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            // Closing the window hides it; Quit is in the icon's menu.
+            // SAFETY: our own window.
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            with_ui(|ui| {
+                let _ = ui.worker.send(ToWorker::Quit);
+                answer_confirm(ui, false);
+            });
+            // SAFETY: removes our icon, ends the loop.
+            unsafe {
+                let nid = NOTIFYICONDATAW {
+                    cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: h,
+                    uID: 1,
+                    ..Default::default()
+                };
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: default handling for everything else.
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+extern "system" fn confirm_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = (wp.0 & 0xFFFF) as i32;
+            with_ui(|ui| answer_confirm(ui, id == ID_NOW));
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            with_ui(|ui| answer_confirm(ui, false));
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg != WM_PAINT {
+        // SAFETY: default handling.
+        return unsafe { DefWindowProcW(h, msg, wp, lp) };
+    }
+    let label = with_ui(|ui| ui.point.as_ref().map(|(_, l)| l.clone()))
+        .flatten()
+        .unwrap_or_default();
+    // SAFETY: painting our own window between BeginPaint and EndPaint; GDI
+    // objects created here are deleted here.
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let dc = BeginPaint(h, &mut ps);
+        let key = CreateSolidBrush(KEY);
+        FillRect(dc, &ps.rcPaint, key);
+        let dot = CreateSolidBrush(COLORREF(0x00F5_8A3B)); // BGR: a Freefall blue
+        let old = SelectObject(dc, dot.into());
+        let _ = Ellipse(dc, 4, 4, 24, 24);
+        SelectObject(dc, old);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x0000_0000));
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        SelectObject(dc, font);
+        let text: Vec<u16> = label.chars().take(48).collect::<String>().encode_utf16().collect();
+        let _ = TextOutW(dc, 30, 8, &text);
+        let _ = DeleteObject(key.into());
+        let _ = DeleteObject(dot.into());
+        let _ = EndPaint(h, &ps);
+    }
+    LRESULT(0)
+}
+
+fn register(name: PCWSTR, proc_: WNDPROC, background: HBRUSH) -> Result<(), String> {
+    // SAFETY: a class for this module's windows.
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let class = WNDCLASSW {
+            lpfnWndProc: proc_,
+            hInstance: instance.into(),
+            lpszClassName: name,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: background,
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            return Err("window class".into());
+        }
+    }
+    Ok(())
+}
+
+fn window(
+    ex: WINDOW_EX_STYLE,
+    class: PCWSTR,
+    title: &str,
+    style: WINDOW_STYLE,
+    r: [i32; 4],
+    owner: Option<HWND>,
+) -> Result<HWND, String> {
+    // SAFETY: a top-level window of a class registered above.
+    let h = unsafe {
+        CreateWindowExW(
+            ex,
+            class,
+            &wide(title),
+            style,
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+            owner,
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    // Freefall's own windows never reach the model's frames.
+    // SAFETY: our own window.
+    unsafe {
+        let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+    }
+    Ok(h)
+}
+
+/// The app: returns the process exit code.
+pub fn run() -> i32 {
+    match run_inner() {
+        Ok(()) => 0,
+        Err(e) => {
+            // SAFETY: an owner-less message box.
+            unsafe { MessageBoxW(None, &wide(&e), w!("Freefall"), MB_ICONERROR) };
+            1
+        }
+    }
+}
+
+fn run_inner() -> Result<(), String> {
+    win::init()?;
+    let settings = load_settings();
+    // SAFETY: stock system brush.
+    let face = HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut _);
+    register(w!("FreefallMain"), Some(main_proc), face)?;
+    register(w!("FreefallConfirm"), Some(confirm_proc), face)?;
+    register(w!("FreefallCompanion"), Some(overlay_proc), HBRUSH::default())?;
+    let main = window(
+        WINDOW_EX_STYLE::default(),
+        w!("FreefallMain"),
+        "Freefall",
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        [CW_USEDEFAULT, 0, 492, 448],
+        None,
+    )?;
+    let confirm = window(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        w!("FreefallConfirm"),
+        "Freefall asks first",
+        WS_POPUP | WS_CAPTION | WS_BORDER,
+        [40, 40, 420, 110],
+        Some(main),
+    )?;
+    control(
+        confirm,
+        w!("STATIC"),
+        "",
+        0,
+        Default::default(),
+        [12, 10, 392, 36],
+        ID_STATUS,
+    );
+    control(
+        confirm,
+        w!("BUTTON"),
+        "Cancel",
+        BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [228, 52, 84, 26],
+        ID_CANCEL,
+    );
+    control(
+        confirm,
+        w!("BUTTON"),
+        "Now",
+        BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [318, 52, 84, 26],
+        ID_NOW,
+    );
+    let overlay = window(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        w!("FreefallCompanion"),
+        "",
+        WS_POPUP,
+        [0, 0, 360, 32],
+        None,
+    )?;
+    // SAFETY: our own layered window; magenta pixels are transparent.
+    unsafe { SetLayeredWindowAttributes(overlay, KEY, 0, LWA_COLORKEY) }.map_err(|e| e.to_string())?;
+
+    // Ctrl+Space, or Ctrl+Shift+Space when another program has it (as on a
+    // Mac with more than one keyboard layout).
+    // SAFETY: a hot key for our own window.
+    let talk_keys = unsafe {
+        if RegisterHotKey(Some(main), HOTKEY_TALK, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() {
+            "Ctrl+Space"
+        } else if RegisterHotKey(
+            Some(main),
+            HOTKEY_TALK,
+            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+            VK_SPACE.0 as u32,
+        )
+        .is_ok()
+        {
+            "Ctrl+Shift+Space"
+        } else {
+            "the talk keys (unavailable: another program has them)"
+        }
+    };
+    build_main(main, &settings, talk_keys);
+
+    let (to_worker, worker_rx) = mpsc::channel();
+    let (to_ui, ui_rx) = mpsc::channel::<ToUi>();
+    let main_raw = main.0 as isize;
+    let post = move |m: ToUi| {
+        if to_ui.send(m).is_ok() {
+            // SAFETY: posting to our own window (any thread may post).
+            unsafe {
+                let _ = PostMessageW(Some(HWND(main_raw as *mut _)), WM_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+    };
+    let worker_settings = settings.clone();
+    let poster: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(post.clone());
+    std::thread::spawn(move || worker(worker_rx, post, worker_settings));
+    UI.with(|u| {
+        *u.borrow_mut() = Some(Ui {
+            main,
+            overlay,
+            confirm,
+            worker: to_worker,
+            from_worker: ui_rx,
+            settings,
+            talking: None,
+            post: poster,
+            pending: None,
+            point: None,
+        })
+    });
+    // SAFETY: our icon on our window; the message loop owns the thread.
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: main,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            ..Default::default()
+        };
+        let tip: Vec<u16> = "Freefall".encode_utf16().collect();
+        nid.szTip[..tip.len()].copy_from_slice(&tip);
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        toggle_main(main);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if IsDialogMessageW(main, &msg).as_bool() || IsDialogMessageW(confirm, &msg).as_bool() {
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
