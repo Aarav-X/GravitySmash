@@ -192,6 +192,28 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+### Laya command gate
+
+With voice, Freefall first asks a decider whether the speech is meant for the computer (`addressed_to_agent`). `--decider laya` sends that one question to a [fine-tuned Laya checkpoint](https://huggingface.co/bish/laya-command-gate) (ModernBERT-large, Apache-2.0) on your own `laya-serve`. It needs no key, the transcript stays on 127.0.0.1, and it answers in about 50 ms on Apple silicon. Every other question (risk, step done, target) goes to the offline `local` check, so confirmations work exactly as with `--decider local`.
+
+On two held-out sets of 40 transcripts (half requests, half side talk, calls, TV and talk to other people), at Freefall's 0.7 threshold:
+
+| decider | wake-word set | push-to-talk style set |
+|---|---:|---:|
+| `laya` | 39/40 | 37/40 |
+| `local` (default) | 19/40 | 24/40 |
+
+The sets are small and written by hand: read them as a direction, not a guarantee. The model card lists them and the errors.
+
+```bash
+python3 -m venv ~/.laya && ~/.laya/bin/pip install "laya[serve]==0.6.0"
+LAYA_HOST=127.0.0.1 LAYA_MODELS=command-gate \
+  LAYA_EXTRA_MODELS='{"command-gate":"bish/laya-command-gate"}' ~/.laya/bin/laya-serve   # port 8000
+freefall run --voice --decider laya --provider gemini:gemini-3.1-flash-lite
+```
+
+The first start downloads the weights (about 840 MB) from Hugging Face. Another address: `FREEFALL_LAYA_BASE_URL=http://127.0.0.1:PORT/v1`. If the server is down or answers badly, the speech check skips the utterance instead of guessing.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
@@ -354,7 +376,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `laya` (a fine-tuned [Laya command gate](https://huggingface.co/bish/laya-command-gate) on your own `laya-serve`, no key, about 50 ms on Apple silicon: it answers only "is this speech for the computer?" and the offline check answers everything else, so the safety gate is unchanged; see [Laya command gate](#laya-command-gate); `FREEFALL_LAYA_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
