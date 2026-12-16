@@ -104,3 +104,26 @@ class ActionTiming:
         d = asdict(self)
         d["clocks"] = self.clocks()
         return d
+
+    def table_row(self) -> str:
+        c = self.clocks()
+        cells = "".join(f"{'-' if c[k] is None else f'{c[k]:.0f}':>7}" for k in _TABLE_COLUMNS)
+        cmd = self.command if len(self.command) <= 34 else self.command[:31] + "..."
+        return f"{self.turn}.{self.index:<3}  {cmd:<34}{cells}"
+
+
+_TABLE_COLUMNS = {
+    "observation": "obs",
+    "transport": "net",
+    "inference": "inf",
+    "line": "line",
+    "dispatch": "disp",
+    "app_response": "app",
+    "feedback": "fb",
+    "total": "total",
+}
+
+
+def timing_header() -> str:
+    head = f"{'#':>5}  {'command':<34}" + "".join(f"{s:>7}" for s in _TABLE_COLUMNS.values())
+    return head + "\n" + "-" * len(head)

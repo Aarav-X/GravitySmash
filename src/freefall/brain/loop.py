@@ -21,7 +21,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
-from ..clock import ActionTiming, SessionClock
+from ..clock import ActionTiming, SessionClock, timing_header
 from .. import draw
 from ..commands import (
     GUIDE_VERBS,
@@ -2216,13 +2216,4 @@ class Brain:
 
 
 def timing_table(timings: list[ActionTiming]) -> str:
-    cols = ["observation", "transport", "inference", "line", "dispatch", "app_response", "feedback", "total"]
-    short = ["obs", "net", "inf", "line", "disp", "app", "fb", "total"]
-    head = f"{'#':>5}  {'command':<34}" + "".join(f"{s:>7}" for s in short)
-    rows = [head, "-" * len(head)]
-    for t in timings:
-        c = t.clocks()
-        cells = "".join(f"{'-' if c[k] is None else f'{c[k]:.0f}':>7}" for k in cols)
-        cmd = t.command if len(t.command) <= 34 else t.command[:31] + "..."
-        rows.append(f"{t.turn}.{t.index:<3}  {cmd:<34}{cells}")
-    return "\n".join(rows)
+    return "\n".join([timing_header(), *(t.table_row() for t in timings)])
