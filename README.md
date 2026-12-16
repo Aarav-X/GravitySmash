@@ -66,6 +66,12 @@ make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
 
+To test provider access, run `freefall doctor --ping`. This sends a short text request to each
+supported provider with a key and may incur charges. It uses your configured model for a matching
+text provider and defaults for the others. To test just one model, use
+`freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
+20 tokens is inconclusive about model access and appears as a failed check.
+
 ## How it works
 
 <p align="center">
@@ -154,18 +160,23 @@ freefall replay runs/                                                  # timing 
 
 ### Local screen and voice with Ollama
 
-Qwen3-VL can plan clicks from a screenshot on your Mac. Freefall maps its 0–1000 coordinates to the current frame, including when it shows only one app. The 4B Instruct model is a 3.3 GB download. Parakeet v3 adds on-device speech recognition. [Model details](https://ollama.com/library/qwen3-vl:4b-instruct)
-
-From a source checkout, run `make app` with Python 3.12 or 3.13. With Ollama running on this Mac (`ollama serve` in another terminal if needed), try a dry run.
+On macOS, [Qwen3-VL 4B Instruct](https://ollama.com/library/qwen3-vl:4b-instruct) can plan clicks from the screen with Ollama. From a source checkout, run `make app` with Python 3.12 or 3.13. Start Ollama on this Mac, bring a window with a search field into view, and try a dry run. The terminal prints the planned actions.
 
 ```bash
 ollama pull qwen3-vl:4b-instruct
-.venv/bin/freefall speech-model install parakeet:v3
 .venv/bin/freefall run --dry-run --provider ollama:qwen3-vl:4b-instruct \
   --decider local --text "Click the search field"
 ```
 
-To use push-to-talk in the macOS app, choose **Local** in Models, enter `qwen3-vl:4b-instruct`, and select **Parakeet v3** in Voice. To use the offline safety checker even with an OpenAI key saved, set `decider = "local"` in `~/.config/freefall/config.toml` and restart the brain. For a recorded request in the CLI, replace `--text "..."` above with `--stt parakeet:v3 --voice-file request.wav` (16-bit mono PCM).
+To try the same request by voice, save it as a 16-bit mono WAV named `request.wav` and run the following commands.
+
+```bash
+.venv/bin/freefall speech-model install parakeet:v3
+.venv/bin/freefall run --dry-run --provider ollama:qwen3-vl:4b-instruct \
+  --decider local --stt parakeet:v3 --voice-file request.wav
+```
+
+For push-to-talk in the Mac app, choose **Local** in Models, enter `qwen3-vl:4b-instruct`, and select **Parakeet v3** in Voice. To keep decisions on this Mac when an OpenAI key is saved, set `decider = "local"` in `~/.config/freefall/config.toml` and restart the brain.
 
 ### Voice that stays on your Mac
 
@@ -355,7 +366,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
@@ -412,6 +423,7 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
+open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
@@ -427,6 +439,8 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
+| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain and opens it in the default browser. Private mode requires the shared browser. |
+| open mailto:hello@example.com?subject=Hello%20there | Start a draft in the default mail app. Only `subject` and `body` are supported. Private mode refuses mail drafts. |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 
 Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
