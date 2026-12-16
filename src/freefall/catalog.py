@@ -111,7 +111,9 @@ def parse(vendor: str, body: Any) -> list[Model]:
         raise CatalogError(f"{vendor} catalog: no model list in the answer")
     out = []
     for entry in data:
-        if not isinstance(entry, dict) or not entry.get("id"):
+        # A blank id ("  ") would pass truthiness, land in the cache, then fail the
+        # stricter strip() check on read and invalidate the whole cached catalog.
+        if not isinstance(entry, dict) or not str(entry.get("id") or "").strip():
             continue
         try:
             model = PARSERS[vendor](entry)
