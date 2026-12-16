@@ -44,9 +44,8 @@ public enum CommandBox {
         return nil
     }
 
-    /// Window origin (bottom-left, AppKit screen coordinates) of the floating
-    /// command box: centred, just under the menu bar of the screen's visible frame.
+       /// Window origin (bottom-left, AppKit screen coordinates) of the floating
+    /// command box: centred in the screen's visible frame.
     public static func floatingOrigin(size: CGSize, visibleFrame v: CGRect, gap: CGFloat = 12) -> CGPoint {
-        CGPoint(x: (v.midX - size.width / 2).rounded(), y: (v.maxY - size.height - gap).rounded())
+        CGPoint(x: (v.midX - size.width / 2).rounded(), y: (v.midY - size.height / 2).rounded())
     }
-}

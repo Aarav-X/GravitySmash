@@ -42,11 +42,16 @@ struct PopoverView: View {
             recent.padding(14)
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
-        }
+             }
         .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .onChange(of: state.focusAskField) { newValue in
+            if newValue {
+                askFocused = true
+                state.focusAskField = false
+            }
+        }
     }
-
     var statusText: (String, Color) {
         switch state.status {
         case .off: return ("Not connected", P.ink3)

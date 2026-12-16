@@ -124,16 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return false
     }
 
-    /// The command box: the popover under the menu-bar icon when the icon is
-    /// on screen and clear of the notch, else a floating window (CommandBox).
+       /// The command box: the floating window (CommandBox), centred in the
+    /// screen's visible frame, with the ask field focused.
     func openCommandBox() {
         NSApp.activate(ignoringOtherApps: true)
-        if commandBoxPresentation == .popover, let b = statusItem?.button {
-            commandPanel?.close()
-            if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
-            return
-        }
         showCommandPanel()
+        state.focusAskField = true
     }
 
     /// macOS acts on this shortcut itself: an input-source shortcut
@@ -252,7 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+              if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            popover.show(relativeTo: b.bounds, of: b, preferredEdge: .maxY)
+            state.focusAskField = true
+        }
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.
