@@ -16,6 +16,23 @@
     "allow-key-status",
     "allow-key-set",
     "allow-key-remove",
-    "allow-list-apps"
+    "allow-list-apps",
+    "allow-settings-get",
+    "allow-settings-set",
+    "allow-accept-consent",
+    "allow-set-context",
+    "allow-ptt-press",
+    "allow-ptt-release",
+    "allow-speech-status",
+    "allow-speech-install",
+    "allow-speech-cancel",
+    "allow-speech-remove",
+    "allow-history-list",
+    "allow-history-clear",
+    "allow-notes",
+    "allow-update-check",
+    "allow-permissions-check",
+    "allow-chatgpt-check",
+    "allow-onboarding"
   ]
 }

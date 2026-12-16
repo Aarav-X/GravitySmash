@@ -9,15 +9,26 @@
 //! on this machine is captured or touched and the OS credential store is not
 //! read. Windows and macOS behaviour of this shell is not verified.
 
+mod extra;
+mod system;
+
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use freefall_app_core::brain::{self, BrainManager, BrainStatus};
 use freefall_app_core::bridge::{AppError, Bridge, BridgeConfig, EventSink, MODES, TaskInfo};
+use freefall_app_core::history::History;
+use freefall_app_core::hotkey::HotkeySupport;
 use freefall_app_core::i18n::{self, Lang};
 use freefall_app_core::keys::KeyStore;
+use freefall_app_core::mic;
+use freefall_app_core::onboarding::Flow;
 use freefall_app_core::os::AppEntry;
 use freefall_app_core::os::{BackendFactory, FakeFactory, OsFactory};
 use freefall_app_core::overlay::OverlayModel;
+use freefall_app_core::settings::SettingsStore;
+use freefall_app_core::speech::{self, Voice};
+use freefall_app_core::voice::Ptt;
 use freefall_client_core::protocol::DEFAULT_BRAIN_URL;
 use freefall_client_core::ui::CompanionState;
 use tauri::menu::{Menu, MenuItem};
@@ -34,32 +45,59 @@ const LINGER: std::time::Duration = std::time::Duration::from_secs(6);
 /// A task may run this long (seconds) before the client gives up.
 const TASK_SECONDS: u64 = 300;
 
-struct App {
+pub(crate) struct App {
     lang: Lang,
-    fake: bool,
+    pub(crate) fake: bool,
     brain: Mutex<BrainManager>,
     bridge: Bridge,
     keys: KeyStore,
+    pub(crate) settings: SettingsStore,
+    pub(crate) history: History,
+    pub(crate) ptt: Arc<Ptt>,
+    pub(crate) voice: Arc<Voice>,
+    pub(crate) mic_label: &'static str,
+    /// The popover's mode and app, for the talk key.
+    pub(crate) context: Mutex<(String, Option<String>)>,
+    pub(crate) hotkey: Mutex<HotkeySupport>,
+    pub(crate) cancel_install: Mutex<Option<Arc<AtomicBool>>>,
+    pub(crate) flow: Mutex<Option<Flow>>,
 }
 
-struct Sink(AppHandle);
+struct Sink {
+    app: AppHandle,
+    settings: SettingsStore,
+    history: History,
+    voice: Arc<Voice>,
+}
 
 impl EventSink for Sink {
     fn task_changed(&self, task: &TaskInfo) {
-        let _ = self.0.emit_to(POPOVER, "task-changed", task);
+        self.history.record(task);
+        let _ = self.app.emit_to(POPOVER, "task-changed", task);
+    }
+
+    fn said(&self, text: &str) {
+        let s = self.settings.get();
+        if let Err(e) = self.voice.said(s.voice_on, s.voice_rate, text) {
+            eprintln!("spoken reply: {e}");
+        }
+    }
+
+    fn speech_stop(&self) {
+        self.voice.stop();
     }
 
     fn overlay_changed(&self, m: &OverlayModel) {
         for label in [OVERLAY, PILL, POPOVER] {
-            let _ = self.0.emit_to(label, "overlay-model", m);
+            let _ = self.app.emit_to(label, "overlay-model", m);
         }
-        apply_overlay_windows(&self.0, m);
+        apply_overlay_windows(&self.app, m);
         // A finished task's overlay hides after a while unless something new came.
         if matches!(
             m.state,
             CompanionState::Done | CompanionState::Error | CompanionState::Paused
         ) {
-            let (handle, rev) = (self.0.clone(), m.rev);
+            let (handle, rev) = (self.app.clone(), m.rev);
             std::thread::spawn(move || {
                 std::thread::sleep(LINGER);
                 if let Some(app) = handle.try_state::<Arc<App>>() {
@@ -153,6 +191,17 @@ fn boot(app: State<'_, Arc<App>>, locale: Option<String>) -> Boot {
 
 #[tauri::command]
 fn ask(app: State<'_, Arc<App>>, text: String, mode: String, app_name: Option<String>) -> Result<u64, AppError> {
+    let s = app.settings.get();
+    // Nothing is sent before the disclosure covers everyone who would receive data.
+    if !s.consent_covered() {
+        return Err(AppError {
+            code: "consent",
+            detail: None,
+        });
+    }
+    // The Demo model never acts; this also keeps the talk key and the box alike.
+    let mode = freefall_app_core::models::effective_mode(&s.provider, &mode).to_string();
+    app.voice.stop();
     app.bridge.ask(&text, &mode, app_name.as_deref())
 }
 
@@ -181,6 +230,8 @@ fn overlay_model(app: State<'_, Arc<App>>) -> OverlayModel {
 
 #[tauri::command]
 fn stop_task(app: State<'_, Arc<App>>, id: u64) -> bool {
+    app.voice.stop();
+    app.ptt.abort();
     app.bridge.stop(id)
 }
 
@@ -222,7 +273,15 @@ fn ensure_brain(app: &App, start: bool) -> BrainStatus {
     let exe = std::env::current_exe().unwrap_or_default();
     let python = brain::find_python(&exe, &|k| std::env::var(k).ok());
     let keys = app.keys.clone();
-    brain.ensure(python.as_deref(), || keys.brain_env(), brain::START_WAIT)
+    let settings = app.settings.get();
+    if !settings.auto_start_brain && !app.fake {
+        return brain.status();
+    }
+    let extra = match settings.brain_args() {
+        Ok(a) => a,
+        Err(e) => return BrainStatus::Disconnected { detail: e },
+    };
+    brain.ensure(python.as_deref(), || keys.brain_env(), &extra, brain::START_WAIT)
 }
 
 fn show_popover(app: &AppHandle) {
@@ -269,6 +328,7 @@ fn main() {
     let lang = Lang::from_env(&|k| std::env::var(k).ok());
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             boot,
             ask,
@@ -280,7 +340,24 @@ fn main() {
             key_remove,
             list_apps,
             confirm_answer,
-            overlay_model
+            overlay_model,
+            extra::settings_get,
+            extra::settings_set,
+            extra::accept_consent,
+            extra::set_context,
+            extra::ptt_press,
+            extra::ptt_release,
+            extra::speech_status,
+            extra::speech_install,
+            extra::speech_cancel,
+            extra::speech_remove,
+            extra::history_list,
+            extra::history_clear,
+            extra::notes,
+            extra::update_check,
+            extra::permissions_check,
+            extra::chatgpt_check,
+            extra::onboarding
         ])
         .setup(move |tauri_app| {
             let handle = tauri_app.handle().clone();
@@ -290,21 +367,54 @@ fn main() {
             } else {
                 Arc::new(OsFactory)
             };
+            // Settings and history live in the app's config folder; `--fake` keeps
+            // everything in memory and touches no file and no credential store.
+            let config_dir = tauri_app.path().app_config_dir().ok();
+            let (settings, history) = match (&config_dir, fake) {
+                (Some(dir), false) => (SettingsStore::open(dir), History::open(dir)),
+                _ => (SettingsStore::memory(), History::memory()),
+            };
+            let (microphone, speaker): (Box<dyn mic::Microphone>, Box<dyn speech::Speaker>) = if fake {
+                (
+                    Box::new(mic::ToneMic::default()),
+                    Box::new(speech::FakeSpeaker::default()),
+                )
+            } else {
+                (mic::system_mic(), speech::system_speaker())
+            };
+            let mic_label = microphone.label();
+            let voice = Arc::new(Voice::new(speaker));
+            let bridge = Bridge::new(
+                BridgeConfig {
+                    brain_url: url.clone(),
+                    seconds: TASK_SECONDS,
+                },
+                factory,
+                Arc::new(Sink {
+                    app: handle.clone(),
+                    settings: settings.clone(),
+                    history: history.clone(),
+                    voice: voice.clone(),
+                }),
+            );
             let state = Arc::new(App {
                 lang,
                 fake,
                 brain: Mutex::new(BrainManager::new(&url)?),
-                bridge: Bridge::new(
-                    BridgeConfig {
-                        brain_url: url,
-                        seconds: TASK_SECONDS,
-                    },
-                    factory,
-                    Arc::new(Sink(handle.clone())),
-                ),
+                ptt: Arc::new(Ptt::new(bridge.clone(), microphone)),
+                bridge,
                 keys: if fake { KeyStore::memory() } else { KeyStore::os() },
+                settings,
+                history,
+                voice,
+                mic_label,
+                context: Mutex::new(("dry-run".into(), None)),
+                hotkey: Mutex::new(HotkeySupport::Global),
+                cancel_install: Mutex::new(None),
+                flow: Mutex::new(None),
             });
             tauri_app.manage(state.clone());
+            extra::register_talk(&handle, &state);
 
             let open = MenuItem::with_id(&handle, "open", i18n::t(lang, "tray.open"), true, None::<&str>)?;
             let quit_item = MenuItem::with_id(&handle, "quit", i18n::t(lang, "tray.quit"), true, None::<&str>)?;

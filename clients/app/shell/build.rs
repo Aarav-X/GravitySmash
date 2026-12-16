@@ -13,6 +13,23 @@ fn main() {
         "list_apps",
         "confirm_answer",
         "overlay_model",
+        "settings_get",
+        "settings_set",
+        "accept_consent",
+        "set_context",
+        "ptt_press",
+        "ptt_release",
+        "speech_status",
+        "speech_install",
+        "speech_cancel",
+        "speech_remove",
+        "history_list",
+        "history_clear",
+        "notes",
+        "update_check",
+        "permissions_check",
+        "chatgpt_check",
+        "onboarding",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app)).expect("tauri build");
 }
