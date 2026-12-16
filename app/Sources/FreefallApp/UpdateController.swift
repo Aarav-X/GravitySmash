@@ -66,7 +66,9 @@ final class UpdateController: NSObject {
     }
 
     var taskRunning: Bool {
-        state.current != nil || ![.idle, .done, .error].contains(state.label)
+        // The brain also reports Listening between requests with the mic closed.
+        state.current != nil || !state.pendingText.isEmpty || state.listening || state.live
+            || ![.idle, .listening, .done, .error].contains(state.label)
     }
 
     func runner() -> UpdateCheck.Runner? {
