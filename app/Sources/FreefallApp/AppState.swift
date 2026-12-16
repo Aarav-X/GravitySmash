@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import FreefallClient
 import FreefallCore
+import os
 import Security
 
 /// One executed line and its six clocks (ms), for the popover and History.
@@ -417,7 +418,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        tasks = HistoryStore.shared.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -1079,7 +1080,7 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        HistoryStore.shared.save(tasks, session: brainSession)
         demoProgress(t)
     }
 
@@ -1097,7 +1098,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        HistoryStore.shared.save(tasks, session: brainSession, coalesceClocks: true)
     }
 }
 
@@ -1129,21 +1130,110 @@ extension Step {
     }
 }
 
-enum HistoryStore {
-    /// Off for `--self-test`: its dry run never reads or joins the user's history.
-    static var enabled = true
-    static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("history.json")
+final class HistoryStore: Sendable {
+    static let shared = HistoryStore(url: URL.applicationSupportDirectory.appending(path: "Freefall/history.json"))
+    /// Off for `--self-test` and screenshots, before AppState is constructed.
+    static var enabled: Bool {
+        get { shared.isEnabled }
+        set { shared.isEnabled = newValue }
     }
-    static func load() -> [TaskRecord] {
-        guard enabled, let d = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
+
+    private struct State {
+        var enabled = true
+        var pending: (tasks: [TaskRecord], session: String?)?
+        var deadline: DispatchTime?
     }
-    static func save(_ t: [TaskRecord], session: String?) {
-        guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+
+    // Only exchange snapshots under the lock. Even with a slow disk there is
+    // at most one in-flight write and one newer snapshot, never a queue of copies.
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let writer = DispatchQueue(label: "ai.freefall.history", qos: .utility)
+    private let timer: DispatchSourceTimer
+    private let window: DispatchTimeInterval
+    private let url: URL
+    private let write: @Sendable (Data, URL) throws -> Void
+
+    init(url: URL, window: DispatchTimeInterval = .milliseconds(250),
+         write: @escaping @Sendable (Data, URL) throws -> Void = { try HistoryStore.writeFile($0, to: $1) }) {
+        self.url = url
+        self.window = window
+        self.write = write
+        timer = DispatchSource.makeTimerSource(queue: writer)
+        timer.setEventHandler { [weak self] in _ = self?.writePending(flushing: false) }
+        timer.activate()
+    }
+
+    var isEnabled: Bool {
+        get { state.withLock { $0.enabled } }
+        set {
+            state.withLock {
+                $0.enabled = newValue
+                if !newValue {
+                    $0.pending = nil
+                    $0.deadline = nil
+                    timer.schedule(deadline: .distantFuture)
+                }
+            }
+            if !newValue { writer.sync {} } // Drain any write already in flight.
+        }
+    }
+
+    func load() -> [TaskRecord] {
+        writer.sync {
+            guard isEnabled, let data = try? Data(contentsOf: url) else { return [] }
+            return (try? JSONDecoder().decode([TaskRecord].self, from: data)) ?? []
+        }
+    }
+
+    func save(_ tasks: [TaskRecord], session: String?, coalesceClocks: Bool = false) {
+        state.withLock {
+            guard $0.enabled else { return }
+            $0.pending = (tasks, session)
+            guard !tasks.isEmpty else { return } // Cleared synchronously below.
+            // Task updates can advance the first clock's deadline, never postpone it.
+            let deadline = coalesceClocks ? DispatchTime.now() + window : .now()
+            if let scheduled = $0.deadline, scheduled <= deadline { return }
+            $0.deadline = deadline
+            timer.schedule(deadline: deadline)
+        }
+        if tasks.isEmpty { flush() } // Clear is a barrier, including for an older in-flight write.
+    }
+
+    /// AppKit won't wait for an asynchronous termination callback.
+    @discardableResult func flush() -> Bool { writer.sync { writePending(flushing: true) } }
+
+    private func writePending(flushing: Bool) -> Bool {
+        let snapshot = state.withLock { state in
+            if flushing && state.deadline != nil { timer.schedule(deadline: .distantFuture) }
+            defer { state.pending = nil; state.deadline = nil }
+            return state.pending
+        }
+        guard let snapshot else { return true }
+        do {
+            let retained = TaskBook.retainingHistory(snapshot.tasks, session: snapshot.session)
+            try write(JSONEncoder().encode(retained), url)
+            return true
+        } catch {
+            // Retry on the next flush unless a newer save or disable superseded it.
+            state.withLock { if $0.enabled && $0.pending == nil { $0.pending = snapshot } }
+            NSLog("Freefall: could not save history") // Never log the path, task or encoding error.
+            return false
+        }
+    }
+
+    static func writeFile(_ data: Data, to url: URL) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Commands can contain typed text. Keep even the staging file private
+        // and replace the previous JSON only after a successful write and close.
+        let temp = dir.appendingPathComponent(".history-\(UUID().uuidString)").path
+        let fd = open(temp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { unlink(temp) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try file.write(contentsOf: data)
+        try file.close()
+        guard rename(temp, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 }
 
