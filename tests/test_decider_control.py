@@ -143,11 +143,12 @@ def test_instant_command_is_offered():
 class ScriptedDecider:
     name = "scripted"
 
-    def __init__(self, choices, risk=0.0, done=0.9, coordinates=None):
+    def __init__(self, choices, risk=0.0, done=0.9, coordinates=None, chars=None):
         self.choices = list(choices)
         self.risk = risk
         self.done = done
         self.coordinates = dict(coordinates or {})
+        self.chars = list(chars or [])
         self.calls = []
 
     async def decide(self, questions, *, text="", images=(), state=None):
@@ -166,6 +167,8 @@ class ScriptedDecider:
                     choice = self.choices.pop(0) if self.choices else "done"
                 elif q.name in ("coordinate_x", "coordinate_y"):
                     choice = self.coordinates.get(q.name) or (q.options[0] if q.options else None)
+                elif q.name == "next_character":
+                    choice = self.chars.pop(0) if self.chars else "STOP"
                 else:
                     choice = q.options[0] if q.options else None
                 out.append(Answer(q.name, q.kind, choice=choice, backend=self.name))
@@ -256,6 +259,37 @@ def test_brain_runs_chosen_instant_typing():
     result = asyncio.run(brain.run("type hello"))
     assert result.status == "done"
     assert [t.command for t in result.timings] == ['type "hello"', 'done "request complete"']
+    assert any(e.kind == "unicode" for e in backend.posted)
+
+
+def test_brain_generates_typed_text_character_by_character():
+    store = ElementStore()
+    store.put(table(FIELD, SEARCH, frame_seq=1))
+    request = "write a reply to Anna"
+    options = build_options(frame(SessionClock()), table(FIELD, SEARCH), request)
+    generate = next(o for o in options if o.kind == "generate" and o.target == 1)
+    decider = ScriptedDecider([generate.label], chars=["h", "e", "l", "l", "o", "STOP"])
+    brain, _ = make_brain(decider, elements=store)
+    result = asyncio.run(brain.run(request))
+    assert result.status == "done"
+    assert result.timings[0].command == 'type #1 "hello"'
+    char_calls = [c for c in decider.calls if c["names"] == ["next_character"]]
+    assert len(char_calls) == 6
+    assert "Text so far: ''" in char_calls[0]["text"]
+    assert "Text so far: 'h'" in char_calls[1]["text"]
+    assert "Text so far: 'hell'" in char_calls[4]["text"]
+
+
+def test_brain_generates_text_into_focused_field():
+    request = "draft a note"
+    clock = SessionClock()
+    options = build_options(frame(clock), None, request)
+    generate = next(o for o in options if o.kind == "generate" and o.target is None)
+    decider = ScriptedDecider([generate.label], chars=["h", "i", "STOP"])
+    brain, backend = make_brain(decider)
+    result = asyncio.run(brain.run(request))
+    assert result.status == "done"
+    assert result.timings[0].command == 'type "hi"'
     assert any(e.kind == "unicode" for e in backend.posted)
 
 

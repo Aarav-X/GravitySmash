@@ -1508,6 +1508,39 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    async def _generate_text(self, request: str, frame: Frame) -> str:
+        """Build text for a type action one character choice at a time."""
+        name = getattr(self.decider, "name", "decider")
+        chars: list[str] = []
+        for _ in range(control.MAX_GENERATED_CHARS):
+            prefix = "".join(chars)
+            question = control.next_char_question(request, prefix)
+            answers = await self._decide(
+                [question],
+                text=(
+                    f"Task: {request}\nText so far: {prefix!r}\n"
+                    f"Screen: {frame.width}x{frame.height} px. Choose the next character or STOP."
+                ),
+                images=[frame],
+            )
+            if not answers:
+                raise RuntimeError(f"decider {name} gave no next character")
+            answer = next((a for a in answers if a.name == question.name), answers[0])
+            piece = control.character_from_answer(answer)
+            if piece is None:
+                raise RuntimeError(f"decider {name} gave no usable next character")
+            if piece == "":
+                break
+            chars.append(piece)
+        text = "".join(chars).strip()
+        if not text:
+            raise RuntimeError(f"decider {name} generated no text to type")
+        if not all(ch.isprintable() or ch == "\n" for ch in text):
+            raise RuntimeError(f"decider {name} generated unprintable text")
+        self.print(f"generated text: {len(text)} chars")
+        self._log("generated_text", chars=len(chars), length=len(text))
+        return text
+
     async def _decider_turn(self, turn, frame: Frame, table, request_t: float, obs_t: float) -> tuple[int, bool]:
         """Run one decider-control turn: offer the screen's options, run the chosen line."""
         if self.cfg.guide:
@@ -1574,6 +1607,11 @@ class Brain:
             lines = (f"click {point[0]} {point[1]}",)
             self.print(f"coordinate: {point[0]} {point[1]}")
             self._log("choice", turn=turn, option=option.label, lines=list(lines), x=point[0], y=point[1])
+        elif option.kind == "generate":
+            text = await self._generate_text(request, frame)
+            line = f"type #{option.target} {quote(text)}" if option.target is not None else f"type {quote(text)}"
+            lines = (line,)
+            self._log("choice", turn=turn, option=option.label, lines=[line], target=option.target)
         else:
             lines = option.lines
             self._log("choice", turn=turn, option=option.label, lines=list(lines))

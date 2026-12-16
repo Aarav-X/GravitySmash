@@ -195,7 +195,7 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 ## Decider-driven control (experimental)
 
-Instead of a planner model writing command lines, `--control decider` (or `control = "decider"` in the config) asks the decider to pick one action at a time from what is on screen. Each turn builds a closed list of options: accessibility elements (`press #N`, `type #N`, `focus #N`), text to type or search for, instant-command matches (scroll, open, press a shortcut), basic navigation and editing keys, a coordinate click estimated from separate x and y band-probability questions, and `done`. The chosen line runs through the same safety gate, confirmations, modes and Esc-twice stop as a planner line. The planner provider is never called, so no provider key is needed.
+Instead of a planner model writing command lines, `--control decider` (or `control = "decider"` in the config) asks the decider to pick one action at a time from what is on screen. Each turn builds a closed list of options: accessibility elements (`press #N`, `type #N`, `focus #N`), text to type or search for, decider-generated text written one character at a time for writing requests (`write a reply`, `draft a note`), instant-command matches (scroll, open, press a shortcut), basic navigation and editing keys, a coordinate click estimated from separate x and y band-probability questions, and `done`. The chosen line runs through the same safety gate, confirmations, modes and Esc-twice stop as a planner line. The planner provider is never called, so no provider key is needed.
 
 With `--voice`, partial voice transcripts update the request while you speak, so the next choice sees the latest wording:
 

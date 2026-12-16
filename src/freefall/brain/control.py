@@ -42,6 +42,44 @@ COORD_Y_NAME = "coordinate_y"
 # without probabilities, the chosen band's centre is used.
 COORD_X_BINS = 16
 COORD_Y_BINS = 12
+# Character choices for decider-generated text: each step asks for the next
+# character conditioned on the text so far. Repeated letters are ordinary
+# consecutive choices ("hello": h, e, l, l, o, STOP).
+MAX_GENERATED_CHARS = 80
+NEXT_CHAR_NAME = "next_character"
+CHAR_OPTIONS = [
+    *"abcdefghijklmnopqrstuvwxyz",
+    *"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    *"0123456789",
+    "SPACE",
+    "NEWLINE",
+    "PERIOD",
+    "COMMA",
+    "EXCLAMATION",
+    "QUESTION",
+    "APOSTROPHE",
+    "DASH",
+    "COLON",
+    "SEMICOLON",
+    "SLASH",
+    "AT",
+    "STOP",
+]
+CHAR_VALUES = {
+    "SPACE": " ",
+    "NEWLINE": "\n",
+    "PERIOD": ".",
+    "COMMA": ",",
+    "EXCLAMATION": "!",
+    "QUESTION": "?",
+    "APOSTROPHE": "'",
+    "DASH": "-",
+    "COLON": ":",
+    "SEMICOLON": ";",
+    "SLASH": "/",
+    "AT": "@",
+}
+_WRITE_REQUEST = re.compile(r"\b(?:type|write|enter|fill(?:\s+in)?|draft|compose|reply|respond)\b", re.I)
 
 _TEXT_ROLES = {"textfield", "textarea", "searchfield", "combobox", "field"}
 _SKIP_ROLES = {
@@ -86,7 +124,8 @@ _DESTINATION = re.compile(
 class Option:
     label: str  # exact choice sent to the decider
     lines: tuple[str, ...]  # command lines the choice stands for
-    kind: str = "action"  # action | coordinate | done
+    kind: str = "action"  # action | coordinate | generate | done
+    target: int | None = None  # element id for a generate option, None = focused field
 
 
 def _role(el: dict) -> str:
@@ -174,6 +213,17 @@ class _Options:
         self._labels.add(label)
         self.items.append(Option(label, (), "coordinate"))
 
+    def add_generate(self, label: str, target: int | None = None) -> None:
+        if len(self.items) >= self.limit:
+            return
+        label = _clean_text(label)
+        base, n = label, 2
+        while label in self._labels:
+            label = f"{base} [{n}]"
+            n += 1
+        self._labels.add(label)
+        self.items.append(Option(label, (), "generate", target))
+
 
 def build_options(
     frame: Frame,
@@ -217,9 +267,23 @@ def build_options(
                 opts.add(label, lines)
 
     # 2. Text the user asked to type, into the focused control and into each
-    #    visible text field.
+    #    visible text field. When the request asks for text without stating it
+    #    ("write a reply to Anna"), offer decider-generated text: the brain
+    #    asks for one character at a time, then types the result.
     if text:
         opts.add(f"type {quote(text)}", (f"type {quote(text)}",))
+    elif req and _WRITE_REQUEST.search(req):
+        generated_fields = 0
+        if table is not None:
+            for n, el in list(table.elements.items()):
+                if el.get("enabled") is False or _role(el) not in _TEXT_ROLES:
+                    continue
+                desc = element_describe(el)
+                opts.add_generate(f"write generated text into #{n} {desc}", n)
+                generated_fields += 1
+                if generated_fields >= 4:
+                    break
+        opts.add_generate("write generated text into the focused field")
 
     # 3. One action per actionable, enabled element on screen.
     actionables = 0
@@ -353,6 +417,35 @@ def coordinate_from_answers(answers, width: int, height: int) -> tuple[int, int]
     if x is None or y is None:
         return None
     return x, y
+
+
+def next_char_question(request: str, prefix: str) -> Question:
+    return Question(
+        name=NEXT_CHAR_NAME,
+        kind="choice",
+        instructions=(
+            f"You are writing the text to type for this user request: {request!r}. "
+            f"Text written so far: {prefix!r}. Choose the single next character to append, "
+            f"or STOP when the text is complete (at most {MAX_GENERATED_CHARS} characters). "
+            "Use SPACE for a space and NEWLINE for a line break. Write concise natural text "
+            "in the language of the request, using only what the request and screen support."
+        ),
+        options=CHAR_OPTIONS,
+    )
+
+
+def character_from_answer(answer) -> str | None:
+    """The character (or "" for STOP) for one next_character answer, or None."""
+    choice = getattr(answer, "choice", None)
+    if not isinstance(choice, str):
+        return None
+    if choice in CHAR_VALUES:
+        return CHAR_VALUES[choice]
+    if choice == "STOP":
+        return ""
+    if len(choice) == 1 and choice in CHAR_OPTIONS:
+        return choice
+    return None
 
 
 def action_question(options: list[Option]) -> Question:
