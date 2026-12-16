@@ -218,6 +218,12 @@ pub enum Hit {
     /// Settings > Voice
     PickMicrophone,
     PickVoiceLanguage,
+    PickVoiceSttProvider,
+    SaveVoiceSttKey,
+    ReplaceVoiceSttKey,
+    CancelVoiceSttKeyReplace,
+    RemoveVoiceSttKey,
+    ResetVoiceStt,
     PickVoiceEngine,
     PickVoiceName,
     VoiceRate(u8),
@@ -269,6 +275,9 @@ pub enum FieldId {
     Key,
     AppNote,
     HistorySearch,
+    VoiceSttUrl,
+    VoiceSttModel,
+    VoiceSttKey,
 }
 
 /// Where a native text field goes, and what it starts with.

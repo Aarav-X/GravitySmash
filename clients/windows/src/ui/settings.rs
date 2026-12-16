@@ -9,7 +9,7 @@ use super::keycheck::Draft;
 use super::memory::MemoryContents;
 use super::model::{self, Model, Status};
 use super::speech_models::{SpeechInstall, SpeechModelState};
-use super::store::{CaptureMode, CursorSpeed, PointerTolerance, Settings, VoiceEngine};
+use super::store::{CaptureMode, CursorSpeed, PointerTolerance, Settings, VoiceEngine, VoiceSttProvider};
 use super::theme::{BuddyState, Font, Palette, Rgba, hex, radius};
 
 pub const WIDTH: f32 = 700.0;
@@ -47,6 +47,11 @@ pub struct View {
     /// Settings > Privacy > Notes for one app: chosen app + draft note text.
     pub note_app: String,
     pub note_draft: String,
+    /// Settings > Voice > Cloud speech API: uncommitted drafts & inline URL validation note.
+    pub voice_stt_url_draft: Option<String>,
+    pub voice_stt_model_draft: Option<String>,
+    pub voice_key_draft: Draft,
+    pub voice_stt_url_error: Option<String>,
 }
 
 fn tab_icon(p: &Palette, i: usize) -> (Glyph, Rgba) {
@@ -368,6 +373,17 @@ impl Form<'_> {
         self.y += h + 6.0;
     }
 
+    fn error_note(&mut self, text: &str) {
+        let h = self.ms.height(text, Font::CALLOUT, self.w - 8.0).ceil();
+        self.s.wrapped(
+            Rect::new(self.x + 4.0, self.y + 6.0, self.w - 8.0, h),
+            text,
+            Font::CALLOUT,
+            self.p.cutaway,
+        );
+        self.y += h + 6.0;
+    }
+
     fn end(&mut self, first_op: usize) {
         if self.rows.is_empty() {
             return;
@@ -605,6 +621,127 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     }]),
                 );
             });
+            let voice_key_saved = (facts.key_saved)(brain::VOICE_STT_KEY_ACCOUNT);
+            let stt_custom = settings.has_custom_cloud_stt(voice_key_saved)
+                || v.voice_stt_url_draft.is_some()
+                || v.voice_stt_model_draft.is_some()
+                || v.voice_stt_url_error.is_some();
+            let stt_note = if settings.voice_stays_local() {
+                "Paused while Voice stays on this PC is on."
+            } else {
+                "Optional. Configure a separate speech-to-text endpoint, model and key without changing your main model."
+            };
+            let mut provider_ctls = vec![Ctl::Popup {
+                text: settings.voice_stt_provider.title(),
+                w: 170.0,
+                mono: false,
+                hit: Hit::PickVoiceSttProvider,
+            }];
+            if stt_custom {
+                provider_ctls.push(Ctl::Button {
+                    text: "Reset",
+                    hit: Hit::ResetVoiceStt,
+                    enabled: true,
+                });
+            }
+            let url_value = v.voice_stt_url_draft.as_deref().unwrap_or(&settings.voice_stt_url);
+            let model_value = v.voice_stt_model_draft.as_deref().unwrap_or(&settings.voice_stt_model);
+            let url_ph = settings.voice_stt_provider.default_url();
+            let model_ph = settings.voice_stt_provider.default_model();
+            let key_note = if !url_value.trim().is_empty()
+                && matches!(
+                    settings.voice_stt_provider,
+                    VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible
+                ) {
+                "Kept in Windows Credential Manager (usually required for custom cloud APIs)."
+            } else {
+                "Optional. Kept in Windows Credential Manager; leave blank to reuse your main key."
+            };
+            section!("Cloud speech API", {
+                f.row("Provider", Some(stt_note), Trailing::Controls(provider_ctls));
+                f.row(
+                    "API URL",
+                    None,
+                    Trailing::Controls(vec![Ctl::Field {
+                        id: FieldId::VoiceSttUrl,
+                        w: 270.0,
+                        secret: false,
+                        mono: true,
+                        placeholder: url_ph,
+                        value: url_value,
+                    }]),
+                );
+                if settings.voice_stt_provider == VoiceSttProvider::Deepseek {
+                    f.row(
+                        "Model",
+                        Some("DeepSeek ASR uses a single built-in model."),
+                        Trailing::Text("asr"),
+                    );
+                } else {
+                    f.row(
+                        "Model",
+                        None,
+                        Trailing::Controls(vec![Ctl::Field {
+                            id: FieldId::VoiceSttModel,
+                            w: 270.0,
+                            secret: false,
+                            mono: true,
+                            placeholder: model_ph,
+                            value: model_value,
+                        }]),
+                    );
+                }
+                if voice_key_saved && !v.voice_key_draft.replacing {
+                    f.row(
+                        "API key",
+                        Some("Saved in Credential Manager"),
+                        Trailing::Controls(vec![
+                            Ctl::Button {
+                                text: "Replace",
+                                hit: Hit::ReplaceVoiceSttKey,
+                                enabled: true,
+                            },
+                            Ctl::Button {
+                                text: "Remove",
+                                hit: Hit::RemoveVoiceSttKey,
+                                enabled: true,
+                            },
+                        ]),
+                    );
+                } else {
+                    let mut key_ctls = vec![
+                        Ctl::Field {
+                            id: FieldId::VoiceSttKey,
+                            w: if voice_key_saved { 142.0 } else { 204.0 },
+                            secret: true,
+                            mono: false,
+                            placeholder: "Paste the key",
+                            value: &v.voice_key_draft.value,
+                        },
+                        Ctl::Button {
+                            text: "Save",
+                            hit: Hit::SaveVoiceSttKey,
+                            enabled: v.voice_key_draft.can_save(),
+                        },
+                    ];
+                    if voice_key_saved {
+                        key_ctls.push(Ctl::Button {
+                            text: "Cancel",
+                            hit: Hit::CancelVoiceSttKeyReplace,
+                            enabled: true,
+                        });
+                    }
+                    f.row("API key", Some(key_note), Trailing::Controls(key_ctls));
+                }
+                if v.voice_key_draft.save_failed {
+                    f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
+                }
+            });
+            if let Some(err) = v.voice_stt_url_error.as_deref() {
+                f.y -= 8.0;
+                f.error_note(err);
+                f.y += 12.0;
+            }
             section!("On-device speech models", {
                 for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
                     let st = facts.speech.state(sm.id);
@@ -1272,5 +1409,85 @@ mod tests {
         let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::light(), &Estimate);
         assert!(s.texts().contains(&"Saved in Credential Manager"));
         assert!(s.inputs.iter().all(|i| i.id != FieldId::Key));
+    }
+
+    #[test]
+    fn voice_tab_exposes_independent_cloud_speech_api() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let v = View {
+            tab: 1,
+            scroll: 180.0,
+            ..View::default()
+        };
+        let settings = Settings {
+            voice_stt_provider: VoiceSttProvider::OpenaiCompatible,
+            voice_stt_url: "https://api.siliconflow.cn/v1".into(),
+            voice_stt_model: "FunAudioLLM/SenseVoiceSmall".into(),
+            ..Settings::default()
+        };
+        let s = layout(&settings, &m, &facts(), &v, &Palette::light(), &Estimate);
+        assert!(s.texts().contains(&"Cloud speech API"));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::PickVoiceSttProvider));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::ResetVoiceStt));
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::VoiceSttUrl && i.value == "https://api.siliconflow.cn/v1")
+        );
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::VoiceSttModel && i.value == "FunAudioLLM/SenseVoiceSmall")
+        );
+        assert!(s.inputs.iter().any(|i| i.id == FieldId::VoiceSttKey && i.secret));
+
+        // When the independent voice key is saved, Replace and Remove buttons appear instead of the secret field.
+        let mut f_saved = facts();
+        f_saved.key_saved = &|a| a == brain::VOICE_STT_KEY_ACCOUNT;
+        let s2 = layout(&settings, &m, &f_saved, &v, &Palette::light(), &Estimate);
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::ReplaceVoiceSttKey));
+        assert!(s2.hits.iter().any(|(_, h)| *h == Hit::RemoveVoiceSttKey));
+        assert!(s2.inputs.iter().all(|i| i.id != FieldId::VoiceSttKey));
+
+        // Replacing a saved voice key shows Cancel + Save + secret field, and preserves scroll drafts & error.
+        let mut v_rep = v.clone();
+        v_rep.voice_key_draft.begin_replacement();
+        v_rep.voice_key_draft.value = "sk-new".into();
+        v_rep.voice_stt_url_draft = Some("http://bad-remote.example/v1".into());
+        v_rep.voice_stt_url_error = Some(brain::STT_URL_TLS_RULE.into());
+        let s3 = layout(&settings, &m, &f_saved, &v_rep, &Palette::light(), &Estimate);
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::CancelVoiceSttKeyReplace));
+        assert!(s3.hits.iter().any(|(_, h)| *h == Hit::SaveVoiceSttKey));
+        assert!(
+            s3.inputs
+                .iter()
+                .any(|i| i.id == FieldId::VoiceSttUrl && i.value == "http://bad-remote.example/v1")
+        );
+        assert!(
+            s3.inputs
+                .iter()
+                .any(|i| i.id == FieldId::VoiceSttKey && i.secret && i.value == "sk-new")
+        );
+        assert!(s3.texts().contains(&brain::STT_URL_TLS_RULE));
+
+        // DeepSeek protocol uses its single built-in `asr` model without a Model edit control.
+        let ds_settings = Settings {
+            voice_stt_provider: VoiceSttProvider::Deepseek,
+            ..Settings::default()
+        };
+        let s4 = layout(&ds_settings, &m, &facts(), &v, &Palette::light(), &Estimate);
+        assert!(s4.inputs.iter().all(|i| i.id != FieldId::VoiceSttModel));
+        assert!(s4.texts().contains(&"asr"));
+
+        // Even with saved defaults, an uncommitted/invalid URL draft surfaces the Reset button.
+        let v_err = View {
+            tab: 1,
+            scroll: 180.0,
+            voice_stt_url_draft: Some("http://bad".into()),
+            voice_stt_url_error: Some(brain::STT_URL_TLS_RULE.into()),
+            ..View::default()
+        };
+        let s5 = layout(&Settings::default(), &m, &facts(), &v_err, &Palette::light(), &Estimate);
+        assert!(s5.hits.iter().any(|(_, h)| *h == Hit::ResetVoiceStt));
     }
 }

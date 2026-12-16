@@ -36,6 +36,17 @@ pub const CHATGPT_EXPLAINER: &str = "Plans with your ChatGPT plan through the Co
 /// Default loopback Whisper server URL for "Voice stays on this PC".
 pub const VOICE_LOCAL_URL: &str = "http://127.0.0.1:8178/v1";
 
+/// Dedicated Credential Manager entry for the independent Cloud Speech API key.
+/// Passed to the brain child process as `FREEFALL_STT_API_KEY`.
+pub const VOICE_STT_KEY_ACCOUNT: &str = "FREEFALL_STT_API_KEY";
+
+/// What Settings > Voice says about a custom speech API URL it refuses.
+pub const STT_URL_RULE: &str =
+    "Enter an https:// URL (or http:// on this PC only), without a username, password, query or fragment.";
+
+/// What Settings > Voice says when a remote speech API URL uses cleartext http://.
+pub const STT_URL_TLS_RULE: &str = "Use https:// for a remote speech API (http:// is allowed only on this PC).";
+
 /// Spoken languages offered in Settings > Voice (ISO 639-1; empty = auto-detect).
 pub const VOICE_LANGUAGES: [(&str, &str); 13] = [
     ("", "Detect automatically"),
@@ -259,6 +270,99 @@ pub fn brain_key_accounts(provider_name: &str, live_provider: &str) -> Vec<&'sta
         }
     }
     out
+}
+
+/// Keys handed to the brain including optional independent Cloud Speech API credentials.
+pub fn brain_key_accounts_with_voice(
+    provider_name: &str,
+    live_provider: &str,
+    voice_local: bool,
+    stt_provider: super::store::VoiceSttProvider,
+    has_voice_key: bool,
+) -> Vec<&'static str> {
+    let mut out = brain_key_accounts(provider_name, live_provider);
+    if !voice_local {
+        if has_voice_key {
+            if !out.contains(&VOICE_STT_KEY_ACCOUNT) {
+                out.push(VOICE_STT_KEY_ACCOUNT);
+            }
+        } else {
+            let fallback = match stt_provider {
+                super::store::VoiceSttProvider::Gemini => Some("GEMINI_API_KEY"),
+                super::store::VoiceSttProvider::Deepseek => Some("DEEPSEEK_API_KEY"),
+                _ => None,
+            };
+            if let Some(a) = fallback
+                && !out.contains(&a)
+            {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
+/// Validate a custom Cloud Speech API base URL (`https://...`, or `http://` on
+/// loopback only unless `allow_cleartext` is set). Empty returns `Ok("")`.
+pub fn validate_stt_url(value: &str, allow_cleartext: bool) -> Result<String, &'static str> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Ok(String::new());
+    }
+    if !v.chars().all(|c| c.is_ascii_graphic()) || v.contains('#') || v.contains('?') || v.contains('\\') {
+        return Err(STT_URL_RULE);
+    }
+    let Some((scheme, rest)) = v.split_once("://") else {
+        return Err(STT_URL_RULE);
+    };
+    let is_http = scheme.eq_ignore_ascii_case("http");
+    let is_https = scheme.eq_ignore_ascii_case("https");
+    if !is_http && !is_https {
+        return Err(STT_URL_RULE);
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(STT_URL_RULE);
+    }
+    let Some((host, port)) = split_host_port(authority) else {
+        return Err(STT_URL_RULE);
+    };
+    let host_ok = if authority.starts_with('[') {
+        host.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        !host.is_empty()
+            && !host.contains([':', '[', ']'])
+            && host != "."
+            && !host.starts_with('.')
+            && !host.contains("..")
+            && !host.starts_with('-')
+            && !host.ends_with('-')
+    };
+    if !host_ok || port.is_some_and(|p| !p.parse::<u16>().is_ok_and(|n| n > 0)) {
+        return Err(STT_URL_RULE);
+    }
+    if is_http && !super::disclosure::is_loopback(host) && !allow_cleartext {
+        return Err(STT_URL_TLS_RULE);
+    }
+    Ok(v.trim_end_matches('/').to_string())
+}
+
+/// Sanitize a custom Cloud Speech model id (trimmed, no control or invisible format chars).
+pub fn sanitize_stt_model(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+                )
+        })
+        .take(200)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Environment added for the brain the app starts: the saved keys (that
@@ -664,5 +768,118 @@ mod tests {
             "The brain stopped: ValueError: boom"
         );
         assert!(explain("", 8765, false).contains("brain.log"));
+    }
+
+    #[test]
+    fn validates_cloud_stt_url_and_voice_keys() {
+        assert_eq!(validate_stt_url("", false), Ok(String::new()));
+        assert_eq!(
+            validate_stt_url("  https://api.siliconflow.cn/v1/  ", false),
+            Ok("https://api.siliconflow.cn/v1".into())
+        );
+        assert_eq!(
+            validate_stt_url("http://127.0.0.1:8000/v1/", false),
+            Ok("http://127.0.0.1:8000/v1".into())
+        );
+        assert_eq!(
+            validate_stt_url("http://localhost:8178/v1", false),
+            Ok("http://localhost:8178/v1".into())
+        );
+        assert_eq!(
+            validate_stt_url("http://localhost./v1", false),
+            Ok("http://localhost./v1".into())
+        );
+        assert_eq!(
+            validate_stt_url("http://[::ffff:127.0.0.1]:8000/v1", false),
+            Ok("http://[::ffff:127.0.0.1]:8000/v1".into())
+        );
+        // Remote cleartext HTTP rejected unless allow_cleartext is set.
+        assert_eq!(
+            validate_stt_url("http://api.siliconflow.cn/v1", false),
+            Err(STT_URL_TLS_RULE)
+        );
+        assert_eq!(
+            validate_stt_url("http://api.siliconflow.cn/v1", true),
+            Ok("http://api.siliconflow.cn/v1".into())
+        );
+        // Credentials, query, fragment, backslash authority confusion, bare IPv6, non-http schemes rejected.
+        assert_eq!(
+            validate_stt_url("https://user:pass@api.example.com/v1", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(
+            validate_stt_url("https://evil.com\\@api.openai.com/v1", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(validate_stt_url("https://::1/v1", false), Err(STT_URL_RULE));
+        assert_eq!(validate_stt_url("https://2001:db8::1/v1", false), Err(STT_URL_RULE));
+        // Invalid bracketed IPv6, empty/malformed host labels, fullwidth/zero-width Unicode rejected.
+        assert_eq!(validate_stt_url("https://[not-ipv6]/v1", false), Err(STT_URL_RULE));
+        assert_eq!(validate_stt_url("https://[]/v1", false), Err(STT_URL_RULE));
+        assert_eq!(
+            validate_stt_url("https://api..example.com/v1", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(
+            validate_stt_url("https://api.openai.com\u{200B}/v1", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(
+            validate_stt_url("https://api。openai。com/v1", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(sanitize_stt_model("  \u{FEFF}whisper-1\u{200B}\n\t "), "whisper-1");
+        assert_eq!(
+            validate_stt_url("https://api.example.com/v1?key=abc", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(
+            validate_stt_url("https://api.example.com/v1#frag", false),
+            Err(STT_URL_RULE)
+        );
+        assert_eq!(validate_stt_url("ws://127.0.0.1:8000/v1", false), Err(STT_URL_RULE));
+        assert_eq!(sanitize_stt_model("  whisper-1\n\t "), "whisper-1");
+
+        // Voice keys handed to brain only when voice is not local.
+        assert!(
+            brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                false,
+                super::super::store::VoiceSttProvider::Default,
+                true
+            )
+            .contains(&VOICE_STT_KEY_ACCOUNT)
+        );
+        assert!(
+            !brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                true,
+                super::super::store::VoiceSttProvider::Default,
+                true
+            )
+            .contains(&VOICE_STT_KEY_ACCOUNT)
+        );
+        assert!(
+            brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                false,
+                super::super::store::VoiceSttProvider::Gemini,
+                false
+            )
+            .contains(&"GEMINI_API_KEY")
+        );
+        assert!(
+            brain_key_accounts_with_voice(
+                "Anthropic",
+                "",
+                false,
+                super::super::store::VoiceSttProvider::Deepseek,
+                false
+            )
+            .contains(&"DEEPSEEK_API_KEY")
+        );
     }
 }

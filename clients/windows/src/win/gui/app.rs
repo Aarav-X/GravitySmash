@@ -1677,8 +1677,17 @@ impl App {
 
     /// Forget a page whose window is going away.
     fn close_page(&mut self, i: usize) {
+        let voice_changed = self.pages[i].kind == PageKind::Settings
+            && self.pages[i].settings.tab == 1
+            && self.flush_voice_stt_fields(i);
+        self.pages[i].settings.voice_key_draft.clear();
+        self.pages[i].settings.draft.clear();
+        self.pages[i].setup.draft.clear();
         self.destroy_fields(i);
         self.pages.remove(i);
+        if voice_changed {
+            self.brain_settings_changed();
+        }
     }
 
     fn page_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {

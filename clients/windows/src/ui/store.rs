@@ -26,6 +26,53 @@ pub enum VoiceEngine {
     OpenAI,
 }
 
+/// Independent cloud speech-to-text API protocol in Settings > Voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VoiceSttProvider {
+    /// Follow the brain's default (OpenAI / DeepSeek ASR / config.toml) unless
+    /// a custom URL, model or independent key is configured.
+    #[default]
+    Default,
+    OpenaiCompatible,
+    Gemini,
+    Deepseek,
+}
+
+impl VoiceSttProvider {
+    pub const ALL: [VoiceSttProvider; 4] = [
+        VoiceSttProvider::Default,
+        VoiceSttProvider::OpenaiCompatible,
+        VoiceSttProvider::Gemini,
+        VoiceSttProvider::Deepseek,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            VoiceSttProvider::Default => "Default",
+            VoiceSttProvider::OpenaiCompatible => "OpenAI-compatible",
+            VoiceSttProvider::Gemini => "Gemini",
+            VoiceSttProvider::Deepseek => "DeepSeek",
+        }
+    }
+
+    pub fn default_url(self) -> &'static str {
+        match self {
+            VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible => "https://api.openai.com/v1",
+            VoiceSttProvider::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+            VoiceSttProvider::Deepseek => "https://api.deepseek.com",
+        }
+    }
+
+    pub fn default_model(self) -> &'static str {
+        match self {
+            VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible => "gpt-4o-mini-transcribe",
+            VoiceSttProvider::Gemini => "gemini-3.5-flash-lite",
+            VoiceSttProvider::Deepseek => "asr",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorSpeed {
@@ -237,6 +284,12 @@ pub struct Settings {
     pub voice_language: String,
     /// On-device speech model id (`parakeet:v3`, etc.), empty = cloud.
     pub speech_model: String,
+    /// Independent cloud speech-to-text protocol (Default = follow brain default unless customized).
+    pub voice_stt_provider: VoiceSttProvider,
+    /// Optional custom base URL for cloud speech-to-text (e.g. `https://api.siliconflow.cn/v1`).
+    pub voice_stt_url: String,
+    /// Optional custom model id for cloud speech-to-text (e.g. `whisper-1`).
+    pub voice_stt_model: String,
     /// Selected microphone name (None = system default).
     pub microphone: Option<String>,
     /// Speak replies out loud (opt-in, off by default).
@@ -289,6 +342,9 @@ impl Default for Settings {
             voice_local: false,
             voice_language: String::new(),
             speech_model: String::new(),
+            voice_stt_provider: VoiceSttProvider::Default,
+            voice_stt_url: String::new(),
+            voice_stt_model: String::new(),
             microphone: None,
             voice_on: false,
             voice_engine: VoiceEngine::System,
@@ -333,6 +389,9 @@ impl Settings {
         } else {
             self.provider = p.name.to_string();
         }
+        let allow_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+        self.voice_stt_url = super::brain::validate_stt_url(&self.voice_stt_url, allow_cleartext).unwrap_or_default();
+        self.voice_stt_model = super::brain::sanitize_stt_model(&self.voice_stt_model);
         self
     }
 
@@ -349,6 +408,75 @@ impl Settings {
             Some("whisper-local")
         } else {
             None
+        }
+    }
+
+    /// True when any independent cloud speech API setting (provider, URL, model or key) is configured.
+    pub fn has_custom_cloud_stt(&self, has_voice_key: bool) -> bool {
+        self.voice_stt_provider != VoiceSttProvider::Default
+            || !self.voice_stt_url.trim().is_empty()
+            || !self.voice_stt_model.trim().is_empty()
+            || has_voice_key
+    }
+
+    /// Effective `(stt_spec, stt_base_url)` handed to the brain the app starts.
+    /// Local voice settings always take precedence; when cloud voice has no custom
+    /// overrides, returns `(None, None)` so the brain's defaults / `config.toml` apply.
+    pub fn effective_stt(&self, has_voice_key: bool) -> (Option<String>, Option<String>) {
+        if let Some(local) = self.stt_spec() {
+            return (Some(local.to_string()), None);
+        }
+        if !self.has_custom_cloud_stt(has_voice_key) {
+            return (None, None);
+        }
+        let url = self.voice_stt_url.trim().trim_end_matches('/');
+        let model = self.voice_stt_model.trim();
+        let is_official_openai_url = url.eq_ignore_ascii_case("https://api.openai.com/v1")
+            || url.eq_ignore_ascii_case("https://api.openai.com/v1/audio/transcriptions");
+        match self.voice_stt_provider {
+            VoiceSttProvider::Default => {
+                let m = if model.is_empty() {
+                    VoiceSttProvider::Default.default_model()
+                } else {
+                    model
+                };
+                if url.is_empty() || (!has_voice_key && is_official_openai_url) {
+                    (Some(format!("openai:{m}")), None)
+                } else {
+                    (Some(format!("openai-compatible:{m}")), Some(url.to_string()))
+                }
+            }
+            VoiceSttProvider::OpenaiCompatible => {
+                let m = if model.is_empty() {
+                    VoiceSttProvider::OpenaiCompatible.default_model()
+                } else {
+                    model
+                };
+                if !has_voice_key && (url.is_empty() || is_official_openai_url) {
+                    // Reuse official OpenAI endpoint + OPENAI_API_KEY without leaking keys to custom URLs.
+                    (Some(format!("openai:{m}")), None)
+                } else {
+                    let effective_url = if url.is_empty() {
+                        VoiceSttProvider::OpenaiCompatible.default_url()
+                    } else {
+                        url
+                    };
+                    (Some(format!("openai-compatible:{m}")), Some(effective_url.to_string()))
+                }
+            }
+            VoiceSttProvider::Gemini => {
+                let m = if model.is_empty() {
+                    VoiceSttProvider::Gemini.default_model()
+                } else {
+                    model
+                };
+                let u = (!url.is_empty()).then(|| url.to_string());
+                (Some(format!("gemini:{m}")), u)
+            }
+            VoiceSttProvider::Deepseek => {
+                let u = (!url.is_empty()).then(|| url.to_string());
+                (Some("deepseek:asr".to_string()), u)
+            }
         }
     }
 }
@@ -489,5 +617,105 @@ mod tests {
         assert!((bad.speed - 0.5).abs() < 1e-6);
         assert!((bad.voice_rate - 0.5).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cloud_stt_effective_spec_and_sanitization() {
+        let base = Settings::default();
+        // Default untouched -> (None, None) so brain defaults / config.toml apply.
+        assert_eq!(base.effective_stt(false), (None, None));
+        assert!(!base.has_custom_cloud_stt(false));
+
+        // Independent key alone on Default uses official OpenAI endpoint.
+        assert_eq!(
+            base.effective_stt(true),
+            (Some("openai:gpt-4o-mini-transcribe".into()), None)
+        );
+
+        // Custom URL + model on Default -> openai-compatible + dedicated URL.
+        let custom = Settings {
+            voice_stt_url: "https://api.siliconflow.cn/v1".into(),
+            voice_stt_model: "FunAudioLLM/SenseVoiceSmall".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            custom.effective_stt(true),
+            (
+                Some("openai-compatible:FunAudioLLM/SenseVoiceSmall".into()),
+                Some("https://api.siliconflow.cn/v1".into())
+            )
+        );
+
+        // OpenAI-compatible without URL and without independent key reuses official OpenAI endpoint.
+        let oa = Settings {
+            voice_stt_provider: VoiceSttProvider::OpenaiCompatible,
+            voice_stt_model: "whisper-1".into(),
+            ..Settings::default()
+        };
+        assert_eq!(oa.effective_stt(false), (Some("openai:whisper-1".into()), None));
+        assert_eq!(
+            oa.effective_stt(true),
+            (
+                Some("openai-compatible:whisper-1".into()),
+                Some("https://api.openai.com/v1".into())
+            )
+        );
+        // Explicitly entering official OpenAI URL without independent key safely reuses OPENAI_API_KEY.
+        let official_openai = Settings {
+            voice_stt_url: "https://api.openai.com/v1".into(),
+            voice_stt_model: "whisper-1".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            official_openai.effective_stt(false),
+            (Some("openai:whisper-1".into()), None)
+        );
+        // With an independent voice key, official OpenAI URL uses openai-compatible + dedicated key.
+        assert_eq!(
+            official_openai.effective_stt(true),
+            (
+                Some("openai-compatible:whisper-1".into()),
+                Some("https://api.openai.com/v1".into())
+            )
+        );
+
+        // Gemini and DeepSeek protocols.
+        let gem = Settings {
+            voice_stt_provider: VoiceSttProvider::Gemini,
+            voice_stt_url: "https://proxy.example.com/v1beta".into(),
+            voice_stt_model: "gemini-2.5-flash".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            gem.effective_stt(false),
+            (
+                Some("gemini:gemini-2.5-flash".into()),
+                Some("https://proxy.example.com/v1beta".into())
+            )
+        );
+        let ds = Settings {
+            voice_stt_provider: VoiceSttProvider::Deepseek,
+            voice_stt_model: "ignored".into(),
+            ..Settings::default()
+        };
+        assert_eq!(ds.effective_stt(false), (Some("deepseek:asr".into()), None));
+
+        // Local voice always overrides cloud speech API.
+        let local = Settings {
+            voice_local: true,
+            voice_stt_url: "https://api.siliconflow.cn/v1".into(),
+            ..Settings::default()
+        };
+        assert_eq!(local.effective_stt(true), (Some("whisper-local".into()), None));
+
+        // Invalid persisted URL is stripped during sanitize.
+        let bad_url = Settings {
+            voice_stt_url: "http://remote.example.com/v1".into(),
+            voice_stt_model: "  whisper-1\r\n".into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(bad_url.voice_stt_url, "");
+        assert_eq!(bad_url.voice_stt_model, "whisper-1");
     }
 }

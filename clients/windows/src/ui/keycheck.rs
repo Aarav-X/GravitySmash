@@ -203,14 +203,25 @@ pub struct Draft {
 
 impl Draft {
     pub fn can_save(&self) -> bool {
-        !self.value.trim().is_empty()
+        let t = self.value.trim();
+        !t.is_empty() && t.chars().all(|c| c.is_ascii_graphic())
+    }
+
+    pub fn clear(&mut self) {
+        // SAFETY: volatile zeroing of our own String buffer before clearing.
+        unsafe {
+            for b in self.value.as_bytes_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        self.value.clear();
+        self.replacing = false;
+        self.save_failed = false;
     }
 
     pub fn begin_replacement(&mut self) {
-        *self = Draft {
-            replacing: true,
-            ..Draft::default()
-        };
+        self.clear();
+        self.replacing = true;
     }
 
     /// Save with `store`; on success the field is cleared (the key never
@@ -220,7 +231,7 @@ impl Draft {
             return false;
         }
         if store(self.value.trim()) {
-            *self = Draft::default();
+            self.clear();
             true
         } else {
             self.save_failed = true;
@@ -335,5 +346,17 @@ mod tests {
         assert!(d.save_failed);
         d.begin_replacement();
         assert!(d.replacing && d.value.is_empty());
+        // Embedded control characters, spaces and invisible Unicode are rejected; outer whitespace is trimmed.
+        d.value = "sk-abc\ndef".into();
+        assert!(!d.can_save());
+        assert!(!d.save(|_| true));
+        d.value = "sk-zero\u{200B}width".into();
+        assert!(!d.can_save());
+        d.value = "sk-has space".into();
+        assert!(!d.can_save());
+        d.value = "  sk-clean-key\r\n".into();
+        assert!(d.can_save());
+        d.clear();
+        assert_eq!(d, Draft::default());
     }
 }

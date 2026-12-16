@@ -310,6 +310,12 @@ const TEMPLATES: &[(&str, &str)] = &[
     // disclosure
     ("{0} ({1} model)", "{0}（{1} 模型）"),
     ("the Ollama server at {0}", "位于 {0} 的 Ollama 服务器"),
+    ("the speech server at {q}", "位于 {0} 的语音服务器"),
+    ("Transcription failed ({q}).", "语音转写失败（{0}）。"),
+    (
+        "No key for {0} speech to text. Add it in Settings > Voice or Settings > Models, or pick a speech model on this PC in Settings > Voice. You can still type.",
+        "缺少 {0} 语音转文字密钥。请在“设置 > 语音”或“设置 > 模型”中添加，或在“设置 > 语音”中选择本机语音模型。你仍然可以打字输入。",
+    ),
     (
         "Freefall sends your screen and the text of the app you are using to {0}, while it is running.",
         "Freefall 运行时，会把你的屏幕和正在使用的应用中的文字发送给{0}。",
@@ -1360,6 +1366,52 @@ const ZH: &[(&str, &str)] = &[
     ("No audio: hold the talk keys", "未录到声音：请按住说话快捷键"),
     ("Could not update app notes.", "无法更新单应用说明。"),
     ("Could not read notes response.", "无法读取笔记响应。"),
+    // Independent Cloud Speech API (Settings > Voice)
+    ("Cloud speech API", "云端语音 API"),
+    ("Provider", "服务商"),
+    ("OpenAI-compatible", "OpenAI 兼容"),
+    ("Reset", "恢复默认"),
+    ("API URL", "接口地址"),
+    ("API key", "独立 API Key"),
+    (
+        "Paused while Voice stays on this PC is on.",
+        "已开启“语音留在本机”，云端语音 API 当前暂停生效。",
+    ),
+    (
+        "Optional. Configure a separate speech-to-text endpoint, model and key without changing your main model.",
+        "可选。独立配置语音转文字接口地址、模型和密钥，不影响主模型设置。",
+    ),
+    (
+        "DeepSeek ASR uses a single built-in model.",
+        "DeepSeek 语音识别固定使用内置模型。",
+    ),
+    (
+        "Kept in Windows Credential Manager (usually required for custom cloud APIs).",
+        "保存在 Windows 凭据管理器中（自定义云端语音接口通常需要填写）。",
+    ),
+    (
+        "Optional. Kept in Windows Credential Manager; leave blank to reuse your main key.",
+        "可选，保存在 Windows 凭据管理器中；留空时复用主模型密钥。",
+    ),
+    (
+        "Enter an https:// URL (or http:// on this PC only), without a username, password, query or fragment.",
+        "请输入 https:// 地址（仅本机允许 http://），且不能包含用户名、密码、查询参数或锚点。",
+    ),
+    (
+        "Use https:// for a remote speech API (http:// is allowed only on this PC).",
+        "远程语音 API 必须使用 https://（仅本机允许 http://）。",
+    ),
+    ("Speech service timed out. Try again.", "语音服务超时，请重试。"),
+    ("Cannot reach the speech service.", "无法连接语音服务，请检查接口地址。"),
+    (
+        "Speech service connection failed.",
+        "语音服务连接失败，请检查网络或接口地址。",
+    ),
+    ("Transcription failed. Try typing.", "语音转写失败，请尝试打字输入。"),
+    (
+        "On-device speech failed. Try typing.",
+        "本机语音转写失败，请尝试打字输入。",
+    ),
 ];
 
 #[cfg(test)]
@@ -1470,5 +1522,23 @@ mod tests {
     fn settings_default_to_chinese() {
         assert_eq!(Lang::default(), Lang::Zh);
         assert_eq!(serde_json::to_string(&Lang::En).unwrap(), "\"en\"");
+    }
+
+    #[test]
+    fn cloud_speech_api_and_disclosure_translate_to_chinese() {
+        assert_eq!(z("Cloud speech API"), "云端语音 API");
+        assert_eq!(
+            z("Data goes to OpenAI and the speech server at api.siliconflow.cn"),
+            "数据发送给OpenAI和位于 api.siliconflow.cn 的语音服务器"
+        );
+        assert_eq!(
+            z("New since you last agreed: the speech server at api.siliconflow.cn."),
+            "自你上次同意后新增：位于 api.siliconflow.cn 的语音服务器。"
+        );
+        assert_eq!(z("Transcription failed (HTTP 401)."), "语音转写失败（HTTP 401）。");
+        assert!(
+            z("No key for OpenAI speech to text. Add it in Settings > Voice or Settings > Models, or pick a speech model on this PC in Settings > Voice. You can still type.")
+                .contains("设置 > 语音")
+        );
     }
 }

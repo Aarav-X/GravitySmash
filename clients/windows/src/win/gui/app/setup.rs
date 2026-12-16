@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -60,13 +60,26 @@ pub(super) struct SetupState {
 /// A finished key check: provider, the key that was checked, the verdict.
 pub(super) type KeyChecked = (String, String, Verdict);
 
+fn zero_string(s: &mut String) {
+    // SAFETY: volatile zeroing of our own UTF-8 buffer before clearing.
+    unsafe {
+        for b in s.as_bytes_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    s.clear();
+}
+
 fn field_id(n: usize) -> FieldId {
     match n {
         0 => FieldId::BrainUrl,
         1 => FieldId::Model,
         2 => FieldId::Key,
         3 => FieldId::AppNote,
-        _ => FieldId::HistorySearch,
+        4 => FieldId::HistorySearch,
+        5 => FieldId::VoiceSttUrl,
+        6 => FieldId::VoiceSttModel,
+        _ => FieldId::VoiceSttKey,
     }
 }
 
@@ -77,6 +90,9 @@ fn field_index(id: FieldId) -> usize {
         FieldId::Key => 2,
         FieldId::AppNote => 3,
         FieldId::HistorySearch => 4,
+        FieldId::VoiceSttUrl => 5,
+        FieldId::VoiceSttModel => 6,
+        FieldId::VoiceSttKey => 7,
     }
 }
 
@@ -88,7 +104,11 @@ impl App {
     }
 
     pub(super) fn refresh_keys(&mut self) {
-        self.saved_keys = brain::key_accounts().into_iter().filter(|a| keys::has(a)).collect();
+        let mut saved: Vec<&'static str> = brain::key_accounts().into_iter().filter(|a| keys::has(a)).collect();
+        if keys::has(brain::VOICE_STT_KEY_ACCOUNT) {
+            saved.push(brain::VOICE_STT_KEY_ACCOUNT);
+        }
+        self.saved_keys = saved;
     }
 
     /// Who receives data with the selected model, the disclosure for them,
@@ -99,13 +119,20 @@ impl App {
         let ollama = disclosure::base_url("ollama", &env, config.as_deref());
         let live_spec = (self.model.live || self.wants_live).then_some(self.settings.live_provider.as_str());
         let voice_local = self.settings.voice_stays_local();
-        let recipients = disclosure::recipients(
+        let cloud_stt = disclosure::cloud_stt_recipient(
+            self.settings.voice_stt_provider,
+            &self.settings.voice_stt_url,
+            self.key_saved(brain::VOICE_STT_KEY_ACCOUNT),
+            !self.settings.voice_stt_model.trim().is_empty(),
+        );
+        let recipients = disclosure::recipients_with_stt(
             &self.settings.provider,
             &self.settings.model,
             live_spec,
             self.key_saved("OPENAI_API_KEY"),
             ollama.as_deref(),
             voice_local,
+            cloud_stt,
         );
         let consent = &self.settings.disclosure;
         self.model.consent = consent.covers(&recipients);
@@ -216,16 +243,28 @@ impl App {
     // ---- the brain the app starts ----
 
     fn brain_keys(&self) -> Vec<(String, String)> {
-        brain::brain_key_accounts(&self.settings.provider, &self.settings.live_provider)
-            .into_iter()
-            .map(|a| (a.to_string(), keys::read(a).unwrap_or_default()))
-            .collect()
+        brain::brain_key_accounts_with_voice(
+            &self.settings.provider,
+            &self.settings.live_provider,
+            self.settings.voice_stays_local(),
+            self.settings.voice_stt_provider,
+            self.key_saved(brain::VOICE_STT_KEY_ACCOUNT),
+        )
+        .into_iter()
+        .map(|a| (a.to_string(), keys::read(a).unwrap_or_default()))
+        .collect()
     }
 
     fn wanted_fingerprint(&self) -> u64 {
         let mut keys = self.brain_keys();
-        if let Some(stt) = self.settings.stt_spec() {
-            keys.push(("__stt".into(), stt.into()));
+        let (stt_spec, stt_url) = self
+            .settings
+            .effective_stt(self.key_saved(brain::VOICE_STT_KEY_ACCOUNT));
+        if let Some(stt) = stt_spec {
+            keys.push(("__stt".into(), stt));
+        }
+        if let Some(url) = stt_url {
+            keys.push(("__stt_url".into(), url));
         }
         if !self.settings.voice_language.is_empty() {
             keys.push(("__lang".into(), self.settings.voice_language.clone()));
@@ -253,6 +292,8 @@ impl App {
         };
         let spec = brain::spec(&self.settings.provider, &self.settings.model);
         let keys = self.brain_keys();
+        let has_voice_key = self.key_saved(brain::VOICE_STT_KEY_ACCOUNT);
+        let (stt_spec, stt_url) = self.settings.effective_stt(has_voice_key);
         // A fresh owner token per start: the brain serves only the session
         // that proves it, and proves it back (core/src/owner.rs).
         let token = match freefall_client_core::owner::random_hex() {
@@ -273,7 +314,7 @@ impl App {
                 &host,
                 port,
                 &spec,
-                self.settings.stt_spec(),
+                stt_spec.as_deref(),
                 (!self.settings.voice_language.is_empty()).then_some(self.settings.voice_language.as_str()),
             ))
             .envs(brain::child_environment(&keys))
@@ -283,6 +324,20 @@ impl App {
             .stdin(Stdio::piped())
             .stdout(log.map_or_else(Stdio::null, Stdio::from))
             .stderr(err.map_or_else(Stdio::null, Stdio::from));
+        // Prevent stale inherited shell env vars from leaking into local-voice or customized cloud STT modes.
+        if self.settings.voice_stays_local() {
+            cmd.env_remove("FREEFALL_STT_BASE_URL");
+            cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+        } else if self.settings.has_custom_cloud_stt(has_voice_key) {
+            if let Some(ref url) = stt_url {
+                cmd.env("FREEFALL_STT_BASE_URL", url);
+            } else {
+                cmd.env_remove("FREEFALL_STT_BASE_URL");
+            }
+            if !has_voice_key {
+                cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+            }
+        }
         if let Some(dir) = python.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
             // A checkout's root, so a relative config path works as from a terminal.
             if !bundled {
@@ -462,6 +517,123 @@ impl App {
             self.clear_field(i, FieldId::Key);
             self.key_was_saved(account);
         }
+    }
+
+    fn apply_voice_stt_url(&mut self, i: usize, text: &str) -> bool {
+        let allow_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+        match brain::validate_stt_url(text, allow_cleartext) {
+            Ok(clean) => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.voice_stt_url_error = None;
+                    pg.settings.voice_stt_url_draft = None;
+                }
+                if clean != self.settings.voice_stt_url {
+                    self.settings.voice_stt_url = clean;
+                    self.store.save_settings(&self.settings);
+                    return true;
+                }
+            }
+            Err(msg) => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.voice_stt_url_draft = Some(text.to_string());
+                    pg.settings.voice_stt_url_error = Some(msg.to_string());
+                }
+            }
+        }
+        false
+    }
+
+    fn apply_voice_stt_model(&mut self, i: usize, text: &str) -> bool {
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.voice_stt_model_draft = None;
+        }
+        let clean = brain::sanitize_stt_model(text);
+        if clean != self.settings.voice_stt_model {
+            self.settings.voice_stt_model = clean;
+            self.store.save_settings(&self.settings);
+            return true;
+        }
+        false
+    }
+
+    /// Commit any uncommitted URL / Model text from the Voice tab's native fields
+    /// (or preserved scroll drafts when a field scrolled out of the viewport).
+    /// Returns true if settings changed.
+    pub(super) fn flush_voice_stt_fields(&mut self, i: usize) -> bool {
+        let mut changed = false;
+        let url = self
+            .field_text(i, FieldId::VoiceSttUrl)
+            .or_else(|| self.pages.get(i).and_then(|p| p.settings.voice_stt_url_draft.clone()));
+        if let Some(url) = url {
+            changed |= self.apply_voice_stt_url(i, &url);
+        }
+        let model = self
+            .field_text(i, FieldId::VoiceSttModel)
+            .or_else(|| self.pages.get(i).and_then(|p| p.settings.voice_stt_model_draft.clone()));
+        if let Some(model) = model {
+            changed |= self.apply_voice_stt_model(i, &model);
+        }
+        changed
+    }
+
+    pub(super) fn commit_voice_stt_url(&mut self, i: usize, text: &str) {
+        if self.apply_voice_stt_url(i, text) {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn commit_voice_stt_model(&mut self, i: usize, text: &str) {
+        if self.apply_voice_stt_model(i, text) {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn save_voice_stt_key(&mut self, i: usize) {
+        if i >= self.pages.len() {
+            return;
+        }
+        let mut changed = self.flush_voice_stt_fields(i);
+        if self.pages[i]
+            .settings
+            .voice_key_draft
+            .save(|v| keys::save(brain::VOICE_STT_KEY_ACCOUNT, v))
+        {
+            self.clear_field(i, FieldId::VoiceSttKey);
+            self.refresh_keys();
+            changed = true;
+        }
+        if changed {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn remove_voice_stt_key(&mut self, i: usize) {
+        let _ = keys::delete(brain::VOICE_STT_KEY_ACCOUNT);
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.voice_key_draft.clear();
+        }
+        self.clear_field(i, FieldId::VoiceSttKey);
+        self.refresh_keys();
+        self.brain_settings_changed();
+    }
+
+    pub(super) fn reset_voice_stt(&mut self, i: usize) {
+        let _ = keys::delete(brain::VOICE_STT_KEY_ACCOUNT);
+        self.settings.voice_stt_provider = crate::ui::store::VoiceSttProvider::Default;
+        self.settings.voice_stt_url.clear();
+        self.settings.voice_stt_model.clear();
+        self.store.save_settings(&self.settings);
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.voice_stt_url_draft = None;
+            pg.settings.voice_stt_model_draft = None;
+            pg.settings.voice_key_draft.clear();
+            pg.settings.voice_stt_url_error = None;
+        }
+        self.clear_field(i, FieldId::VoiceSttUrl);
+        self.clear_field(i, FieldId::VoiceSttModel);
+        self.clear_field(i, FieldId::VoiceSttKey);
+        self.refresh_keys();
+        self.brain_settings_changed();
     }
 
     // ---- the first-run window ----
@@ -897,7 +1069,10 @@ impl App {
             if inputs.iter().any(|inp| inp.id == self.pages[i].fields[k].id) {
                 k += 1;
             } else {
-                let f = self.pages[i].fields.remove(k);
+                let mut f = self.pages[i].fields.remove(k);
+                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+                    zero_string(&mut f.pushed);
+                }
                 // SAFETY: our own child window and font.
                 unsafe {
                     let _ = RemoveWindowSubclass(f.hwnd, Some(field_proc), field_index(f.id));
@@ -1026,12 +1201,16 @@ impl App {
             unsafe {
                 let _ = SetWindowTextW(f.hwnd, w!(""));
             }
-            f.pushed.clear();
+            if matches!(id, FieldId::Key | FieldId::VoiceSttKey) {
+                zero_string(&mut f.pushed);
+            } else {
+                f.pushed.clear();
+            }
         }
     }
 
-    fn focus_field(&self, i: usize, id: FieldId) {
-        if let Some(f) = self.pages[i].fields.iter().find(|f| f.id == id) {
+    pub(super) fn focus_field(&self, i: usize, id: FieldId) {
+        if let Some(f) = self.pages.get(i).and_then(|p| p.fields.iter().find(|f| f.id == id)) {
             // SAFETY: our own control.
             unsafe {
                 let _ = SetFocus(Some(f.hwnd));
@@ -1069,6 +1248,37 @@ impl App {
                 self.pages[i].history.list_scroll = 0.0;
                 self.layout_page(i);
             }
+            FieldId::VoiceSttKey => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::VoiceSttKey) {
+                    zero_string(&mut f.pushed);
+                    f.pushed = text.clone();
+                }
+                let was_ready = self.pages[i].settings.voice_key_draft.can_save();
+                let had_fail = self.pages[i].settings.voice_key_draft.save_failed;
+                zero_string(&mut self.pages[i].settings.voice_key_draft.value);
+                self.pages[i].settings.voice_key_draft.value = text;
+                self.pages[i].settings.voice_key_draft.save_failed = false;
+                if self.pages[i].settings.voice_key_draft.can_save() != was_ready || had_fail {
+                    self.layout_page(i);
+                }
+            }
+            FieldId::VoiceSttUrl => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::VoiceSttUrl) {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                pg.settings.voice_stt_url_draft = (text != self.settings.voice_stt_url).then_some(text);
+                if pg.settings.voice_stt_url_error.take().is_some() {
+                    self.layout_page(i);
+                }
+            }
+            FieldId::VoiceSttModel => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::VoiceSttModel) {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                pg.settings.voice_stt_model_draft = (text != self.settings.voice_stt_model).then_some(text);
+            }
             _ => {}
         }
     }
@@ -1079,6 +1289,9 @@ impl App {
         match id {
             FieldId::Model => self.commit_model(&text),
             FieldId::BrainUrl => self.commit_brain_url(&text),
+            FieldId::VoiceSttUrl => self.commit_voice_stt_url(i, &text),
+            FieldId::VoiceSttModel => self.commit_voice_stt_model(i, &text),
+            FieldId::VoiceSttKey if enter => self.save_voice_stt_key(i),
             FieldId::Key if enter => match self.pages[i].kind {
                 PageKind::Onboarding => {
                     let tx = self.checks_tx.clone();
@@ -1087,7 +1300,7 @@ impl App {
                 _ => self.save_settings_key(i),
             },
             FieldId::AppNote if enter => self.add_app_note(i),
-            FieldId::Key | FieldId::AppNote | FieldId::HistorySearch => {}
+            FieldId::Key | FieldId::AppNote | FieldId::HistorySearch | FieldId::VoiceSttKey => {}
         }
         self.relayout_pages();
         self.relayout();
@@ -1140,7 +1353,10 @@ impl App {
     }
 
     pub(super) fn destroy_fields(&mut self, i: usize) {
-        for f in self.pages[i].fields.drain(..) {
+        for mut f in self.pages[i].fields.drain(..) {
+            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+                zero_string(&mut f.pushed);
+            }
             // SAFETY: remove our subclass before the parent destroys the child, then free our font.
             unsafe {
                 let _ = RemoveWindowSubclass(f.hwnd, Some(field_proc), field_index(f.id));
@@ -1311,8 +1527,9 @@ unsafe extern "system" fn field_proc(
                 return LRESULT(0);
             }
             WM_KEYDOWN if wparam.0 == VK_TAB.0 as usize => {
+                let prev = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 if let Ok(parent) = GetParent(hwnd)
-                    && let Ok(next) = GetNextDlgTabItem(parent, Some(hwnd), false)
+                    && let Ok(next) = GetNextDlgTabItem(parent, Some(hwnd), prev)
                 {
                     let _ = SetFocus(Some(next));
                 }

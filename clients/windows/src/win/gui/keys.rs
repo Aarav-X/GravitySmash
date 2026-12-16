@@ -5,7 +5,8 @@
 //! app starts; they never go to a file, a log or the WebSocket.
 
 use windows::Win32::Security::Credentials::{
-    CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+    CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+    CredWriteW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -75,4 +76,11 @@ pub fn has(account: &str) -> bool {
     } else {
         false
     }
+}
+
+/// Delete the saved key for `account`, if present.
+pub fn delete(account: &str) -> bool {
+    let name = target(account);
+    // SAFETY: deletes our own generic credential entry by target name.
+    unsafe { CredDeleteW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None).is_ok() }
 }

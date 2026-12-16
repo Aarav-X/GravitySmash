@@ -55,11 +55,12 @@ pub fn planner_name(provider: &str, model: &str) -> Option<String> {
 /// True for localhost and loopback addresses, the brain's rule.
 pub fn is_loopback(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
-    let h = h.trim_matches(|c| c == '[' || c == ']');
+    let h = h.trim_matches(|c| c == '[' || c == ']').trim_end_matches('.');
     if matches!(h, "localhost" | "::1" | "0:0:0:0:0:0:0:1") {
         return true;
     }
-    let parts: Vec<&str> = h.split('.').collect();
+    let v4 = h.strip_prefix("::ffff:").unwrap_or(h);
+    let parts: Vec<&str> = v4.split('.').collect();
     parts.len() == 4 && parts[0] == "127" && parts.iter().all(|p| p.parse::<u8>().is_ok())
 }
 
@@ -105,6 +106,61 @@ pub fn app_notes_line(recipient: Option<&str>) -> String {
         Some(r) => format!("When you have notes for an app, they go to {r} with requests in that app only."),
         None => "When you have notes for an app, they stay on this PC with requests in that app only.".into(),
     }
+}
+
+/// Who receives voice when an independent Cloud Speech API is configured.
+pub fn cloud_stt_recipient(
+    provider: super::store::VoiceSttProvider,
+    custom_url: &str,
+    has_custom_key: bool,
+    has_custom_model: bool,
+) -> Option<String> {
+    let url = custom_url.trim();
+    if provider == super::store::VoiceSttProvider::Default && url.is_empty() && !has_custom_key && !has_custom_model {
+        return None;
+    }
+    if !url.is_empty() {
+        return match url_host(url) {
+            None => Some(format!("the speech server at {url}")),
+            Some(h) if is_loopback(h) => None,
+            Some(h) => Some(match h.to_ascii_lowercase().trim_end_matches('.') {
+                "api.openai.com" => "OpenAI".into(),
+                "generativelanguage.googleapis.com" => "Google".into(),
+                "api.deepseek.com" => "DeepSeek".into(),
+                "api.groq.com" => "Groq".into(),
+                _ => format!("the speech server at {h}"),
+            }),
+        };
+    }
+    Some(
+        match provider {
+            super::store::VoiceSttProvider::Gemini => "Google",
+            super::store::VoiceSttProvider::Deepseek => "DeepSeek",
+            super::store::VoiceSttProvider::Default | super::store::VoiceSttProvider::OpenaiCompatible => "OpenAI",
+        }
+        .into(),
+    )
+}
+
+/// Same as [`recipients`], plus any independent Cloud Speech API destination when voice is not local.
+#[allow(clippy::too_many_arguments)]
+pub fn recipients_with_stt(
+    provider: &str,
+    model: &str,
+    live_provider: Option<&str>,
+    openai_key: bool,
+    local_base_url: Option<&str>,
+    voice_local: bool,
+    cloud_stt: Option<String>,
+) -> Vec<String> {
+    let mut out = recipients(provider, model, live_provider, openai_key, local_base_url, voice_local);
+    if !voice_local
+        && let Some(r) = cloud_stt
+        && !out.contains(&r)
+    {
+        out.push(r);
+    }
+    out
 }
 
 /// Who receives data while Freefall runs: the planner's company (with the
@@ -350,5 +406,53 @@ mod tests {
         );
         assert_eq!(url_host("https://user@h.example:9/x"), Some("h.example"));
         assert_eq!(url_host("http://[::1]:1/"), Some("::1"));
+    }
+
+    #[test]
+    fn cloud_stt_disclosure_names_custom_servers() {
+        use super::super::store::VoiceSttProvider;
+        assert_eq!(cloud_stt_recipient(VoiceSttProvider::Default, "", false, false), None);
+        assert_eq!(
+            cloud_stt_recipient(VoiceSttProvider::Default, "https://api.siliconflow.cn/v1", true, true),
+            Some("the speech server at api.siliconflow.cn".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(
+                VoiceSttProvider::OpenaiCompatible,
+                "http://127.0.0.1:8000/v1",
+                false,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            cloud_stt_recipient(VoiceSttProvider::Gemini, "", false, false),
+            Some("Google".into())
+        );
+        assert_eq!(
+            cloud_stt_recipient(VoiceSttProvider::Deepseek, "", false, false),
+            Some("DeepSeek".into())
+        );
+        let r = recipients_with_stt(
+            "Anthropic",
+            "claude-haiku-5-5",
+            None,
+            false,
+            None,
+            false,
+            Some("the speech server at api.siliconflow.cn".into()),
+        );
+        assert_eq!(r, s(&["Anthropic", "the speech server at api.siliconflow.cn"]));
+        // Local voice suppresses cloud STT recipient.
+        let r_local = recipients_with_stt(
+            "Anthropic",
+            "claude-haiku-5-5",
+            None,
+            false,
+            None,
+            true,
+            Some("the speech server at api.siliconflow.cn".into()),
+        );
+        assert_eq!(r_local, s(&["Anthropic"]));
     }
 }

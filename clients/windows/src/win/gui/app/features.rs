@@ -29,7 +29,7 @@ use crate::ui::brain::{self, LOCAL_SPEECH_MODELS};
 use crate::ui::draw::{FieldId, Hit};
 use crate::ui::model::SessionEvent;
 use crate::ui::speech_models::CLOUD_VOICES;
-use crate::ui::store::{CaptureMode, CursorSpeed, PointerTolerance, ShortcutSpec, VoiceEngine};
+use crate::ui::store::{CaptureMode, CursorSpeed, PointerTolerance, ShortcutSpec, VoiceEngine, VoiceSttProvider};
 use crate::ui::worker::{self, WorkerCmd};
 use crate::win::gui::audio::{self, MicCapture};
 use crate::win::gui::speech::{self, SpeakConfig};
@@ -380,6 +380,7 @@ impl App {
         }
         if !self.model.consent {
             self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
+            self.show_popover();
             self.relayout();
             return;
         }
@@ -940,6 +941,41 @@ impl App {
                     self.brain_settings_changed();
                 }
             }
+            Hit::PickVoiceSttProvider => {
+                let flushed = self.flush_voice_stt_fields(i);
+                let names: Vec<&str> = VoiceSttProvider::ALL.iter().map(|p| p.title()).collect();
+                let cur = VoiceSttProvider::ALL
+                    .iter()
+                    .position(|p| *p == self.settings.voice_stt_provider);
+                let mut changed = flushed;
+                if let Some(sel) = self.popup(i, hit, &names, cur)
+                    && let Some(&prov) = VoiceSttProvider::ALL.get(sel)
+                    && self.settings.voice_stt_provider != prov
+                {
+                    self.settings.voice_stt_provider = prov;
+                    self.store.save_settings(&self.settings);
+                    changed = true;
+                }
+                if changed {
+                    self.brain_settings_changed();
+                }
+            }
+            Hit::SaveVoiceSttKey => self.save_voice_stt_key(i),
+            Hit::ReplaceVoiceSttKey => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.voice_key_draft.begin_replacement();
+                }
+                self.layout_page(i);
+                self.focus_field(i, FieldId::VoiceSttKey);
+            }
+            Hit::CancelVoiceSttKeyReplace => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.voice_key_draft.clear();
+                }
+                self.clear_field(i, FieldId::VoiceSttKey);
+            }
+            Hit::RemoveVoiceSttKey => self.remove_voice_stt_key(i),
+            Hit::ResetVoiceStt => self.reset_voice_stt(i),
             Hit::PickVoiceEngine => {
                 let items = ["On this PC", "OpenAI (cloud)"];
                 let cur = Some(usize::from(self.settings.voice_engine == VoiceEngine::OpenAI));
@@ -1063,6 +1099,16 @@ impl App {
             }
             Hit::CheckUpdates => self.check_updates(true),
             Hit::Tab(t) => {
+                if self.pages[i].settings.tab == 1 && t != 1 {
+                    let changed = self.flush_voice_stt_fields(i);
+                    self.pages[i].settings.voice_key_draft.clear();
+                    if changed {
+                        self.brain_settings_changed();
+                    }
+                }
+                if self.pages[i].settings.tab == 2 && t != 2 {
+                    self.pages[i].settings.draft.clear();
+                }
                 self.pages[i].settings.tab = t;
                 self.pages[i].settings.scroll = 0.0;
                 self.pages[i].settings.recording_shortcut = None;

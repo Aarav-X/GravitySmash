@@ -588,13 +588,17 @@ class Session:
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
-            machine = "this PC" if resolve_platform(self.platform) == "windows" else "this Mac"
-            await self.emit(
-                "error",
-                code="audio",
-                message=f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
-                f"a speech model on {machine} in Settings > Voice. You can still type.",
-            )
+            if resolve_platform(self.platform) == "windows":
+                msg = (
+                    f"No key for {exc.vendor_label} speech to text. Add it in Settings > Voice or Settings > Models, "
+                    "or pick a speech model on this PC in Settings > Voice. You can still type."
+                )
+            else:
+                msg = (
+                    f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
+                    "a speech model on this Mac in Settings > Voice. You can still type."
+                )
+            await self.emit("error", code="audio", message=msg)
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
             self.last_error = str(exc)
