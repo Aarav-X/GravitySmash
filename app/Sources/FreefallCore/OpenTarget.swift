@@ -55,6 +55,49 @@ public enum OpenTarget: Equatable, Sendable {
          home + "/Applications"]
     }
 
+    /// The error for trying to open an app on the Never touch list.
+    public static let neverTouchError = "never_touch_app"
+
+    /// Why `target` must not be opened, or nil when it may be opened. An app
+    /// is refused when the requested name/bundle id or the resolved app
+    /// bundle's identifier is in `neverTouch`. A link is refused when the app
+    /// that would open it (the bound `browser` when set, else `handler(url)`)
+    /// matches the list or cannot be resolved while the list is active. A
+    /// folder opens in Finder, so it is refused only when Finder is listed.
+    public static func neverTouchRefusal(_ target: OpenTarget, requested name: String, neverTouch: Set<String>,
+                                         bundleID: (String) -> String?,
+                                         handler: (URL) -> URL? = { _ in nil }) -> String? {
+        guard NeverTouchApps.isActive(neverTouch) else { return nil }
+        if NeverTouchApps.matches(bundleID: name, ids: neverTouch) || NeverTouchApps.matchesAppName(name, ids: neverTouch) {
+            return neverTouchError
+        }
+        switch target {
+        case .app(let path):
+            if let id = bundleID(path), NeverTouchApps.matches(bundleID: id, ids: neverTouch) {
+                return neverTouchError
+            }
+        case .link(let url, let browser):
+            // The app that will handle the link: the bound target browser
+            // when set, otherwise the system default handler. While the list
+            // is active an unresolvable handler fails closed.
+            guard let app = browser ?? handler(url), let id = bundleID(app.path),
+                  !NeverTouchApps.normalize(id).isEmpty else { return neverTouchError }
+            if NeverTouchApps.matches(bundleID: id, ids: neverTouch) { return neverTouchError }
+        case .folder:
+            // Folders always open in Finder (Executor.performOpen).
+            if NeverTouchApps.matches(bundleID: "com.apple.finder", ids: neverTouch) {
+                return neverTouchError
+            }
+        }
+        return nil
+    }
+
+    public static func isNeverTouch(_ target: OpenTarget, requested name: String, neverTouch: Set<String>,
+                                    bundleID: (String) -> String?,
+                                    handler: (URL) -> URL? = { _ in nil }) -> Bool {
+        neverTouchRefusal(target, requested: name, neverTouch: neverTouch, bundleID: bundleID, handler: handler) != nil
+    }
+
     /// - Parameters:
     ///   - isFolder: true when `path` is an existing plain folder (not a package).
     ///   - list: the entry names of a directory.

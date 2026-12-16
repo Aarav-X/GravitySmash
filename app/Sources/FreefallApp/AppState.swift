@@ -193,6 +193,14 @@ final class AppState: ObservableObject {
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
+    /// Bundle ids of apps the user marked Never touch: hidden from frames and
+    /// element lists, and refused by input and open. Stored sorted.
+    @Published var neverTouchBundleIDs: [String] {
+        didSet {
+            defaults.set(neverTouchBundleIDs, forKey: "neverTouchBundleIDs")
+            captureChanged(oldValue != neverTouchBundleIDs)
+        }
+    }
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
     /// the model to a company not in it asks again before any frame or audio
@@ -404,6 +412,7 @@ final class AppState: ObservableObject {
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
+        neverTouchBundleIDs = d.stringArray(forKey: "neverTouchBundleIDs") ?? []
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
@@ -496,8 +505,23 @@ final class AppState: ObservableObject {
         Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
+    /// Human-readable names for the Never touch list (suggested app name,
+    /// running app name, else the bundle id), sorted for the disclosure.
+    var neverTouchNames: [String] {
+        neverTouchBundleIDs.map { Self.appName(forBundleID: $0) ?? $0 }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    static func appName(forBundleID id: String) -> String? {
+        if let s = NeverTouchApps.suggestions.first(where: { NeverTouchApps.matches(bundleID: id, ids: [$0.bundleID]) }) {
+            return s.name
+        }
+        return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier?.lowercased() == id.lowercased() }?.localizedName
+    }
+
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled,
+                            neverTouch: neverTouchNames)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -707,6 +731,7 @@ final class AppState: ObservableObject {
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
+        cfg.neverTouchBundleIDs = Set(neverTouchBundleIDs)
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted

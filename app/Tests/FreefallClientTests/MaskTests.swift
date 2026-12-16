@@ -111,6 +111,77 @@ import Testing
                                           area: Self.crop, quality: 0.7, context: CIContext()) == nil)
     }
 
+    @Test func neverTouchWindowsArePaintedSolidBlackInTheWholeScreenFrame() {
+        // 400x300 pt display at 1x: 400x300 px frame. A normal app, a
+        // never-touch app overlapping it, an unknown-owner window (fail
+        // closed), and an off-screen never-touch window that must be ignored.
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+        let normal = CaptureSource.Window(pid: 10, onScreen: true, layer: 0, x: 20, y: 20, w: 160, h: 160,
+                                          bundleID: "com.example.normal")
+        let secret = CaptureSource.Window(pid: 20, onScreen: true, layer: 0, x: 100, y: 80, w: 160, h: 160,
+                                          bundleID: "com.apple.Passwords")
+        let unknown = CaptureSource.Window(pid: 30, onScreen: true, layer: 0, x: 280, y: 30, w: 90, h: 120,
+                                           bundleID: nil)
+        let offscreen = CaptureSource.Window(pid: 40, onScreen: false, layer: 0, x: 0, y: 0, w: 400, h: 300,
+                                             bundleID: "com.apple.keychainaccess")
+        let img = Self.image(400, 300) { _, _ in 220 }
+        let jpeg = ScreenCapturer.screenJPEG(img, windows: [normal, secret, unknown, offscreen],
+                                             neverTouch: [" COM.APPLE.PASSWORDS "],
+                                             width: 400, height: 300, area: display, quality: 0.7, context: CIContext())
+        #expect(jpeg != nil)
+        let l = Self.luma(jpeg!)
+        #expect(l.w == 400 && l.h == 300)
+
+        // Pure layout: only the never-touch and unknown-owner windows are
+        // blacked out; the normal app and the off-screen window are not.
+        let rects = CaptureSource.blackoutRects(windows: [normal, secret, unknown, offscreen],
+                                                mapping: Mapping(shotW: 400, shotH: 300, display: display),
+                                                neverTouch: ["com.apple.passwords"])
+        #expect(rects == [[100, 80, 160, 160], [280, 30, 90, 120]])
+
+        func maxLuma(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> UInt8 {
+            var m: UInt8 = 0
+            for y in y0..<y1 { for x in x0..<x1 { m = max(m, l.px[y * l.w + x]) } }
+            return m
+        }
+        // Inside the never-touch rect, including the part overlapping the
+        // normal window, is solid black (away from JPEG edge ringing).
+        #expect(maxLuma(108, 88, 252, 232) <= 8)
+        #expect(l.px[160 * 400 + 150] <= 8)  // overlap with normal app
+        // The unknown-owner window is blacked out fail-closed too.
+        #expect(maxLuma(288, 38, 362, 142) <= 8)
+        // The normal window outside the never-touch overlap and the rest of
+        // the screen stay visible (the off-screen never-touch window is ignored).
+        #expect(l.px[40 * 400 + 40] > 180)
+        #expect(l.px[290 * 400 + 390] > 180)
+    }
+
+    @Test func menuBarIsNotBlackedOutWhileNeverTouchAppIs() {
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
+        let menuBar = CaptureSource.Window(pid: 1, onScreen: true, layer: 24, x: 0, y: 0, w: 400, h: 24,
+                                           bundleID: nil, owner: "Window Server")
+        let secret = CaptureSource.Window(pid: 2, onScreen: true, layer: 0, x: 60, y: 80, w: 150, h: 120,
+                                          bundleID: "com.1password.1password")
+        let img = Self.image(400, 300) { _, _ in 220 }
+        let jpeg = ScreenCapturer.screenJPEG(img, windows: [menuBar, secret], neverTouch: ["com.1password.1password"],
+                                             width: 400, height: 300, area: display, quality: 0.7, context: CIContext())
+        #expect(jpeg != nil)
+        let l = Self.luma(jpeg!)
+        // The listed app's window is solid black.
+        var maxSecret: UInt8 = 0
+        for y in 90..<190 { for x in 70..<200 { maxSecret = max(maxSecret, l.px[y * l.w + x]) } }
+        #expect(maxSecret <= 8)
+        // The menu bar strip stays visible (not treated as an unknown app window).
+        var minMenuBar: UInt8 = 255
+        for y in 4..<20 { for x in 10..<390 { minMenuBar = min(minMenuBar, l.px[y * l.w + x]) } }
+        #expect(minMenuBar > 180)
+        // Pure layout: only the listed window, not the menu bar.
+        let rects = CaptureSource.blackoutRects(windows: [menuBar, secret],
+                                                mapping: Mapping(shotW: 400, shotH: 300, display: display),
+                                                neverTouch: ["com.1password.1password"])
+        #expect(rects == [[60, 80, 150, 120]])
+    }
+
     /// What can light the guard's border after masking: only the app's own
     /// window pixels where the guard does not expect them. A window 4 pt to
     /// the right of where the guard measured it puts an 8 px strip of window

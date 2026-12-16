@@ -37,15 +37,20 @@ public enum AXSearch {
         ElementContext.isSecure(role: role, subrole: subrole)
     }
 
-    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+    public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000,
+                                neverTouchBundleIDs: Set<String> = []) -> (String?, [AXElementInfo]) {
+        if NeverTouchApps.blocksApp(bundleID: a?.bundleIdentifier, ids: neverTouchBundleIDs) { return (nil, []) }
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes,
+                                    neverTouchBundleIDs: neverTouchBundleIDs)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+                        neverTouchBundleIDs: Set<String> = []) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
+        if NeverTouchApps.blocksApp(bundleID: a.bundleIdentifier, ids: neverTouchBundleIDs) { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
         let windows = root.allWindows
@@ -178,8 +183,10 @@ public enum AXSearch {
     /// The app's on-screen window rectangles in frame pixels (the same
     /// rectangles the capture mask keeps), so the brain can check that a
     /// frame shows nothing outside them.
-    public static func windowRects(of a: NSRunningApplication?, mapping: Mapping?) -> [[Int]] {
+    public static func windowRects(of a: NSRunningApplication?, mapping: Mapping?,
+                                   neverTouchBundleIDs: Set<String> = []) -> [[Int]] {
         guard let a, let m = mapping else { return [] }
+        if NeverTouchApps.blocksApp(bundleID: a.bundleIdentifier, ids: neverTouchBundleIDs) { return [] }
         return CaptureSource.maskRects(windows: ScreenCapturer.windowBounds(pid: a.processIdentifier), mapping: m)
     }
 }

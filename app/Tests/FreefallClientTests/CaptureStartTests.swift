@@ -44,6 +44,25 @@ import FreefallCore
         #expect(session.configCapture().mode == .app && session.configCapture().targetApp == nil)
     }
 
+    @Test func neverTouchPrivateModeRefusalExplainsNeverTouch() {
+        var config = SessionConfig()
+        config.captureMode = .app
+        config.targetApp = "Passwords"
+        config.neverTouchBundleIDs = ["com.apple.Passwords"]
+        let session = ClientSession(config: config)
+        let source = ScreenCapturer(options: session.configCapture(), clock: session.clock) { _ in }
+        session.capturer = source
+        session.capturing = true
+        var errors: [String] = []
+        session.events.error = { errors.append($0.message) }
+        let refused = NSError(domain: "Freefall", code: ScreenCapturer.neverTouchErrorCode,
+                              userInfo: [NSLocalizedDescriptionKey: "never_touch_app: listed"])
+        session.captureStartFailed(source, error: refused, permitted: true)
+        #expect(errors.count == 1)
+        #expect(errors.last?.lowercased().contains("never touch") == true)
+        #expect(errors.last?.contains("Passwords") == false)
+    }
+
     @Test func ignoresLateFailureAfterReplacementOrClose() {
         let session = ClientSession(config: SessionConfig())
         let old = ScreenCapturer(options: CaptureOptions(), clock: session.clock) { _ in }

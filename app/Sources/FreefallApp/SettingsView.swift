@@ -1,3 +1,4 @@
+import AppKit
 import FreefallClient
 import FreefallCore
 import SwiftUI
@@ -22,6 +23,7 @@ struct SettingsView: View {
 
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
+    @ViewState var neverTouchPick = ""
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var noteApp = ""
@@ -265,6 +267,7 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            neverTouchSection
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
@@ -296,6 +299,91 @@ struct SettingsView: View {
         var apps = AppState.shareableApps()
         if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
         return apps
+    }
+
+    var neverTouchSection: some View {
+        Section(header: FormHeader("Never touch")) {
+            Text("Never touch apps are blacked out in every frame, left out of element lists, and refused for clicks, typing and open.")
+                .font(T.callout).foregroundStyle(P.ink2)
+            Text(Self.neverTouchLimitations)
+                .font(T.callout).foregroundStyle(P.ink2)
+            if !state.neverTouchBundleIDs.isEmpty {
+                ForEach(state.neverTouchBundleIDs, id: \.self) { id in
+                    LabeledContent(Self.neverTouchName(id)) {
+                        HStack(spacing: 8) {
+                            Text(id).font(T.mono).foregroundStyle(P.ink2)
+                            Button("Remove") { Self.removeNeverTouch(id, state: state) }
+                        }
+                    }
+                }
+            }
+            Picker("Add a running app", selection: $neverTouchPick) {
+                Text("Choose an app").tag("")
+                ForEach(Self.runningAppChoices(excluding: state.neverTouchBundleIDs), id: \.bundleID) { app in
+                    Text("\(app.name) (\(app.bundleID))").tag(app.bundleID)
+                }
+            }
+            .onChange(of: neverTouchPick) { _, pick in
+                guard !pick.isEmpty else { return }
+                Self.addNeverTouch(pick, state: state)
+                neverTouchPick = ""
+            }
+            ForEach(NeverTouchApps.suggestions, id: \.bundleID) { app in
+                Toggle(isOn: Binding(
+                    get: { Self.isNeverTouch(app.bundleID, state.neverTouchBundleIDs) },
+                    set: { on in
+                        if on { Self.addNeverTouch(app.bundleID, state: state) }
+                        else { Self.removeNeverTouch(app.bundleID, state: state) }
+                    })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(app.name)
+                        Text(app.bundleID).font(T.mono).foregroundStyle(P.ink2)
+                    }
+                }
+            }
+        }
+    }
+
+    static let neverTouchLimitations = "Not covered yet: global hotkeys, Spotlight launches, the Windows client and the freefall-client CLI. The menu bar stays visible while a listed app is frontmost."
+
+    static func neverTouchName(_ id: String) -> String {
+        AppState.appName(forBundleID: id) ?? id
+    }
+
+    static func isNeverTouch(_ id: String, _ list: [String]) -> Bool {
+        let n = NeverTouchApps.normalize(id)
+        return list.contains { NeverTouchApps.normalize($0) == n }
+    }
+
+    static func addNeverTouch(_ id: String, state: AppState) {
+        let n = NeverTouchApps.normalize(id)
+        guard !n.isEmpty, !isNeverTouch(n, state.neverTouchBundleIDs) else { return }
+        state.neverTouchBundleIDs = (state.neverTouchBundleIDs + [n]).sorted()
+    }
+
+    static func removeNeverTouch(_ id: String, state: AppState) {
+        state.neverTouchBundleIDs.removeAll { NeverTouchApps.normalize($0) == NeverTouchApps.normalize(id) }
+    }
+
+    struct RunningAppChoice: Identifiable {
+        var bundleID: String
+        var name: String
+        var id: String { bundleID }
+    }
+
+    /// Running apps that expose a bundle id, for the Never touch picker.
+    static func runningAppChoices(excluding list: [String]) -> [RunningAppChoice] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let excluded = NeverTouchApps.normalized(list)
+        var seen = Set<String>()
+        var out: [RunningAppChoice] = []
+        for app in NSWorkspace.shared.runningApplications where app.processIdentifier != own {
+            guard let raw = app.bundleIdentifier, !raw.isEmpty else { continue }
+            let id = NeverTouchApps.normalize(raw)
+            guard !excluded.contains(id), seen.insert(id).inserted else { continue }
+            out.append(RunningAppChoice(bundleID: id, name: app.localizedName ?? id))
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
