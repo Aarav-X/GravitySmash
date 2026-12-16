@@ -138,6 +138,12 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Background AX hit test and row/cell selection, replaceable in tests so
+    /// no real app is needed.
+    public var backgroundHit: (pid_t, CGPoint) -> AXNode? = { pid, p in
+        AXNode.application(pid: pid).elementOrDeepest(at: p)
+    }
+    public var axSelect: (AXNode) -> Bool = { $0.selectByAX() }
     /// Private mode: the process instance capture is bound to (the app the
     /// user shares). The session sets it; nil falls back to the target app
     /// by name, taken once per command.
@@ -432,7 +438,7 @@ public final class Executor {
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
-            if let p = cursor, let hit = app.elementOrDeepest(at: p) {
+            if let p = cursor, let hit = backgroundHit(pid, p) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
@@ -484,6 +490,10 @@ public final class Executor {
                 let t = clock.now()
                 guard n.perform(kAXPressAction) else { return nil }
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
+            }
+            if axSelect(n) {
+                let t = clock.now()
+                return ExecOutcome(ok: true, via: "ax-select", postedAt: t, observed: n.summary, planned: planned, cursor: cursor)
             }
             node = n.parent
         }
