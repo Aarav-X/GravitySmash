@@ -259,8 +259,11 @@ impl WinCapture {
     pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
         let mut session = 0u32;
         // SAFETY: plain out-parameter call on this process's own id.
-        let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.ok().map(|_| session);
-        let supported = GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0));
+        let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
+            .ok()
+            .map(|_| session);
+        let supported =
+            GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0));
         if let Some(why) = frame::capture_unavailable(session, supported) {
             return Err(why);
         }
