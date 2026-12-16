@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .config import Config, ConfigError, load_config, split_spec
+from .config import Config, ConfigError, load_config, normalize_language, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -47,8 +47,6 @@ def _config_from_args(args) -> Config:
         "pointer": getattr(args, "pointer", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
-    from .audio.stt import normalize_language
-
     try:
         cfg.stt_language = normalize_language(cfg.stt_language)
     except ValueError as exc:
