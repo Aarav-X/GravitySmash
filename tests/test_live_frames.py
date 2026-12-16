@@ -22,7 +22,7 @@ def screen(t, x=None):
     return Frame(encode_jpeg(image), *image.size, t)
 
 
-def replay(monkeypatch, frames, *, until, fps=1.0, active=True, first_send_s=0.0, refuse=None):
+def replay(monkeypatch, frames, *, until, fps=1.0, active=True, first_send_s=0.0, refuse=None, frames_held=None):
     """Feed captures during both waits and sends. Stop at the virtual deadline."""
     now = 0.0
     ring = FrameRing()
@@ -30,7 +30,8 @@ def replay(monkeypatch, frames, *, until, fps=1.0, active=True, first_send_s=0.0
     backend = FakeLiveBackend()
     backend.max_fps = fps
     backend.prefers_crops = fps == 0.5  # Match Realtime's rate and crop preference.
-    agent = live.LiveAgent(SimpleNamespace(clock=clock, ring=ring), backend, None, None, busy_hold_s=until)
+    session = SimpleNamespace(clock=clock, ring=ring, frames_held=frames_held)
+    agent = live.LiveAgent(session, backend, None, None, busy_hold_s=until)
     if active:
         agent.last_tool_t = now
     attempts, sent = [], []
@@ -93,6 +94,12 @@ def test_live_keepalive_uses_a_frame_slot(monkeypatch, active, due):
     attempts, _, metrics = replay(monkeypatch, [screen(0), screen(65.125, 16)], until=69, active=active)
     assert attempts == [(0, 1), (65, 1), (due, 2)]
     assert metrics.frames_sent == 3
+
+
+def test_live_does_not_send_stale_keepalive_while_frames_are_held(monkeypatch):
+    attempts, _, metrics = replay(monkeypatch, [screen(0)], until=66, frames_held={"hold": True})
+    assert attempts == [(0, 1)]
+    assert metrics.frames_sent == 1
 
 
 def test_live_retries_a_declined_crop_without_advancing_the_baseline(monkeypatch):
