@@ -1896,7 +1896,10 @@ class Brain:
             restarts=guard.restarts,
         )
         if n_cmds == 0:
-            self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
+            # Name the first ignored line: a model that writes a shell line or a
+            # menu name every turn otherwise never learns why nothing ran.
+            ignored = f" {parser.prose[0][:160]!r} is not one of the listed commands." if parser.prose else ""
+            self.feedback.append("Your last reply had no valid command lines. Reply with commands only." + ignored)
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
         # App-response watchers keep running into the next turn: they only

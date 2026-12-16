@@ -163,6 +163,22 @@ def test_no_commands_produces_feedback():
     assert "no valid command lines" in provider.calls[1]["messages"][1].content
 
 
+def test_no_commands_feedback_names_the_first_ignored_line():
+    long = "echo " + "x" * 300
+    script = ["chmod u+x ~/scripts/run.sh\n~/scripts/run.sh\n", long + "\n", "click 10\n", 'done "ok"\n']
+    brain, provider, _, _ = make(script, max_turns=4)
+    asyncio.run(brain.run("t"))
+    second, third, fourth = (
+        next(line for line in c["messages"][1].content.splitlines() if line.startswith("Feedback: "))
+        for c in provider.calls[1:]
+    )
+    assert "Reply with commands only. 'chmod u+x ~/scripts/run.sh' is not one of the listed commands." in second
+    assert "'~/scripts/run.sh' is not" not in second
+    assert repr(long[:160]) in third and long[:161] not in third
+    # A rejected line is not prose: the sentence stays as it was.
+    assert "Reply with commands only." in fourth and "listed commands" not in fourth
+
+
 def test_note_and_task_commands_update_store():
     brain, provider, backend, _ = make(['note "the button is blue"\ntask add "second job"\ndone "ok"\n'])
     asyncio.run(brain.run("first job"))
