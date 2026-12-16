@@ -55,6 +55,11 @@ def crop_png(frame, a):
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
+    if cmd.verb == "inspect":
+        # inspect posts no input and crops its zoom from the frame this turn
+        # started on, so a screen that changes while the model is writing does
+        # not make it stale (#938).
+        return False
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
@@ -470,6 +475,13 @@ class SessionBrain(Brain):
             # A drawing the client could not show (over a password field, too
             # many on screen, drawing paused): the model gets the feedback
             # line, nothing was acted on, the run goes on.
+            return
+        if error and cmd.verb == "inspect" and timing.extra.get("verdict") != "deny":
+            # inspect posts no input, so a failure (a stale screen, or the client
+            # finding no app at the point) is feedback. It must not interrupt the
+            # turn and drop the lines after it (#938). A gate denial still does.
+            if hint := recoverable(error, s.mode):
+                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None

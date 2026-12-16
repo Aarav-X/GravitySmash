@@ -269,6 +269,9 @@ def test_region_freshness():
     s.media(frame(19, "red"))
     assert not stale(cmd, old, s.ring.newest(), old.t + 1)
     assert stale(cmd, old, s.ring.newest(), old.t + 2)
+    # inspect reads the turn's own frame and posts nothing, so the same change
+    # does not make it stale (#938).
+    assert not stale(parse_line("inspect 5 5 30 30"), old, s.ring.newest(), old.t + 2)
     s.tasks.close()
 
 

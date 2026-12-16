@@ -23,9 +23,10 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
-from test_server import ack, client, send, until
+from test_server import ack, client, frame, send, until
 
 import base64
+import json
 from io import BytesIO
 
 from PIL import Image
@@ -144,6 +145,79 @@ def test_refusal_gets_a_retry_even_if_early_step_done_would_pass(monkeypatch, fi
     result = asyncio.run(run())
     assert lines == [*sent, 'open "Safari"', 'done "opened Safari"']
     assert result.status == "done" and result.summary == "opened Safari"
+
+
+def test_a_changed_screen_does_not_fail_inspect(monkeypatch):
+    """#938: inspect posts no input and crops its zoom from the frame the turn
+    started on, so a screen that changes while the model is writing must not come
+    back as stale_target, and the done after it must still run."""
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+
+    started = asyncio.Event()
+
+    class Slow(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            seen.append(messages[-1].content)
+            started.set()  # the turn is holding its frame; a frame sent now is newer
+            await asyncio.sleep(1.8)  # past the 1.5 s freshness window
+            for line in ('inspect 0 0 40 40', 'done "read it"'):
+                yield line + "\n"
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Slow())
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+            await send(ws, "input.text.append", text="read the total")
+            await asyncio.wait_for(started.wait(), 3)
+            await ws.send(frame(18, "red"))
+            posted = []
+            state = None
+            async with asyncio.timeout(6):
+                while state is None:
+                    event = json.loads(await ws.recv())
+                    data = event["data"]
+                    if event["type"] == "computer.commands":
+                        for command in data["cmds"]:
+                            posted.append(command["line"])
+                            await ack(ws, command)
+                    elif event["type"] == "task.updated" and data["state"] in ("done", "stopped"):
+                        state = data["state"]
+            assert posted == ["inspect 0 0 40 40", 'done "read it"'], (posted, state)
+            assert state == "done"
+            assert not s.stopped and len(seen) == 1
+
+    asyncio.run(run())
+
+
+def test_a_refused_inspect_is_feedback_not_an_interrupt(monkeypatch):
+    """#938: when the client does refuse inspect (macOS Background returns
+    no_target_app with no app at the point), the planner hears why on the next
+    turn. The turn is not interrupted and the task does not stop."""
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [["inspect 0 0 40 40"], ['done "nothing there"']], seen)
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+            await send(ws, "input.text.append", text="read the total")
+            posted = (await until(ws, "computer.commands"))["cmds"][0]
+            assert posted["line"] == "inspect 0 0 40 40"
+            await refuse(ws, posted, "no_target_app")
+            done = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done["line"] == 'done "nothing there"'
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    feedback = seen[1][1]
+    assert "inspect 0 0 40 40 did not run (no_target_app)" in feedback
+    assert "The user interrupted" not in feedback
 
 
 def test_refusals_in_a_row_are_capped(monkeypatch):
