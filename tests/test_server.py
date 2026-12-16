@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -16,7 +17,7 @@ from freefall.config import Config
 from freefall.mcp import build
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server import Hub
+from freefall.server import Hub, serve, socket_path
 from freefall.server.session import HEADER, Session
 from freefall.server.dispatch import WireGate, stale
 from freefall.commands import parse_line
@@ -642,5 +643,27 @@ def test_session_create_rejects_malformed_displays(display):
                 await session.create({"modes": ["dry-run"], "displays": [display]})
         finally:
             await session.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Unix control socket")
+def test_serve_removes_its_unix_control_socket_on_exit(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    async def run():
+        task = asyncio.create_task(
+            serve("127.0.0.1", 0, Config(provider="fake", decider="fake", stt="fake:search"))
+        )
+        path = socket_path(0)
+        try:
+            async with asyncio.timeout(5):
+                while not path.exists():
+                    await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not path.exists()
 
     asyncio.run(run())
