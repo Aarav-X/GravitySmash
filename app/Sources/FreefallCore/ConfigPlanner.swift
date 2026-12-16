@@ -216,7 +216,11 @@ extension BrainLaunch {
     }
 
     static func parseConfigPlanner(_ text: String) throws -> ParsedConfig {
-        let cleaned = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+        // Swift treats CRLF as one grapheme, so split after normalizing both
+        // CRLF and bare CR line endings to LF.
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let cleaned = normalized.hasPrefix("\u{FEFF}") ? String(normalized.dropFirst()) : normalized
         var out = ParsedConfig()
         var section = ""
         var pendingBrackets = 0  // multiline arrays/inline tables in unknown keys

@@ -23,6 +23,18 @@ private func configState(_ configText: String?) throws -> (AppState, URL, UserDe
     return (state, dir, store, suite)
 }
 
+@Test func configPlannerAcceptsCRLFCommentsAndLiteralStrings() {
+    let text = "# managed by the gateway\r\nprovider = 'ollama:demo-model'\r\nmax_turns = 5\r\n"
+    guard case .ready(let planner) = BrainLaunch.resolveConfigText(text, path: "/tmp/config.toml") else {
+        Issue.record("expected a ready config plan")
+        return
+    }
+    #expect(planner.providerSpec == "ollama:demo-model")
+    #expect(planner.vendor == "ollama")
+    #expect(planner.model == "demo-model")
+    #expect(planner.baseURL == "http://localhost:11434/v1")
+}
+
 @MainActor
 @Test func configChoiceExplainsMissingFileBeforeStartingTheBrain() throws {
     let (state, dir, store, suite) = try configState(nil)
