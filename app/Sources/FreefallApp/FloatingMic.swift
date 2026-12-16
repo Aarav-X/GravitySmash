@@ -5,21 +5,24 @@ import SwiftUI
 /// An accessory window that leaves typing and focus with the app underneath.
 final class FloatingMicPanel: NSPanel {
     private let defaults: UserDefaults
-    private let toggleMic: () -> Void
+    private let state: AppState
     private let openSettings: () -> Void
     private var displayTimer: Timer?
     private var activeDisplay: CGDirectDisplayID?
     private var visibleArea = NSRect.zero
     private var pressedAt: NSPoint?
+    private enum Control: Equatable { case mic, stop(String), settings }
+    private var pressedControl: Control?
     private var pressedOrigin = NSPoint.zero
     private var dragged = false
     static let size = NSSize(width: 150, height: 42)
     static let settingsWidth: CGFloat = 32
+    static let activeMicWidth: CGFloat = 38
 
     init(state: AppState, openCommands: @escaping () -> Void, openSettings: @escaping () -> Void, hide: @escaping () -> Void) {
         defaults = state.defaults
         self.openSettings = openSettings
-        toggleMic = { state.toggleFloatingMic() }
+        self.state = state
         super.init(contentRect: NSRect(origin: .zero, size: Self.size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "Freefall microphone"
@@ -81,10 +84,17 @@ final class FloatingMicPanel: NSPanel {
         super.orderOut(sender)
     }
 
+    private func control(at x: CGFloat) -> Control {
+        if x >= frame.width - 3 - Self.settingsWidth { return .settings }
+        if x >= 3 + Self.activeMicWidth, let task = state.current { return .stop(task.id) }
+        return .mic
+    }
+
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown where !event.modifierFlags.contains(.control):
             pressedAt = convertPoint(toScreen: event.locationInWindow)
+            pressedControl = control(at: event.locationInWindow.x)
             pressedOrigin = frame.origin
             dragged = false
         case .leftMouseDragged, .leftMouseUp:
@@ -96,11 +106,14 @@ final class FloatingMicPanel: NSPanel {
             if event.type == .leftMouseUp {
                 pressedAt = nil
                 if dragged { placeOnDisplay(at: point, saveDrag: true) }
-                else if frame.contains(point) {
-                    let gearEdge = frame.maxX - 3 - Self.settingsWidth
-                    if start.x >= gearEdge && point.x >= gearEdge { openSettings() }
-                    else if start.x < gearEdge && point.x < gearEdge { toggleMic() }
+                else if frame.contains(point), let pressedControl, pressedControl == control(at: event.locationInWindow.x) {
+                    switch pressedControl {
+                    case .mic: state.toggleFloatingMic()
+                    case .stop: state.stop()
+                    case .settings: openSettings()
+                    }
                 }
+                pressedControl = nil
             }
         default:
             super.sendEvent(event)
@@ -134,16 +147,30 @@ struct FloatingMicView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(state.listening || state.live ? Color.white : P.ink2)
                     }.frame(width: 27, height: 27)
-                    Text(state.floatingMicLabel).font(T.label).foregroundStyle(P.ink)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                    if state.current == nil {
+                        Text(state.floatingMicLabel).font(T.label).foregroundStyle(P.ink)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .frame(width: state.current == nil ? nil : FloatingMicPanel.activeMicWidth)
             .accessibilityLabel(state.floatingMicAction)
             .accessibilityValue(state.floatingMicLabel)
             .help(state.floatingMicHelp)
+            if let task = state.current {
+                Button { state.stop() } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .font(T.label).foregroundStyle(P.cutaway)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop task")
+                .help("Stop “\(task.title)” and end voice capture")
+            }
             Button(action: openSettings) {
                 Image(systemName: "gearshape")
                     .foregroundStyle(.secondary)

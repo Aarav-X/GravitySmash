@@ -34,6 +34,17 @@ import Testing
     try mouse(.leftMouseDown, gear)
     try mouse(.leftMouseUp, gear)
     #expect(settingsOpened == 1 && !state.needsDisclosure && !state.floatingRequested)
+    let stop = NSPoint(x: 72, y: 20)
+    state.tasks = [TaskRecord(id: "first", title: "Fixture task", state: "active", started: Date(), mode: "dry-run")]
+    state.pendingText = ["queued input"]
+    try mouse(.leftMouseDown, stop)
+    state.tasks[0].id = "replacement"
+    try mouse(.leftMouseUp, stop)
+    #expect(state.pendingText.count == 1 && !state.needsDisclosure)
+    try mouse(.leftMouseDown, stop)
+    try mouse(.leftMouseUp, stop)
+    #expect(state.pendingText.isEmpty && !state.needsDisclosure)
+    state.tasks = []
     try mouse(.leftMouseDown, mic)
     try mouse(.leftMouseDragged, NSPoint(x: 58, y: 40))
     #expect(panel.frame.origin == NSPoint(x: 118, y: 100))
