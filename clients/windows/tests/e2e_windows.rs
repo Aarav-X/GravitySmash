@@ -426,3 +426,54 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// Password fields are found for masking on a real desktop: the fixture's
+/// Password field is reported by its bounds, inside the fixture's window.
+#[test]
+fn the_targets_password_field_is_found_for_masking() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let fx = fixture();
+    let target = TargetBinding {
+        pid: fx.pid,
+        start_time: win::probe::start_time(fx.pid).expect("fixture start time"),
+    };
+    let mut b = win::backends(Some(target), true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rects = loop {
+        match b.ax.secure_fields(Some(target)) {
+            Ok(r) if !r.is_empty() => break r,
+            other => assert!(Instant::now() < deadline, "no password field found: {other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(1100)); // past the scan's reuse time
+    };
+    eprintln!("mask e2e: {rects:?}");
+    let windows: Vec<[f64; 4]> = b
+        .capture
+        .windows()
+        .into_iter()
+        .filter(|w| w.owner == target)
+        .map(|w| w.rect)
+        .collect();
+    for r in &rects {
+        assert!(
+            windows
+                .iter()
+                .any(|w| r[0] >= w[0] && r[1] >= w[1] && r[0] + r[2] <= w[0] + w[2] && r[1] + r[3] <= w[1] + w[3]),
+            "{r:?} is outside the fixture's windows {windows:?}"
+        );
+    }
+    // The frame with that mask still captures.
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "fixture".into(),
+    };
+    let mut plan = privacy::plan_capture(&scope, bounds, &b.capture.windows()).unwrap();
+    plan.mask = rects;
+    let frame = b.capture.grab(1, &plan).unwrap();
+    assert!(frame.width > 0 && !frame.jpeg.is_empty());
+}
