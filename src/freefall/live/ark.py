@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import re
+from collections import deque
 
 from ..audio.stt import pcm_to_wav
 from ..audio.utterance import clean_transcript, is_stop
@@ -72,6 +73,12 @@ class ArkConversation:
             max_utterance_s=self.max_seconds,
         )
         self.partial = bytearray()
+        # Track the quiet time needed if Stop arrives now, even before a
+        # full utterance opens. Only use it to gate audio after a cut.
+        self._pause_samples = self.vad.hangover_ms * (self.rate // 1000)
+        self._pause_left = 0
+        self._power = deque([0] * (self.rate // 100))  # 10 ms of sample energies
+        self._total_power = self._near_power = 0
         self.discard = False
         self.generation = 0
         self.closed = False
@@ -112,29 +119,76 @@ class ArkConversation:
             # A missing word can reverse an instruction. Wait for a real pause.
             self._discard_audio(gap=True)
             raise ValueError("Expected at most two seconds of PCM16")
-        block_size = self.rate * 2 // 25  # 40 ms, independent of packet boundaries
+        block_samples = self.rate // 25  # 40 ms, independent of packet boundaries
         self.partial.extend(pcm)
-        while len(self.partial) >= block_size:
-            block = bytes(self.partial[:block_size])
-            del self.partial[:block_size]
+        while self.partial:
+            # 700 ms ends in the middle of a 40 ms block. Count the last
+            # quiet samples separately so the next phrase cannot erase them.
+            count = min(block_samples, self._pause_left) if self.discard else block_samples
+            size = 2 * count
+            if len(self.partial) < size or not self._track_pause(count, wait=True):
+                break
+            block = bytes(self.partial[:size])
+            del self.partial[:size]
+            if self.discard:
+                self.discard = self._pause_left > 0
+                continue
             for event in self.vad.feed(block, emit_speech=False):
-                if event.kind == "start" and not self.discard:
+                if event.kind == "start":
                     self._begin()
                 elif event.kind == "end":
                     too_long = len(event.pcm) >= self.rate * 2 * self.max_seconds
-                    if not self.discard:
-                        self.turn = self._spawn(
-                            self._finish(self.generation, self.ready, None if too_long else event.pcm)
-                        )
+                    self.turn = self._spawn(self._finish(self.generation, self.ready, None if too_long else event.pcm))
                     # A forced cutoff is not a sentence boundary. Never run the tail alone.
-                    self.discard = too_long
-            if self.discard and self.vad.paused:
-                self.discard = False
+                    self.discard = too_long and self._pause_left > 0
+
+    def _track_pause(self, count: int, *, wait: bool) -> bool:
+        """Count silence since the last voiced sample, independently of packet alignment.
+
+        A possible onset on the very last sample may need more input. In
+        that case return False without consuming the block or changing state.
+        """
+        if not count:
+            return True
+        samples = memoryview(self.partial).cast("h")
+        floor = (32768 * 10 ** (self.vad.threshold_db / 20)) ** 2
+        width = len(self._power)
+        short = self.rate // 1000
+        at_edge = False
+        if self.discard and count == self._pause_left and samples[count - 1] ** 2 > max(floor, max(self._power)):
+            # Confirm a new peak both locally and over the full window.
+            # A lone spike followed by quiet must not absorb the next word.
+            edge = samples[count - 1 : count - 1 + width]
+            if wait and len(edge) < width:
+                return False
+            near = edge[:short]
+            at_edge = sum(x * x for x in near) > len(near) * floor and sum(x * x for x in edge) > len(edge) * floor
+
+        # A rolling window sees a soft onset straddling two blocks. Ignore
+        # isolated weak peaks that merely inherit energy from a prior word.
+        required = width * floor
+        for sample in samples[:count]:
+            power = sample * sample
+            self._near_power += power - self._power[-short]
+            self._total_power += power - self._power.popleft()
+            self._power.append(power)
+            if (
+                self._total_power > required
+                and power > floor
+                and (self._power[-2] > floor or self._near_power > short * floor)
+            ):
+                self._pause_left = self._pause_samples
+            elif self._pause_left:
+                self._pause_left -= 1
+        if at_edge:
+            self._pause_left = self._pause_samples
+        return True
 
     def _begin(self):
         s = self.s
         if s.stopping or s.guard_tripped() or s.acting or (s.job and not s.job.done() and s.job is not self.job):
-            self.discard = True
+            self.vad.clear_utterance()
+            self.discard = self._pause_left > 0
             return
         self.generation += 1
         self.scope, self.previous_job = self._scope(), s.job
@@ -231,10 +285,15 @@ class ArkConversation:
                 await s.label("Listening")
 
     def _discard_audio(self, *, gap: bool = False) -> None:
-        interrupted = self.vad.interrupt(None if gap else bytes(self.partial))
+        if gap:
+            self._pause_left = self._pause_samples
+        else:
+            self._track_pause(len(self.partial) // 2, wait=False)
+        self._power = deque([0] * len(self._power))
+        self._total_power = self._near_power = 0
+        self.vad.clear_utterance()
         self.partial.clear()
-        # A second Stop can complete the pause in the middle of a block.
-        self.discard = interrupted or (self.discard and not self.vad.paused)
+        self.discard = self._pause_left > 0
 
     def cancel_tools(self) -> list[asyncio.Task]:
         self.generation += 1

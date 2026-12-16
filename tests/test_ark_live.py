@@ -3,6 +3,8 @@
 import asyncio
 import base64
 import json
+import math
+import struct
 from types import SimpleNamespace
 
 import httpx
@@ -400,6 +402,107 @@ def test_repeated_stop_counts_only_silence_since_the_cut(session, bad_size):
         await s.stop()
         assert not s.live.discard
         await s.close()
+
+    asyncio.run(run())
+
+
+def clips_after_stop(session, monkeypatch, tail, gap, fresh, pause_ms=700):
+    """Cut the first word, then feed its tail and a new phrase across 40 ms packets."""
+    s = session
+    clips = []
+
+    async def recognize(_, pcm, rate):
+        clips.append(pcm)
+        return "cancel"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        s.cfg.live_silence_ms = pause_ms
+        await s.live_start(ARK_SEED)
+        try:
+            microphone(s, WORD[:960])  # 20 ms onset
+            await s.stop()
+            s.media(frame(seq=18))
+            pcm = tail + gap + fresh + bytes(48 * (pause_ms + 80))
+            for offset in range(0, len(pcm), 1920):
+                microphone(s, pcm[offset : offset + 1920])
+            if s.live.turn:
+                await s.live.turn
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+    return clips
+
+
+@pytest.mark.parametrize(
+    "pause_ms, tail_samples",
+    [(700, 960), (720, 960), (740, 960), (760, 960), (700, 480), (700, 492), (2000, 960)],
+)
+def test_new_sentence_after_an_exact_pause(session, monkeypatch, pause_ms, tail_samples):
+    tail = b"\x00\x10" * tail_samples
+    clips = clips_after_stop(session, monkeypatch, tail, bytes(48 * pause_ms), WORD, pause_ms)
+    assert len(clips) == 1 and WORD in clips[0]
+    assert b"\x00\x10" not in clips[0]
+
+
+@pytest.mark.parametrize("silence_samples", [16_799, 16_800, 16_801])
+@pytest.mark.parametrize("soft_tail", [True, False])
+def test_soft_speech_at_either_edge_of_the_pause(session, monkeypatch, silence_samples, soft_tail):
+    # 700 ms is exactly 16,800 samples. One missing sample still joins the words.
+    tail = (b"\xf0\x00" if soft_tail else b"\x00\x10") * 492  # 20.5 ms
+    fresh = WORD if soft_tail else b"\xf0\x00" * 5760
+    clips = clips_after_stop(session, monkeypatch, tail, bytes(2 * silence_samples), fresh)
+    if silence_samples < 16_800:
+        assert not clips
+    else:
+        assert len(clips) == 1 and fresh in clips[0]
+        assert tail[:2] not in clips[0]
+
+
+@pytest.mark.parametrize("silence_samples", [16_799, 16_800])
+def test_pause_after_a_zero_crossing(session, monkeypatch, silence_samples):
+    # The 200 Hz tail crosses zero at sample 480 but continues for 12 more samples.
+    tail = b"".join(struct.pack("<h", round(400 * math.sin(2 * math.pi * i / 120))) for i in range(492))
+    clips = clips_after_stop(session, monkeypatch, tail, bytes(2 * silence_samples), WORD)
+    assert len(clips) == int(silence_samples >= 16_800)
+
+
+@pytest.mark.parametrize("extra_ms", [0, 5, 100])
+def test_isolated_noise_peaks_do_not_hold_a_cancelled_turn_open(session, monkeypatch, extra_ms):
+    # One sample above the level threshold per millisecond, with quiet gaps.
+    room = (bytes(46) + b"\xf0\x00") * 700 + bytes(48 * extra_ms)
+    clips = clips_after_stop(session, monkeypatch, b"\x00\x10" * 960, room, WORD)
+    assert len(clips) == 1 and WORD in clips[0]
+
+
+@pytest.mark.parametrize("lead_ms, onset_ms, silence_ms", [(820, 20, 0), (820, 20, 420), (805, 10, 10)])
+def test_stop_remembers_a_quiet_onset_even_after_pre_roll(session, monkeypatch, lead_ms, onset_ms, silence_ms):
+    s = session
+    calls = []
+
+    async def recognize(_, pcm, rate):
+        calls.append(pcm)
+        return "cancel"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        try:
+            # -42.7 dBFS alone, but below -45 when pooled with the preceding silence.
+            microphone(s, bytes(48 * lead_ms) + b"\xf0\x00" * (24 * onset_ms) + bytes(48 * silence_ms))
+            await s.stop()
+            s.media(frame(seq=18))
+            microphone(s)
+            if s.live.turn:
+                await s.live.turn
+            assert not calls
+            microphone(s)
+            await s.live.turn
+            assert len(calls) == 1
+        finally:
+            await s.close()
 
     asyncio.run(run())
 
