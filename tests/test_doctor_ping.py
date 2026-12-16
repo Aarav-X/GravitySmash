@@ -104,6 +104,7 @@ def test_ping_retries_with_larger_budget_for_reasoning_models(monkeypatch):
     ok, msg = asyncio.run(cli._ping("openai-compatible:test", SimpleNamespace()))
     assert ok is True
     assert "reply 'ok'" in msg
+    assert "retried 512-token budget" in msg
     assert budgets == [20, 512]
 
 
