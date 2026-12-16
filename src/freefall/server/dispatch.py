@@ -190,7 +190,7 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
-        if cmd.verb in ("task", "note"):
+        if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
             res = await super().execute(cmd, frame)
@@ -223,6 +223,10 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+            if cmd.args.get("ax_only"):
+                # The line took the gate's fast path: no click or keys at the
+                # element's centre if AX focus fails (ax_focus_failed).
+                item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
@@ -378,6 +382,8 @@ class SessionBrain(Brain):
         await super()._dispatch(cmd, timing, frame, assessment)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
+        if timing.extra.get("repeat_skipped"):
+            return  # The repeat guard skips this line. A different action may follow.
         error = timing.extra.get("error")
         if error and cmd.verb in draw.ALL_DRAW_VERBS:
             # A drawing the client could not show (over a password field, too
@@ -386,6 +392,8 @@ class SessionBrain(Brain):
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
+            # A previous click may have succeeded. Its screen cannot verify the refused step.
+            self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
@@ -397,6 +405,8 @@ class SessionBrain(Brain):
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
+        elif cmd.verb == "note":
+            await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
 
