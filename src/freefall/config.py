@@ -467,7 +467,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+            try:
+                setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+            except ConfigError:
+                # Invalid env value: keep default and warn via stderr
+                print(f"warning: {env}='{raw}' is invalid, using default", file=__import__('sys').stderr)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))

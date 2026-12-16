@@ -379,6 +379,11 @@ PERM_PANES = {
 def _host_app() -> str:
     """Plain name of the app that owns this terminal's permissions."""
     term = os.environ.get("TERM_PROGRAM", "")
+    if term and term not in {"Apple_Terminal", "iTerm2", "Windows-Terminal"}:
+        # Invalid TERM_PROGRAM: use empty and warn
+        import sys
+        print(f"warning: TERM_PROGRAM=\"{term}\" is unexpected, using default", file=sys.stderr)
+        term = ""
     return {
         "Apple_Terminal": "Terminal",
         "iTerm.app": "iTerm",
