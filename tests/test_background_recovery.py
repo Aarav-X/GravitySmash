@@ -23,6 +23,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
+from test_routines import app
 from test_server import ack, client, send, until
 
 import base64
@@ -270,6 +271,32 @@ def test_earlier_tasks_expire_and_do_not_cross_a_mode_change(monkeypatch):
             assert s.history == []
             s.mode = "background"
             assert s.history == [] and s._history == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("via", ["set_mode", "instant"])
+def test_switching_back_without_planning_forgets_earlier_tasks(tmp_path, monkeypatch, via):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            s = client.session
+            model = FakeProvider(script=['done "found a train"\n', 'done "reviewed"\n'])
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: model)
+            await client.receive("memory.set", text="Use English.")
+            await client.ask("look up train times")
+            # Neither path reads the planner's history between the two switches.
+            for mode in ("dry-run", "background"):
+                if via == "set_mode":
+                    await s.call("set_mode", mode=mode)
+                else:
+                    await s.call("run_task", text="next tab", mode=mode)
+                    await s.job
+                assert s.mode == mode
+            await client.ask("review itinerary")
+            assert not s.stopped and len(model.calls) == 2
+            prompt = model.calls[-1]["messages"][-1].content
+            assert "Use English." in prompt
+            assert HISTORY_START not in prompt
 
     asyncio.run(run())
 
