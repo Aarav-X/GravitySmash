@@ -21,11 +21,15 @@ public struct CapturedFrame: Sendable {
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
+    /// When ScreenCaptureKit captured the pixels (session clock, at most `ts`);
+    /// nil when unknown, e.g. the gray placeholder frame.
+    public var captured: Double?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
-                  region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows)
+                  region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
+                  captured: captured.map { min($0, ts) })
     }
 }
 
@@ -160,12 +164,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
-            if options.includeOwnWindows {
-                filter = SCContentFilter(display: scDisplay, excludingWindows: [])
-            } else {
-                let own = content.applications.filter { $0.processID == me }
-                filter = SCContentFilter(display: scDisplay, excludingApplications: own, exceptingWindows: [])
-            }
+            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
+            followDrawLayer(scDisplay)
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
@@ -293,7 +293,42 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return display
     }
 
+    /// The whole display, with Freefall's own windows left out except the
+    /// drawing layer while the model may see its drawings (OwnWindowFilter).
+    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
+        let layer = OwnWindows.drawLayer()
+        let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+        switch choice {
+        case .excludeApp(let except):
+            let own = content.applications.filter { $0.processID == me }
+            let keep = content.windows.filter { except.contains($0.windowID) }
+            return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
+        case .excludeWindows(let ids):
+            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+        }
+    }
+
+    var drawObserver: NSObjectProtocol?
+
+    /// The drawing panels were rebuilt or the user hid or showed them to the
+    /// model: rebuild the filter of a running full-display capture.
+    func followDrawLayer(_ d: SCDisplay) {
+        guard drawObserver == nil else { return }
+        let includeOwn = options.includeOwnWindows
+        drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
+                                                              queue: .main) { [weak self] _ in
+            guard let self, let s = self.stream else { return }
+            Task {
+                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                else { return }
+                let me = ProcessInfo.processInfo.processIdentifier
+                try? await s.updateContentFilter(Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me))
+            }
+        }
+    }
+
     public func stop() {
+        if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
         stopLock.lock()
         _stopped = true
         stopLock.unlock()
@@ -314,11 +349,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         refreshRegionIfDue()
         let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         // This frame's own geometry: masking and mapping never use another config's.
-        guard let area = geometry(of: pb, displayTime: (info?[.displayTime] as? NSNumber)?.uint64Value) else { return }
+        let displayTime = (info?[.displayTime] as? NSNumber)?.uint64Value
+        guard let area = geometry(of: pb, displayTime: displayTime) else { return }
+        // When these pixels were on screen (an idle frame: nothing changed
+        // since), so the brain can place the frame after an input it saw
+        // posted even when the frame beats that input's acknowledgement.
+        let captured = displayTime.flatMap { clock.at(hostTicks: $0) }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
         if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
             if status != .idle { return }
-            heartbeatIfDue(pb, area: area)
+            heartbeatIfDue(pb, area: area, captured: captured)
             return
         }
         framesSeen += 1
@@ -332,16 +372,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area)
+            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
         }
     }
 
-    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry) {
+    func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
         guard clock.now() - lastSent >= options.heartbeat else { return }
-        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area)
+        emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
     }
 
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry) {
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
         guard !stopped else { return }
         let jpeg: Data?
         var windows: Int?
@@ -361,7 +401,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             jpeg = Self.jpeg(pb, quality: options.jpegQuality, context: ci)
         }
         guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows)
+        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -408,13 +448,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?, captured: Double? = nil) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows))
+                              cropped: area != fullDisplay, windows: windows, captured: captured))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

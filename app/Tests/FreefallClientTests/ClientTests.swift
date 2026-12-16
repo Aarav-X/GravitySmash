@@ -1,3 +1,4 @@
+import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -8,6 +9,30 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    // MARK: Self-test session switches
+
+    @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {
+        let cfg = SessionConfig()
+        #expect(cfg.captureEnabled && cfg.inputTap && !cfg.blankFrames && cfg.flyToTargets)
+        #expect(!cfg.speakLive && cfg.speech == nil)  // spoken replies are opt-in
+        #expect(!ClientSession(config: cfg).speakLive)
+        let jpeg = try #require(ClientSession.grayJPEG(width: 64, height: 40))
+        #expect(jpeg.prefix(2) == Data([0xFF, 0xD8]))
+        #expect(ClientSession.grayJPEG(width: 0, height: 40) == nil)
+    }
+
+    @Test func frameMetaSaysWhenThePixelsWereCapturedNeverAfterTs() throws {
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 64, heightPt: 40, scale: 1)
+        func meta(_ captured: Double?) throws -> [String: Any] {
+            let f = CapturedFrame(jpeg: Data(), seq: 3, ts: 2.0, width: 64, height: 40, display: display, changedRect: [],
+                                  captured: captured)
+            return try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(f.meta)) as? [String: Any])
+        }
+        #expect(try meta(1.75)["captured"] as? Double == 1.75)
+        #expect(try meta(2.5)["captured"] as? Double == 2.0)  // clamped to ts
+        #expect(try meta(nil)["captured"] == nil)  // older brains see the same meta as before
+    }
+
     // MARK: Executor, dry-run
 
     @Test func wireModeCannotUpgradeInput() {
@@ -66,6 +91,36 @@ import Testing
         let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
         #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
+    }
+
+    @Test func fastPathLineNeverFallsBackToAClickAtTheCentre() {
+        // `ax_only` (the brain's fast safety path): a field that refuses AX
+        // focus is refused, with nothing clicked or typed, in every mode.
+        for mode in [InputMode.background, .drive] {
+            let poster = RecordingPoster()
+            let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
+            e.frontmostPID = { 42 }
+            let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axOnly: true, axInsert: { nil },
+                                        clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
+            #expect(!out.ok && out.error == "ax_focus_failed")
+            #expect(poster.log.isEmpty && e.postedCount == 0)
+        }
+        // Drive mode with the target not frontmost would need a click to bring it forward: refused too.
+        let poster = RecordingPoster()
+        let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+        e.frontmostPID = { 999 }
+        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axOnly: true, axInsert: { nil },
+                                    clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
+        #expect(!out.ok && out.error == "ax_focus_failed" && poster.log.isEmpty)
+        // Without the flag (the normal path) the click fallback is unchanged.
+        var clicks = 0
+        let normal = Executor(mode: .background, targetApp: "FixtureApp", poster: RecordingPoster())
+        _ = normal.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
+                                   clickCenter: { clicks += 1; return ExecOutcome(ok: false, error: "stub", via: "none") })
+        #expect(clicks == 1)
+        // The wire field decodes.
+        let wire = try? JSONDecoder().decode(WireCommand.self, from: Data(#"{"cmd_id":"c","line":"press #1","ax_only":true}"#.utf8))
+        #expect(wire?.ax_only == true)
     }
 
     @Test func backgroundTypeIntoElementKeepsItsKeyFallback() {
@@ -350,6 +405,40 @@ import Testing
         #expect(ex.releaseAll().isEmpty)
     }
 
+    @Test func aStopLetsGoWhereTheButtonWentDown() {
+        // Esc twice, a takeover or a closed connection mid-drag: letting go
+        // over whatever the pointer was dragged onto would fire it.
+        let rec = RecordingPoster()
+        let ex = Executor(mode: .drive, poster: rec)
+        let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        #expect(ex.execute(.move(x: 10, y: 72), mapping: m).ok)
+        let down = rec.log.last!.0  // where the pointer was when the button went down
+        #expect(ex.execute(.holdMouse(button: .left), mapping: m).ok)
+        #expect(ex.execute(.move(x: 70, y: 74), mapping: m).ok)
+        #expect(rec.log.last!.0.x != down.x)  // dragged away from it
+        #expect(ex.releaseAll() == ["mouse_left"])
+        let tail = rec.log.suffix(2).map(\.0)
+        #expect(tail.map(\.kind) == [.mouseDrag, .mouseUp])
+        #expect(tail.allSatisfy { $0.x == down.x && $0.y == down.y })
+        #expect(ex.held.isEmpty && ex.pressedAt == nil)
+    }
+
+    @Test func aReleaseLineStillLetsGoWhereThePointerIs() {
+        // `release mouse` and `release all` from the brain end a drag where
+        // it was taken: only a stop goes back.
+        let rec = RecordingPoster()
+        let ex = Executor(mode: .drive, poster: rec)
+        let m = Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1))
+        _ = ex.execute(.move(x: 10, y: 72), mapping: m)
+        _ = ex.execute(.holdMouse(button: .left), mapping: m)
+        _ = ex.execute(.move(x: 70, y: 74), mapping: m)
+        #expect(ex.execute(.release(key: "all"), mapping: m).ok)
+        let last = rec.log.last?.0
+        #expect(last?.kind == .mouseUp && last?.x == nil)
+        #expect(ex.held.isEmpty && ex.pressedAt == nil)
+        #expect(ex.releaseAll().isEmpty)
+    }
+
     @Test func pointerCommandWithoutFrameFails() {
         let ex = Executor(mode: .dryRun, poster: RecordingPoster())
         let out = ex.execute(.click(x: 1, y: 1, button: .left, count: 1), mapping: nil)
@@ -403,6 +492,29 @@ import Testing
         tap.handle(UserInputTap.observe(.keyDown, event(.keyDown, key: 53), time: 2.0)!)
         tap.handle(UserInputTap.observe(.keyDown, event(.keyDown, key: 53), time: 2.5)!)
         #expect(seen == [.interrupt, .killAll])
+    }
+
+    func flagsEvent(_ flags: CGEventFlags) -> CGEvent {
+        let ev = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: true)!
+        ev.type = .flagsChanged
+        ev.flags = flags
+        return ev
+    }
+
+    @Test func tapIgnoresRepeatedModifierStateButNotARealPress() {
+        let tap = UserInputTap(clock: SessionClock())
+        tap.agentBusy = { true }
+        var seen: [InputArbiter.Decision] = []
+        tap.onDecision = { d, _ in seen.append(d) }
+        // Karabiner-style sync with nothing held (#371), side and
+        // non-coalesced bits set: not a change.
+        let noise = flagsEvent(CGEventFlags(rawValue: CGEventFlags.maskNonCoalesced.rawValue | 0x2))
+        #expect(UserInputTap.observe(.flagsChanged, noise, time: 1)?.flags == 0)
+        tap.handle(UserInputTap.observe(.flagsChanged, noise, time: 1)!)
+        #expect(seen.isEmpty)
+        // The user presses shift during the run: takes over.
+        tap.handle(UserInputTap.observe(.flagsChanged, flagsEvent(.maskShift), time: 2)!)
+        #expect(seen == [.interrupt])
     }
 
     @Test @MainActor func firstMicrophoneClickRequestsAccessAndUpdatesStatus() async {
@@ -581,6 +693,17 @@ import Testing
         #expect(m.confirm == nil)
     }
 
+    @Test func confirmWaitUsesTheShorterOfBrainAndSettings() {
+        #expect(ClientSession.confirmWait(requested: 60, limit: 3) == 3)
+        #expect(ClientSession.confirmWait(requested: 60, limit: 10) == 10)
+        #expect(ClientSession.confirmWait(requested: 5, limit: 10) == 5)
+        #expect(ClientSession.confirmWait(requested: .nan, limit: 3) == 3)
+        #expect(ClientSession.confirmWait(requested: 60, limit: 0) == 10)
+        var cfg = SessionConfig()
+        cfg.confirmCountdown = 3
+        #expect(ClientSession(config: cfg).confirmCountdown == 3)
+    }
+
     @Test func leavingTheWaitingStateAnswersNoOnce() {
         let m = BuddyModel()
         var answers: [(String, Bool)] = []
@@ -660,5 +783,148 @@ import Testing
             }
         }
         #expect(code != nil && code! < 128)
+    }
+
+    // MARK: Regression tests for axType duplicate insertion
+
+    @Test func axTypeWaitsForAsyncChromiumSelectedTextInsteadOfDuplicating() {
+        // Electron/Chromium `contenteditable` starts with `"\n"` and applies
+        // `kAXSelectedTextAttribute` asynchronously across renderer IPC.
+        // Without settling, `axType` saw stale `"\n"`, called `kAXValueAttribute`,
+        // returned nil, and fell back to `pid-events`, inserting the text twice.
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.05
+        var sleeps = 0
+        ex.axTypeSleep = { _ in sleeps += 1 }
+
+        var readsAfterSet = 0
+        var setCalls: [(String, String)] = []
+        let phrase = "Push-to-talk is working now."
+        let field = Executor.AXTextField(
+            readValue: {
+                if setCalls.isEmpty { return "\n" }
+                readsAfterSet += 1
+                // Stale for the first 2 reads, then updated by renderer IPC.
+                return readsAfterSet >= 3 ? "\(phrase)\n" : "\n"
+            },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, value in
+                setCalls.append((attr, value))
+                return true
+            }
+        )
+
+        let out = ex.axType(phrase, field: field, planned: [])
+        #expect(out?.ok == true)
+        #expect(out?.via == "ax-insert")
+        #expect(setCalls.count == 1 && setCalls[0].0 == kAXSelectedTextAttribute)
+        #expect(sleeps == 2)
+    }
+
+    @Test func axTypeAcceptsNormalizedContentEditableAXValue() {
+        // When `AXSelectedText` is unsupported and `before` is the empty-block
+        // sentinel `"\n"`, drop the sentinel instead of writing `"\n" + text`,
+        // and accept normalized `text + "\n"` after settling instead of falling
+        // through to `pid-events` and duplicating the text.
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.05
+        ex.axTypeSleep = { _ in }
+
+        var readsAfterSet = 0
+        var setCalls: [(String, String)] = []
+        let phrase = "Hello from dictation."
+        let field = Executor.AXTextField(
+            readValue: {
+                if setCalls.isEmpty { return "\n" }
+                readsAfterSet += 1
+                return readsAfterSet >= 2 ? "\(phrase)\n" : "\n"
+            },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { attr, value in
+                setCalls.append((attr, value))
+                return true
+            }
+        )
+
+        let out = ex.axType(phrase, field: field, planned: [])
+        #expect(out?.ok == true)
+        #expect(out?.via == "ax-value")
+        #expect(setCalls.count == 1 && setCalls[0].0 == kAXValueAttribute)
+        #expect(setCalls[0].1 == phrase)
+
+        // Preserve real multi-line prefixes (non-empty draft ending in newline).
+        var multiWritten: String?
+        let multiField = Executor.AXTextField(
+            readValue: { multiWritten ?? "line 1\n" },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { _, value in multiWritten = value; return true }
+        )
+        let multiOut = ex.axType("line 2", field: multiField, planned: [])
+        #expect(multiOut?.ok == true && multiOut?.via == "ax-value")
+        #expect(multiWritten == "line 1\nline 2")
+    }
+
+    @Test func axTypeAcceptsNBSPNormalizationAndSecureFieldsWithoutFallback() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.03
+        ex.axTypeSleep = { _ in }
+
+        // Contenteditable normalizing spaces to NBSP (U+00A0).
+        var wrote = false
+        let nbspField = Executor.AXTextField(
+            readValue: { wrote ? "hello\u{00A0}world\n" : "\n" },
+            isSettable: { $0 == kAXSelectedTextAttribute },
+            set: { _, _ in wrote = true; return true }
+        )
+        let nbspOut = ex.axType("hello world", field: nbspField, planned: [])
+        #expect(nbspOut?.ok == true && nbspOut?.via == "ax-insert")
+
+        // Secure field never returns plaintext in AXValue; must not fall back and double-type.
+        var secureSets = 0
+        let secureField = Executor.AXTextField(
+            isSecure: true,
+            readValue: { "" },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { _, _ in secureSets += 1; return true }
+        )
+        let secureOut = ex.axType("secret", field: secureField, planned: [])
+        #expect(secureOut?.ok == true && secureOut?.via == "ax-insert")
+        #expect(secureOut?.observed["value"] == nil)
+        #expect(secureSets == 1)
+
+        // Genuine AX no-op still returns nil so pid-events fallback remains available.
+        var noopSets = 0
+        let noopField = Executor.AXTextField(
+            readValue: { "" },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { _, _ in noopSets += 1; return true }
+        )
+        #expect(ex.axType("hello", field: noopField, planned: []) == nil)
+        #expect(noopSets == 2)
+    }
+
+    @Test func axTypeRequiresCountIncreaseWhenAppendingDuplicateTextViaAXValue() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        // Field already contains "hello"; if AXValue stays "hello!" without adding a second "hello", do not falsely accept.
+        var changed = false
+        let field = Executor.AXTextField(
+            readValue: { changed ? "hello!" : "hello" },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { _, _ in changed = true; return true }
+        )
+        #expect(ex.axType("hello", field: field, planned: []) == nil)
+
+        // When it truly appends a second "hello", accept it.
+        var appended = false
+        let okField = Executor.AXTextField(
+            readValue: { appended ? "hellohello" : "hello" },
+            isSettable: { $0 == kAXValueAttribute },
+            set: { _, _ in appended = true; return true }
+        )
+        let out = ex.axType("hello", field: okField, planned: [])
+        #expect(out?.ok == true && out?.via == "ax-value")
     }
 }

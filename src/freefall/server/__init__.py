@@ -9,6 +9,7 @@ user profile's ACLs, and every request must carry that token.
 import asyncio
 import hmac
 import json
+import logging
 import os
 import secrets
 import struct
@@ -17,9 +18,9 @@ import tempfile
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
-from .dispatch import DryRunOnly
+from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
 
@@ -51,7 +52,8 @@ class Hub:
             return
         s = Session(self.cfg, ws)
         try:
-            raw = await asyncio.wait_for(ws.recv(), 10)
+            async with asyncio.timeout(10):
+                raw = await ws.recv()
             if not isinstance(raw, str):
                 raise ValueError
             first = json.loads(raw)
@@ -66,6 +68,8 @@ class Hub:
                     await s.receive(msg)
                 except DryRunOnly as exc:
                     await s.emit("error", code="dry_run_only", message=str(exc))
+                except MissingKey as exc:
+                    await s.emit("error", code="missing_key", message=str(exc))
                 except (
                     ValueError,
                     TypeError,
@@ -92,7 +96,9 @@ class Hub:
 
     async def control(self, reader, writer, *, token=None):
         try:
-            req = json.loads(await asyncio.wait_for(reader.readline(), 5))
+            async with asyncio.timeout(5):
+                line = await reader.readline()
+            req = json.loads(line)
             if token is not None:  # Windows loopback port: anyone local can connect
                 presented = req.pop("token", None) if isinstance(req, dict) else None
                 if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
@@ -133,9 +139,7 @@ class _WindowsControl:
 
 async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
-    server = await asyncio.start_server(
-        lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10
-    )
+    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
     tmp = None
     try:
@@ -153,10 +157,33 @@ async def _start_windows_control(hub, path):
     return _WindowsControl(server, path)
 
 
+class _ProbeFilter(logging.Filter):
+    """Drop websockets' "opening handshake failed" traceback when the peer was
+    only checking the port: the macOS app connects and closes to see whether a
+    brain is listening, and plain HTTP clients send `Connection: close`. Any
+    other handshake failure keeps its traceback."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.getMessage() != "opening handshake failed" or not record.exc_info:
+            return True
+        exc = record.exc_info[1]
+        probe = isinstance(exc, InvalidUpgrade) or (
+            isinstance(exc, InvalidMessage) and isinstance(exc.__cause__, EOFError)
+        )
+        return not probe
+
+
+def ws_logger() -> logging.Logger:
+    log = logging.getLogger("freefall.server.ws")
+    if not any(isinstance(f, _ProbeFilter) for f in log.filters):
+        log.addFilter(_ProbeFilter())
+    return log
+
+
 async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
+    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

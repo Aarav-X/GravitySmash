@@ -1,4 +1,5 @@
 """Small shared HTTP helpers for adapters (httpx only, no vendor SDKs)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +8,8 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from ..redact import redact
+from ..config import _is_loopback
+from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
@@ -20,12 +22,23 @@ USER_AGENT = "freefall/0.1"
 _clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
 
 
+def _origin(url: str) -> str:
+    """Keep local and remote pools separate without caching paths or query strings."""
+    target = httpx.URL(url)
+    return f"{target.scheme}://{target.netloc.decode('ascii')}"
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
-        c = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, headers={"user-agent": USER_AGENT})
+        # Match doctor: a local model should not require NO_PROXY to be reachable.
+        c = httpx.AsyncClient(
+            timeout=DEFAULT_TIMEOUT,
+            headers={"user-agent": USER_AGENT},
+            trust_env=not _is_loopback(httpx.URL(base_url).host),
+        )
         _clients[base_url] = (loop, c)
     else:
         c = entry[1]
@@ -53,13 +66,15 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
             text = str(err.get("message") or err.get("type") or err.get("status") or err)
             code = err.get("code") or err.get("status")
             if isinstance(code, (str, int)) and str(code) not in text:
-                text = f"{code}: {text}"
+                # After the message, not before: "invalid_api_key: Incorrect..."
+                # reads to redact() as "api_key: <value>" and loses a word.
+                text = f"{text} ({code})"
         else:
             text = str(err)
     except (ValueError, AttributeError):
         pass
     # Scrub before cutting, so a key is never left half-visible at the limit.
-    return redact(text)[:limit]
+    return redact_provider_text(text)[:limit]
 
 
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
@@ -85,7 +100,7 @@ async def sse_json(
     base_url: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
-    c = client(base_url)
+    c = client(base_url or _origin(url))
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
             timing.mark_headers()
@@ -119,7 +134,7 @@ async def sse_json(
 async def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
 ) -> dict[str, Any]:
-    c = client(base_url)
+    c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
     if resp.status_code >= 400:
         raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
