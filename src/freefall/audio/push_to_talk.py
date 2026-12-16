@@ -35,7 +35,8 @@ async def record(
             if cancelled() or key_down(0x1B):
                 return b""
             try:
-                chunk, _ = await asyncio.wait_for(anext(source), timeout=2)
+                async with asyncio.timeout(2):
+                    chunk, _ = await anext(source)
             except TimeoutError:
                 raise RuntimeError("The microphone stopped delivering audio. Check the input device.") from None
             if not pcm and on_start is not None:
