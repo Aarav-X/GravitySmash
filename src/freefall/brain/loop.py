@@ -207,13 +207,19 @@ SCREENSHOT_COMBOS = [{"cmd", "shift", k} | c for k in ("3", "4", "5") for c in (
 
 
 def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` Private Drive refuses: a system-wide shortcut, or
-    on macOS a screenshot chord."""
+    """True for a `press` Private Drive refuses: a system-wide shortcut, on
+    macOS a screenshot chord, on Windows any Windows-key chord."""
     if global_shortcut(cmd, platform):
         return True
-    if cmd.verb != "press" or resolve_platform(platform) != "macos":
+    plat = resolve_platform(platform)
+    if cmd.verb != "press" or plat not in ("macos", "windows"):
         return False
     keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in cmd.args["keys"]}
+    if plat == "windows":
+        # Every Windows-key chord is the system's (win+shift+s snips the
+        # screen, win+d shows the desktop, win+e opens Explorer), never the
+        # shared app's.
+        return "cmd" in keys
     return keys in SCREENSHOT_COMBOS
 
 
