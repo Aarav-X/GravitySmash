@@ -1208,8 +1208,8 @@ class Session:
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
-                with suppress(asyncio.CancelledError):
-                    await self.warming
+                # Stop speech and planning before yielding to warm-up cleanup.
+                cleanup.push_async_callback(asyncio.gather, self.warming, return_exceptions=True)
             await self.stop(False)
 
     async def call(self, op, **args):
