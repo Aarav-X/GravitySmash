@@ -34,7 +34,13 @@ before(async () => {
     p.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
   }
 })
-after(() => app?.close())
+// Windows locks some files of a running app: those are searched at the end.
+const locked = []
+const hasKey = (f) => readFileSync(f, 'latin1').includes(KEY)
+after(async () => {
+  await app?.close()
+  for (const f of locked) assert.ok(!existsSync(f) || !hasKey(f), f)
+})
 
 test('first run: four steps, the screen has to be agreed to', async () => {
   const next = main.getByRole('button', { name: 'Continue' })
@@ -102,7 +108,14 @@ test('a key goes in, is encrypted, and never comes back out', async () => {
   const seen = await main.evaluate(async () => JSON.stringify(await window.tiller.state()) + document.documentElement.outerHTML + JSON.stringify({ ...localStorage }))
   assert.ok(!seen.includes(KEY))
   const files = readdirSync(data, { recursive: true }).map((f) => join(data, String(f))).filter((f) => statSync(f, { throwIfNoEntry: false })?.isFile())
-  for (const f of files) assert.ok(!readFileSync(f, 'latin1').includes(KEY), f)
+  for (const f of files) {
+    try {
+      assert.ok(!hasKey(f), f)
+    } catch (e) {
+      if (process.platform !== 'win32' || e.code !== 'EBUSY') throw e
+      locked.push(f)
+    }
+  }
   assert.ok(existsSync(join(data, 'keys.json')))
   await main.getByRole('button', { name: 'Delete', exact: true }).click()
   await main.getByText('Anthropic needs an API key').waitFor()

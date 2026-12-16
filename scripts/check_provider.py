@@ -125,7 +125,9 @@ def main() -> int:
     if args.base_url:
         cfg.base_urls[vendor] = args.base_url
     env = next(iter(DEFAULT_KEY_ENVS.get(vendor, [])), None)
-    if env and vendor not in LOCAL and not cfg.api_key(vendor) and sys.stdin.isatty():
+    # Both: on Windows an empty input (NUL) says it is a terminal.
+    asks = sys.stdin.isatty() and sys.stdout.isatty()
+    if env and vendor not in LOCAL and not cfg.api_key(vendor) and asks:
         key = getpass.getpass(f"{vendor} key (not shown, not saved): ").strip()
         if key:
             os.environ[env] = key

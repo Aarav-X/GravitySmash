@@ -4,7 +4,7 @@ What upstream Freefall does on macOS, and where Tiller stands on Windows.
 
 **Status words.** *Full*: built and tested. *Full in code*: complete, compiles for Windows, and its logic is tested, but the part that talks to Windows has not run. *Partial*: works, with a gap named in the table. *Experimental*: built, but not proven with the real service or a real desktop. *None*: not built.
 
-> **No row has been tried on a real Windows PC yet.** The tests ran on macOS with a practice desktop. The Windows code compiles for Windows, and the `Desktop` workflow will test it on a Windows machine once it runs on GitHub.
+> **No row has been tried on Windows 10 or 11 yet.** The automated tests pass on Windows Server 2022 and 2025. "Full in code" rows with `e2e_windows.rs` passed there.
 
 ## Voice
 
@@ -69,4 +69,4 @@ What upstream Freefall does on macOS, and where Tiller stands on Windows.
 | Diagnostics | `freefall doctor` | A page and a report without keys | Full | App test |
 | Benchmarks, replay of timing logs | `freefall bench`, `replay` | Unchanged, command line only | Partial: no page in the app | Upstream tests |
 | Update check | Signed manifest | None. Install a newer version by hand | None | - |
-| Installer | DMG, MSI | NSIS and portable, unsigned | Partial: built, never run | Workflow installs and removes it |
+| Installer | DMG, MSI | NSIS and portable, unsigned | Partial: installs, starts, upgrades and uninstalls on Windows Server | Workflow installs and removes it |

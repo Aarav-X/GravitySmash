@@ -4,10 +4,10 @@ For people who install Tiller, and for anyone deciding whether it is ready for t
 
 ## Not proven yet
 
-- **It has never run on a real Windows PC.** It was built and tested on macOS. The Windows parts compile for Windows and their logic is tested, but capture, UI Automation and input have not been tried there. What is missing, and how to test it, is in [WINDOWS_VALIDATION_REPORT.md](WINDOWS_VALIDATION_REPORT.md).
+- **It has never run on Windows 10 or 11.** Automated tests pass on Windows Server 2022 and 2025. Voice, several displays, display scaling and everyday apps have not been tried on Windows. What is missing, and how to test it, is in [WINDOWS_VALIDATION_REPORT.md](WINDOWS_VALIDATION_REPORT.md).
 - **No AI provider was tried with a real key.** OpenAI, Anthropic, Gemini, OpenRouter, Ollama and LM Studio use Freefall's code and its recorded tests. An OpenAI-compatible server was tested with a local stand-in.
 - **Speech was not tried with real audio.** The speech models have not been loaded on Windows.
-- **The installer is built but was never run.** It is **not signed**, so Windows SmartScreen will warn you. The checksum shows a damaged download. It protects against a swapped file only if you got it from another place than the installer.
+- **The installer is not signed,** so Windows SmartScreen will warn you. The checksum shows a damaged download. It protects against a swapped file only if you got it from another place than the installer.
 
 ## Safety limits
 

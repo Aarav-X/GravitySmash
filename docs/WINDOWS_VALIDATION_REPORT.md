@@ -1,27 +1,26 @@
 # Windows validation report
 
-For whoever decides whether Tiller 0.1.0 can be given to Windows users. Date: 16 December 2026.
+For whoever decides whether Tiller 0.1.0 can be given to Windows users. Date: 17 December 2026.
 
 ## 1. Summary
 
-**Release decision: NOT READY.** Tiller has never run on Windows. All 117 Windows cases are blocked, because the work was done on a Mac and no Windows PC or Windows build server was available.
+**Release decision: NOT READY.** The automated part passes on Windows Server, in GitHub's workflow. Nothing has been tried on Windows 10 or 11, so all 117 cases are still blocked there.
 
-What exists now:
+- **Automated cases:** 31 of 32 pass on Windows Server 2022 and on Windows Server 2025. The last one is blocked because the installers are not signed.
+- **On the same machines:** all Python, Rust, app and hostile-model tests pass. Both installers build, install, start, upgrade and uninstall.
+- **Cases by hand:** none of the 85 was done. They cover voice, real AI providers, several displays, display scaling, attacks with real models, and long use.
+- **The runs found real defects**, among them a crash in screen capture. They are fixed (section 6).
 
-- The Windows program compiles, and both installers are built. They are not signed.
-- Every test that can run without Windows passes (section 4).
-- A second security review found ways to get risky actions past the question to the user. The serious ones are fixed and tested on the Mac.
-- Everything needed for the Windows test is prepared: 117 cases, of which 32 run by themselves, a script that collects evidence, and a GitHub workflow.
-
-A pass on the Mac is never counted as a pass on Windows in this report.
+Windows Server is not Windows 10 or 11. It shares much of their code, but a pass there does not count for them here.
 
 ## 2. Hardware and systems
 
-| | Used | Needed |
+| | Used | Still needed |
 | --- | --- | --- |
-| Computer | Apple M5, 16 GB, macOS 27.2.1 | A PC with Windows 10 and one with Windows 11 |
-| Windows | None. No virtual machine and no emulator | Build 19041 or newer |
-| Displays, microphone, speakers | Not used | Two displays, two microphones and two outputs for all cases |
+| Windows | GitHub's virtual machines: Windows Server 2022 (build 20348) and Windows Server 2025 (build 26100) | Windows 10 (19041 or newer) and Windows 11 |
+| Display | The virtual display of these machines (1024 × 768 on Server 2025) | Two displays, and scaling of 125, 150 and 200 % |
+| Sound | None | Two microphones and two outputs |
+| Mac | Apple M5, 16 GB, macOS 27.2.1, for development | - |
 
 ## 3. Build
 
@@ -29,10 +28,8 @@ A pass on the Mac is never counted as a pass on Windows in this report.
 | --- | --- |
 | Version | 0.1.0, 64-bit |
 | Source | Branch `tiller`, based on Freefall commit `2c67a77`. Published as one commit at github.com/nikshith-nooka/tiller |
-| Built on | macOS, for `x86_64-pc-windows-gnu`. A release should be built on Windows |
+| Built on | Windows, by the [Desktop workflow](https://github.com/nikshith-nooka/tiller/actions/workflows/desktop.yml). Each run keeps its installers and their SHA-256 sums (`SHA256SUMS.txt`) as a download for people signed in to GitHub |
 | Signature | None. Windows SmartScreen will warn |
-| `Tiller-Setup-0.1.0-x64.exe` | SHA-256 `4387d2a0c35ece7b7c9f4ff8fe38a10f5957aed48d5281d845637a8b5fd14ca7` |
-| `Tiller-Portable-0.1.0-x64.exe` | SHA-256 `9573f3459cd676c660497a7dc077dfa880b7a0595c16d576ddaf6386326d7d25` |
 
 ## 4. Totals
 
@@ -45,9 +42,16 @@ A pass on the Mac is never counted as a pass on Windows in this report.
 | Desktop: units, engine, hostile models, cases | 35 | 0 | 0 |
 | Desktop: the real app | 11 | 0 | 0 |
 
-These use a practice desktop and stand-in AI models. The tests for the Windows parts (`e2e_windows.rs`) are only built on Windows, so they are not in these numbers. Clippy for macOS and Windows, TypeScript, Ruff and the workflow check have no warnings. The PowerShell scripts were checked for syntax with a separate parser, but PowerShell itself never ran them.
+These use a practice desktop and stand-in AI models. The tests for the Windows parts (`e2e_windows.rs`) are only built on Windows, so they are not in these numbers. Clippy for macOS and Windows, TypeScript, Ruff and the workflow check have no warnings.
 
-### On Windows
+### On Windows Server (GitHub)
+
+| | Passed | Failed | Blocked |
+| --- | --- | --- | --- |
+| Windows Server 2022, 32 automated cases | 31 | 0 | 1 (signature) |
+| Windows Server 2025, 32 automated cases | 31 | 0 | 1 (signature) |
+
+### On Windows 10 and 11
 
 <!-- results:start -->
 117 cases, of which 32 are automated.
@@ -197,19 +201,36 @@ These use a practice desktop and stand-in AI models. The tests for the Windows p
 
 ## 5. Passed on Windows
 
-None.
+On Windows Server 2022 and 2025, not on Windows 10 or 11:
+
+- **Installation:** checksums, silent installation, start without developer tools, crash clean-up, upgrade, uninstall, and the portable version
+- **Screen:** the whole display, one app only, stop when that app closes, a hidden app stays black
+- **Control:** names and fields, the password flag, clicks, typing and held keys in the chosen app only
+- **Safety:** Delete waits for a yes, terminals are refused, Esc twice, and the user's mouse takes over
+- **Modes:** Dry run and Guide touch nothing, Background stays in the chosen app
+- **Speed:** ten starts in a row, and memory while idle. The CPU value of that run was not reliable
+
+"Every display gives a picture" ran on machines with a virtual display. How many they had was not recorded, so it says nothing about several.
 
 ## 6. Failed on Windows
 
-None known, because nothing ran. The defects found by reading and by the Mac tests are in [WINDOWS_KNOWN_ISSUES.md](WINDOWS_KNOWN_ISSUES.md).
+Nothing fails at the moment. These failures were found in the first runs and fixed:
+
+| Failure | Cause | Fix |
+| --- | --- | --- |
+| Screen capture sometimes crashed the program | Windows ended COM while capture still used it | COM is held until the program ends. The crash came and went, so more runs are needed to be sure |
+| The provider check waited forever for a key | Windows calls an empty input a terminal | It asks only in a real terminal |
+| The installer could not be built | Git's `tar` was used instead of the one in Windows | The right one is named |
+| Five mistakes in the tests and scripts | A locked file, two PowerShell versions, a name used twice, a terminal that closed too early, and a test window that was covered | Corrected, without weaker checks |
+
+In the last one, a terminal of the build server lay over the button to click. Tiller refused to click into the terminal, as it should.
 
 ## 7. Blocked
 
-All 117 cases, with the status `BLOCKED — REQUIRES WINDOWS`. Some need more than a PC:
+All 117 cases on Windows 10 and 11, with the status `BLOCKED — REQUIRES WINDOWS`. Some need more than a PC:
 
 - **AI providers:** your own keys. None was available here, and no local model server was running.
 - **Two displays, two microphones, two outputs, a second account or keyboard layout:** see "Needs" in [WINDOWS_TEST_CASES.md](WINDOWS_TEST_CASES.md).
-- **GitHub workflow:** it had not run when this report was written. Its runs are under Actions on GitHub.
 
 ## 8. Not tested
 
@@ -221,7 +242,7 @@ See [WINDOWS_SECURITY_AUDIT.md](WINDOWS_SECURITY_AUDIT.md). On the Mac, orders h
 
 ## 10. Speed and stability
 
-No measurements on Windows. See [WINDOWS_PERFORMANCE_REPORT.md](WINDOWS_PERFORMANCE_REPORT.md).
+Start time and memory were measured on Windows Server. Long use was not tested. See [WINDOWS_PERFORMANCE_REPORT.md](WINDOWS_PERFORMANCE_REPORT.md).
 
 ## 11. Voice, sound and video
 
@@ -229,21 +250,20 @@ No real audio was used. See [WINDOWS_AUDIO_VIDEO_TEST_REPORT.md](WINDOWS_AUDIO_V
 
 ## 12. Evidence
 
-[artifacts/windows-validation](../artifacts/windows-validation/README.md) is empty. There are no Windows pictures, recordings or logs.
+[artifacts/windows-validation](../artifacts/windows-validation/README.md) in the repository is empty. Each workflow run keeps its results, logs and performance data as a download. There are no recordings and no evidence from cases done by hand.
 
 ## 13. Limits of this validation
 
-- The Windows parts (capture, UI Automation, mouse, keys, hooks, encrypted keys) have only been compiled.
-- The GitHub machines run Windows Server, not Windows 10 or 11. Passing there will not unblock the Windows 10 and 11 columns.
+- The GitHub machines run Windows Server, not Windows 10 or 11. Passing there does not unblock the Windows 10 and 11 columns.
+- They have one small display, no sound and no person using them.
 - Tiller's own windows cannot be recorded by software, so a person has to film them.
 
 ## 14. What is left
 
-1. Run the workflow on GitHub and fix what breaks.
-2. Run all cases on Windows 11, then on Windows 10.
-3. Try each AI provider with a real key.
-4. Fix the failures and repeat the affected cases.
-5. Get a code-signing certificate before giving it to the public.
+1. Run all cases on Windows 11, then on Windows 10.
+2. Try each AI provider with a real key.
+3. Fix the failures and repeat the affected cases.
+4. Get a code-signing certificate before giving it to the public.
 
 ## 15. Release decision
 

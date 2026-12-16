@@ -2,7 +2,7 @@
 
 For anyone deciding whether to trust this build. Date: 16 December 2026, version 0.1.0. The design behind these tests is in [SECURITY_DESIGN.md](SECURITY_DESIGN.md).
 
-**In short:** all ten required checks pass, and the serious problems found in two separate reviews are fixed. The open ones are listed in [WINDOWS_SECURITY_AUDIT.md](WINDOWS_SECURITY_AUDIT.md), which is newer and covers more attacks. **Everything ran on macOS with practice apps and stand-in models.** The same rules run in the Windows program, but the parts that talk to Windows have not been tested on Windows.
+**In short:** all ten required checks pass, and the serious problems found in two separate reviews are fixed. The open ones are listed in [WINDOWS_SECURITY_AUDIT.md](WINDOWS_SECURITY_AUDIT.md), which is newer and covers more attacks. **These results are from macOS, with practice apps and stand-in models.** The same tests, and tests with real windows, also pass on Windows Server 2022 and 2025. Windows 10 and 11 are still untested.
 
 ## The ten required checks
 
@@ -60,7 +60,7 @@ Also added: no input is sent while a question is open (tested), and the overlay 
 
 ## Not tested
 
-- Anything on a real Windows PC: capture, hidden apps, UI Automation, real input, the password flag, encrypted keys through DPAPI.
+- Anything on Windows 10 or 11. On Windows Server, automated tests cover capture, hidden apps, UI Automation, real input and the password flag.
 - A real AI model under attack. The stand-ins always obey, which no real model does, but they cannot find new tricks.
 - A penetration test by security professionals.
-- The installer. It is not signed.
+- A signed installer. There is none.

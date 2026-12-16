@@ -1,8 +1,24 @@
 # Windows performance report
 
-For whoever judges whether Tiller is fast and stable enough. Date: 16 December 2026.
+For whoever judges whether Tiller is fast and stable enough. Date: 17 December 2026.
 
-**There are no Windows measurements yet.** Every row is `BLOCKED — REQUIRES WINDOWS`. Mac numbers are left out, because they say nothing about Windows.
+**There are no measurements from Windows 10 or 11 yet.** The table shows those as `BLOCKED — REQUIRES WINDOWS`. The first numbers come from GitHub's Windows Server machines. Mac numbers are left out.
+
+## Windows Server, 16 December 2026
+
+Virtual machines with 4 cores and 16 GB, [run 6](https://github.com/nikshith-nooka/tiller/actions/runs/49900300586).
+
+| | Windows Server 2022 | Windows Server 2025 |
+| --- | --- | --- |
+| Ten starts | All worked. Average 0.5 s, slowest 0.7 s | All worked. Average 0.5 s, slowest 0.7 s |
+| Memory after 30 seconds | 531 MB | 552 MB |
+| Memory after 3 more idle minutes | 240 MB | 251 MB |
+| CPU while idle | Not known | Not known |
+
+- The start time ends when the engine and the native part are running as programs. It does not show when the app can be used.
+- The CPU values of this run are left out. The script probably rounded small values to zero. It is corrected, and later runs show the value.
+
+## Windows 10 and 11
 
 | Case | What is measured | Limit | Result |
 | --- | --- | --- | --- |

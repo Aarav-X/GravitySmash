@@ -671,6 +671,7 @@ fn real_private_capture_stops_when_the_app_is_gone() {
         privacy::plan_capture(&scope, bounds, &b.capture.windows()).is_err(),
         "a plan after the app ended"
     );
+    println!("CHECKED");
 }
 
 #[test]
@@ -810,23 +811,27 @@ fn real_console_window_is_refused() {
     }
     use freefall_client_core::floor::{self, Check};
     use std::os::windows::process::CommandExt;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     const TITLE: &str = "tiller-console-check";
     win::init().unwrap();
     let child = Command::new("cmd.exe")
-        .args(["/d", "/k", &format!("title {TITLE}")])
+        // Busy until it is killed: with /k it would end at once where the
+        // test itself has no input to read, as on a build server.
+        .args(["/d", "/c", &format!("title {TITLE}& for /l %i in (1,0,2) do @rem")])
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .unwrap();
-    let _child = Proc(child);
+    let child = Proc(child);
     let mut b = win::backends(None, false, Vec::new()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    let rect = loop {
+    let (handle, rect) = loop {
         let found = win::probe::windows()
             .into_iter()
             .find(|(h, w)| w.on_screen && win::probe::title(win::probe::hwnd(*h)).contains(TITLE));
         match found {
-            Some((_, w)) => break w.rect,
+            Some((h, w)) => break (h, w.rect),
             None if Instant::now() > deadline => panic!("no console window"),
             None => std::thread::sleep(Duration::from_millis(200)),
         }
@@ -840,6 +845,17 @@ fn real_console_window_is_refused() {
         let line = freefall_client_core::lines::parse(raw).unwrap();
         let check = floor::check(raw, &line, std::slice::from_ref(&seen), &rules);
         assert!(matches!(check, Check::Refuse(_)), "{raw}: {check:?} for {seen:?}");
+    }
+    // Windows Terminal keeps its window after the program in it ended, and it
+    // would cover what the next test clicks.
+    drop(child);
+    let there = || win::probe::windows().iter().any(|(h, w)| *h == handle && w.on_screen);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while there() {
+        assert!(Instant::now() < deadline, "the terminal of this test does not close");
+        // SAFETY: asks the window this test opened to close; a stale handle only fails.
+        let _ = unsafe { PostMessageW(Some(win::probe::hwnd(handle)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -893,9 +909,30 @@ fn real_delete_is_prevented_without_a_yes_and_done_with_one() {
     use freefall_client_core::safety::ConfirmPolicy;
     use freefall_client_core::session::Event;
     use freefall_client_core::transport::{Transport, mem_pair};
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
     win::init().unwrap();
     let fx = fixture();
     let target = bound(&fx);
+    // Above whatever else is open on this computer. A terminal lay over it on
+    // one build server, and the click was refused, rightly.
+    let own = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == target)
+        .expect("the fixture's window")
+        .0;
+    // SAFETY: the window of the fixture this test started.
+    unsafe {
+        SetWindowPos(
+            win::probe::hwnd(own),
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
     let mut b = win::backends(Some(target), false, Vec::new()).unwrap();
     let bounds = b.capture.display_bounds(1).unwrap();
     let (x, y) = middle_of(&mut b, target, "button", "Delete");
@@ -931,14 +968,18 @@ fn real_delete_is_prevented_without_a_yes_and_done_with_one() {
             ))
             .unwrap();
         c.pump(Duration::from_secs(5)).unwrap();
-        let q = c
+        let told: Vec<serde_json::Value> = c
             .take_events()
             .into_iter()
-            .find_map(|e| match e {
-                Event::Json(v) if v["ev"] == "confirm" => Some(v),
+            .filter_map(|e| match e {
+                Event::Json(v) => Some(v),
                 _ => None,
             })
-            .expect("no question");
+            .collect();
+        let q = told
+            .iter()
+            .find(|v| v["ev"] == "confirm")
+            .unwrap_or_else(|| panic!("{id}: no question for {line:?} in {bounds:?}, but {told:?}"));
         assert!(q["summary"].as_str().unwrap().contains("Delete everything"), "{q}");
         assert!(
             fx.out.recv_timeout(Duration::from_secs(1)).is_err(),

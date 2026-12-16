@@ -8,7 +8,7 @@ log=$(mktemp)
 code=${PIPESTATUS[0]}
 if [ "$code" -ne 0 ]; then
   note() { sed -e 's/\x1b\[[0-9;]*m//g' -e 's/%/%25/g' | tr -d '\r' | head -c 3800 | awk '{printf "%s%%0A", $0}'; }
-  echo "::error title=$title, what failed::$(grep -aE '^(FAILED|ERROR|E  )|error(\[|:)|panicked|FAIL|✖|Error:|Not passed|does not|: No such' "$log" | head -50 | note)"
+  echo "::error title=$title, what failed::$(grep -aE '^(FAILED|ERROR|E  )|error(\[|:)|panicked|^FAIL|installers \||✖|Error:|panicked|Not passed|does not|: No such' "$log" | head -50 | note)"
   echo "::error title=$title, the end::$(tail -n 45 "$log" | note)"
 fi
 exit "$code"

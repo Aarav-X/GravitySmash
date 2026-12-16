@@ -2,7 +2,7 @@
 
 You need 64-bit Windows 10 version 2004 (build 19041) or newer, or Windows 11, and about 800 MB of disk space. You do not need Python or Node.
 
-> **This build is not signed and has not yet been tried on a real Windows PC.** Use a test computer or a virtual machine first. See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+> **This build is not signed and has not yet been tried on Windows 10 or 11, only on Windows Server.** Use a test computer or a virtual machine first. See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 ## Install
 

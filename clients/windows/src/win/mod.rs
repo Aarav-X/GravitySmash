@@ -12,7 +12,7 @@ pub mod probe;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::winlist;
@@ -28,6 +28,14 @@ pub fn init() -> Result<(), String> {
         if hr.is_err() {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
+        // Held until the process ends, on purpose. Otherwise Windows takes the
+        // apartment down with the last thread that used it, under the capture
+        // threads and the factories `windows` keeps: an access violation.
+        // (Also reported for Freefall in public #1279.)
+        static HELD: std::sync::Once = std::sync::Once::new();
+        let mut held = Ok(());
+        HELD.call_once(|| held = CoIncrementMTAUsage().map(|_| ()));
+        held.map_err(|e| format!("COM: {e}"))?;
     }
     Ok(())
 }
