@@ -131,3 +131,61 @@ def test_the_user_is_told_when_retrying_can_help():
         retryable = None
 
     assert "retried" not in failure_message(Unknown())
+
+
+# --------------------------------------------------------------- Codex adapter
+def test_the_codex_adapter_names_itself_and_classifies():
+    """providers/chatgpt.py raises ProviderError about twenty times; none of
+    them named the provider or said whether a retry could help."""
+    from freefall.providers import chatgpt
+
+    class Peer(chatgpt.Transport):
+        async def send(self, msg):
+            raise AssertionError("closed client must not send")
+
+    async def run():
+        client = chatgpt.CodexClient(Peer())
+        client.closed = True
+        with pytest.raises(ProviderError) as excinfo:
+            await client.request("thread/start", {}, timeout=1)
+        return excinfo.value
+
+    error = asyncio.run(run())
+    assert error.provider == "chatgpt"
+    assert error.retryable is True  # the CLI died: a new turn can start another
+    assert "not running" in str(error)
+
+
+def test_a_codex_that_cannot_be_locked_down_is_not_retryable():
+    from freefall.providers import chatgpt
+
+    from types import SimpleNamespace
+
+    def run(argv, *args, **kwargs):
+        # A CLI that answers nothing useful: no feature it needs can be proven.
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    with pytest.raises(ProviderError) as excinfo:
+        chatgpt.launch_argv("/usr/local/bin/codex", run=run)
+    error = excinfo.value
+    assert error.provider == "chatgpt"
+    assert error.retryable is False  # the CLI cannot be locked down: update it
+    assert "cannot turn off" in str(error)
+
+
+def test_a_codex_mcp_server_still_on_is_not_retryable():
+    from freefall.providers import chatgpt
+
+    async def run():
+        class Client:
+            async def request(self, method, params, timeout=0):
+                return {"data": [{"name": "plugin-server", "tools": ["x"]}]}
+
+        with pytest.raises(ProviderError) as excinfo:
+            await chatgpt.verify_no_mcp(Client(), {"other-server"})
+        return excinfo.value
+
+    error = asyncio.run(run())
+    assert error.provider == "chatgpt"
+    assert error.retryable is False
+    assert "still on" in str(error)
