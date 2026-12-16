@@ -54,8 +54,14 @@ def pins(out: Path | None) -> list[str]:
 # ---------------------------------------------------------------- leaks
 # A home folder of a real machine, and an email that is not a placeholder or
 # a GitHub noreply address. The same rules the public tree is exported under.
+# Three things that look like a home folder are not one: a path inside a URL
+# (https://host/home/alice is a page, not a folder), the CI runners' own homes
+# (/Users/runner, /home/runner; runneradmin is exempt for the same reason), and
+# anything under Shared. A Windows path is one whatever the case of its drive
+# letter and whichever way its slashes lean.
 MACHINE_PATH = re.compile(
-    r"/Users/(?!Shared\b)[A-Za-z0-9._-]+|/home/[a-z][a-z0-9._-]+|[A-Z]:\\{1,2}Users\\{1,2}(?!runneradmin\b)\w+"
+    r"(?<![\w:])/(?:Users/(?!Shared\b|runner\b)[A-Za-z0-9._-]+|home/(?!runner\b)[a-z][a-z0-9._-]+)"
+    r"|(?<!\w)[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}(?!runneradmin\b)\w+"
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")

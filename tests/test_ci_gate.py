@@ -172,3 +172,35 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/" + "Users/" + "someone/project/x.py",
+        "cd /" + "home/alice/.ssh",
+        "file:///" + "home/alice/notes.md",
+        "C:\\" + "Users\\someone\\code",
+        "c:\\" + "Users\\someone\\code",  # Windows drive letters are case-insensitive
+        "D:\\" + "Users\\someone",
+        "C:/" + "Users/someone/code",
+    ],
+)
+def test_a_home_folder_is_found(gate, line):
+    assert gate.MACHINE_PATH.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "/" + "Users/Shared/x",  # a shared folder, not a person's
+        "/" + "Users/runner/work/freefall",  # the macOS CI runner's own home
+        "/" + "home/runner/work/freefall",  # the Linux CI runner's own home
+        "C:\\" + "Users\\runneradmin\\AppData",  # the Windows CI runner's own home
+        "https://docs.example.com/" + "home/alice/getting-started",  # a page, not a folder
+        "https://example.com/" + "Users/alice/profile",
+        "prefix/" + "home/alice",  # a relative path, not a home folder
+    ],
+)
+def test_what_looks_like_a_home_folder_but_is_not(gate, line):
+    assert not gate.MACHINE_PATH.search(line)
