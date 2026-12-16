@@ -95,15 +95,16 @@ def check_agents(value: Any) -> dict[str, list[str]]:
 
 def resolve_agent(name: str, config: Any) -> tuple[list[str] | None, str | None]:
     """(argv, None) for a configured agent whose executable is trusted, else
-    (None, why) in plain words. Looks only; never installs or runs anything."""
-    if chatgpt.ownership_issue():
-        return None, (
-            "Freefall cannot check file ownership on this platform, so it runs no ACP agent. Choose another provider."
-        )
+    (None, why) in plain words. Looks only; never installs or runs anything.
+    A name missing from the config is reported first, on every platform."""
     agents = getattr(config, "acp_agents", None) or {}
     command = agents.get(name) if isinstance(agents, dict) else None
     if not command:
         return None, f"no ACP agent named {name!r}. {CONFIG_HINT}"
+    if chatgpt.ownership_issue():
+        return None, (
+            "Freefall cannot check file ownership on this platform, so it runs no ACP agent. Choose another provider."
+        )
     exe = os.path.expanduser(command[0])
     if not os.path.isabs(exe):
         return None, f"the ACP agent {name!r} must start with the absolute path of its executable. {CONFIG_HINT}"

@@ -147,7 +147,14 @@ def test_acp_needs_an_agent_name_and_no_api_key():
     assert _key_vendor("acp:myagent") is None
 
 
-def test_an_unknown_agent_fails_with_the_config_hint(tmp_path):
+@pytest.mark.parametrize("ownership_checks", [True, False])
+def test_an_unknown_agent_fails_with_the_config_hint(tmp_path, monkeypatch, ownership_checks):
+    """Also where file ownership cannot be checked (Windows): a name missing
+    from the config is the first thing to fix, so it is reported first."""
+    if not ownership_checks:
+        monkeypatch.setattr(chatgpt, "ownership_issue", lambda: "no ownership checks")
+    elif chatgpt.ownership_issue():
+        monkeypatch.setattr(chatgpt, "ownership_issue", lambda: None)
     p = get_provider("acp:nope", Config(data_dir=str(tmp_path)))
     with pytest.raises(ProviderError, match=r"no ACP agent named 'nope'.*\[acp_agents\]"):
         collect(p)
@@ -418,6 +425,60 @@ def test_stopping_mid_turn_cancels_the_agent(tmp_path):
     first, t = run_memory(turn, consume, tmp_path)
     assert first == "press cmd+t\n"
     assert any(m.get("method") == "session/cancel" for m in t.sent)
+
+
+def test_a_stopped_turns_late_updates_never_reach_the_next_turn(tmp_path):
+    """Turn s1 is stopped after its first line; the agent's late s1 text then
+    arrives during turn s2, before s2's own text. Only s2's text is planned."""
+
+    def chunk(sid, text):
+        return {
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
+            },
+        }
+
+    async def go():
+        t = MemoryTransport()
+
+        async def agent_side():
+            sessions = 0
+            while True:
+                msg = await t.to_agent.get()
+                m, rid = msg.get("method"), msg.get("id")
+                if m == "initialize":
+                    await t.from_agent.put({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": CAPS}})
+                elif m == "session/new":
+                    sessions += 1
+                    await t.from_agent.put({"id": rid, "result": {"sessionId": f"s{sessions}"}})
+                elif m == "session/prompt" and msg["params"]["sessionId"] == "s1":
+                    await t.from_agent.put(chunk("s1", "press cmd+t\n"))  # then never answers
+                elif m == "session/prompt":
+                    await t.from_agent.put(chunk("s1", 'type "late from s1"\n'))
+                    await t.from_agent.put(chunk("s2", 'done "ok"\n'))
+                    await t.from_agent.put({"id": rid, "result": {"stopReason": "end_turn"}})
+                elif m in ("session/close", "session/delete"):
+                    await t.from_agent.put({"id": rid, "result": {}})
+
+        peer = asyncio.create_task(agent_side())
+        p = acp.AcpProvider("mem", argv=["/bin/agent"], workdir=str(tmp_path / "w"), transport_factory=lambda a, c: t)
+        try:
+            gen = p.stream(MSGS)
+            first = await gen.__anext__()
+            await gen.aclose()  # stopped: Esc twice, or a new request
+            second = [c async for c in p.stream(MSGS)]
+            await asyncio.sleep(0.05)
+            return first, second, t.sent
+        finally:
+            peer.cancel()
+            await acp.close_all()
+
+    first, second, sent = asyncio.run(go())
+    assert first == "press cmd+t\n"
+    assert second == ['done "ok"\n']
+    assert {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}} in sent
 
 
 @pytest.mark.parametrize(
