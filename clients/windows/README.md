@@ -1,5 +1,22 @@
 # Freefall for Windows
 
+For desktop previews and opt-in mouse and keyboard control, see [Windows setup](../../START-WINDOWS.md).
+
+### Build the desktop installer
+
+On Linux with Python 3.12, curl, uv and NSIS 3 installed, run
+`python clients/windows/packaging/build-desktop.py` from the checkout.
+The script verifies the Windows CPython archive, stages x64 wheels and writes
+the unsigned per-user installer to `clients/windows/packaging/out/Freefall-Setup-x64.exe`.
+An optional positional argument points to a cached runtime archive.
+The launcher uses the Python engine independently of the Rust MSI.
+
+Run `python -m unittest clients.windows.test_desktop` with a graphical display
+to exercise the launcher and simulated input. Test the installer on Windows
+with a blank scratch document before relying on live control.
+
+## Rust command-line client
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
