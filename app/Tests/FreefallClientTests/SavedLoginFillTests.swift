@@ -164,12 +164,12 @@ private func node(_ role: String, _ frame: CGRect?, secure: Bool = false, pid: p
         let ex = executor(.background)
         ex.targetApp = "FixtureApp"
         ex.privateMode = true
-        ex.boundTargetPID = { nil }
+        ex.boundTarget = { nil }
         ex.resolveTargetPID = { _ in 42 }
         ex.loginContext = { _ in Issue.record("private mode without a bound pid looked up another app"); return nil }
         #expect(ex.execute(Command.fillLogin(name: "expense-site"), mapping: nil).error == "login_scope_mismatch")
 
-        ex.boundTargetPID = { 7 }
+        ex.boundTarget = { ProcessIdentity(pid: 7, startSec: 1, startUsec: 0) }
         var seen: [pid_t] = []
         ex.loginContext = { pid in
             seen.append(pid)
