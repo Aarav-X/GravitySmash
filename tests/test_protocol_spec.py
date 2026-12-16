@@ -430,3 +430,30 @@ def test_swift_codable_fields_agree_with_the_spec():
         if schema["x-direction"] == C2B:
             always = {f for f, (_, opt) in fields.items() if not opt}
             assert required <= always, f"{swift_name} may omit required {sorted(required - always)}"
+
+
+def test_every_error_code_the_brain_answers_is_documented():
+    """The spec's error lists against the codes the brain actually answers.
+
+    A recovery hint exists only for a refusal the client returns, and the
+    instant-command path answers a fixed set of codes. A code in either that
+    the spec does not name is invisible to a client author and to anyone
+    reading the protocol: nine were missing from `x-client-errors` (the macOS
+    client returns all of them) and three brain-produced codes had no list at
+    all.
+    """
+    from freefall.server.dispatch import RECOVERY_HINTS
+
+    client = SPEC.get("x-client-errors", [])
+    brain = SPEC.get("x-brain-errors", [])
+    assert len(client) == len(set(client)), "duplicate entry in x-client-errors"
+    assert len(brain) == len(set(brain)), "duplicate entry in x-brain-errors"
+    assert not set(client) & set(brain), f"in both lists: {sorted(set(client) & set(brain))}"
+    for code in (*client, *brain):
+        assert re.fullmatch(r"[a-z][a-z_]*", code), f"not a code: {code!r}"
+    documented = set(client) | set(brain)
+    assert set(RECOVERY_HINTS) <= documented, (
+        f"recovery hints not documented: {sorted(set(RECOVERY_HINTS) - documented)}"
+    )
+    answered = set(Session.INSTANT_ERRORS)
+    assert answered <= documented, f"instant-command errors not documented: {sorted(answered - documented)}"
