@@ -7,7 +7,7 @@
 //! (`clients/linux/scripts/e2e.sh`) exercises it on a Linux runner.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -773,7 +773,7 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         | xinput::XIEventMask::RAW_KEY_RELEASE
         | xinput::XIEventMask::RAW_BUTTON_PRESS
         | xinput::XIEventMask::RAW_BUTTON_RELEASE
-        | x11rb::protocol::xinput::XIEventMask::RAW_MOTION;
+        | xinput::XIEventMask::RAW_MOTION;
     // Raw events are selected on the root for all master devices (id 1).
     x.conn
         .xinput_xi_select_events(
