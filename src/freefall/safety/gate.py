@@ -424,6 +424,8 @@ def join_continuations(text: str) -> str:
 def normalize_for_deny(text: str) -> str:
     """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
+    # $@ and $* expand to no arguments when the shell has none, so rm$@ is rm.
+    out = re.sub(r"""(^|[^"'])\$(?:[@*]|\{[@*]\})""", r"\1", out)
     # A backslash before a line break continues the command on the next line.
     # The shell joins the two with nothing between them; this keeps a space,
     # and text_rules also checks the text joined the shell's way
