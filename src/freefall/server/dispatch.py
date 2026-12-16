@@ -631,13 +631,22 @@ class SessionBrain(Brain):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
         with self.acting():
+            stopped = None
             try:
                 for i, cmd in enumerate(commands, 1):
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                        stopped = i
                         break
+                if stopped is not None:
+                    # One result per line the caller sent: a refused or interrupted
+                    # line ends the batch, and the lines after it did not run.
+                    # Without these the caller gets a shorter list and cannot
+                    # tell which of its lines ran.
+                    for cmd in commands[stopped:]:
+                        self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes
                 # back to Listening: never leave the mouse button down.
