@@ -77,6 +77,11 @@ class OpenAICompatibleProvider:
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = build_payload(self.model, messages, images, max_tokens)
+        if urlsplit(self.base_url).hostname == "api.openai.com":
+            # The official Chat API uses a combined reasoning/output limit.
+            # Let each model use its own sampling defaults.
+            p["max_completion_tokens"] = p.pop("max_tokens")
+            p.pop("temperature", None)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:

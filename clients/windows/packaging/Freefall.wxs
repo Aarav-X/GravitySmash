@@ -2,9 +2,8 @@
   Freefall for Windows: the client binary and the bundled brain (a standalone
   CPython with the brain and its pinned dependencies). WiX Toolset 5, built by
   build-msi.ps1, which stages the files and passes the two variables below.
-  Per-machine install into Program Files; bin\ goes on PATH.
-
-  Not built or installed on a real machine yet (see ../README.md).
+  Per-machine install into Program Files. The shortcuts run the bundled
+  interpreter directly, so opening the app never depends on a refreshed PATH.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
@@ -16,6 +15,8 @@
       Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Freefall.ico" SourceFile="$(var.StageDir)\brain\python\Lib\site-packages\freefall\freefall.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Freefall.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Freefall" />
@@ -30,9 +31,22 @@
       <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+    <Component Id="DesktopApp" Directory="INSTALLFOLDER" Guid="782004A0-6FBD-46F9-8966-CB85D3920307">
+      <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Freefall" Icon="Freefall.ico"
+                Target="[INSTALLFOLDER]brain\python\pythonw.exe" Arguments="-I -B -X utf8 -m freefall.windows_app"
+                WorkingDirectory="INSTALLFOLDER" />
+      <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Freefall" Icon="Freefall.ico"
+                Target="[INSTALLFOLDER]brain\python\pythonw.exe" Arguments="-I -B -X utf8 -m freefall.windows_app"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKLM" Key="Software\Freefall" Name="DesktopApp" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="DesktopApp" />
     </Feature>
   </Package>
 </Wix>

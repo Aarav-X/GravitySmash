@@ -1,5 +1,43 @@
 # Freefall for Windows
 
+[简体中文](README.zh-CN.md)
+
+## Desktop quick start
+
+On Windows 10 or 11 x64, choose one installation method.
+
+- **From source** — Install 64-bit Python 3.11–3.14 with pip and Tcl/Tk. Double-click [Start-Freefall.cmd](../../Start-Freefall.cmd). The first run installs the pinned packages into `.venv` and adds shortcuts for the current user. Keep the checkout in place. Run the launcher again after a move or dependency change.
+- **Self-contained MSI** — Build the installer below or use an installer built from this revision. Install it and open **Freefall** on the desktop or Start menu. It includes Python and needs administrator rights for a machine-wide installation. The earlier upstream 0.2.0 MSI only installed the headless client and brain.
+
+The desktop app runs the Python engine in the same process. No separate server is needed. English and 简体中文 are available in the upper right. The initial language follows Windows, and changing it keeps the current connection and task draft. The selection also sets the requested language for model replies.
+
+1. Select **Offline demo** and **Run demo**. It captures locally and simulates input without calling a model.
+2. Choose a protocol, enter the URL and paste the key in **API key**. Use a trusted destination. Local servers that do not require authentication can leave the key blank in the compatible Chat, Ollama and LM Studio presets.
+3. Click **Fetch models**. Type part of a name and open the list to filter it. Select a model with image input and streaming text output. If the server has no list endpoint, type the exact ID.
+4. Click **Test connection**. With a model selected this sends one short text prompt and may incur a charge. With no model selected it only fetches the list. Neither action captures your screen. A successful text test does not establish vision support.
+5. Enter a task and select **Preview task**. Confirm the host and model before sharing screenshots. The window minimizes while planning. For real actions, enable **Allow mouse and keyboard control** and confirm **Run live**. Live mode resets after each task. Press Esc twice within one second to stop. A non-elevated app may miss keystrokes in an elevated window.
+
+### Compatible APIs
+
+| Protocol | Example base URL | Streaming request |
+|---|---|---|
+| OpenAI compatible · Chat | `https://api.openai.com/v1` | `/chat/completions` |
+| OpenAI · Responses | `https://api.openai.com/v1` | `/responses` |
+| Claude · Messages | `https://api.anthropic.com/v1` | `/messages` |
+| Gemini · GenerateContent | `https://generativelanguage.googleapis.com/v1beta` | `/models/{id}:streamGenerateContent?alt=sse` |
+| DeepSeek, OpenRouter, Ollama, LM Studio | Use the preset or a compatible gateway | `/chat/completions` |
+
+Enter the full base path, including any gateway prefix and API version. The app recognizes common full inference URLs and removes their suffix before adding the request path. Model discovery calls `GET /models` relative to the base. Use HTTPS except on loopback. Keep credentials out of URLs. Changing the address clears the entered key and the retrieved list. Environment keys apply only to their configured destination.
+
+### Local data and troubleshooting
+
+- **Save profile** is optional. It encrypts the entered URL, model and key for the current user with Windows DPAPI. Each protocol has one saved profile in `%LOCALAPPDATA%\Freefall\connections.dpapi`. **Forget** removes that protocol. Unsaved keys stay in memory. The app never saves the live-control checkbox.
+- The language preference is in `%LOCALAPPDATA%\Freefall\language.txt`. **Open logs** shows the local JSONL files in `%LOCALAPPDATA%\Freefall\runs`. Logs can include task and command text. The engine also keeps task history in `~\.freefall\tasks.sqlite` by default. Treat those files as private. Screenshots are sent to the selected provider during a confirmed task, including a preview.
+- For a failed source install, open PowerShell in the checkout and run `.\Start-Freefall.cmd -Repair -SetupOnly` to see the error. `-NoShortcuts` leaves the desktop and Start menu alone. The launcher keeps existing shortcuts to other installations.
+- A 401 or 403 usually indicates a key or permissions problem. Check the protocol, version prefix and model ID for a 404. If a compatible service has no `/models`, enter a model ID manually and run the text test.
+
+## Optional headless client
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
@@ -92,33 +130,34 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+The desktop and network tests use synthetic frames and loopback servers. Run
+them after installing the `dev` extra. They never need a production API key.
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_windows_desktop.py tests/test_desktop_providers.py
+```
 
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), a standalone CPython in
-`brain\python\` checked against the SHA-256 you pass, the brain installed into
+the release client and `freefall.cmd` in `bin\` (added to PATH), a standalone CPython with Tk in
+`brain\python\` checked against a pinned SHA-256, the brain installed into
 it from this checkout with its exactly pinned dependencies (wheels only), and
-`freefall-brain.cmd` to start it on loopback. No path of the build machine
+`freefall-brain.cmd` to start it on loopback. Desktop and Start menu shortcuts
+run the bundled `pythonw.exe` directly. No path of the build machine
 ships: the client is built with `--remap-path-prefix` for the checkout and
 the cargo home, pip installs with `--no-compile`, `direct_url.json` and the
 `Scripts\` launchers are removed, byte-code is compiled once with
 `python -B -m compileall -f -s <stage> -p brain\python --invalidation-mode unchecked-hash`,
 the brain runs with `-B`, and the build fails if any staged file still names
 the checkout, the stage folder or the cargo home. It builds a file; it does
-not sign, upload or publish. The `windows-msi` CI job runs it when the
+not sign, upload or publish. The `msi` CI job runs it when the
 `FREEFALL_PY_URL` and `FREEFALL_PY_SHA256` repository variables are set.
 
-```
-pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <install_only archive URL> -PythonSha256 <hex>
+Run from the repository root with Rust MSVC, Visual Studio C++ build tools,
+PowerShell 7 and a .NET SDK available. To change the runtime, pass both
+`-PythonUrl` and `-PythonSha256` for a Windows x64 standalone build with Tcl/Tk.
+
+```powershell
+pwsh -File clients/windows/packaging/build-msi.ps1
 ```

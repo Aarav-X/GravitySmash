@@ -11,15 +11,15 @@
   4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
 
   It builds a file. It does not sign, upload or publish anything.
-  Not run on a real machine yet (see ..\README.md).
+  The pinned Windows runtime includes Tcl/Tk for the desktop app.
 
 .EXAMPLE
-  pwsh clients/windows/packaging/build-msi.ps1 -PythonUrl <archive URL> -PythonSha256 <hex>
+  pwsh -File clients/windows/packaging/build-msi.ps1
 #>
 param(
-  [Parameter(Mandatory = $true)] [string] $PythonUrl,
-  [Parameter(Mandatory = $true)] [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256,
-  [string] $Version = "0.2.0",
+  [string] $PythonUrl = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+  [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da",
+  [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = "0.2.1",
   [string] $WixVersion = "5.0.2"
 )
 
@@ -31,7 +31,28 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
 
-if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+function Remove-FreefallBuildDirectory([string] $Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  $Resolved = (Resolve-Path -LiteralPath $Path).Path
+  $Prefix = [IO.Path]::GetFullPath($Stage) + [IO.Path]::DirectorySeparatorChar
+  if ($Resolved -ne $Stage -and -not $Resolved.StartsWith($Prefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to clean a folder outside the build stage: $Resolved"
+  }
+  $Item = Get-Item -LiteralPath $Resolved -Force
+  while ($Item -and $Item.FullName -ne $Here) {
+    if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      throw "Refusing to clean a linked build directory: $($Item.FullName)"
+    }
+    $Item = $Item.Parent
+  }
+  if (-not $Item) { throw "Invalid build directory: $Resolved" }
+  Remove-Item -LiteralPath $Resolved -Recurse -Force
+}
+
+if ((Test-Path -LiteralPath $Out) -and ((Get-Item -LiteralPath $Out -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+  throw "Use a regular directory for build output: $Out"
+}
+Remove-FreefallBuildDirectory $Stage
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
 Write-Host "1/4 client (release)"
@@ -39,18 +60,24 @@ Write-Host "1/4 client (release)"
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
+$PreviousEncodedFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  # Cargo splits RUSTFLAGS on spaces, including those in the checkout or user name.
+  $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$Root=freefall" + [char]31 + "--remap-path-prefix=$CargoHome=cargo"
+  cargo build --locked --release --target-dir (Join-Path $Root "clients\target") --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
+  $env:CARGO_ENCODED_RUSTFLAGS = $PreviousEncodedFlags
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 
 Write-Host "2/4 standalone Python, checked"
 $Archive = Join-Path $Out "python.tar.gz"
-Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
+if (-not (Test-Path -LiteralPath $Archive) -or (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $PythonSha256) {
+  Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
+}
 $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
 if ($Actual -ne $PythonSha256.ToUpperInvariant()) { throw "Python archive SHA-256 is $Actual, expected $PythonSha256" }
 tar -xzf $Archive -C (Join-Path $Stage "brain")
@@ -60,7 +87,7 @@ if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python\py
 
 Write-Host "3/4 brain and its pinned dependencies (wheels only)"
 $PyDir = Join-Path $Stage "brain\python"
-& $Python -I -m pip install --disable-pip-version-check --no-cache-dir --no-compile --no-warn-script-location --only-binary=:all: $Root
+& $Python -I -m pip install --disable-pip-version-check --no-compile --no-warn-script-location --only-binary=:all: "$Root[voice]"
 if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
 # Strip this machine's paths, as the macOS DMG build does:
 # - direct_url.json records the checkout this was installed from (file:///...);
@@ -73,13 +100,17 @@ if ($LASTEXITCODE -ne 0) { throw "pip install of the brain failed" }
 #   paths first and then skipped as up to date.
 Get-ChildItem -LiteralPath (Join-Path $PyDir "Lib\site-packages") -Recurse -Filter "direct_url.json" | Remove-Item -Force
 $Scripts = Join-Path $PyDir "Scripts"
-if (Test-Path -LiteralPath $Scripts) { Remove-Item -LiteralPath $Scripts -Recurse -Force }
-Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+Remove-FreefallBuildDirectory $Scripts
+Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | ForEach-Object {
+  Remove-FreefallBuildDirectory $_.FullName
+}
 & $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
-& $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
-if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+if (-not (Test-Path -LiteralPath (Join-Path $PyDir "pythonw.exe"))) { throw "the runtime needs pythonw.exe" }
+& $Python -I -B -c "import sys, tkinter, freefall.windows_app as app; assert app.ICON.is_file(); print('Freefall', sys.version, 'Tk', tkinter.TkVersion)"
+if ($LASTEXITCODE -ne 0) { throw "the desktop app does not import; use a runtime with Tcl/Tk" }
 Copy-Item -LiteralPath (Join-Path $Here "freefall-brain.cmd") -Destination $Stage
+Copy-Item -LiteralPath (Join-Path $Here "freefall.cmd") -Destination (Join-Path $Stage "bin")
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 
 # Nothing in the package may name the checkout or the stage folder: fail the

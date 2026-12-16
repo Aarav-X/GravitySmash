@@ -7,6 +7,7 @@ from dataclasses import asdict
 
 import httpx
 
+from ..config import _is_loopback
 from ._http import _safe_error_text
 from .base import Frame, Message, ProviderError, StreamTiming
 
@@ -48,10 +49,12 @@ class OpenAIResponses:
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
-        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        # Only direct construction without a supplied key may consult the
+        # default environment variable. Config may deliberately isolate a URL.
+        key = self.api_key if self.api_key is not None else os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=60, trust_env=not _is_loopback(httpx.URL(self.base_url).host)) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/responses",
@@ -116,6 +119,6 @@ def _event_reason(event: dict) -> str:
 def create(model, config):
     return OpenAIResponses(
         model,
-        api_key=config.api_key("openai"),
+        api_key=config.api_key("openai") or "",
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
     )

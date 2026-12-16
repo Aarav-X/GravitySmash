@@ -180,25 +180,26 @@ def _ping_specs(cfg: Config) -> list[str]:
     ]
 
 
-async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
+async def _ping(spec: str, cfg: Config, *, max_tokens: int = 20) -> tuple[bool, str]:
     from .providers import get_provider
     from .providers.base import Message
+    from .redact import error_text, redact
 
     try:
         p = get_provider(spec, cfg)
         t0 = time.perf_counter()
         first = None
         text = ""
-        async for chunk in p.stream([Message("user", "Reply with the single word: ok")], max_tokens=20):
+        async for chunk in p.stream([Message("user", "Reply with the single word: ok")], max_tokens=max_tokens):
             if first is None:
                 first = (time.perf_counter() - t0) * 1000
             text += chunk
         total = (time.perf_counter() - t0) * 1000
         if not text.strip():
-            return False, "FAIL no text returned within the 20-token ping limit"
-        return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
+            return False, f"FAIL no text returned within the {max_tokens}-token ping limit"
+        return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {redact(text.strip())[:20]!r}"
     except Exception as exc:
-        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        return False, f"FAIL {error_text(exc, limit=180)}"
 
 
 def _is_loopback(url: str) -> bool:
@@ -697,7 +698,7 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
-def watch_user_input(brain, executor, loop):
+def watch_user_input(brain, executor, loop, *, is_prompt_input=None):
     """Connect the CLI input monitor to the brain. Returns the monitor's
     on_user_input hook: each event goes to brain.interrupt on the loop. A
     type line stops only on a takeover the brain did not ignore (not on the
@@ -706,15 +707,24 @@ def watch_user_input(brain, executor, loop):
     executor.user_event_count = lambda: brain.takeovers
 
     def on_user_input(kind, keycode=None, at=None):
-        # `at`: when the monitor saw the key (UserInputMonitor.handle), else
-        # now, on the monitor's thread. The loop may be busy and handle it
-        # much later (Brain._answers_prompt).
-        loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode, time.monotonic() if at is None else at)
+        # Preserve the monitor's original event time even if the loop is busy.
+        if at is None:
+            at = time.monotonic()
+        # The monitor checks Esc twice before this callback. Only mouse events
+        # that answer the desktop client's own dialog can be prompt input here.
+        if is_prompt_input and kind in ("mouse_move", "mouse_down"):
+            try:
+                if is_prompt_input(kind):
+                    return
+            except Exception:
+                pass  # Unknown target: preserve takeover semantics.
+        loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode, at)
 
     return on_user_input
 
 
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async(args, cfg: Config, *, output=None, killswitch=None, confirm=None, is_prompt_input=None) -> int:
+    """Run one task. A window can supply its own output, Stop button and confirmation UI."""
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
@@ -733,7 +743,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     live = bool(args.live)
     clock = SessionClock()
-    out = Printer(clock)
+    out = output if output is not None else Printer(clock)
     tele = Telemetry(cfg.runs_dir, clock)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
@@ -761,7 +771,7 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"capture unavailable: {exc}")
         tele.close()
         return 2
-    killswitch = KillSwitch()
+    killswitch = killswitch or KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
@@ -789,14 +799,12 @@ async def _run_async(args, cfg: Config) -> int:
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
     )
-    capturer.start()
-
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
-        confirm=terminal_confirm,
+        confirm=confirm if confirm is not None else terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
@@ -831,36 +839,32 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     monitor = None
-    if not args.no_tap:
-        from .act.interrupt import UserInputMonitor
-
-        loop = asyncio.get_running_loop()
-        on_user_input = watch_user_input(brain, executor, loop)
-        monitor = UserInputMonitor(
-            killswitch,
-            on_user_input=on_user_input if live else None,
-            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
-        ).start()
-        brain.user_idle = monitor.idle_for
-        if monitor.error:
-            out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
-            if live:
-                out("refusing --live without the input monitor")
-                monitor.stop()
-                tasks.close()
-                tele.close()
-                await aclose_all()
-                capturer.stop()
-                return 2
-        else:
-            out(
-                "input tap on: Esc twice within 1 s stops everything"
-                + ("; your input pauses the agent" if live else "")
-            )
-
     task_text = args.text
     voice_task = None
     try:
+        capturer.start()
+        if not args.no_tap:
+            from .act.interrupt import UserInputMonitor
+
+            loop = asyncio.get_running_loop()
+            on_user_input = watch_user_input(brain, executor, loop, is_prompt_input=is_prompt_input)
+            monitor = UserInputMonitor(
+                killswitch,
+                on_user_input=on_user_input if live else None,
+                on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
+            ).start()
+            brain.user_idle = monitor.idle_for
+            if monitor.error:
+                out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
+                if live:
+                    out("refusing --live without the input monitor")
+                    return 2
+            else:
+                out(
+                    "input tap on: Esc twice within 1 s stops everything"
+                    + ("; your input pauses the agent" if live else "")
+                )
+
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
@@ -907,6 +911,8 @@ async def _run_async(args, cfg: Config) -> int:
             monitor.stop()
         if voice_task:
             voice_task.cancel()
+        tasks.close()
+        tele.close()
         await aclose_all()
 
     if result.status == "unverified":
@@ -921,19 +927,19 @@ async def _run_async(args, cfg: Config) -> int:
             + (f": {result.summary}" if result.summary else "")
             + (f" [{result.error}]" if result.error else "")
         )
-    print(
-        "\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-        "disp=dispatch app=app response fb=feedback"
-    )
-    print(timing_table(result.timings))
-    cs = capturer.stats
-    print(
-        f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
-        f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
-    )
-    print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
+    if output is None:
+        print(
+            "\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
+            "disp=dispatch app=app response fb=feedback"
+        )
+        print(timing_table(result.timings))
+        cs = capturer.stats
+        print(
+            f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
+            f"encode {cs['encode_ms']} ms"
+            + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
+        )
+        print(f"log: {tele.path}")
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
