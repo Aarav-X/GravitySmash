@@ -150,6 +150,26 @@ final class AppState: ObservableObject {
             }
         }
     }
+    /// Freefall works on the parallel screen instead of the user's own. Not
+    /// saved: it always starts on the user's screen.
+    @Published private(set) var parallelScreen = false
+    /// Its view-only page, once it is open.
+    @Published var parallelScreenURL: URL?
+    /// Onboarding's dry run always uses the user's own screen.
+    private var sessionIsParallel: Bool { parallelScreen && forcedMode == nil }
+
+    /// The command and shortcut: move to the parallel screen, or back. A
+    /// running task stays where it started, so stop it first.
+    func toggleParallelScreen() {
+        guard !menuBarActivity.isActive, TaskBook.activeIndex(session: brainSession, in: tasks) == nil else {
+            overlay.model.showError(live ? "Turn Live off before switching" : "Stop the task before switching")
+            return
+        }
+        parallelScreen.toggle()
+        overlay.model.say(parallelScreen ? "Freefall now works on the parallel screen" : "Freefall is back on your screen")
+        connect()
+    }
+
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
@@ -277,7 +297,8 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open
+                || companion.parallel != oldValue.parallel {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -510,7 +531,8 @@ final class AppState: ObservableObject {
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal,
+                             parallelScreen: sessionIsParallel)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -549,12 +571,12 @@ final class AppState: ObservableObject {
 
     var menuBarTitle: String {
         Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+                                active: menuBarActivity.isActive, parallelScreen: sessionIsParallel)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
     var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+        BrainLaunch.effectiveMode(requested: forcedMode ?? (parallelScreen ? .background : mode), provider: provider, driveConsent: driveConsent)
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -593,6 +615,7 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
+        parallelScreenURL = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
@@ -737,6 +760,11 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        if sessionIsParallel {
+            cfg.parallelScreen = true
+            cfg.captureMode = .screen
+            cfg.targetApp = nil
+        }
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
@@ -802,6 +830,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
+        }
+        s.events.parallelScreen = { [weak self, weak s] url in
+            guard let self, let s, self.session === s else { return }
+            self.parallelScreenURL = url
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -908,6 +940,11 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if parallelScreen {
+            wantsLive = false
+            overlay.model.showError("Live works on your own screen only")
+            return
+        }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
