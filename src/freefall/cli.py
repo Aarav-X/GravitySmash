@@ -178,7 +178,11 @@ def _ping_specs(cfg: Config) -> list[str]:
         for vendor, default in DEFAULT_PING_MODELS.items()
         if cfg.api_key(vendor)
     ]
-    if selected in VENDORS and selected not in DEFAULT_PING_MODELS and cfg.api_key(selected):
+    if (
+        selected in VENDORS
+        and not any(VENDORS[selected] == VENDORS[v] for v in DEFAULT_PING_MODELS)
+        and cfg.api_key(selected)
+    ):
         specs.append(cfg.provider)
     return specs
 
