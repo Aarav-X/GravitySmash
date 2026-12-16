@@ -75,6 +75,15 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("open Safari", "open", dict(text="Safari")),
         ("open\tSafari", "open", dict(text="Safari")),
         ("open\u00a0Safari", "open", dict(text="Safari")),
+        ("open my Safari tab", "open", dict(text="Safari")),
+        ("switch to Chrome", "open", dict(text="Chrome")),
+        ("close window", "press", dict(keys=("cmd", "w"))),
+        ("close this tab", "press", dict(keys=("cmd", "w"))),
+        ("hit enter", "press", dict(keys=("return",))),
+        ("copy", "press", dict(keys=("cmd", "c"))),
+        ("paste", "press", dict(keys=("cmd", "v"))),
+        ("redo", "press", dict(keys=("cmd", "shift", "z"))),
+        ("select all", "press", dict(keys=("cmd", "a"))),
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
@@ -85,6 +94,23 @@ def test_grammar_matches(text, kind, extra):
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
+
+
+@pytest.mark.parametrize("plat", ["windows", "linux"])
+@pytest.mark.parametrize(
+    "text, keys",
+    [
+        ("close window", ("control", "w")),
+        ("close this tab", ("control", "w")),
+        ("copy", ("control", "c")),
+        ("paste", ("control", "v")),
+        ("redo", ("control", "shift", "z")),
+        ("select all", ("control", "a")),
+    ],
+)
+def test_non_macos_shortcuts_use_control(plat, text, keys):
+    m = instant.match(text, platform=plat)
+    assert m is not None and m.kind == "press" and m.keys == keys
 
 
 @pytest.mark.parametrize(
