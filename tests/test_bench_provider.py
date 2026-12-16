@@ -1,6 +1,5 @@
 import asyncio
 import json
-import socket
 
 import httpx
 import pytest
@@ -14,12 +13,23 @@ def test_all_profiles_are_offline_and_report_capabilities(monkeypatch):
     def denied(*a, **kw):
         pytest.fail("real network")
 
-    monkeypatch.setattr(socket.socket, "connect", denied)
+    # Windows asyncio creates its own socket pair over loopback. Guard the
+    # outbound HTTP transport, not the socket calls needed by the event loop.
+    requests = []
+    handle = httpx.MockTransport.handle_async_request
+
+    async def record(transport, request):
+        requests.append(request.url.host)
+        return await handle(transport, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", denied)
+    monkeypatch.setattr(httpx.MockTransport, "handle_async_request", record)
     monkeypatch.setenv("OPENAI_API_KEY", "not-a-live-credential")
     monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", "must-not-be-read")
     client, pool = httpx.AsyncClient, _http._clients
     data = asyncio.run(bench.report(bench.PROFILES))
     assert httpx.AsyncClient is client and _http._clients is pool
+    assert requests == ["127.0.0.1"] * sum(r["profile"] != "fake" for r in data["trials"])
     assert data["offline"] and "not-a-live-credential" not in json.dumps(data)
     assert {r["live_model"] for r in data["trials"]} == {"untested"}
     failures = [r for r in data["trials"] if r["verdict"] == "failed"]
