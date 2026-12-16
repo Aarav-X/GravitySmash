@@ -82,6 +82,7 @@ class VoicePipeline:
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
     had_final_decision_failure: bool = field(default=False, init=False)
+    hearing: bool = field(default=False, init=False)  # an utterance is open now
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
@@ -168,6 +169,7 @@ class VoicePipeline:
                 )
                 for ev in vad.feed(pcm, emit_speech=partial_due):
                     if ev.kind == "start":
+                        self.hearing = True
                         accept_partials = True
                         last_partial = time.monotonic()
                         self._fired = False
@@ -176,6 +178,7 @@ class VoicePipeline:
                         pending_fired = False
                         pending = asyncio.create_task(partial(ev.pcm, rate))
                     elif ev.kind == "end":
+                        self.hearing = False
                         await finish_utterance(ev.pcm, rate)
             if vad is not None:
                 for ev in vad.flush():

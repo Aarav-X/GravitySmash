@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import array
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 
@@ -134,3 +135,49 @@ class EnergyVAD:
             pcm, self._buf = bytes(self._buf), bytearray()
             return [VADEvent("end", pcm, self._t)]
         return []
+
+
+class FaintSpeech:
+    """Notices talking that stays under the level EnergyVAD opens at, so a live
+    microphone can say so instead of looking deaf. It never opens an utterance.
+
+    Speech rises and falls; a fan or a hum does not. Sound counts when it stays
+    `RISE_DB` over the quietest part of the last `WINDOW_S` for `MIN_RUN_S`, so
+    key clicks are too short. `MIN_SOUND_S` of it in the window is talking.
+    """
+
+    WINDOW_S = 4.0
+    RISE_DB = 6.0
+    FLOOR_DB = -55.0  # under this is near silence from any microphone
+    MIN_RUN_S = 0.12
+    MIN_SOUND_S = 1.0
+
+    def __init__(self) -> None:
+        self._levels: deque[tuple[float, float]] = deque()  # (dBFS, seconds) of each chunk
+        self._length_s = 0.0
+
+    def reset(self) -> None:
+        self._levels.clear()
+        self._length_s = 0.0
+
+    def feed(self, pcm: bytes, rate: int) -> bool:
+        """Add sound that opened no utterance. True once it amounts to talking."""
+        if len(pcm) < 2:
+            return False
+        self._levels.append((rms_dbfs(pcm), len(pcm) / 2 / rate))
+        self._length_s += self._levels[-1][1]
+        if self._length_s < self.WINDOW_S:
+            return False
+        while self._length_s - self._levels[0][1] >= self.WINDOW_S:
+            self._length_s -= self._levels.popleft()[1]
+        # The quietest tenth, not the minimum: one dropped chunk is not the room.
+        room = sorted(db for db, _ in self._levels)[len(self._levels) // 10]
+        sound = run = 0.0
+        for db, seconds in (*self._levels, (-120.0, 0.0)):
+            if db >= max(room + self.RISE_DB, self.FLOOR_DB):
+                run += seconds
+                continue
+            if run >= self.MIN_RUN_S:
+                sound += run
+            run = 0.0
+        return sound >= self.MIN_SOUND_S

@@ -928,7 +928,7 @@ async def _run_async(args, cfg: Config) -> int:
 async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
-    from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
+    from .audio import FaintSpeech, VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
@@ -963,7 +963,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     async def mic_with_feedback():
         # A microphone has no end of file. Report each kind of final failure
         # once while waiting for the first request, then let the user retry.
-        warned_stt = warned_decision = False
+        warned_stt = warned_decision = warned_faint = False
+        faint = FaintSpeech()
         async for chunk in source:
             yield chunk
             if first.done():
@@ -977,6 +978,16 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                     "Check --decider. Still listening."
                 )
                 warned_decision = True
+            if warned_faint:
+                continue
+            if pipe.hearing:
+                faint.reset()
+            elif faint.feed(*chunk):
+                out(
+                    "the microphone hears something too quiet to be a request. If that was you, move closer "
+                    "or raise the input level in your sound settings. Still listening."
+                )
+                warned_faint = True
 
     async def run_pipe() -> None:
         try:
