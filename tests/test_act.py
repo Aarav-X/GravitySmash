@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -289,6 +290,25 @@ def test_live_typing_stops_on_esc_twice_during_the_last_chunk():
     assert result.error == "stopped by kill switch" and not result.injected
     assert [e.kind for e in backend.posted] == ["key_down", "unicode", "key_up"]
     assert backend.posted[-1].key == "shift" and not executor.held.keys
+
+
+def test_wait_stops_as_soon_as_the_kill_switch_trips():
+    # A 10s wait used to sleep through Esc twice, leaving earlier holds down.
+    ks = KillSwitch()
+    backend = DryRunBackend()
+    executor = Executor(backend, SessionClock(), ks, live=True)
+
+    async def go():
+        task = asyncio.create_task(executor.execute(parse_line("wait 10000"), None))
+        await asyncio.sleep(0.05)
+        ks.trigger("test")
+        return await task
+
+    started = time.monotonic()
+    result = asyncio.run(go())
+    assert time.monotonic() - started < 2
+    assert result.error == "stopped by kill switch" and not result.injected
+    assert backend.posted == []
 
 
 def test_executor_dry_run_records_and_honours_killswitch():

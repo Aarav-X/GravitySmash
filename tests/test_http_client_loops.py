@@ -10,7 +10,7 @@ import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
+from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json, trusts_env
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -27,6 +27,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def test_trusts_env_is_false_only_for_loopback():
+    assert not trusts_env("http://127.0.0.1:11434/v1")
+    assert not trusts_env("http://[::1]:8080/v1")
+    assert trusts_env("https://api.openai.com/v1")
+    assert trusts_env("https://localhost.example.com/v1")
 
 
 def test_only_loopback_clients_ignore_environment():

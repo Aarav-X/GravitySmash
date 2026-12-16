@@ -326,7 +326,9 @@ async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
                 return f"REFUSED: {url} redirects elsewhere"
             if r.status_code < 400:
                 return f"answers at {base}"
-    return f"answers at {base} (HTTP {r.status_code} on GET; transcription not checked)"
+    # An error page is not a working transcriber. "answers" would make doctor
+    # report the voice check as healthy (cli.voice_check).
+    return f"not answering at {base} (HTTP {r.status_code} on GET; transcription not checked)"
 
 
 class AudioTooLong(RuntimeError):

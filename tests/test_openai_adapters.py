@@ -248,6 +248,23 @@ class AdapterTests(IsolatedAsyncioTestCase):
             ["input_audio_buffer.append"] * 2 + ["input_audio_buffer.commit", "response.create"],
         )
 
+    async def test_loopback_clients_do_not_follow_the_proxy(self):
+        # A local base URL with HTTP_PROXY set must not send the bearer key off the machine.
+        with patch("freefall.providers.openai_responses.httpx.AsyncClient", side_effect=RuntimeError("stop")) as made:
+            stream = OpenAIResponses(api_key="k", base_url="http://127.0.0.1:9/v1").stream([Message("user", "hi")])
+            with self.assertRaises(RuntimeError):
+                await anext(stream)
+        self.assertIs(made.call_args.kwargs["trust_env"], False)
+        with patch("freefall.decide.jev.httpx.AsyncClient", side_effect=RuntimeError("stop")) as made:
+            with self.assertRaises(RuntimeError):
+                await JevDecider(api_key="k", base_url="http://127.0.0.1:9").decide(QUESTIONS)
+        self.assertIs(made.call_args.kwargs["trust_env"], False)
+        with patch("freefall.providers.openai_responses.httpx.AsyncClient", side_effect=RuntimeError("stop")) as made:
+            stream = OpenAIResponses(api_key="k").stream([Message("user", "hi")])
+            with self.assertRaises(RuntimeError):
+                await anext(stream)
+        self.assertIs(made.call_args.kwargs["trust_env"], True)
+
     async def test_responses_missing_key_is_a_provider_error_before_connection(self):
         with patch.dict("os.environ", {}, clear=True), patch("httpx.AsyncClient") as client:
             stream = OpenAIResponses().stream([Message("user", "Hello")])

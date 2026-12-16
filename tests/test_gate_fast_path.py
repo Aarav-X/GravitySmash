@@ -457,13 +457,23 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
 def test_a_fast_line_whose_ax_focus_fails_is_checked_again_and_resent(monkeypatch):
     # The client refuses an `ax_only` line when the field refuses AX focus
     # (it would otherwise click its centre); the brain asks the decider and
-    # sends the same line again without the flag.
+    # sends the same line again without the flag. The failed try must not
+    # leave its text in typed_line, or the re-check sees the line twice.
     sent = []
+    seen = []
+    real = SafetyGate.track_line
+
+    def spy(self, cmd):
+        seen.append((cmd.raw, self.typed_line))
+        return real(self, cmd)
+
+    monkeypatch.setattr(SafetyGate, "track_line", spy)
 
     def reply(c):
         return dict(ok=False, error="ax_focus_failed") if c.get("ax_only") else {}
 
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\ndone "typed"\n', reply=reply, sent=sent))
+    assert [line for raw, line in seen if raw == 'type #1 "Jev"'] == ["", ""]
     typed = [c for c in sent if c["line"] == 'type #1 "Jev"']
     assert [c.get("ax_only") for c in typed] == [True, None]
     assert risk == ['Proposed action: type #1 "Jev"']

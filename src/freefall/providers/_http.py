@@ -28,6 +28,11 @@ def _origin(url: str) -> str:
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
+def trusts_env(base_url: str) -> bool:
+    """False for a loopback base URL, so HTTP_PROXY cannot carry a local key off this machine."""
+    return not _is_loopback(httpx.URL(base_url).host)
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
@@ -37,7 +42,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         c = httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
             headers={"user-agent": USER_AGENT},
-            trust_env=not _is_loopback(httpx.URL(base_url).host),
+            trust_env=trusts_env(base_url),
         )
         _clients[base_url] = (loop, c)
     else:
