@@ -474,6 +474,19 @@ impl Input for RemoteInput {
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
+    // An unsandboxed client must name an app id on the bus before it can bind
+    // GlobalShortcuts; GNOME refuses with "An app id is required" (#820).
+    // FREEFALL_APP_ID overrides the packaged .desktop id.
+    let app_id = std::env::var("FREEFALL_APP_ID").unwrap_or_else(|_| "ai.freefall.app".into());
+    p.conn
+        .call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.host.portal.Registry"),
+            "Register",
+            &(app_id, Options::new()),
+        )
+        .map_err(e)?;
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();
