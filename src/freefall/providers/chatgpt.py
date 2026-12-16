@@ -169,7 +169,24 @@ def _safe_owner(path: Path) -> bool:
         return False
     if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
         return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
+    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS or _private_group(st.st_gid)
+
+
+def _private_group(gid: int) -> bool:
+    """This user's own group with nobody else in it: Linux distributions create one
+    per user, and its folders are group-writable by default."""
+    import grp
+    import pwd
+
+    try:
+        me = pwd.getpwuid(os.getuid())
+        return (
+            gid == me.pw_gid
+            and grp.getgrgid(gid).gr_name == me.pw_name
+            and not set(grp.getgrgid(gid).gr_mem) - {me.pw_name}
+        )
+    except KeyError:
+        return False
 
 
 def trusted_executable(path: str | Path) -> str | None:

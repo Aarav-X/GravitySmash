@@ -311,6 +311,9 @@ impl X11 {
 
 // ------------------------------------------------------------------ capture
 
+/// WM_CLASS of every window of the desktop app (app-linux/) starts with this.
+const OWN_CLASS: &[u8] = b"ai.freefall.";
+
 pub struct X11Capture {
     x: X11,
     probe: ProcProbe,
@@ -435,11 +438,80 @@ impl X11Capture {
         let rgb = self
             .x
             .image(self.x.root, root_visual, x as i16, y as i16, w as u16, h as u16)?;
-        Ok(Canvas {
+        let mut canvas = Canvas {
             width: w as u32,
             height: h as u32,
             rgb,
-        })
+        };
+        if let Err(err) = self.hide_own(&mut canvas, [x, y]) {
+            return Err(format!(
+                "could not keep Freefall's own windows out of the picture: {err}"
+            ));
+        }
+        Ok(canvas)
+    }
+
+    /// Freefall's own windows (by WM_CLASS, on the window or inside its frame).
+    fn is_own(&self, w: Window) -> bool {
+        let class = |w| {
+            let p = self
+                .x
+                .conn
+                .get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64);
+            p.ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|r| r.value.starts_with(OWN_CLASS))
+        };
+        let inside = || self.x.conn.query_tree(w).ok()?.reply().ok();
+        class(w) || inside().is_some_and(|t| t.children.into_iter().any(class))
+    }
+
+    /// Redraw what is behind Freefall's own windows from the other windows'
+    /// pixmaps (a compositor keeps them complete), so the model never sees the
+    /// buddy, its pills or the panel. Where no window is behind: black.
+    /// shortcut: without a compositor there are no pixmaps and the area stays
+    /// black; redirect the windows here if such a desktop ever matters.
+    fn hide_own(&self, canvas: &mut Canvas, origin: [i64; 2]) -> Result<(), String> {
+        let c = &self.x.conn;
+        let mut shown = Vec::new();
+        for w in c.query_tree(self.x.root).map_err(e)?.reply().map_err(e)?.children {
+            // A window that closes meanwhile answers with an error: skip it.
+            let Some(a) = c.get_window_attributes(w).ok().and_then(|c| c.reply().ok()) else {
+                continue;
+            };
+            let Some(g) = c.get_geometry(w).ok().and_then(|c| c.reply().ok()) else {
+                continue;
+            };
+            if a.map_state == MapState::VIEWABLE && a.class == xproto::WindowClass::INPUT_OUTPUT {
+                let b = 2 * g.border_width as i64;
+                let at = [g.x as i64 - origin[0], g.y as i64 - origin[1]];
+                let rect = [at[0], at[1], g.width as i64 + b, g.height as i64 + b];
+                shown.push((w, rect, self.is_own(w)));
+            }
+        }
+        for (_, own, _) in shown.iter().filter(|s| s.2) {
+            let Some(hole) = pixels::overlap(*own, [0, 0, canvas.width as i64, canvas.height as i64]) else {
+                continue;
+            };
+            canvas.blacken(hole);
+            for (w, rect, _) in shown.iter().filter(|s| !s.2) {
+                let Some(r) = pixels::overlap(*rect, hole) else {
+                    continue;
+                };
+                let pixmap = c.generate_id().map_err(e)?;
+                if c.composite_name_window_pixmap(*w, pixmap).map_err(e)?.check().is_err() {
+                    continue;
+                }
+                let (x, y) = ((r[0] - rect[0]) as i16, (r[1] - rect[1]) as i16);
+                let image = c.get_image(ImageFormat::Z_PIXMAP, pixmap, x, y, r[2] as u16, r[3] as u16, !0);
+                let image = image.map_err(e)?.reply();
+                let _ = c.free_pixmap(pixmap);
+                if let Ok(i) = image {
+                    canvas.blend_bgra(&i.data, r, i.depth == 32);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Paste only the target's own window pixmaps onto a black canvas.
