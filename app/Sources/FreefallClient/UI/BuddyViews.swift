@@ -1,4 +1,76 @@
+import AppKit
 import SwiftUI
+
+public struct BuddyAppearance: Equatable, Sendable {
+    public enum Icon: String, CaseIterable, Sendable {
+        case drop, arrow, diamond, circle
+
+        public var title: String { rawValue.capitalized }
+
+        var hotspot: CGPoint {
+            switch self {
+            case .drop, .arrow: return Theme.Buddy.tip
+            case .diamond, .circle: return Theme.Buddy.center
+            }
+        }
+
+        var animationAnchor: UnitPoint {
+            let point = self == .drop ? Theme.Buddy.center : hotspot
+            return UnitPoint(x: point.x / Theme.Buddy.size, y: point.y / Theme.Buddy.size)
+        }
+    }
+
+    public var icon: Icon
+    public var rgb: UInt32?
+
+    public init(icon: Icon = .drop, rgb: UInt32? = nil) {
+        self.icon = icon
+        self.rgb = rgb
+    }
+
+    public var color: Color {
+        rgb.map { Color(nsColor: NSColor(hex: $0)) } ?? Theme.Palette.canopy
+    }
+
+    func fill(for state: BuddyState) -> AnyShapeStyle {
+        guard rgb != nil, state.usesCanopy else { return AnyShapeStyle(Theme.Gradient.body(for: state)) }
+        return AnyShapeStyle(color)
+    }
+
+    var statusInk: Color {
+        guard let rgb else { return .white }
+        let color = NSColor(hex: rgb)
+        let brightness = 0.2126 * color.redComponent + 0.7152 * color.greenComponent + 0.0722 * color.blueComponent
+        return brightness > 0.56 ? .black : .white
+    }
+}
+
+private struct BuddySilhouette: Shape {
+    let icon: BuddyAppearance.Icon
+
+    func path(in rect: CGRect) -> Path {
+        let k = rect.width / Theme.Buddy.size
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * k, y: rect.minY + y * k)
+        }
+        switch icon {
+        case .drop:
+            return DropShape().path(in: rect)
+        case .circle:
+            return Path(ellipseIn: CGRect(origin: p(6, 6), size: CGSize(width: 20 * k, height: 20 * k)))
+        case .diamond:
+            return Path { path in
+                path.addLines([p(16, 4), p(27, 16), p(16, 27), p(5, 16)])
+                path.closeSubpath()
+            }
+        case .arrow:
+            return Path { path in
+                path.addLines([p(3, 3), p(25, 11), p(20, 16), p(25, 21), p(20, 26), p(15, 21), p(10, 25)])
+                path.closeSubpath()
+            }
+        }
+    }
+}
 
 /// The Drop: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
 /// at (3, 3), which is the hotspot.
@@ -22,6 +94,7 @@ public struct DropShape: Shape {
 /// Inner glyph: pause bars, check or "!".
 struct BuddyGlyph: View {
     let state: BuddyState
+    let color: Color
     var body: some View {
         Group {
             switch state {
@@ -38,49 +111,53 @@ struct BuddyGlyph: View {
                 EmptyView()
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(color)
         .position(x: 16, y: 16)
         .transition(.scale.combined(with: .opacity))
     }
 }
 
-/// The companion body with its state effects. 28 x 28, tip at (3, 3).
+/// The companion body and state effects in a 28 pt square.
 public struct BuddyView: View {
     public let state: BuddyState
     public var micLevel: Double = 0
     public var time: Double = 0
     public var breath: Double = 0
     public var burst: Double? = nil  // seconds since a done burst started
+    public var appearance: BuddyAppearance
 
-    public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil) {
+    public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0,
+                burst: Double? = nil, appearance: BuddyAppearance = BuddyAppearance()) {
         self.state = state
         self.micLevel = micLevel
         self.time = time
         self.breath = breath
         self.burst = burst
+        self.appearance = appearance
     }
 
     var glow: (Color, CGFloat, CGFloat) {
         switch state {
         case .waiting, .paused: return (Theme.Palette.hold.opacity(0.45), 7, 4)
         case .error: return (Theme.Palette.cutaway.opacity(0.4), 6, 4)
-        case .working: return (Theme.Palette.canopy.opacity(0.55), 10, 6)
-        default: return (Theme.Palette.canopy.opacity(0.40), 6, 4)
+        case .working: return (appearance.color.opacity(0.55), 10, 6)
+        default: return (appearance.color.opacity(0.40), 6, 4)
         }
     }
 
     public var body: some View {
         let reduce = Theme.Motion.reduce
+        let shape = BuddySilhouette(icon: appearance.icon)
         ZStack {
             if state == .listening {
                 let lv = micLevel
-                Circle().stroke(Theme.Palette.canopy, lineWidth: 1.6)
+                Circle().stroke(appearance.color, lineWidth: 1.6)
                     .frame(width: 22, height: 22)
                     .scaleEffect(reduce ? 1.3 : 1 + lv * 0.9)
                     .opacity(reduce ? 0.2 + lv * 0.5 : 0.55)
                     .position(x: 16, y: 16)
                 if !reduce {
-                    Circle().stroke(Theme.Palette.canopy, lineWidth: 1.2)
+                    Circle().stroke(appearance.color, lineWidth: 1.2)
                         .frame(width: 22, height: 22)
                         .scaleEffect(1.3 + lv * 1.3)
                         .opacity(0.22)
@@ -95,24 +172,28 @@ public struct BuddyView: View {
                     .position(x: 16, y: 16)
             }
             // Two stacked fills so state colour crossfades instead of interpolating gradients.
-            DropShape().fill(Theme.Gradient.body(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
-            DropShape().fill(Theme.Gradient.body(for: state)).opacity(state.usesCanopy ? 0 : 1)
+            shape.fill(appearance.fill(for: .idle)).opacity(state.usesCanopy ? 1 : 0)
+            shape.fill(appearance.fill(for: state)).opacity(state.usesCanopy ? 0 : 1)
             if state == .thinking {
-                ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(DropShape())
+                ShimmerBand(time: time).frame(width: 28, height: 28).clipped().mask(shape)
             }
-            Ellipse().fill(.white.opacity(0.35)).frame(width: 9, height: 6)
-                .rotationEffect(.degrees(-45)).position(x: 12.5, y: 12.5)
-            if Theme.Accessibility.increaseContrast {
-                DropShape().stroke(Theme.Palette.ink.opacity(0.6), lineWidth: 2.6)
+            if appearance.icon == .drop && appearance.rgb == nil {
+                Ellipse().fill(.white.opacity(0.35)).frame(width: 9, height: 6)
+                    .rotationEffect(.degrees(-45)).position(x: 12.5, y: 12.5)
             }
-            DropShape().stroke(.white.opacity(0.95), lineWidth: 1.6)
-            BuddyGlyph(state: state)
+            if appearance.rgb != nil {
+                shape.stroke(.black.opacity(0.8), style: StrokeStyle(lineWidth: 3.2, lineJoin: .round))
+            } else if Theme.Accessibility.increaseContrast {
+                shape.stroke(Theme.Palette.ink.opacity(0.6), style: StrokeStyle(lineWidth: 2.6, lineJoin: .round))
+            }
+            shape.stroke(.white.opacity(0.95), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+            BuddyGlyph(state: state, color: state.usesCanopy ? appearance.statusInk : .white)
         }
         .frame(width: 28, height: 28)
         .compositingGroup()
         .shadow(color: glow.0, radius: glow.1, y: glow.2)
-        .scaleEffect(1 + 0.035 * breath, anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
-        .offset(y: -1.5 * breath)
+        .scaleEffect(1 + 0.035 * breath, anchor: appearance.icon.animationAnchor)
+        .offset(y: appearance.icon == .drop ? -1.5 * breath : 0)
         .animation(.easeInOut(duration: Theme.Duration.fast), value: state)
         .accessibilityHidden(true)
     }

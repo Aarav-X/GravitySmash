@@ -170,6 +170,13 @@ final class AppState: ObservableObject {
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
+    @Published var pointerAppearance: BuddyAppearance {
+        didSet {
+            defaults.set(pointerAppearance.icon.rawValue, forKey: "pointerIcon")
+            defaults.set(pointerAppearance.rgb.map { Int($0) }, forKey: "pointerColor")
+            overlay.model.appearance = pointerAppearance
+        }
+    }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Drawings (Settings > General): the model may draw on screen, sees its
@@ -388,6 +395,11 @@ final class AppState: ObservableObject {
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
+        let pointerIcon = d.string(forKey: "pointerIcon").flatMap(BuddyAppearance.Icon.init(rawValue:)) ?? .drop
+        let pointerColor = (d.object(forKey: "pointerColor") as? Int).flatMap { value in
+            (0...0xFFFFFF).contains(value) ? UInt32(value) : nil
+        }
+        pointerAppearance = BuddyAppearance(icon: pointerIcon, rgb: pointerColor)
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
@@ -422,6 +434,7 @@ final class AppState: ObservableObject {
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
+        overlay.model.appearance = pointerAppearance
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
     }
