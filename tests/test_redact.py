@@ -176,3 +176,14 @@ def test_url_userinfo_password_is_scrubbed():
     assert out == f"fetch failed for https://user:{MARK}@example.com/path?x=1"
     # URLs without a password stay untouched.
     assert redact("see https://example.com/path") == "see https://example.com/path"
+
+
+def test_url_password_rule_edges():
+    # A port plus an email in the query is not a password.
+    assert redact("http://localhost:8080?email=a@b.com") == \
+        "http://localhost:8080?email=a@b.com"
+    # Empty user, password only (redis style).
+    assert redact("redis://:pw@host") == f"redis://:{MARK}@host"
+    # A password containing @ leaves nothing behind.
+    out = redact("https://user:p@ss@example.com/path")
+    assert "p@ss" not in out and "ss@" not in out
