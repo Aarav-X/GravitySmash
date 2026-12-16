@@ -224,6 +224,22 @@ def test_linux_other_arch_is_refused(tmp_path, linux_release):
     assert r.returncode != 0 and "x86_64" in r.stderr
 
 
+@pytest.mark.parametrize("arch", ["x86_64", "i386"])
+def test_intel_mac_is_refused_before_downloading(tmp_path, arch):
+    """The DMG is Apple silicon only (#941): an Intel Mac gets a clear error,
+    not a download and an app that cannot open."""
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / DMG).write_bytes(b"not a real dmg")
+    write_sums(release, {DMG: sha256(release / DMG)})
+    dest = tmp_path / "Apps"
+    r = run(tmp_path, release, dest, FREEFALL_OS="Darwin", FREEFALL_ARCH=arch)
+    assert r.returncode != 0
+    assert "Apple silicon" in r.stderr and arch in r.stderr
+    assert "Downloading" not in r.stdout
+    assert not dest.exists() and not leftovers(tmp_path)
+
+
 def test_windows_prints_the_msi_link(tmp_path, linux_release):
     r = run(tmp_path, linux_release, tmp_path / "x", FREEFALL_OS="MINGW64_NT-10.0")
     assert r.returncode == 0

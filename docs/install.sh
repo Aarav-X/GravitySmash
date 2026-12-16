@@ -94,6 +94,19 @@ download_checked() {
 }
 
 install_macos() {
+  # The DMG is Apple silicon only. Ask the hardware, not uname: a Terminal
+  # running under Rosetta reports x86_64 on an Apple silicon Mac.
+  if [ -n "${FREEFALL_ARCH:-}" ]; then
+    arch=$FREEFALL_ARCH
+  elif [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+    arch=arm64
+  else
+    arch=$(uname -m)
+  fi
+  case "$arch" in
+    arm64 | aarch64) ;;
+    *) fail "Freefall for macOS needs an Apple silicon Mac; this Mac is $arch. Intel Macs are not supported: https://github.com/$REPO#faq" ;;
+  esac
   ver=$(sw_vers -productVersion 2>/dev/null || echo 0)
   major=${ver%%.*}
   [ "$major" -ge 14 ] 2>/dev/null || fail "Freefall needs macOS 14 or newer (this Mac has $ver)."

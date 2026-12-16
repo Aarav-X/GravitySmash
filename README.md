@@ -22,7 +22,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later on Apple silicon; Intel Macs are not supported (see the [FAQ](#faq)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -475,6 +475,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 **Do I need Xcode?** No. The Command Line Tools build and test everything.
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
+
+**Does it run on an Intel Mac?** No. The DMG is built for Apple silicon only, and Freefall has not been tested on Intel Macs. A source install on an Intel Mac also stops at `cryptography`: it no longer publishes wheels for Intel Macs, so pip builds it from source, which needs a Rust toolchain and OpenSSL 3 (macOS ships only LibreSSL). Freefall does not pin an older `cryptography` with Intel wheels, because those versions have known security advisories. If you want to try anyway, unsupported, install [Rust](https://rustup.rs) and OpenSSL 3 (`brew install openssl@3`), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app`.
 
 **Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
