@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -15,6 +15,8 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.session import HEADER, Session
 from freefall.tasks.queue import RequestQueue, follow_up
 from brain_host import as_brain_host
+from test_protocol_spec import FakeWS, client_says
+from test_routines import app, send_plan
 
 
 def event(kind, **data):
@@ -53,6 +55,36 @@ async def session(monkeypatch, path=":memory:"):
     finally:
         await s.close()
         store.close()
+
+
+def test_queue_and_routines_negotiate_independently(tmp_path):
+    async def run():
+        ws, sent = FakeWS(), []
+        s = Session(Config(data_dir=str(tmp_path), provider="fake", decider="fake"), ws)
+        try:
+            await s.create(
+                dict(
+                    mode="dry-run",
+                    modes=[],
+                    target_app="FixtureApp",
+                    capabilities=["routines", "task.queue"],
+                    queue_key="a" * 32,
+                )
+            )
+            assert ws.text[0]["data"]["routines"] is True
+            assert ws.text[-1]["type"] == "queue.updated"
+            await client_says(s, "routines.set", sent, routines=[dict(name="weekly report", plan=send_plan())])
+            await client_says(s, "queue.add", sent, text="run weekly report")
+            assert "weekly report" in s.routines
+            snapshot = ws.text[-1]
+            assert snapshot["data"]["items"][0]["text"] == "run weekly report"
+            await client_says(s, "routines.set", sent, routines=[])
+            assert not s.routines and s.job is None
+            assert ws.text[-1] == snapshot and s.queue.pending()[0].text == "run weekly report"
+        finally:
+            await s.close()
+
+    asyncio.run(run())
 
 
 def test_private_store_contains_only_the_queue(tmp_path):
@@ -215,6 +247,33 @@ def test_instant_then_planner(monkeypatch):
             assert [t.title for t in s.tasks.list("done")] == ["scroll down", "check calendar"]
 
     asyncio.run(run())
+
+
+def test_queued_routine_asks_again_and_denial_pauses_the_queue(monkeypatch, tmp_path):
+    async def run(store):
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            s = client.session
+            s.queue = RequestQueue(store)
+            await client.register(send_plan())
+            client.approve = None
+            await client.receive("input.text.append", text="run weekly report")
+            first = s.job
+            await asyncio.wait_for(client.blocked.wait(), 2)
+            await client.receive("input.text.append", text="then run weekly report")
+            await client.receive("input.text.append", text="then check calendar")
+            # Approve only the first run. The queued replay must ask for itself.
+            client.approve = False
+            confirm = client.data("confirm.request")[0]
+            await client.receive("confirm.reply", confirm_id=confirm["confirm_id"], approved=True)
+            await first
+            await s.job
+            assert len(client.data("confirm.request")) == 2
+            assert client.lines == ["press #3"]
+            assert s.stopped == {2} and s.queue.paused
+            assert [r.text for r in s.queue.pending()] == ["check calendar"]
+
+    with closing(sqlite3.connect(":memory:")) as store:
+        asyncio.run(run(store))
 
 
 def test_guard_blocks_handoff(monkeypatch):
