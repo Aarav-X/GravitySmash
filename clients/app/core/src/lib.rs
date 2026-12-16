@@ -11,12 +11,17 @@
 
 pub mod audio;
 pub mod brain;
+pub mod brain_cli;
 pub mod bridge;
+pub mod hotkey;
 pub mod i18n;
 pub mod keys;
 pub mod mic;
+pub mod models;
 pub mod os;
 pub mod overlay;
+pub mod settings;
+pub mod speech;
 pub mod voice;
 
 pub use freefall_client_core as client_core;

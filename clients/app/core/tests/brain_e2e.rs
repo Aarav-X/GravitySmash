@@ -201,7 +201,7 @@ fn the_launcher_starts_the_brain_on_loopback_and_stops_it_on_shutdown() {
     let keys = KeyStore::memory();
     keys.set("OPENAI_API_KEY", "<TEST_KEY_NOT_REAL>").unwrap();
     // The real `serve` needs the brain's package; cwd-independent via the venv python.
-    let status = m.ensure(Some(std::path::Path::new(&py)), || keys.brain_env(), START_WAIT);
+    let status = m.ensure(Some(std::path::Path::new(&py)), || keys.brain_env(), &[], START_WAIT);
     assert_eq!(status, BrainStatus::Started, "{status:?}");
     assert_eq!(m.status(), BrainStatus::Started);
     m.shutdown();
@@ -387,4 +387,23 @@ fn silence_is_not_transcribed_and_the_voice_task_ends_with_the_reason() {
     let t = finished(&b, b.tasks()[0].id);
     assert_eq!(t.state, TaskState::Failed, "{t:?}");
     assert!(t.error.unwrap().contains("No speech heard"));
+}
+
+#[test]
+fn the_brains_own_tools_answer_for_speech_models_and_notes() {
+    use freefall_app_core::brain_cli::{BrainCli, NotesAction, SpeechRuntime};
+    let Some(py) = python() else { return };
+    let cli = BrainCli::new(std::path::Path::new(&py));
+    let st = cli.speech_status().unwrap();
+    // The runtime may or may not be installed here; the model list is the brain's four.
+    assert!(matches!(
+        st.runtime,
+        SpeechRuntime::Ready | SpeechRuntime::NeedsRuntime | SpeechRuntime::Unavailable
+    ));
+    if st.runtime != SpeechRuntime::Unavailable {
+        assert_eq!(st.models.len(), 4, "{st:?}");
+    }
+    // Read-only: listing never writes. (Add and remove touch the user's real notes file.)
+    let notes = cli.notes(NotesAction::List).unwrap();
+    assert!(notes.ok, "{notes:?}");
 }

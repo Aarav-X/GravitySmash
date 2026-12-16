@@ -45,14 +45,16 @@ pub fn find_python(exe: &Path, get: &dyn Fn(&str) -> Option<String>) -> Option<P
         .or_else(|| bundled_python(exe))
 }
 
-/// The brain command on `addr`, with `env` as its provider keys.
-pub fn command(python: &Path, addr: SocketAddr, env: &[(String, Secret)]) -> Command {
+/// The brain command on `addr`, with `env` as its provider keys and `extra`
+/// validated arguments (provider, speech model; see `Settings::brain_args`).
+pub fn command(python: &Path, addr: SocketAddr, env: &[(String, Secret)], extra: &[String]) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages and PYTHONPATH cannot load code into the brain.
     cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
         .arg(addr.ip().to_string())
         .arg("--port")
         .arg(addr.port().to_string())
+        .args(extra)
         .env("FREEFALL_EXIT_WITH_APP", "1")
         .env_remove("FREEFALL_OWNER_TOKEN");
     for (k, v) in env {
@@ -221,6 +223,7 @@ impl BrainManager {
         &mut self,
         python: Option<&Path>,
         env: impl FnOnce() -> Result<Vec<(String, Secret)>, String>,
+        extra: &[String],
         wait: Duration,
     ) -> BrainStatus {
         if let Some(b) = self.started.as_mut() {
@@ -245,7 +248,7 @@ impl BrainManager {
             Ok(e) => e,
             Err(e) => return self.down(&format!("cannot read the stored keys: {e}")),
         };
-        match StartedBrain::start(command(python, self.addr, &env), self.addr, wait) {
+        match StartedBrain::start(command(python, self.addr, &env, extra), self.addr, wait) {
             Ok(b) => {
                 self.started = Some(b);
                 self.last_error = None;
@@ -326,7 +329,7 @@ mod tests {
     fn the_command_is_loopback_isolated_and_carries_keys_only_as_env() {
         let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
         let env = vec![("OPENAI_API_KEY".to_string(), Secret::new("<KEY>"))];
-        let cmd = command(Path::new("python"), addr, &env);
+        let cmd = command(Path::new("python"), addr, &env, &[]);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(
             args,
@@ -362,6 +365,7 @@ mod tests {
         let st = m.ensure(
             None,
             || panic!("keys are not read when a brain already answers"),
+            &[],
             START_WAIT,
         );
         assert_eq!(st, BrainStatus::Connected);
@@ -373,7 +377,7 @@ mod tests {
     fn no_brain_and_no_python_says_so() {
         let url = format!("ws://{}/v1/session", free_addr());
         let mut m = BrainManager::new(&url).unwrap();
-        match m.ensure(None, || Ok(vec![]), START_WAIT) {
+        match m.ensure(None, || Ok(vec![]), &[], START_WAIT) {
             BrainStatus::Disconnected { detail } => assert!(detail.contains("FREEFALL_BRAIN_PYTHON")),
             other => panic!("{other:?}"),
         }
@@ -382,7 +386,7 @@ mod tests {
     #[test]
     fn a_missing_program_names_only_the_program() {
         let env = vec![("OPENAI_API_KEY".to_string(), Secret::new("<KEY>"))];
-        let cmd = command(Path::new("freefall-no-such-python"), free_addr(), &env);
+        let cmd = command(Path::new("freefall-no-such-python"), free_addr(), &env, &[]);
         let err = StartedBrain::start(cmd, free_addr(), START_WAIT).err().unwrap();
         assert!(
             err.starts_with("cannot start the brain (freefall-no-such-python):"),
