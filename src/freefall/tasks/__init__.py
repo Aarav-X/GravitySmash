@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -103,6 +104,15 @@ class TaskStore:
         else:
             rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
         return [self._row(r) for r in rows]
+
+    def recent(self, limit: int) -> builtins.list[Task]:
+        """The last tasks, in the same order as list()."""
+        rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
+        return [self._row(r) for r in rows][::-1]
+
+    def note_targets_since(self, note_id: int) -> builtins.list[tuple[int, int | None]]:
+        """Notes are append-only. Return new note ids and their targets without loading the text."""
+        return self.db.execute("SELECT id, task_id FROM notes WHERE id > ? ORDER BY id", (note_id,)).fetchall()
 
     def note(self, text: str, task_id: int | None = None) -> None:
         if task_id is None:

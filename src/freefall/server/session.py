@@ -195,6 +195,9 @@ class Session:
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
+        self._publish_lock = asyncio.Lock()
+        self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
+        self._last_note_id = 0
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
@@ -693,11 +696,27 @@ class Session:
         )
 
     async def publish_tasks(self, completed=None, candidate=None):
-        for t in self.tasks.list():
-            data = self.describe(t)
-            if t.id == completed and candidate is not None and data["state"] == "done":
-                data["routine"] = candidate.payload()
-            await self.emit("task.updated", **data)
+        if self.ws is None:
+            return
+        # One connection per session. Titles are immutable, and a new note
+        # invalidates its task even when the state and origin haven't changed.
+        async with self._publish_lock:
+            for note_id, key in self.tasks.note_targets_since(self._last_note_id):
+                if key is not None:
+                    self._published_tasks.pop(key, None)
+                self._last_note_id = note_id
+            for t in self.tasks.list():
+                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
+                # A routine is offered on completion only, even if another
+                # publisher already sent the task's final state.
+                routine = candidate if t.id == completed else None
+                if routine is None and self._published_tasks.get(t.id) == version:
+                    continue
+                data = self.describe(t)
+                if routine is not None and data["state"] == "done":
+                    data["routine"] = routine.payload()
+                await self.emit("task.updated", **data)
+                self._published_tasks[t.id] = version
 
     @property
     def private_capture(self):
