@@ -124,6 +124,7 @@ def test_openrouter_and_compatible(mock, monkeypatch):
         ("done", "length", "error", []),
         ("click 10 20\ndone", "length", "error", ["click 10 20"]),
         ("click 10 20\n  ", "length", "max_turns", ["click 10 20"]),
+        ('```text\nsay "Which file?"\n```', "length", "asked", ['say "Which file?"']),
         ("done\nclick 40 5", "length", "done", ["done"]),
         ("done", "stop", "done", ["done"]),
         ("done", None, "done", ["done"]),
@@ -148,6 +149,27 @@ def test_openrouter_planner_final_line(mock, monkeypatch, text, reason, status, 
         assert "token limit" in result.error
     if not commands:
         assert backend.posted == []
+
+
+def test_takeover_before_length_event_replans_without_the_partial_click(monkeypatch):
+    brain, provider, backend, _ = make_brain("", max_turns=2, verify_done=False)
+
+    async def stream(messages, **kwargs):
+        if not brain.takeovers:
+            yield "click 40 5"
+            brain.interrupt()
+            provider.timing.truncated = True
+        else:
+            provider.timing.truncated = False
+            yield "done\n"
+
+    monkeypatch.setattr(provider, "stream", stream)
+    result = asyncio.run(brain.run("test"))
+
+    assert result.status == "done" and result.turns == 2
+    assert result.commands == 1
+    assert [t.command for t in result.timings] == ["done"]
+    assert not backend.posted
 
 
 def test_a_truncated_alternative_does_not_cut_off_the_primary_reply(mock, monkeypatch):

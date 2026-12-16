@@ -1753,8 +1753,8 @@ class Brain:
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
                 elif getattr(pt, "truncated", False):
-                    # Even a cut-off coordinate can parse as a valid click.
-                    truncated_line = not done_queued and bool(parser.buffer.strip())
+                    # Never flush a cut-off coordinate. A bare closing fence is not a command.
+                    truncated_line = not done_queued and parser.buffer.strip() not in ("", "```")
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
@@ -2211,7 +2211,7 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if truncated_line:
+            if truncated_line and not self.interrupted.is_set():
                 result.status, result.error = "error", "planner hit the token limit mid-line"
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
