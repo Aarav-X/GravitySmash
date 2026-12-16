@@ -208,9 +208,9 @@ On Windows Server 2022 and 2025, not on Windows 10 or 11:
 - **Control:** names and fields, the password flag, clicks, typing and held keys in the chosen app only
 - **Safety:** Delete waits for a yes, terminals are refused, Esc twice, and the user's mouse takes over
 - **Modes:** Dry run and Guide touch nothing, Background stays in the chosen app
-- **Speed:** ten starts in a row, and memory while idle. The CPU value of that run was not reliable
+- **Speed:** ten starts in a row, and memory and CPU while idle
 
-"Every display gives a picture" ran on machines with a virtual display. How many they had was not recorded, so it says nothing about several.
+"Every display gives a picture" ran on machines with one virtual display, so it says nothing about several.
 
 ## 6. Failed on Windows
 

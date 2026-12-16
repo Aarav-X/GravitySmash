@@ -6,17 +6,17 @@ For whoever judges whether Tiller is fast and stable enough. Date: 17 December 2
 
 ## Windows Server, 16 December 2026
 
-Virtual machines with 4 cores and 16 GB, [run 6](https://github.com/nikshith-nooka/tiller/actions/runs/49900300586).
+Virtual machines with 4 cores and 16 GB, [run 7](https://github.com/nikshith-nooka/tiller/actions/runs/49906276329).
 
 | | Windows Server 2022 | Windows Server 2025 |
 | --- | --- | --- |
-| Ten starts | All worked. Average 0.5 s, slowest 0.7 s | All worked. Average 0.5 s, slowest 0.7 s |
-| Memory after 30 seconds | 531 MB | 552 MB |
-| Memory after 3 more idle minutes | 240 MB | 251 MB |
-| CPU while idle | Not known | Not known |
+| Ten starts | All worked. Average 0.6 s, slowest 0.7 s | All worked. Average 0.7 s, slowest 0.7 s |
+| Memory after 30 seconds | 537 MB | 558 MB |
+| Memory after 3 more idle minutes | 240 MB | 254 MB |
+| CPU while idle | Too small to measure (0.00 %) | Average 0.06 %, highest 0.20 % |
 
 - The start time ends when the engine and the native part are running as programs. It does not show when the app can be used.
-- The CPU values of this run are left out. The script probably rounded small values to zero. It is corrected, and later runs show the value.
+- Windows counts CPU time in steps of about 16 ms. That is about 0.08 % per measurement here, so smaller loads can show as zero. Both values are far below the limit of 3 %.
 
 ## Windows 10 and 11
 
