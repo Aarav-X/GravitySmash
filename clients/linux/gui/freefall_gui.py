@@ -1213,6 +1213,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.phase = "idle"
         self.current_proc = None
         self.cancel_requested = False
+        self.active_mode = None
         self.tmp_wav = None
         self.settings_window = None
         self.model_ready = False
@@ -1818,6 +1819,7 @@ class MainWindow(Adw.ApplicationWindow):
                 return
             args.append("--drive-consent")
         self.phase = "running"
+        self.active_mode = mode
         self.cancel_requested = False
         self._show_activity("Running", mode, prefix_lines)
         self._update_busy_ui()
@@ -1874,8 +1876,14 @@ class MainWindow(Adw.ApplicationWindow):
         stopped = self.cancel_requested
         self.cancel_requested = False
         self.phase = "idle"
+        mode = self.active_mode
+        self.active_mode = None
         if stopped:
             self._finish_activity("Stopped", "warn", "Run stopped.")
+        elif code == 0 and mode == "dry-run":
+            self._finish_activity(
+                "Dry run finished", "warn", "Dry run only: nothing was clicked, typed or opened. Choose Drive to act."
+            )
         elif code == 0:
             self._finish_activity("Finished", "ok", "Done.")
         else:

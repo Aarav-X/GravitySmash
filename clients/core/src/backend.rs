@@ -89,6 +89,10 @@ pub trait Overlay {
     }
 }
 
+pub trait Launcher {
+    fn open(&mut self, target: &str) -> Result<&'static str, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
@@ -96,4 +100,5 @@ pub struct Backends {
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
     pub overlay: Option<Box<dyn Overlay>>,
+    pub launcher: Box<dyn Launcher>,
 }

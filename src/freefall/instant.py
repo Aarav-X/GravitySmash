@@ -55,7 +55,7 @@ _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
-_PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
+_PLEASE_SUFFIX = re.compile(r"\splease[.!?]*$", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
@@ -214,7 +214,7 @@ def match(
         if quoted is not None or not any(c.isspace() for c in rest):
             if link := instant_link(quoted or rest):
                 return Intent("open", text=link)
-    s = request.replace("’", "'").rstrip(" .!").strip()
+    s = request.replace("’", "'").rstrip(" .!?").strip()
     if not s:
         return None
     low = s.lower()

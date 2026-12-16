@@ -35,6 +35,16 @@ def test_pc_prompts_use_ctrl_shortcuts(platform):
     assert "their Mac" not in guide and "computer" in guide
 
 
+def test_linux_app_client_prompt_lists_open():
+    linux = system_prompt(platform="linux", app_client=True)
+    assert 'open "Name"' in linux and 'open "Downloads"' in linux
+    assert "Spotlight" not in linux and "cmd+space" not in linux
+    assert "copy X Y W H" not in linux
+    mac = system_prompt(platform="macos", app_client=True)
+    assert 'open "Name"' in mac and 'open "Downloads"' in mac
+    assert "copy X Y W H" in mac
+
+
 def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     mac = system_prompt(platform="macos")
     assert "operates a macOS computer" in mac and "cmd+l" in mac

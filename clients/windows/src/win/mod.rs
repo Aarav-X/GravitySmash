@@ -8,7 +8,7 @@ pub mod jpeg;
 pub mod monitor;
 pub mod probe;
 
-use freefall_client_core::backend::Backends;
+use freefall_client_core::backend::{Backends, Launcher};
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -36,6 +36,14 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     winlist::find_target(&probe::windows(), name, &probe::image_path)
 }
 
+struct WinLauncher;
+
+impl Launcher for WinLauncher {
+    fn open(&mut self, _target: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+}
+
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
@@ -45,5 +53,6 @@ pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
         overlay: None,
+        launcher: Box::new(WinLauncher),
     })
 }

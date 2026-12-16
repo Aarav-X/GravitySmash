@@ -33,6 +33,7 @@ pub mod display;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
+pub mod open;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
@@ -219,6 +220,7 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: overlay_backend(),
+                        launcher: Box::new(open::LinuxLauncher),
                     },
                     target,
                     monitor,
@@ -252,6 +254,7 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: overlay_backend(),
+                        launcher: Box::new(open::LinuxLauncher),
                     },
                     target,
                     monitor,

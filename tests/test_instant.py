@@ -61,6 +61,9 @@ from ws_test_server import socket_dir, ws_connection
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("Can you open my Downloads folder?", "open", dict(text="Downloads")),
+        ("Can you scroll down?", "scroll", dict(dy=360)),
+        ("could you zoom in?", "press", dict(keys=("cmd", "="))),
     ],
 )
 def test_grammar_matches(text, kind, extra):
