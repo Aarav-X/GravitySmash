@@ -120,6 +120,7 @@ fn drop_carets(text: &str) -> String {
 
 struct Normalizer {
     ifs: Regex,
+    dollar_at: Regex,
     continuation: Regex,
     ansi_c: Regex,
     ansi_c_escape: Regex,
@@ -133,6 +134,7 @@ fn normalizer() -> &'static Normalizer {
     static N: OnceLock<Normalizer> = OnceLock::new();
     N.get_or_init(|| Normalizer {
         ifs: Regex::new(r"\$\{IFS\}|\$IFS").unwrap(),
+        dollar_at: Regex::new(r#"(^|[^"'])\$(?:[@*]|\{[@*]\})"#).unwrap(),
         continuation: Regex::new(r"\\\r?\n").unwrap(),
         ansi_c: Regex::new(&format!(
             r"\$'((?:[{WORD}./\-]|\\x[0-9a-fA-F]{{1,2}}|\\[0-7]{{1,3}})*)'"
@@ -157,6 +159,8 @@ fn normalizer() -> &'static Normalizer {
 pub fn normalize_for_deny(text: &str) -> String {
     let n = normalizer();
     let out = n.ifs.replace_all(text, " ");
+    // $@ and $* expand to no arguments when the shell has none, so rm$@ is rm.
+    let out = n.dollar_at.replace_all(&out, |c: &Captures| c[1].to_string());
     // A backslash before a line break continues the command on the next line.
     let out = n.continuation.replace_all(&out, " ");
     // Quotes inside or around a bare word vanish in the shell: ba''sh,
