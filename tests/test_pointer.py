@@ -109,7 +109,8 @@ class FakeDexter:
                 self.obs_sizes.add(Image.open(BytesIO(raw["frame"])).size)
                 await ws.send(pack("obs_ack", session_id=raw["session_id"], frame_id=raw["frame_id"]))
                 if raw["request"] and self.steps:
-                    step_rows, status = self.steps.pop(0)
+                    step = self.steps.pop(0)
+                    step_rows, status = step[:2]
                     msg = dict(
                         session_id=raw["session_id"],
                         rows=step_rows,
@@ -119,6 +120,8 @@ class FakeDexter:
                     )
                     if status:
                         msg["step_status"] = status
+                    if len(step) > 2 and step[2] is not None:
+                        msg["confidence"] = step[2]
                     await ws.send(pack("actions", **msg))
 
 

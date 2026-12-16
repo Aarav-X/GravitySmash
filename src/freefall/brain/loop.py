@@ -10,17 +10,19 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Awaitable, Callable, TextIO, Protocol
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..audio.utterance import is_stop
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -164,6 +166,82 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # When a resolved target's confidence is below this (0..1), point at the
+    # candidate and ask before acting. 0 turns the feature off.
+    act_min_confidence: float = 0.6
+
+
+# Commands whose target is a screen element or point (a resolved candidate).
+TARGET_ACTING_VERBS = {
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "type",
+    "press",
+    "focus",
+    "el_press",
+    "el_type",
+    "el_focus",
+}
+NO_WORDS = {"no", "n", "nope", "nah", "wrong"}
+YES_WORDS = {"yes", "y", "yeah", "yep", "ok", "okay", "sure", "correct", "confirm", "do it"}
+APPROVAL_PHRASES = {
+    "yes please",
+    "yes do it",
+    "yes click it",
+    "yes go ahead",
+    "yeah do it",
+    "yep do it",
+    "go ahead",
+}
+CANCEL_PHRASES = {
+    "cancel",
+    "stop",
+    "abort",
+    "never mind",
+    "nevermind",
+    "forget it",
+    "ok stop",
+    "ok cancel",
+    "no stop",
+    "no cancel",
+}
+NO_PHRASES = (
+    "not that one",
+    "not this one",
+    "not that",
+    "not this",
+    "the other one",
+    "other one",
+    "the second one",
+    "second one",
+    "the left one",
+    "left one",
+    "the right one",
+    "right one",
+)
+
+
+def clarification_reply(text: str) -> str:
+    """Classify an utterance while a low-confidence question is pending:
+    "cancel" stops without replanning, "no" rejects or corrects the candidate,
+    "yes" approves it only for a whole approval utterance, and "new" is a
+    brand-new request that replaces the old task."""
+    s = " ".join(str(text).strip().lower().split())
+    question = s.endswith("?")
+    plain = s.strip(".,!?;:\"'")
+    words = [w.strip(".,!?;:\"'") for w in plain.split()]
+    words = [w for w in words if w]
+    canon = " ".join(words)
+    if is_stop(text) or canon in CANCEL_PHRASES:
+        return "cancel"
+    if any(w in NO_WORDS for w in words) or any(p in canon for p in NO_PHRASES):
+        return "no"
+    if not question and (canon in YES_WORDS or canon in APPROVAL_PHRASES):
+        return "yes"
+    return "new"
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -207,6 +285,24 @@ def same_app(opened: str, front: str) -> bool:
     a = opened.strip().lower().removesuffix(".app").strip()
     b = front.strip().lower().removesuffix(".app").strip()
     return bool(a and b) and (a in b or b in a or b == "finder")
+
+
+@dataclass
+class PendingClarification:
+    """A low-confidence target resolution waiting for the user's yes/no."""
+
+    command: Command | None
+    timing: ActionTiming
+    frame: Frame | None
+    confidence: float
+    question: str
+    candidate: Command | None = None
+    # Already-parsed commands buffered after the question: (command, approved),
+    # where approved is True only for the pointer lane's own line.
+    commands: list[tuple[Command, bool]] = field(default_factory=list)
+    # Held input at pause time: _close_run releases it while waiting for the
+    # reply, so an approved line must not run without its held modifier.
+    had_held: bool = False
 
 
 @dataclass
@@ -286,8 +382,10 @@ class Brain:
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
+        clarify: Callable[[Command, float, str], Awaitable[str | bool] | str | bool] | None = None,
     ):
         self.provider = provider
+        self._acting_depth = 0
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -323,6 +421,7 @@ class Brain:
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
+        self._resumed_mutated = False  # a resumed clarification line ran; settle before the next turn
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
         self._moving_back = False  # the let-go move back is out and has not finished
@@ -382,6 +481,22 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        # Resolved target from the decider (ground_target / ambiguous element)
+        # or the pointer lane, with the confidence it reported.
+        self.target_confidence: float | None = None
+        self.target_candidate: Command | None = None
+        self.target_label: str = ""
+        self.target_source: str = ""
+        # Injectable answer hook; None in a Session, which resumes on the next
+        # "yes"/"no" utterance instead.
+        self.clarify = clarify
+        self.pending_clarification: PendingClarification | None = None
+        self._clarification_asked = False  # waiting for a Session reply: skip the rest of the turn
+        self._clarification_no = False  # user said no: replan on the next turn
+        self._in_pointer = False
+        self._approved_target = False  # running an approved pending clarification: skip the target check
+        self._turns_run = 0
+        self._timings_logged = 0
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -483,6 +598,22 @@ class Brain:
         return answers
 
     # --------------------------------------------------------------- grounding
+    def _record_target(
+        self,
+        confidence: float | None,
+        candidate: Command | None,
+        label: str = "",
+        *,
+        source: str = "decider",
+    ) -> None:
+        """Remember a resolved target and its confidence for the next action."""
+        if confidence is not None:
+            confidence = max(0.0, min(1.0, float(confidence)))
+        self.target_confidence = confidence
+        self.target_candidate = candidate
+        self.target_label = label
+        self.target_source = source
+
     async def ground_target(self, utterance: str, frame: Frame) -> None:
         """Resolve 'this/that' to an AX element near the cursor via `target`."""
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
@@ -507,14 +638,100 @@ class Brain:
         )
         if not answers or answers[0].choice is None:
             return
-        el = dict(labels)[answers[0].choice]
+        choice = answers[0].choice
+        el = dict(labels)[choice]
         m = Mapping.for_frame(frame)
-        center = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
+        center_px = m.to_shot(el.x + el.w / 2, el.y + el.h / 2) if el.w else None
+        center = center_px
         if center and self.space == NORM1000:
             center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
         where = f" at {center[0]} {center[1]}" if center else ""
-        self.hints.append(f"User most likely means: {answers[0].choice}{where}")
-        self.print(f"target -> {answers[0].choice}{where}")
+        candidate = None
+        if center_px:
+            label = choice[:MAX_LABEL_CHARS]
+            candidate = Command(
+                "point_at",
+                {"x": center_px[0], "y": center_px[1], "label": label},
+                f"point {center_px[0]} {center_px[1]} {quote(label)}",
+            )
+        confidence = dq.answer_confidence(answers[0])
+        self._record_target(confidence, candidate, choice, source="decider")
+        self.hints.append(f"User most likely means: {choice}{where}")
+        self.print(f"target -> {choice}{where}")
+
+    async def _resolve_ambiguous_target(self, cmd: Command, frame: Frame) -> None:
+        """When a command targets an element that shares its role and name with
+        another element in the table, ask the decider which candidate the user
+        meant and remember the reported confidence."""
+        if self.decider is None or self.table is None or self._in_pointer:
+            return
+        table = self.table
+        target_el = None
+        table_id = None
+        if cmd.verb in {"el_press", "el_type", "el_focus", "el_point"}:
+            target_el = cmd.args.get("element")
+            table_id = cmd.args.get("table") or getattr(table, "table", None)
+        elif cmd.verb in {"click", "double", "drag", "scroll", "move"}:
+            x = cmd.args.get("x", cmd.args.get("x1"))
+            y = cmd.args.get("y", cmd.args.get("y1"))
+            if x is None or y is None:
+                return
+            hits = [
+                (el["w"] * el["h"], n, el)
+                for n, el in table.elements.items()
+                if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+            ]
+            if not hits:
+                return
+            _, _, target_el = min(hits, key=lambda h: (h[0], h[1]))
+        if not isinstance(target_el, dict):
+            return
+        name, role = element_name(target_el), str(target_el.get("role") or "")
+        if not name:
+            return
+        matches = [
+            (n, el)
+            for n, el in table.elements.items()
+            if str(el.get("role") or "") == role and element_name(el) == name
+        ]
+        if len(matches) < 2:
+            return
+        if table_id is not None and table_id != getattr(table, "table", None):
+            return
+        options = [
+            f"#{n} {role.removeprefix('AX').lower()} {quote(name)} @{el['x'] + el['w'] // 2},{el['y'] + el['h'] // 2}"
+            for n, el in matches
+        ]
+        answers = await self._decide(
+            [dq.target(options)],
+            text=f"Task: {getattr(self, 'task', '')}\nUser said: {' | '.join(self.transcript[-2:])}\n"
+            "The action targets this element; which candidate did the user mean?",
+            images=[frame],
+        )
+        if not answers or answers[0].choice is None:
+            return
+        choice = answers[0].choice
+        picked = next(((n, el) for (n, el), opt in zip(matches, options) if opt == choice), None)
+        low = choice.strip().lower()
+        if picked is None:
+            picked = next(((n, el) for n, el in matches if str(n) == low.lstrip("#")), None)
+        if picked is None:
+            picked = next(((n, el) for n, el in matches if element_name(el).lower() == low), None)
+        if picked is None:
+            picked = next(
+                ((n, el) for i, (n, el) in enumerate(matches) if low and low in options[i].lower()),
+                matches[0],
+            )
+        n, el = picked
+        label = element_name(el)[:MAX_LABEL_CHARS]
+        candidate = Command(
+            "el_point",
+            {"el": n, "element": el, "table": getattr(table, "table", None), "label": label},
+            f"point #{n}" + (f" {quote(label)}" if label else ""),
+            cmd.index,
+        )
+        confidence = dq.answer_confidence(answers[0])
+        self._record_target(confidence, candidate, label or f"#{n}", source="decider")
 
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
@@ -1117,6 +1334,401 @@ class Brain:
                 return front
         return front
 
+    # ------------------------------------------------------------ clarification
+    @staticmethod
+    def _yes_answer(answer: str | bool) -> bool:
+        if answer is True:
+            return True
+        if answer is False:
+            return False
+        if isinstance(answer, str):
+            return clarification_reply(answer) == "yes"
+        return False
+
+    @staticmethod
+    def _cancel_answer(answer: str | bool) -> bool:
+        return isinstance(answer, str) and clarification_reply(answer) == "cancel"
+
+    def _input_held(self) -> bool:
+        """True when keys or a mouse button are held right now."""
+        held = getattr(self.executor, "held", None)
+        if held is not None and (getattr(held, "keys", None) or getattr(held, "button", None)):
+            return True
+        if getattr(self.gate, "held", None) or getattr(self, "_held", None):
+            return True
+        return self._held_at is not None
+
+    @staticmethod
+    def _no_feedback(answer: str | bool) -> str:
+        message = "User said no to the candidate target; replan and pick another target."
+        if isinstance(answer, str):
+            text = answer.strip()
+            if text and text.lower() not in NO_WORDS:
+                message += f" The user said: {text!r}."
+        return message
+
+    def _candidate_point(self, cmd: Command, frame: Frame | None) -> Command | None:
+        """The visual point for a low-confidence target, from the resolved
+        candidate or the acting command itself."""
+        if self.target_candidate is not None:
+            return self.target_candidate
+        if cmd.verb in {"el_press", "el_type", "el_focus", "el_point"} and isinstance(cmd.args.get("element"), dict):
+            el = cmd.args["element"]
+            n = cmd.args.get("el")
+            if n is None:
+                return None
+            label = self.target_label or element_name(el)[:MAX_LABEL_CHARS]
+            raw = f"point #{n}" + (f" {quote(label)}" if label else "")
+            return Command(
+                "el_point",
+                {"el": n, "element": el, "table": cmd.args.get("table"), "label": label},
+                raw,
+                cmd.index,
+            )
+        x = cmd.args.get("x", cmd.args.get("x1"))
+        y = cmd.args.get("y", cmd.args.get("y1"))
+        if x is not None and y is not None:
+            label = self.target_label or ""
+            raw = f"point {x} {y}" + (f" {quote(label)}" if label else "")
+            return Command("point_at", {"x": x, "y": y, "label": label}, raw, cmd.index)
+        if frame is not None:
+            label = self.target_label or ""
+            raw = f"point {frame.width // 2} {frame.height // 2}" + (f" {quote(label)}" if label else "")
+            return Command(
+                "point_at",
+                {"x": frame.width // 2, "y": frame.height // 2, "label": label},
+                raw,
+                cmd.index,
+            )
+        return None
+
+    @staticmethod
+    def _pointer_candidate(line: str, frame: Frame | None, label: str) -> Command | None:
+        """The point/highlight for the candidate a pointer lane wants to act on."""
+        if frame is not None:
+            sub = parse_line(line, width=frame.width, height=frame.height)
+            if isinstance(sub, Command):
+                x = sub.args.get("x", sub.args.get("x1"))
+                y = sub.args.get("y", sub.args.get("y1"))
+                if x is not None and y is not None:
+                    raw = f"point {x} {y}" + (f" {quote(label)}" if label else "")
+                    return Command("point_at", {"x": x, "y": y, "label": label}, raw, sub.index)
+            x, y = frame.width // 2, frame.height // 2
+        else:
+            x, y = 0, 0
+        raw = f"point {x} {y}" + (f" {quote(label)}" if label else "")
+        return Command("point_at", {"x": x, "y": y, "label": label}, raw)
+
+    async def _present_question(self, question: str, point_cmd: Command | None, frame: Frame | None) -> None:
+        """Point at the candidate and ask the question (non-mutating)."""
+        if point_cmd is not None:
+            if point_cmd.verb == "point_at":
+                point_cmd = self._snap(point_cmd)
+            try:
+                await self.executor.execute(point_cmd, frame)
+            except Exception:
+                pass
+        self.print(f'say: "{question}"')
+        self.said.append(question)
+        say_cmd = Command("say", {"text": question}, f"say {quote(question)}")
+        try:
+            await self.executor.execute(say_cmd, frame)
+        except Exception:
+            pass
+
+    async def _call_clarify(self, cmd: Command, confidence: float, question: str) -> str | bool:
+        """Ask the CLI clarify callback while suppressing false key-takeover
+        interrupts and tracking frontmost-app refocus like `_ask_terminal`."""
+        assert self.clarify is not None
+        if self.cfg.app_client:
+            answer = self.clarify(cmd, confidence, question)
+            return await answer if inspect.isawaitable(answer) else answer
+        self._answering = True
+        self._asked_t = time.monotonic()
+        try:
+            if self.front_app is not None:
+                front = await asyncio.to_thread(self.front_app.front_pid)
+                if front is None or front != self._answered_in:
+                    self._refocus_target = front
+                    self._target_pending = False
+            answer = self.clarify(cmd, confidence, question)
+            if inspect.isawaitable(answer):
+                answer = await answer
+        finally:
+            self._answering = False
+            self._answered_t = time.monotonic()
+            if self.front_app is not None:
+                self._refocus_due = True
+                self._answered_in = None
+        if self.front_app is not None:
+            self._answered_in = await asyncio.to_thread(self.front_app.front_pid)
+        return answer
+
+    async def _ask_target(
+        self,
+        cmd: Command,
+        timing: ActionTiming,
+        frame: Frame,
+        assessment: asyncio.Task | None,
+        confidence: float,
+        candidate: Command | None,
+    ) -> bool:
+        """Ask about a low-confidence target. True: act now (the injected
+        clarify hook approved); False: paused for a Session reply or declined."""
+        question = f"This one? I'm about {round(confidence * 100)}% sure."
+        pending = PendingClarification(cmd, timing, frame, confidence, question, candidate, had_held=self._input_held())
+        self.pending_clarification = pending
+        if self.clarify is None:
+            self._clarification_asked = True
+        await self._present_question(question, candidate, frame)
+        if self.clarify is None:
+            if assessment is not None:
+                assessment.cancel()
+            if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+                self._turn_actions.pop()  # it never ran
+            timing.extra["clarification"] = "asked"
+            self._finish_timing(timing)
+            return False
+        try:
+            answer = await self._call_clarify(cmd, confidence, question)
+        except Exception:
+            answer = False
+        self.pending_clarification = None
+        if self._yes_answer(answer):
+            timing.extra.pop("clarification", None)
+            return True
+        if assessment is not None:
+            assessment.cancel()
+        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+            self._turn_actions.pop()
+        if self._cancel_answer(answer):
+            timing.extra["clarification"] = "cancel"
+            timing.dispatched_t = None
+            self._finish_timing(timing)
+            self.feedback.append("Cancelled")
+            self.killswitch.trigger("user cancelled")
+            return False
+        timing.extra["clarification"] = "no"
+        timing.dispatched_t = None
+        self.feedback.append(self._no_feedback(answer))
+        self._finish_timing(timing)
+        self._clarification_no = True
+        return False
+
+    async def _pointer_confidence(self, instruction: str, line: str, frame: Frame) -> float | None:
+        """Ask the decider how sure it is about the pointer's target when the
+        pointer itself reported no confidence score."""
+        where = line
+        sub = parse_line(line, width=frame.width, height=frame.height)
+        if isinstance(sub, Command):
+            x = sub.args.get("x", sub.args.get("x1"))
+            y = sub.args.get("y", sub.args.get("y1"))
+            if x is not None and y is not None:
+                where = f"{line} at {x},{y}"
+        label = instruction[:MAX_LABEL_CHARS]
+        answers = await self._decide(
+            [dq.target_confident(label, where)],
+            text=f"Pointer instruction: {label}\nThe pointer wants to act with: {where}",
+            images=[frame],
+        )
+        if not answers:
+            return None
+        return dq.answer_confidence(answers[0])
+
+    async def _pointer_before_press(
+        self,
+        point_cmd: Command,
+        timing: ActionTiming,
+        frame: Frame,
+        line: str,
+        reported: float | None,
+    ) -> bool:
+        """Called by a streaming pointer before it dispatches its first
+        click-like line. True: dispatch it. False: stop before dispatching;
+        the question was asked (and the pending clarification saved)."""
+        if self.cfg.act_min_confidence <= 0:
+            return True
+        f = self.ring.newest() or frame
+        confidence = reported
+        source = "pointer"
+        if confidence is None:
+            confidence = await self._pointer_confidence(point_cmd.args["text"], line, f)
+            source = "decider"
+        if confidence is None:
+            return True
+        try:
+            confidence = max(0.0, min(1.0, float(confidence)))
+        except (TypeError, ValueError):
+            return True
+        label = point_cmd.args.get("text", "")[:MAX_LABEL_CHARS]
+        low = confidence < self.cfg.act_min_confidence
+        self._log(
+            "target_confidence",
+            confidence=confidence,
+            line=line,
+            candidate=label,
+            source=source,
+            asked=low,
+        )
+        timing.extra["confidence"] = confidence
+        if not low:
+            return True
+        candidate = self._pointer_candidate(line, f, label)
+        question = f"This one? I'm about {round(confidence * 100)}% sure."
+        parsed = parse_line(line, width=f.width, height=f.height)
+        commands = [(parsed, True)] if isinstance(parsed, Command) else []
+        pending = PendingClarification(
+            None, timing, f, confidence, question, candidate, commands, had_held=self._input_held()
+        )
+        self.pending_clarification = pending
+        if self.clarify is None:
+            self._clarification_asked = True
+        await self._present_question(question, candidate, f)
+        if self.clarify is None:
+            timing.extra["clarification"] = "asked"
+            return False
+        try:
+            answer = await self._call_clarify(point_cmd, confidence, question)
+        except Exception:
+            answer = False
+        self.pending_clarification = None
+        if self._yes_answer(answer):
+            timing.extra.pop("clarification", None)
+            return True
+        if self._cancel_answer(answer):
+            timing.extra["clarification"] = "cancel"
+            self.feedback.append("Cancelled")
+            self.killswitch.trigger("user cancelled")
+            return False
+        timing.extra["clarification"] = "no"
+        self.feedback.append(self._no_feedback(answer))
+        self._clarification_no = True
+        return False
+
+    def _clarification_can_act(self) -> bool:
+        """Whether an approved pending clarification may run. Dry-run and
+        Guide never send an action; SessionBrain also checks the live mode."""
+        return self.gate.live and not self.cfg.dry_run
+
+    def _after_resumed_dispatch(self, cmd: Command, timing: ActionTiming) -> None:
+        """What the turn dispatcher does after a resumed line ran."""
+        if self.killswitch.stopped or timing.extra.get("skipped"):
+            return
+        if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny" and timing.dispatched_t is not None:
+            self._turn_mutated = True
+            self._resumed_mutated = True
+        if not self.cfg.dry_run and cmd.verb in MUTATING and timing.dispatched_t is not None:
+            w = asyncio.create_task(self._watch_app_response(timing))
+            self._watchers.append(w)
+
+    async def _run_pending_lines(self, pending: PendingClarification) -> None:
+        frame = pending.frame if pending.frame is not None else self.ring.newest()
+        if frame is None:
+            return
+        commands = list(pending.commands)
+        pending.commands.clear()
+        size = (frame.width, frame.height)
+        for i, (cmd, approved) in enumerate(commands):
+            if self._stopping() or self._clarification_no or self._clarification_asked:
+                if self._clarification_asked and self.pending_clarification is not None:
+                    self.pending_clarification.commands.extend(commands[i:])
+                break
+            newest = self.ring.newest()
+            if newest is not None and (newest.width, newest.height) != size:
+                self.feedback.append(
+                    "The screen size changed while waiting for your answer; replan from the new screenshot."
+                )
+                break
+            if cmd.verb == "point":
+                self.feedback.append(
+                    "The next planned line was a point instruction, which needs a fresh screen; "
+                    "replan from the new screenshot."
+                )
+                break
+            now = self.clock.now()
+            t = ActionTiming(pending.timing.turn, pending.timing.index, cmd.raw, frame.t, now, now, now, now)
+            if approved:
+                # The pointer lane's own line: the user approved this candidate.
+                t.extra["confidence"] = pending.confidence
+                self._approved_target = True
+            try:
+                await self._dispatch(cmd, t, frame)
+            finally:
+                self._approved_target = False
+            self._after_resumed_dispatch(cmd, t)
+            if self._clarification_no or self._clarification_asked:
+                if self._clarification_asked and self.pending_clarification is not None:
+                    self.pending_clarification.commands.extend(commands[i + 1 :])
+                break
+
+    async def answer_clarification(self, answer: str | bool) -> str:
+        """Resolve a pending low-confidence question.
+
+        "yes" runs the approved line (and the rest of that turn's plan)
+        through the safety gate; "no" asks the planner to replan.
+        """
+        acts = self._yes_answer(answer) and self._clarification_can_act()
+        with self.acting() if acts else nullcontext():
+            try:
+                return await self._answer_clarification(answer)
+            except BaseException:
+                await self._abort_release("clarification ended with an error or a cancel")
+                raise
+
+    async def _answer_clarification(self, answer: str | bool) -> str:
+        pending = self.pending_clarification
+        if pending is None:
+            return "none"
+        self.pending_clarification = None
+        self._clarification_asked = False
+        self._resumed_mutated = False
+        if self._cancel_answer(answer):
+            pending.timing.extra["clarification"] = "cancel"
+            pending.timing.dispatched_t = None
+            self._finish_timing(pending.timing)
+            self.feedback.append("Cancelled")
+            self.killswitch.trigger("user cancelled")
+            return "cancel"
+        if self._yes_answer(answer):
+            if not self._clarification_can_act():
+                pending.timing.extra["clarification"] = "dry-run"
+                self._finish_timing(pending.timing)
+                return "dry-run"
+            if pending.had_held:
+                pending.timing.extra["clarification"] = "held"
+                pending.timing.dispatched_t = None
+                pending.commands.clear()
+                self._finish_timing(pending.timing)
+                self.feedback.append(
+                    "A held key or mouse button was released while waiting for your answer, so the approved line "
+                    "did not run. Check the screen and replan; use hold again if the shortcut needs it."
+                )
+                return "yes"
+            frame = pending.frame if pending.frame is not None else self.ring.newest()
+            pending.timing.extra.pop("clarification", None)
+            if frame is None:
+                self._finish_timing(pending.timing)
+                return "yes"
+            if pending.command is not None:
+                self._approved_target = True
+                try:
+                    await self._dispatch(pending.command, pending.timing, frame)
+                finally:
+                    self._approved_target = False
+                self._after_resumed_dispatch(pending.command, pending.timing)
+                await self._run_pending_lines(pending)
+            elif pending.commands:
+                await self._run_pending_lines(pending)
+            else:
+                self._finish_timing(pending.timing)
+            return "yes"
+        pending.timing.extra["clarification"] = "no"
+        pending.timing.dispatched_t = None
+        self.feedback.append(self._no_feedback(answer))
+        self._finish_timing(pending.timing)
+        self._clarification_no = True
+        return "no"
+
     async def _dispatch(
         self,
         cmd: Command,
@@ -1187,6 +1799,41 @@ class Brain:
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
             self._done_summary = cmd.args["text"] or "done"
+
+        if (
+            cmd.verb in TARGET_ACTING_VERBS
+            and not self._in_pointer
+            and not self._approved_target
+            and not self._clarification_asked
+            and not self._clarification_no
+        ):
+            if self.target_confidence is None and self.cfg.act_min_confidence > 0:
+                await self._resolve_ambiguous_target(cmd, frame)
+            if self.target_confidence is not None:
+                confidence = self.target_confidence
+                candidate = self.target_candidate
+                label = self.target_label
+                source = self.target_source
+                if candidate is not None and candidate.verb == "point_at":
+                    candidate = self._snap(candidate)
+                elif candidate is None:
+                    candidate = self._candidate_point(cmd, frame)
+                low = self.cfg.act_min_confidence > 0 and confidence < self.cfg.act_min_confidence
+                timing.extra["confidence"] = confidence
+                self._log(
+                    "target_confidence",
+                    confidence=confidence,
+                    line=cmd.raw,
+                    candidate=label,
+                    source=source,
+                    asked=low,
+                )
+                self.target_confidence = None
+                self.target_candidate = None
+                self.target_label = ""
+                self.target_source = ""
+                if low and not await self._ask_target(cmd, timing, frame, assessment, confidence, candidate):
+                    return
 
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
@@ -1342,9 +1989,11 @@ class Brain:
             self._finish_timing(timing)
             return
         sub_index = 0
+        sub_any = False
+        checked = [False]
 
         async def dispatch(line: str) -> bool:
-            nonlocal sub_index
+            nonlocal sub_index, sub_any
             if self.killswitch.stopped or self.interrupted.is_set():
                 return False
             f = self.ring.newest() or frame
@@ -1352,6 +2001,7 @@ class Brain:
             if not isinstance(sub, Command) or sub.verb == "point":
                 return False
             sub_index += 1
+            sub_any = True
             now = self.clock.now()
             t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
             self.print(f"  point -> {line}")
@@ -1369,20 +2019,135 @@ class Brain:
                 self.killswitch.trigger(f"{line} inside {cmd.raw} was denied or failed")
             return ok
 
+        async def before_press(line: str, confidence: float | None = None) -> bool:
+            checked[0] = True
+            return await self._pointer_before_press(cmd, timing, frame, line, confidence)
+
         instruction = cmd.args["text"]
         self.print(f"point: {instruction!r} -> {self.pointer.name}")
-        result = await self.pointer.point(
-            instruction,
-            frames=self.ring,
-            dispatch=dispatch,
-            should_stop=lambda: self.killswitch.stopped or self.interrupted.is_set(),
-            stop_after_press=self.cfg.dry_run,
-        )
+        kw: dict = {}
+        try:
+            params = inspect.signature(self.pointer.point).parameters
+            if "before_press" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                kw["before_press"] = before_press
+        except (TypeError, ValueError):
+            pass
+        self._in_pointer = True
+        try:
+            result = await self.pointer.point(
+                instruction,
+                frames=self.ring,
+                dispatch=dispatch,
+                should_stop=lambda: self.killswitch.stopped or self.interrupted.is_set(),
+                stop_after_press=self.cfg.dry_run,
+                **kw,
+            )
+        finally:
+            self._in_pointer = False
         timing.dispatched_t = self.clock.now()
+        if result.confidence is None and timing.extra.get("confidence") is not None:
+            result.confidence = timing.extra["confidence"]
+        confidence = getattr(result, "confidence", None)
+        if self.pending_clarification is not None:
+            # The pointer asked before dispatching a low-confidence press.
+            pass
+        elif confidence is not None and not checked[0]:
+            confidence = max(0.0, min(1.0, float(confidence)))
+            timing.extra["confidence"] = confidence
+            low = self.cfg.act_min_confidence > 0 and confidence < self.cfg.act_min_confidence
+            self._log(
+                "target_confidence",
+                confidence=confidence,
+                line=cmd.raw,
+                candidate=instruction,
+                source="pointer",
+                asked=low,
+            )
+            for t in self.timings:
+                if (
+                    t is not timing
+                    and t.turn == timing.turn
+                    and t.index == timing.index
+                    and "confidence" not in t.extra
+                ):
+                    t.extra["confidence"] = confidence
+            if low and not sub_any and result.lines:
+                label = instruction[:MAX_LABEL_CHARS]
+                question = f"This one? I'm about {round(confidence * 100)}% sure."
+                candidate = None
+                commands: list[tuple[Command, bool]] = []
+                for line in result.lines:
+                    p = parse_line(line, width=frame.width, height=frame.height)
+                    if isinstance(p, Command):
+                        commands.append((p, True))
+                        x = p.args.get("x", p.args.get("x1"))
+                        y = p.args.get("y", p.args.get("y1"))
+                        if candidate is None and x is not None and y is not None:
+                            raw = f"point {x} {y} {quote(label)}"
+                            candidate = Command("point_at", {"x": x, "y": y, "label": label}, raw, p.index)
+                if candidate is None and result.capture is not None:
+                    cap = result.capture
+                    x, y = cap.x + cap.w // 2, cap.y + cap.h // 2
+                    raw = f"point {x} {y} {quote(label)}"
+                    candidate = Command("point_at", {"x": x, "y": y, "label": label}, raw)
+                if candidate is None:
+                    x, y = frame.width // 2, frame.height // 2
+                    raw = f"point {x} {y} {quote(label)}"
+                    candidate = Command("point_at", {"x": x, "y": y, "label": label}, raw)
+                pending = PendingClarification(
+                    None, timing, frame, confidence, question, candidate, commands, had_held=self._input_held()
+                )
+                self.pending_clarification = pending
+                if self.clarify is None:
+                    self._clarification_asked = True
+                await self._present_question(question, candidate, frame)
+                if self.clarify is None:
+                    timing.extra["clarification"] = "asked"
+                    self._finish_timing(timing)
+                else:
+                    self._clarification_asked = True
+                    try:
+                        answer = self.clarify(cmd, confidence, question)
+                        if inspect.isawaitable(answer):
+                            answer = await answer
+                    except Exception:
+                        answer = False
+                    self.pending_clarification = None
+                    self._clarification_asked = False
+                    if self._yes_answer(answer):
+                        timing.extra.pop("clarification", None)
+                        await self._run_pending_lines(pending)
+                        self._finish_timing(timing)
+                    elif self._cancel_answer(answer):
+                        timing.extra["clarification"] = "cancel"
+                        timing.dispatched_t = None
+                        self.feedback.append("Cancelled")
+                        self._finish_timing(timing)
+                        self.killswitch.trigger("user cancelled")
+                    else:
+                        timing.extra["clarification"] = "no"
+                        timing.dispatched_t = None
+                        self.feedback.append(self._no_feedback(answer))
+                        self._finish_timing(timing)
+                        self._clarification_no = True
+                self._log(
+                    "point",
+                    instruction=instruction,
+                    status=result.status,
+                    detail=result.detail,
+                    steps=result.steps,
+                    step_ms=[round(v, 1) for v in result.step_ms],
+                    inference_ms=[round(v, 1) for v in result.inference_ms],
+                    setup_ms=round(result.setup_ms, 1),
+                    first_press_ms=result.first_press_ms,
+                    lines=result.lines,
+                )
+                self.last_point = result
+                return
         summary = result.summary()
         self.print(f"  {summary}")
         self.confirmed.append(f"{cmd.raw} ({summary})")
-        if result.status not in ("done", "pressed"):
+        if result.status not in ("done", "pressed", "asked"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
         if result.status in ("error", "stopped"):
             timing.extra["error"] = f"point_{result.status}"
@@ -1414,7 +2179,8 @@ class Brain:
         self.print(f"  gate: {gate} | {timing.format()}")
 
     def _finish_timing(self, timing: ActionTiming) -> None:
-        self.timings.append(timing)
+        if not any(t is timing for t in self.timings):
+            self.timings.append(timing)
 
     def _task_cmd(self, cmd: Command) -> None:
         op = cmd.args["op"]
@@ -1581,12 +2347,18 @@ class Brain:
                 cmd, timing, assessment, plan = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
+                if self._clarification_asked or self._clarification_no:
+                    if assessment is not None:
+                        assessment.cancel()
+                    if self._clarification_asked and self.pending_clarification is not None:
+                        self.pending_clarification.commands.append((cmd, False))
+                    continue
                 await self._dispatch(cmd, timing, frame, assessment, plan)
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny" and timing.dispatched_t is not None:
                     self._turn_mutated = True
-                if not self.cfg.dry_run and cmd.verb in MUTATING:
+                if not self.cfg.dry_run and cmd.verb in MUTATING and timing.dispatched_t is not None:
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
                     self._watchers.append(w)
@@ -1989,6 +2761,17 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
+    async def _abort_release(self, why: str) -> None:
+        """Cancel response clocks and let go of held input after a run or
+        resumed clarification ends with an error or a cancel."""
+        for w in self._watchers:
+            w.cancel()
+        self._watchers = []
+        await self._let_go_bounded(why)
+        released = self.executor.release_all()
+        if released:
+            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
@@ -1997,23 +2780,32 @@ class Brain:
             try:
                 return await self._run(task)
             except BaseException:
-                for w in self._watchers:
-                    w.cancel()
-                self._watchers = []
-                await self._let_go_bounded("run ended with an error or a cancel")
-                released = self.executor.release_all()
-                if released:
-                    self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+                await self._abort_release("run ended with an error or a cancel")
                 raise
 
+    @contextmanager
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or
-        Guide); AgentActing when another run holds it."""
-        return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
+        Guide); AgentActing when another run holds it. Re-entrant on the same
+        Brain so resumed clarification holds one lock across answer + continue."""
+        if self.cfg.dry_run or self.cfg.guide or self._acting_depth > 0:
+            self._acting_depth += 1
+            try:
+                yield
+            finally:
+                self._acting_depth -= 1
+            return
+        with acting():
+            self._acting_depth += 1
+            try:
+                yield
+            finally:
+                self._acting_depth -= 1
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
+        self._turns_run = 0
         if self.tasks.active() is None:
             if self.note_task_id is None:
                 self.tasks.add(task, activate=True)
@@ -2026,7 +2818,99 @@ class Brain:
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
-        turn = 0
+        turn = await self._loop(start, 0, result)
+        self._turns_run = turn
+        return await self._close_run(result, turn)
+
+    async def continue_run(self) -> RunResult:
+        """Keep running the task after an approved clarification: normal
+        planner turns until done, asked, stopped or out of turns. Holds the
+        acting lock throughout when this brain posts real input."""
+        with self.acting():
+            try:
+                return await self._continue_run()
+            except BaseException:
+                await self._abort_release("run ended with an error or a cancel")
+                raise
+
+    async def _continue_run(self) -> RunResult:
+        start = self.clock.now()
+        result = RunResult("max_turns")
+        if self.killswitch.stopped:
+            result.status = "stopped"
+            result.summary = self.killswitch.reason or "stopped"
+            return await self._close_run(result, self._turns_run)
+        resumed_mutated, self._resumed_mutated = self._resumed_mutated, False
+        if self._done_summary is None:
+            if resumed_mutated:
+                await self._settle()
+            turn = await self._loop(start, self._turns_run, result)
+        elif self.cfg.verify_done:
+            # The resumed turn ran its own `done` line: settle and verify it
+            # like any done turn instead of asking the planner again.
+            summary = self._done_summary
+            await self._settle()
+            p = await self._verify_done(summary)
+            result.verified_p = p
+            if not self.cfg.dry_run and p is None:
+                result.status, result.summary = "unverified", summary
+                result.error = "model said done but step_done returned no verdict"
+                turn = self._turns_run
+            elif (
+                p is not None
+                and p < self.cfg.done_threshold
+                and not self.cfg.dry_run
+                and self._turns_run < self.cfg.max_turns
+            ):
+                self._done_summary = None
+                self.feedback.append(
+                    f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+                )
+                turn = await self._loop(start, self._turns_run, result)
+            elif p is not None and p < self.cfg.done_threshold:
+                why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                result.status = "unverified"
+                result.summary = summary
+                result.error = (
+                    f"model said done but step_done p={p:.2f} < {self.cfg.done_threshold} "
+                    f"(the latest screenshot does not show the claimed effect; {why})"
+                )
+                turn = self._turns_run
+            else:
+                result.status, result.summary = "done", summary
+                turn = self._turns_run
+        else:
+            result.status, result.summary = "done", self._done_summary
+            turn = self._turns_run
+        self._turns_run = turn
+        return await self._close_run(result, turn)
+
+    async def _close_run(self, result: RunResult, turn: int) -> RunResult:
+        result.turns = turn
+        # Clocks still waiting for a screen change are not worth waiting for.
+        for w in self._watchers:
+            w.cancel()
+        await asyncio.gather(*self._watchers, return_exceptions=True)
+        self._watchers = []
+        await self._let_go_before_exit(f"run ended: {result.status}")
+        released = self.executor.release_all()
+        if released:
+            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+        result.timings = self.timings
+        for t in self.timings[self._timings_logged :]:
+            self._log("timing", **t.to_dict())
+        self._timings_logged = len(self.timings)
+        self._log(
+            "run_done",
+            status=result.status,
+            summary=result.summary,
+            turns=turn,
+            commands=result.commands,
+            error=result.error,
+        )
+        return result
+
+    async def _loop(self, start: float, turn: int, result: RunResult) -> int:
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -2097,6 +2981,20 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._clarification_no:
+                # The user rejected the candidate target: replan on the next turn.
+                self._clarification_no = False
+                continue
+            if self.pending_clarification is not None and self._clarification_asked:
+                result.status = "asked"
+                result.summary = self.pending_clarification.question
+                self._log(
+                    "asked",
+                    turn=turn,
+                    said=result.summary,
+                    confidence=self.pending_clarification.confidence,
+                )
+                break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2166,28 +3064,7 @@ class Brain:
             await self._settle()
             if self._after_repeat(changes0, result):
                 break
-        result.turns = turn
-        # Clocks still waiting for a screen change are not worth waiting for.
-        for w in self._watchers:
-            w.cancel()
-        await asyncio.gather(*self._watchers, return_exceptions=True)
-        self._watchers = []
-        await self._let_go_before_exit(f"run ended: {result.status}")
-        released = self.executor.release_all()
-        if released:
-            self.print(f"released held input: {' '.join(e.describe() for e in released)}")
-        result.timings = self.timings
-        for t in self.timings:
-            self._log("timing", **t.to_dict())
-        self._log(
-            "run_done",
-            status=result.status,
-            summary=result.summary,
-            turns=turn,
-            commands=result.commands,
-            error=result.error,
-        )
-        return result
+        return turn
 
 
 def timing_table(timings: list[ActionTiming]) -> str:

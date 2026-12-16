@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from io import BytesIO
 
 from PIL import Image
@@ -21,7 +21,8 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
-from ..brain import BrainConfig
+from ..brain import BrainConfig, RunResult
+from ..brain.loop import NO_WORDS, clarification_reply
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -51,6 +52,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
+CLARIFICATION_TTL_S = 120.0  # a pending low-confidence question expires after two minutes
 MAX_MEMORY_CHARS = 2000
 
 
@@ -147,6 +149,19 @@ class NoModel:
 
     def stream(self, *args, **kwargs):
         raise RuntimeError("instant commands never call a model")
+
+
+@dataclass
+class PendingSessionClarification:
+    """A low-confidence question the brain asked; the next utterance answers it."""
+
+    brain: object
+    task_title: str
+    mode: str | None = None
+    provider: str | None = None
+    decider: str | None = None
+    created_at: float = 0.0
+    task_id: int | None = None
 
 
 def _point(value):
@@ -283,6 +298,10 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        self.act_min_confidence = getattr(cfg, "act_min_confidence", 0.6)
+        self.pending_clarification = None  # PendingSessionClarification | None
+        self._replan_feedback = None
+        self._plan_args = {}
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -424,6 +443,15 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        if "act_min_confidence" in data and data["act_min_confidence"] is not None:
+            value = data["act_min_confidence"]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
+                raise ValueError("invalid act_min_confidence")
+            value = float(value)
+            # Lowering the threshold weakens low-confidence asks: only the app
+            # that started the brain may set it lower than the brain's config.
+            if self.owner or value >= self.act_min_confidence:
+                self.act_min_confidence = value
         await self.emit(
             "session.created",
             session=self.id,
@@ -866,8 +894,12 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                act_min_confidence=self.act_min_confidence,
             ),
         )
+        if self._replan_feedback:
+            b.feedback.append(self._replan_feedback)
+            self._replan_feedback = None
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -939,6 +971,11 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        self._drop_expired_clarification()
+        if key is None and provider is None and self.pending_clarification is not None:
+            return await self._answer_clarification(text, mode=mode, provider=provider, decider=decider, user=user)
+        if key is not None or provider is not None:
+            self.pending_clarification = None
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -971,6 +1008,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        self._plan_args = {"provider": provider, "decider": decider, "mode": mode or self.mode}
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -982,6 +1020,145 @@ class Session:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
+
+    def _drop_expired_clarification(self):
+        """Drop a pending question that is too old; the utterance starts fresh."""
+        pending = self.pending_clarification
+        if pending is not None and self.clock.now() - pending.created_at > CLARIFICATION_TTL_S:
+            pending.brain.pending_clarification = None
+            pending.brain._clarification_asked = False
+            self.pending_clarification = None
+
+    @staticmethod
+    def _clear_brain_clarification(brain):
+        brain.pending_clarification = None
+        brain._clarification_asked = False
+
+    async def _answer_clarification(self, text, mode=None, provider=None, decider=None, user=False):
+        pending = self.pending_clarification
+        self.pending_clarification = None
+        if mode is not None:
+            self.mode = mode
+        kind = clarification_reply(text)
+        if pending is not None and (is_stop(text) or kind == "cancel"):
+            # Cancel/stop while a question is pending: no replan, no action.
+            self._clear_brain_clarification(pending.brain)
+            self.tasks.note("Cancelled", pending.task_id)
+            await self.publish_tasks()
+            return None
+        if pending is not None and kind == "yes":
+            if self.mode in ("dry-run", "guide"):
+                brain_pending = pending.brain.pending_clarification
+                if brain_pending is not None:
+                    brain_pending.timing.extra["clarification"] = "dry-run"
+                    pending.brain._finish_timing(brain_pending.timing)
+                self._clear_brain_clarification(pending.brain)
+                note = "Not sent: Dry-run never acts" if self.mode == "dry-run" else "Not sent: Guide never acts"
+                t = self._clarification_task(pending)
+                self.job = asyncio.create_task(self._run_clarified_yes(pending, t, note=note))
+                return self.describe(t)
+            if pending.mode is not None and pending.mode != self.mode:
+                # The paused brain's config belonged to the old mode (background
+                # vs drive): drop it and plan the task again in the current mode.
+                self._clear_brain_clarification(pending.brain)
+                return await self.start(
+                    pending.task_title,
+                    mode=self.mode,
+                    provider=provider or pending.provider,
+                    decider=decider or pending.decider,
+                    user=user,
+                )
+            t = self._clarification_task(pending)
+            self.job = asyncio.create_task(self._run_clarified_yes(pending, t))
+            return self.describe(t)
+        if pending is not None:
+            self._clear_brain_clarification(pending.brain)
+        if pending is not None and kind == "no":
+            message = "User said no to the candidate target; replan and pick another target."
+            stripped = text.strip()
+            if stripped and stripped.lower() not in NO_WORDS:
+                message += f" The user said: {stripped!r}."
+            self._replan_feedback = message
+            return await self.start(
+                pending.task_title,
+                mode=mode or self.mode,
+                provider=provider or pending.provider,
+                decider=decider or pending.decider,
+                user=user,
+            )
+        # Any other utterance is a brand-new request: drop the pending question
+        # and start it through the normal request handler.
+        return await self.start(text, mode=mode, provider=provider, decider=decider, user=user)
+
+    def _clarification_task(self, pending):
+        t = self.tasks.add(pending.task_title, activate=True)
+        if self.telemetry:
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        return t
+
+    async def _run_clarified_yes(self, pending, t, note=None):
+        candidate = None
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            self._plan_args = {
+                "provider": pending.provider,
+                "decider": pending.decider,
+                "mode": self.mode,
+            }
+            outcome = "none"
+            result = None
+            async with asyncio.timeout(self.cfg.max_seconds):
+                if note is not None:
+                    outcome = "noted"
+                else:
+                    self.planning = pending.brain
+                    try:
+                        with pending.brain.acting():
+                            outcome = await pending.brain.answer_clarification("yes")
+                            if outcome == "asked" or (
+                                outcome == "yes"
+                                and pending.brain.pending_clarification is not None
+                                and pending.brain._clarification_asked
+                            ):
+                                question = getattr(pending.brain.pending_clarification, "question", "")
+                                result = RunResult("asked", summary=question)
+                            elif outcome == "yes":
+                                result = await pending.brain.continue_run()
+                    finally:
+                        self.planning = None
+            if note is not None:
+                self.tasks.note(note, t.id)
+            elif outcome == "cancel":
+                self.tasks.note("Cancelled", t.id)
+            elif outcome == "dry-run":
+                label = "Not sent: Guide never acts" if self.mode == "guide" else "Not sent: Dry-run never acts"
+                self.tasks.note(label, t.id)
+            elif result is not None:
+                candidate = await self._handle_result(pending.brain, t, result)
+            else:
+                self.tasks.note("Clarification could not be resumed", t.id)
+        except TimeoutError:
+            self.stopped.add(t.id)
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except AgentActing as exc:
+            self._clear_brain_clarification(pending.brain)
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            log(f"task {t.id} refused: {acting_code(exc)}")
+            await self.emit("error", code=acting_code(exc), message=str(exc))
+        except Exception as exc:
+            await self.task_crashed(t, exc)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks(t.id, candidate)
+        await self.label("Listening")
 
     async def fresh(self):
         if self.fresh_after is not None:
@@ -1024,32 +1201,7 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
-            if b.cfg.guide:
-                shown = "; ".join(b.confirmed)
-                self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
-                del self.guide_history[:-GUIDE_HISTORY]
-            else:
-                said = " ".join(b.said[-2:])
-                outcome = result.summary or said or result.status
-                if result.status != "done":
-                    outcome = (
-                        f"not finished ({result.status}); {outcome}"
-                        if outcome != result.status
-                        else f"not finished ({result.status})"
-                    )
-                self.remember(t, outcome)
-            # "asked": the model put a question to the user (spoken as a say
-            # line); the user answers with a new request. Not a failure.
-            if result.status in ("done", "asked"):
-                self.tasks.note(result.summary or result.status, t.id)
-                if getattr(b, "recording", None) is not None:
-                    candidate = b.recording.candidate(result.status)
-            else:
-                message = failure_message(result)
-                self.tasks.note(failure_note(result, message), t.id)
-                self.stopped.add(t.id)
-                log(f"task {t.id} {result.status}: {message}")
-                await self.emit("error", code=result.status, message=message)
+            candidate = await self._handle_result(b, t, result)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
@@ -1071,6 +1223,50 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    async def _handle_result(self, b, t, result):
+        """Record a finished (or asked) task result: memory, notes, errors
+        and a new pending clarification when the brain asked again."""
+        candidate = None
+        if b.cfg.guide:
+            shown = "; ".join(b.confirmed)
+            self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
+            del self.guide_history[:-GUIDE_HISTORY]
+        else:
+            said = " ".join(b.said[-2:])
+            outcome = result.summary or said or result.status
+            if result.status != "done":
+                outcome = (
+                    f"not finished ({result.status}); {outcome}"
+                    if outcome != result.status
+                    else f"not finished ({result.status})"
+                )
+            self.remember(t, outcome)
+        if result.status == "asked" and getattr(b, "pending_clarification", None) is not None:
+            args = getattr(self, "_plan_args", {})
+            self.pending_clarification = PendingSessionClarification(
+                brain=b,
+                task_title=t.title,
+                mode=args.get("mode"),
+                provider=args.get("provider"),
+                decider=args.get("decider"),
+                created_at=self.clock.now(),
+                task_id=t.id,
+            )
+        # "asked": the model put a question to the user (spoken as a say
+        # line) or a low-confidence target question; the user answers with
+        # a new request or yes/no. Not a failure.
+        if result.status in ("done", "asked"):
+            self.tasks.note(result.summary or result.status, t.id)
+            if getattr(b, "recording", None) is not None:
+                candidate = b.recording.candidate(result.status)
+        else:
+            message = failure_message(result)
+            self.tasks.note(failure_note(result, message), t.id)
+            self.stopped.add(t.id)
+            log(f"task {t.id} {result.status}: {message}")
+            await self.emit("error", code=result.status, message=message)
+        return candidate
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1381,6 +1577,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.pending_clarification = None
         try:
             cancelled = []
             self.drop_audio()
@@ -1485,6 +1682,7 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                self.pending_clarification = None
 
                 async def act():
                     await self.fresh()
