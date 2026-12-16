@@ -447,7 +447,11 @@ class Session:
             value = data["act_min_confidence"]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
                 raise ValueError("invalid act_min_confidence")
-            self.act_min_confidence = float(value)
+            value = float(value)
+            # Lowering the threshold weakens low-confidence asks: only the app
+            # that started the brain may set it lower than the brain's config.
+            if self.owner or value >= self.act_min_confidence:
+                self.act_min_confidence = value
         await self.emit(
             "session.created",
             session=self.id,

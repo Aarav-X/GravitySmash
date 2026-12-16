@@ -718,11 +718,15 @@ async def terminal_clarify(cmd, confidence: float, question: str) -> str:
     """Ask at the terminal whether the pointed candidate is the right one.
     The prompt goes to stderr and the answer is read from stdin, like
     terminal_confirm."""
+    from .safety.terminal import ask_line
+
     prompt = f"\n[clarify] {question}  ({cmd.raw}). This one? [y/N] "
     try:
         print(prompt, end="", file=sys.stderr, flush=True)
         async with asyncio.timeout(60):
-            answer = await asyncio.to_thread(input)
+            # Keys typed before the prompt opened are discarded; a failed
+            # discard raises, so it counts as no.
+            answer = await asyncio.to_thread(ask_line, "")
     except Exception:
         return "no"
     return answer.strip()

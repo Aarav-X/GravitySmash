@@ -122,6 +122,7 @@ def test_config_act_min_confidence_default_range_and_untrusted(monkeypatch, tmp_
     # ./freefall.toml may not lower the threshold (a cloned repo could try).
     import freefall.config as config
 
+    assert "act_min_confidence" in config.CWD_CONFIG_UNTRUSTED
     monkeypatch.setattr(config, "CONFIG_PATHS", [config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path)
     (tmp_path / "freefall.toml").write_text("act_min_confidence = 0.0\n", encoding="utf-8")
@@ -448,6 +449,7 @@ def test_two_button_session_end_to_end_yes_runs_pending_through_gate_and_reports
 
 def test_session_create_act_min_confidence_validated():
     s = Session(Config(decider="fake"))
+    s.owner = True  # the app that started the brain may set any valid threshold
     try:
         assert s.act_min_confidence == 0.6
         assert s.brain().cfg.act_min_confidence == 0.6
@@ -457,6 +459,29 @@ def test_session_create_act_min_confidence_validated():
             asyncio.run(s.create({"modes": ["dry-run"], "act_min_confidence": 1.5}))
     finally:
         asyncio.run(s.close())
+
+
+def test_owner_token_controls_lowering_act_min_confidence():
+    from test_server import client
+
+    async def run():
+        # Without the owner token, a client cannot lower the brain's threshold
+        # but may still raise it.
+        async with client("dry-run", owner_token=None, act_min_confidence=0.0) as (_ws, s):
+            assert not s.owner
+            assert s.act_min_confidence == 0.6
+            assert s.brain().cfg.act_min_confidence == 0.6
+        async with client("dry-run", owner_token=None, act_min_confidence=0.9) as (_ws, s):
+            assert not s.owner
+            assert s.act_min_confidence == 0.9
+            assert s.brain().cfg.act_min_confidence == 0.9
+        # The app that started the brain may lower it (0 turns it off).
+        async with client("dry-run", act_min_confidence=0.0) as (_ws, s):
+            assert s.owner
+            assert s.act_min_confidence == 0.0
+            assert s.brain().cfg.act_min_confidence == 0.0
+
+    asyncio.run(run())
 
 
 # ---------------------------------------------------- maintainer review fixes
@@ -1553,13 +1578,27 @@ def test_cli_clarify_hook_only_when_interactive_live(monkeypatch, capsys):
     monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(isatty=lambda: False))
     assert cli.clarify_for_run(True) is None
 
-    monkeypatch.setattr("builtins.input", lambda: "yes")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
     cmd = parse_line("click 10 10")
     assert asyncio.run(cli.terminal_clarify(cmd, 0.4, "This one? I'm about 40% sure.")) == "yes"
     err = capsys.readouterr().err
     assert "This one?" in err and "click 10 10" in err
 
-    monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(EOFError()))
+    monkeypatch.setattr("builtins.input", lambda prompt="": (_ for _ in ()).throw(EOFError()))
+    assert asyncio.run(cli.terminal_clarify(cmd, 0.4, "This one?")) == "no"
+
+
+def test_terminal_clarify_flush_failure_refuses_safely(monkeypatch):
+    from freefall import cli
+    from freefall.commands import parse_line
+    from freefall.safety import terminal
+
+    def fail(*_args, **_kwargs):
+        raise OSError("flush failed")
+
+    monkeypatch.setattr(terminal, "discard_typeahead", fail)
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("read input after a failed flush"))
+    cmd = parse_line("click 10 10")
     assert asyncio.run(cli.terminal_clarify(cmd, 0.4, "This one?")) == "no"
 
 
