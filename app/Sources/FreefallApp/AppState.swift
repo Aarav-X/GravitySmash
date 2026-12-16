@@ -241,6 +241,9 @@ final class AppState: ObservableObject {
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
+    /// Explicit hands-free listening permission for voice barge-in. Turning
+    /// this on never opens the microphone by itself.
+    @Published var handsFree = false { didSet { session?.handsFree = handsFree } }
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
@@ -297,6 +300,9 @@ final class AppState: ObservableObject {
     /// The latest answer Freefall gave in words (Copy / Insert).
     @Published var answer: String?
     @Published var answerNote: String?
+    /// The full text of the reply currently streaming onto the screen, so
+    /// sentence chunks add to it instead of replacing the last one.
+    private var sayAnswerText: String?
     /// The card holds what went wrong (an error, a lost connection), not an
     /// answer: it says so and offers no Insert.
     @Published var answerIsProblem = false
@@ -717,6 +723,7 @@ final class AppState: ObservableObject {
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
+        cfg.handsFree = handsFree
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         if quietSessions {
@@ -729,6 +736,7 @@ final class AppState: ObservableObject {
             cfg.speechKey = { nil }
         }
         let s = ClientSession(config: cfg, overlay: overlay)
+        s.micAllowed = listening || live
         wire(s)
         status = .connecting
         session = s
@@ -744,6 +752,8 @@ final class AppState: ObservableObject {
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.rememberedTaskIDs.removeAll()
+            self.resetSayAnswer()
+            s.micAllowed = self.listening || self.live
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
@@ -777,16 +787,26 @@ final class AppState: ObservableObject {
             if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in
-            self?.demoSaid = text
-            self?.showAnswer(text)
+            guard let self else { return }
+            self.showAnswer(text)
+            self.demoSaid = self.sayAnswerText ?? text
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.label = { [weak self] l in
+            self?.resetSayAnswer()
+            self?.label = BuddyState(label: l.label)
+        }
+        s.events.task = { [weak self] t in
+            self?.resetSayAnswer()
+            self?.taskUpdated(t)
+        }
+        s.events.safety = { [weak self] _, _ in self?.resetSayAnswer() }
         s.events.commandDone = { [weak self] c, out in
+            self?.resetSayAnswer()
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
+            self?.resetSayAnswer()
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -900,6 +920,7 @@ final class AppState: ObservableObject {
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self, self.live else { return }
+            if self.voiceOn { self.session?.processMicrophone(pcm: c) }
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
@@ -908,6 +929,7 @@ final class AppState: ObservableObject {
             overlay.model.showError("Microphone unavailable")
             return
         }
+        session?.micAllowed = true
         live = true
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
@@ -919,6 +941,7 @@ final class AppState: ObservableObject {
         live = false
         liveDetail = nil
         mic.stop()
+        session?.micAllowed = listening
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
@@ -934,6 +957,7 @@ final class AppState: ObservableObject {
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
             guard let self else { return }
+            if self.voiceOn { self.session?.processMicrophone(pcm: c) }
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
@@ -941,6 +965,7 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
+            session?.micAllowed = true
             overlay.model.set(state: .listening)
         } catch {
             overlay.model.showError("Microphone unavailable")
@@ -951,6 +976,7 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
+        session?.micAllowed = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
     }
@@ -963,9 +989,27 @@ final class AppState: ObservableObject {
         return MicrophoneChoice.resolve(uid: companion.microphoneUID, in: microphones.inputDevices())?.id
     }
 
-    func showAnswer(_ text: String) {
+    private func resetSayAnswer() { sayAnswerText = nil }
+
+    /// Streamed sentences of one reply join into one answer; a whole
+    /// multi-sentence `say` (not streamed sentence by sentence) starts fresh.
+    private func appendSayText(_ text: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, forcedMode == nil else { return }  // the first-run dry run shows its own result
+        guard !t.isEmpty else { return sayAnswerText }
+        var splitter = SentenceSplitter()
+        let whole = (splitter.feed(t) + splitter.flush()).count > 1
+        if whole {
+            sayAnswerText = t
+        } else if let prev = sayAnswerText, !prev.isEmpty {
+            sayAnswerText = t.hasPrefix(prev) ? t : prev + " " + t
+        } else {
+            sayAnswerText = t
+        }
+        return sayAnswerText
+    }
+
+    func showAnswer(_ text: String) {
+        guard let t = appendSayText(text), !t.isEmpty, forcedMode == nil else { return }  // the first-run dry run shows its own result
         answer = t
         answerNote = nil
         answerIsProblem = false
@@ -975,6 +1019,7 @@ final class AppState: ObservableObject {
     func showProblem(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        resetSayAnswer()
         answer = t
         answerNote = nil
         answerIsProblem = true

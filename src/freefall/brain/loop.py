@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import sys
 import time
@@ -118,6 +119,197 @@ def sends_keys(cmd: Command) -> bool:
     if cmd.verb in ("type", "press", "el_type", "el_press"):
         return True
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
+
+
+_SENTENCE_TERMINATORS = ".!?"
+_SENTENCE_CLOSERS = "\"'”’)]}"
+_ABBREVIATIONS = {
+    "approx",
+    "corp",
+    "co",
+    "dept",
+    "dr",
+    "e.g",
+    "est",
+    "etc",
+    "fig",
+    "i.e",
+    "inc",
+    "jr",
+    "ltd",
+    "max",
+    "min",
+    "mr",
+    "mrs",
+    "ms",
+    "no",
+    "p",
+    "pp",
+    "prof",
+    "sr",
+    "st",
+    "vs",
+    "vol",
+}
+
+
+class SentenceSplitter:
+    """Incremental sentence splitter for streamed speech.
+
+    Complete sentences are emitted as soon as their terminator is followed by
+    whitespace; ``flush()`` emits any trailing fragment at end of line. It does
+    not split abbreviations (Dr., Mr., e.g.), decimals (3.5), or URLs
+    (example.com).
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._pending = False  # terminator seen; waiting for whitespace/end
+
+    def feed(self, chunk: str) -> list[str]:
+        out: list[str] = []
+        for ch in chunk:
+            if self._pending:
+                if ch.isspace():
+                    if self._is_boundary(self._buf):
+                        text = self._buf.strip()
+                        if text:
+                            out.append(text)
+                        self._buf = ""
+                    else:
+                        self._buf += ch
+                    self._pending = False
+                elif ch in _SENTENCE_TERMINATORS or ch in _SENTENCE_CLOSERS:
+                    self._buf += ch
+                else:
+                    self._buf += ch
+                    self._pending = False
+            else:
+                self._buf += ch
+                if ch in _SENTENCE_TERMINATORS:
+                    self._pending = True
+        return out
+
+    def flush(self) -> list[str]:
+        text = self._buf.strip()
+        self._buf = ""
+        self._pending = False
+        return [text] if text else []
+
+    @staticmethod
+    def _is_boundary(text: str) -> bool:
+        s = text.rstrip()
+        while s and s[-1] in _SENTENCE_CLOSERS:
+            s = s[:-1].rstrip()
+        if not s:
+            return False
+        if s[-1] != ".":
+            return True
+        body = s[:-1]
+        if body.endswith("."):
+            return True
+        m = re.search(r"([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)$", body)
+        if not m:
+            return True
+        token = m.group(1)
+        low = token.lower()
+        if low in _ABBREVIATIONS:
+            return False
+        if re.fullmatch(r"[A-Za-z](?:\.[A-Za-z])+", token):
+            return False
+        if len(token) == 1 and token.isupper() and token not in {"I", "A"}:
+            return False
+        return True
+
+
+def split_sentences(text: str) -> list[str]:
+    splitter = SentenceSplitter()
+    return splitter.feed(text) + splitter.flush()
+
+
+_SMART_QUOTES = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+_SAY_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?say\b\s*:?\s*", re.I)
+_UNQUOTE_ESCAPES = {"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\"}
+
+
+class _SayLineStream:
+    """Extracts sentences from a quoted ``say "..."`` line as it streams."""
+
+    def __init__(self) -> None:
+        self._line = ""
+        self._state = "prefix"
+        self._quote = ""
+        self._escape = False
+        self._full: list[str] = []
+        self._splitter = SentenceSplitter()
+        self._completed: list[str] = []
+
+    def feed(self, chunk: str) -> list[str]:
+        out: list[str] = []
+        for ch in chunk:
+            if ch == "\n":
+                self.end_line(out)
+                continue
+            self._consume(ch, out)
+        return out
+
+    def take_completed(self) -> list[str]:
+        out, self._completed = self._completed, []
+        return out
+
+    def end_line(self, out: list[str] | None = None) -> list[str]:
+        out = out if out is not None else []
+        if self._state == "inside":
+            out.extend(self._splitter.flush())
+        self._line = ""
+        self._state = "prefix"
+        self._quote = ""
+        self._escape = False
+        self._full = []
+        self._splitter = SentenceSplitter()
+        return out
+
+    def _consume(self, ch: str, out: list[str]) -> None:
+        if self._state == "prefix":
+            self._line += ch
+            if ch in "\"'“”„‘’":
+                normalized = self._line.translate(_SMART_QUOTES)
+                before = normalized[:-1]
+                m = _SAY_PREFIX.match(before)
+                if m and m.end() == len(before):
+                    self._state = "inside"
+                    self._quote = normalized[-1]
+                    self._line = ""
+                else:
+                    self._state = "ignore"
+            return
+        if self._state == "inside":
+            if self._escape:
+                decoded = _UNQUOTE_ESCAPES.get(ch, "\\" + ch)
+                self._escape = False
+                self._append_text(decoded, out)
+            elif ch == "\\":
+                self._escape = True
+            elif self._is_close(ch):
+                self._state = "done"
+                out.extend(self._splitter.flush())
+                self._completed.append("".join(self._full))
+            else:
+                self._append_text(ch, out)
+            return
+        if self._state == "done":
+            if ch.isspace():
+                return
+            self._state = "ignore"
+
+    def _append_text(self, text: str, out: list[str]) -> None:
+        self._full.append(text)
+        out.extend(self._splitter.feed(text))
+
+    def _is_close(self, ch: str) -> bool:
+        if self._quote == '"':
+            return ch in '"”'
+        return ch in "'’"
 
 
 @dataclass
@@ -286,6 +478,7 @@ class Brain:
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
+        on_say: Callable[[str], object] | None = None,
     ):
         self.provider = provider
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
@@ -308,6 +501,8 @@ class Brain:
         self._target_pending = False
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
+        # Called per complete sentence as a streamed `say` line is written.
+        self.on_say = on_say
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -401,6 +596,13 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    async def _emit_say_sentence(self, text: str) -> None:
+        if self.on_say is None:
+            return
+        result = self.on_say(text)
+        if inspect.isawaitable(result):
+            await result
 
     def _answers_prompt(self, keycode: int | None, at: float) -> bool:
         """Was a key pressed at `at` (time.monotonic, on the monitor's
@@ -1573,15 +1775,66 @@ class Brain:
         n_cmds = 0
         watchers: list[asyncio.Task] = []
 
+        done_queued = False
+        say_stream = _SayLineStream()
+        streamed_say_texts: list[str] = []
+        # Streaming `say` sentences wait for every earlier line of the turn:
+        # each buffered sentence names how many commands were already queued
+        # when it arrived (all earlier lines), and is released only after
+        # that many commands have finished, without a denial or a stop.
+        queued_cmds = 0
+        completed_cmds = 0
+        say_blocked = False
+        buffered_say: list[tuple[int, str]] = []
+        say_lock = asyncio.Lock()
+
+        def say_cancelled() -> bool:
+            return bool(self.killswitch.stopped or self.interrupted.is_set())
+
+        async def queue_say_sentence(sentence: str) -> None:
+            async with say_lock:
+                if say_blocked or say_cancelled():
+                    return
+                wait_seq = queued_cmds
+                if buffered_say or wait_seq > completed_cmds:
+                    buffered_say.append((wait_seq, sentence))
+                else:
+                    await self._emit_say_sentence(sentence)
+
+        async def flush_say_buffer() -> None:
+            async with say_lock:
+                if not buffered_say:
+                    return
+                if say_blocked or say_cancelled():
+                    buffered_say.clear()
+                    return
+                while buffered_say and buffered_say[0][0] <= completed_cmds:
+                    if say_blocked or say_cancelled():
+                        buffered_say.clear()
+                        return
+                    _, sentence = buffered_say.pop(0)
+                    await self._emit_say_sentence(sentence)
+
         async def dispatcher() -> None:
+            nonlocal completed_cmds, say_blocked
             while True:
                 item = await queue.get()
                 if item is None:
+                    await flush_say_buffer()
                     return
                 cmd, timing, assessment, plan = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment, plan)
+                completed_cmds += 1
+                if (
+                    timing.extra.get("verdict") == "deny"
+                    or timing.extra.get("error")
+                    or timing.extra.get("skipped")
+                    or say_cancelled()
+                ):
+                    say_blocked = True
+                await flush_say_buffer()
                 if self.killswitch.stopped or timing.extra.get("skipped"):
                     continue  # the lines left in the queue are skipped as interrupted
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
@@ -1602,13 +1855,17 @@ class Brain:
         stopped = False
         text_parts: list[str] = []
 
-        done_queued = False
-
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, queued_cmds
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if isinstance(p, Command) and p.verb == "say":
+                    for i, text in enumerate(streamed_say_texts):
+                        if text == p.args["text"]:
+                            p._say_streamed = True
+                            del streamed_say_texts[i]
+                            break
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -1620,6 +1877,7 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     continue
                 n_cmds += 1
+                queued_cmds += 1
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -1663,19 +1921,31 @@ class Brain:
                 text_parts.append(chunk)
                 if line_start is None and chunk.strip():
                     line_start = now
-                if "\n" in chunk:
-                    parsed = parser.feed(chunk)
-                    handle(parsed, now, line_start)
-                    line_start = now if parser.buffer.strip() else None
-                else:
-                    parser.feed(chunk)
+                for part in chunk.splitlines(keepends=True):
+                    if self.on_say is not None and not done_queued:
+                        for sentence in say_stream.feed(part):
+                            await queue_say_sentence(sentence)
+                        streamed_say_texts.extend(say_stream.take_completed())
+                    if part.endswith("\n"):
+                        parsed = parser.feed(part)
+                        handle(parsed, now, line_start)
+                        line_start = now if parser.buffer.strip() else None
+                    else:
+                        parser.feed(part)
             else:
                 if guard.missing:
                     # A gap that was never filled: the lines after it never run.
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                    say_blocked = True
+                    async with say_lock:
+                        buffered_say.clear()
                 else:
+                    if self.on_say is not None and not done_queued:
+                        for sentence in say_stream.end_line():
+                            await queue_say_sentence(sentence)
+                        streamed_say_texts.extend(say_stream.take_completed())
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task

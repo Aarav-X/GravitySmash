@@ -14,6 +14,286 @@ public protocol SpeechEngine: AnyObject {
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
+    /// Playback activity, used for first-audio timing and the echo guard.
+    var onPlaybackStart: (() -> Void)? { get set }
+    var onPlaybackFinish: (() -> Void)? { get set }
+    var onPlaybackLevel: ((Double) -> Void)? { get set }
+    /// True for engines that deliver the callbacks above themselves.
+    var reportsPlayback: Bool { get }
+    var isSpeaking: Bool { get }
+    var lastPlaybackActiveAt: Double? { get }
+}
+
+public extension SpeechEngine {
+    var onPlaybackStart: (() -> Void)? { get { nil } set {} }
+    var onPlaybackFinish: (() -> Void)? { get { nil } set {} }
+    var onPlaybackLevel: ((Double) -> Void)? { get { nil } set {} }
+    var reportsPlayback: Bool { false }
+    var isSpeaking: Bool { false }
+    var lastPlaybackActiveAt: Double? { nil }
+}
+
+public enum SpeechClock {
+    public static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+}
+
+// MARK: - Sentence streaming
+
+/// Incremental sentence splitter matching the brain's rules: `.`, `!`, `?`
+/// end a sentence only before whitespace/end, never abbreviations (`Dr.`,
+/// `Mr.`, `e.g.`), decimals (`3.5`) or URLs (`example.com`).
+public struct SentenceSplitter {
+    private var buffer: [Character] = []
+    private var pending = false
+    private static let terminators: Set<Character> = [".", "!", "?"]
+    private static let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "}"]
+    private static let abbreviations: Set<String> = [
+        "approx", "corp", "co", "dept", "dr", "e.g", "est", "etc", "fig", "i.e", "inc", "jr",
+        "ltd", "max", "min", "mr", "mrs", "ms", "no", "p", "pp", "prof", "sr", "st", "vs", "vol",
+    ]
+
+    public init() {}
+
+    public mutating func feed(_ chunk: String) -> [String] {
+        var out: [String] = []
+        for ch in chunk {
+            if pending {
+                if ch.isWhitespace {
+                    if Self.isBoundary(buffer) {
+                        let text = String(buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty { out.append(text) }
+                        buffer.removeAll(keepingCapacity: true)
+                    } else {
+                        buffer.append(ch)
+                    }
+                    pending = false
+                } else if Self.terminators.contains(ch) || Self.closers.contains(ch) {
+                    buffer.append(ch)
+                } else {
+                    buffer.append(ch)
+                    pending = false
+                }
+            } else {
+                buffer.append(ch)
+                if Self.terminators.contains(ch) { pending = true }
+            }
+        }
+        return out
+    }
+
+    public mutating func flush() -> [String] {
+        let text = String(buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+        buffer.removeAll(keepingCapacity: true)
+        pending = false
+        return text.isEmpty ? [] : [text]
+    }
+
+    private static func isBoundary(_ chars: [Character]) -> Bool {
+        var chars = chars
+        while let last = chars.last, last.isWhitespace { chars.removeLast() }
+        while let last = chars.last, closers.contains(last) {
+            chars.removeLast()
+            while let w = chars.last, w.isWhitespace { chars.removeLast() }
+        }
+        guard let last = chars.last else { return false }
+        if last != "." { return true }
+        let body = chars.dropLast()
+        if let b = body.last, b == "." { return true }
+        var i = body.endIndex
+        while i > body.startIndex {
+            let prev = body.index(before: i)
+            let c = body[prev]
+            if c.isLetter || c.isNumber || c == "." { i = prev } else { break }
+        }
+        let token = String(body[i...])
+        if token.isEmpty { return true }
+        let low = token.lowercased()
+        if Self.abbreviations.contains(low) { return false }
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count >= 2, parts.allSatisfy({ $0.count == 1 && ($0.first?.isLetter ?? false) }) { return false }
+        if token.count == 1, let c = token.first, c.isUppercase, token != "I", token != "A" { return false }
+        return true
+    }
+}
+
+/// Splits incoming `say` text and queues each sentence immediately, tracking
+/// first-audio latency and playback activity for the echo guard.
+public final class StreamingSpeaker: SpeechEngine {
+    public let engine: SpeechEngine
+    private let clock: () -> Double
+    private let nominalPlaybackLevel: Double
+    private let lock = NSLock()
+    private var splitter = SentenceSplitter()
+    private var waitingForFirstAudio = true
+    private var firstQueuedAt: Double?
+    private var active = false
+    private var outstanding = 0
+    private var _isSpeaking = false
+    private var _lastPlaybackActiveAt: Double?
+    private var _firstAudioLatency: Double?
+
+    public var name: String { engine.name }
+    public var reportsPlayback: Bool { true }
+    /// Called when the first sentence of a reply starts playing.
+    public var onFirstAudioStart: (() -> Void)?
+    public var onFirstAudioLatency: ((Double) -> Void)?
+    public var onLog: ((String) -> Void)?
+    /// (playback level, time) updates while audio is scheduled/playing; level 0 marks playback idle.
+    public var onPlaybackActivity: ((Double, Double) -> Void)?
+    public var onPlaybackStart: (() -> Void)?
+    public var onPlaybackFinish: (() -> Void)?
+    public var onPlaybackLevel: ((Double) -> Void)?
+
+    public var firstAudioLatency: Double? {
+        lock.lock(); defer { lock.unlock() }
+        return _firstAudioLatency
+    }
+
+    public var firstAudioLatencyMs: Double? { firstAudioLatency.map { $0 * 1000 } }
+
+    public var isSpeaking: Bool {
+        lock.lock()
+        let own = active || _isSpeaking
+        lock.unlock()
+        return own || engine.isSpeaking
+    }
+
+    public var lastPlaybackActiveAt: Double? {
+        lock.lock(); defer { lock.unlock() }
+        return _lastPlaybackActiveAt
+    }
+
+    public init(engine: SpeechEngine, clock: @escaping () -> Double = SpeechClock.now, nominalPlaybackLevel: Double = 0.25) {
+        self.engine = engine
+        self.clock = clock
+        self.nominalPlaybackLevel = nominalPlaybackLevel
+        engine.onPlaybackStart = { [weak self] in self?.enginePlaybackStarted() }
+        engine.onPlaybackFinish = { [weak self] in self?.enginePlaybackFinished() }
+        engine.onPlaybackLevel = { [weak self] level in self?.enginePlaybackLevel(level) }
+    }
+
+    /// Feed streamed text; complete sentences are queued immediately.
+    @discardableResult
+    public func feed(_ text: String) -> [String] {
+        lock.lock()
+        let sentences = splitter.feed(text)
+        lock.unlock()
+        for sentence in sentences { enqueue(sentence) }
+        return sentences
+    }
+
+    /// Flush any trailing fragment at the end of a line/event.
+    @discardableResult
+    public func flush() -> [String] {
+        lock.lock()
+        let sentences = splitter.flush()
+        lock.unlock()
+        for sentence in sentences { enqueue(sentence) }
+        return sentences
+    }
+
+    /// One complete `say` event: split and queue its sentences.
+    public func speak(_ text: String) {
+        _ = feed(text)
+        _ = flush()
+    }
+
+    /// Stop now and drop every queued sentence.
+    public func stop() {
+        lock.lock()
+        splitter = SentenceSplitter()
+        waitingForFirstAudio = true
+        firstQueuedAt = nil
+        outstanding = 0
+        active = false
+        _isSpeaking = false
+        let now = clock()
+        _lastPlaybackActiveAt = now
+        lock.unlock()
+        engine.stop()
+        onPlaybackActivity?(0, now)
+        onPlaybackFinish?()
+    }
+
+    private func enqueue(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let now = clock()
+        lock.lock()
+        active = true
+        _isSpeaking = true
+        outstanding += 1
+        if waitingForFirstAudio && firstQueuedAt == nil { firstQueuedAt = now }
+        _lastPlaybackActiveAt = now
+        lock.unlock()
+        onPlaybackActivity?(nominalPlaybackLevel, now)
+        engine.speak(text)
+        if !engine.reportsPlayback {
+            lock.lock()
+            let waiting = waitingForFirstAudio
+            lock.unlock()
+            if waiting { enginePlaybackStarted() }
+        }
+    }
+
+    private func enginePlaybackStarted() {
+        let now = clock()
+        lock.lock()
+        active = true
+        _isSpeaking = true
+        _lastPlaybackActiveAt = now
+        var latency: Double?
+        if waitingForFirstAudio, let queued = firstQueuedAt {
+            latency = max(0, now - queued)
+            _firstAudioLatency = latency
+            waitingForFirstAudio = false
+            firstQueuedAt = nil
+        }
+        let firstCallback = onFirstAudioStart
+        let latencyCallback = onFirstAudioLatency
+        let logger = onLog
+        let startCallback = onPlaybackStart
+        lock.unlock()
+        onPlaybackActivity?(nominalPlaybackLevel, now)
+        startCallback?()
+        if let latency {
+            let message = "speech: first audio after \(Int((latency * 1000).rounded())) ms (\(engine.name))"
+            if let logger { logger(message) } else { NSLog("Freefall: %@", message) }
+            firstCallback?()
+            latencyCallback?(latency)
+        }
+    }
+
+    private func enginePlaybackLevel(_ level: Double) {
+        let now = clock()
+        lock.lock()
+        active = true
+        _isSpeaking = true
+        _lastPlaybackActiveAt = now
+        lock.unlock()
+        onPlaybackLevel?(level)
+        onPlaybackActivity?(level, now)
+    }
+
+    private func enginePlaybackFinished() {
+        let now = clock()
+        var done = false
+        lock.lock()
+        outstanding = max(0, outstanding - 1)
+        _lastPlaybackActiveAt = now
+        if outstanding == 0 && !engine.isSpeaking {
+            active = false
+            _isSpeaking = false
+            waitingForFirstAudio = true
+            firstQueuedAt = nil
+            done = true
+        }
+        lock.unlock()
+        if done {
+            onPlaybackActivity?(0, now)
+            onPlaybackFinish?()
+        }
+    }
 }
 
 /// What the user picked in Settings > Voice.
@@ -58,17 +338,26 @@ public enum Speech {
 
 // MARK: - On-device
 
-public final class SystemSpeech: SpeechEngine {
+public final class SystemSpeech: NSObject, SpeechEngine, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     public let name = "system"
     let synth = AVSpeechSynthesizer()
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
+    public var onPlaybackStart: (() -> Void)?
+    public var onPlaybackFinish: (() -> Void)?
+    public var onPlaybackLevel: ((Double) -> Void)?
+    private var _lastPlaybackActiveAt: Double?
+    public var lastPlaybackActiveAt: Double? { _lastPlaybackActiveAt }
+    public var reportsPlayback: Bool { true }
+    public var isSpeaking: Bool { synth.isSpeaking }
 
     public init(voice: String? = nil, rate: Double = 0.5) {
         self.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         // AVSpeechUtterance's own scale: 0...1, default 0.5.
         let lo = Double(AVSpeechUtteranceMinimumSpeechRate), hi = Double(AVSpeechUtteranceMaximumSpeechRate)
         self.rate = Float(lo + (hi - lo) * min(1, max(0, rate)))
+        super.init()
+        synth.delegate = self
     }
 
     /// The utterance `speak` plays for a line; nil for a blank one.
@@ -86,7 +375,25 @@ public final class SystemSpeech: SpeechEngine {
         synth.speak(u)  // queued after anything still speaking
     }
 
-    public func stop() { synth.stopSpeaking(at: .immediate) }
+    public func stop() {
+        synth.stopSpeaking(at: .immediate)
+        _lastPlaybackActiveAt = SpeechClock.now()
+    }
+
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        _lastPlaybackActiveAt = SpeechClock.now()
+        onPlaybackStart?()
+    }
+
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        _lastPlaybackActiveAt = SpeechClock.now()
+        onPlaybackFinish?()
+    }
+
+    public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        _lastPlaybackActiveAt = SpeechClock.now()
+        onPlaybackFinish?()
+    }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
@@ -124,11 +431,24 @@ public final class OpenAISpeech: SpeechEngine {
     let fallback: SpeechEngine?
     /// Plain-words errors (never the key), for the client log.
     public var onError: ((String) -> Void)?
+    public var onPlaybackStart: (() -> Void)?
+    public var onPlaybackFinish: (() -> Void)?
+    public var onPlaybackLevel: ((Double) -> Void)?
+    public private(set) var lastPlaybackActiveAt: Double?
+    public var reportsPlayback: Bool { true }
 
     private let lock = NSLock()
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var generation = 0
+    private var playing = false
+
+    public var isSpeaking: Bool {
+        lock.lock()
+        let own = playing || worker != nil || !queue.isEmpty
+        lock.unlock()
+        return own || (fallback?.isSpeaking ?? false)
+    }
 
     public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
                 fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
@@ -139,6 +459,11 @@ public final class OpenAISpeech: SpeechEngine {
         self.sink = sink
         self.fallback = fallback
         self.fetch = fetch
+        if let fallback {
+            fallback.onPlaybackStart = { [weak self] in self?.onPlaybackStart?() }
+            fallback.onPlaybackFinish = { [weak self] in self?.onPlaybackFinish?() }
+            fallback.onPlaybackLevel = { [weak self] level in self?.onPlaybackLevel?(level) }
+        }
     }
 
     public func request(for text: String) -> URLRequest {
@@ -170,6 +495,8 @@ public final class OpenAISpeech: SpeechEngine {
         queue.removeAll()
         worker?.cancel()
         worker = nil
+        playing = false
+        lastPlaybackActiveAt = SpeechClock.now()
         lock.unlock()
         sink.flush()
         fallback?.stop()
@@ -197,25 +524,61 @@ public final class OpenAISpeech: SpeechEngine {
         while let text = next(gen) {
             var pending = Data()
             var played = false
+            var started = false
             do {
                 for try await bytes in fetch(request(for: text)) {
                     guard current(gen) else { return }
                     pending.append(bytes)
                     while pending.count >= Self.chunkBytes {
-                        sink.play(pending.prefix(Self.chunkBytes))
+                        playChunk(Data(pending.prefix(Self.chunkBytes)), started: &started)
                         pending.removeFirst(Self.chunkBytes)
                         played = true
                     }
                 }
                 guard current(gen) else { return }
                 let even = pending.count - pending.count % 2
-                if even > 0 { sink.play(pending.prefix(even)); played = true }
+                if even > 0 {
+                    playChunk(Data(pending.prefix(even)), started: &started)
+                    played = true
+                }
             } catch {
                 guard current(gen) else { return }
                 onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")
                 if !played { fallback?.speak(text) }
             }
+            if played {
+                finishPlayedLine()
+                onPlaybackFinish?()
+            }
         }
+        finishDrain(gen)
+    }
+
+    private func finishPlayedLine() {
+        lock.lock()
+        lastPlaybackActiveAt = SpeechClock.now()
+        if queue.isEmpty { playing = false }
+        lock.unlock()
+    }
+
+    private func finishDrain(_ gen: Int) {
+        lock.lock()
+        if gen == generation { playing = false }
+        lock.unlock()
+    }
+
+    private func playChunk(_ data: Data, started: inout Bool) {
+        sink.play(data)
+        let now = SpeechClock.now()
+        lock.lock()
+        playing = true
+        lastPlaybackActiveAt = now
+        lock.unlock()
+        if !started {
+            started = true
+            onPlaybackStart?()
+        }
+        onPlaybackLevel?(AudioLevel.rms(pcm16: data))
     }
 
     public enum FetchError: Error, Equatable { case status(Int) }
