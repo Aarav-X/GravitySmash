@@ -406,17 +406,24 @@ def test_repeated_stop_counts_only_silence_since_the_cut(session, bad_size):
     asyncio.run(run())
 
 
-def clips_after_stop(session, monkeypatch, tail, gap, fresh, pause_ms=700):
-    """Cut the first word, then feed its tail and a new phrase across 40 ms packets."""
-    s = session
+@pytest.fixture
+def captured_clips(monkeypatch):
+    """Record only the audio offered for transcription. Never start the planner."""
     clips = []
 
     async def recognize(_, pcm, rate):
         clips.append(pcm)
         return "cancel"
 
+    monkeypatch.setattr(ark, "recognize", recognize)
+    return clips
+
+
+def feed_after_stop(session, tail, gap, fresh, pause_ms=700):
+    """Cut the first word, then feed its tail and a new phrase across 40 ms packets."""
+    s = session
+
     async def run():
-        monkeypatch.setattr(ark, "recognize", recognize)
         s.cfg.live_silence_ms = pause_ms
         await s.live_start(ARK_SEED)
         try:
@@ -432,61 +439,54 @@ def clips_after_stop(session, monkeypatch, tail, gap, fresh, pause_ms=700):
             await s.close()
 
     asyncio.run(run())
-    return clips
 
 
 @pytest.mark.parametrize(
     "pause_ms, tail_samples",
     [(700, 960), (720, 960), (740, 960), (760, 960), (700, 480), (700, 492), (2000, 960)],
 )
-def test_new_sentence_after_an_exact_pause(session, monkeypatch, pause_ms, tail_samples):
+def test_new_sentence_after_an_exact_pause(session, captured_clips, pause_ms, tail_samples):
     tail = b"\x00\x10" * tail_samples
-    clips = clips_after_stop(session, monkeypatch, tail, bytes(48 * pause_ms), WORD, pause_ms)
-    assert len(clips) == 1 and WORD in clips[0]
-    assert b"\x00\x10" not in clips[0]
+    feed_after_stop(session, tail, bytes(48 * pause_ms), WORD, pause_ms)
+    assert len(captured_clips) == 1 and WORD in captured_clips[0]
+    assert b"\x00\x10" not in captured_clips[0]
 
 
 @pytest.mark.parametrize("silence_samples", [16_799, 16_800, 16_801])
 @pytest.mark.parametrize("soft_tail", [True, False])
-def test_soft_speech_at_either_edge_of_the_pause(session, monkeypatch, silence_samples, soft_tail):
+def test_soft_speech_at_either_edge_of_the_pause(session, captured_clips, silence_samples, soft_tail):
     # 700 ms is exactly 16,800 samples. One missing sample still joins the words.
     tail = (b"\xf0\x00" if soft_tail else b"\x00\x10") * 492  # 20.5 ms
     fresh = WORD if soft_tail else b"\xf0\x00" * 5760
-    clips = clips_after_stop(session, monkeypatch, tail, bytes(2 * silence_samples), fresh)
+    feed_after_stop(session, tail, bytes(2 * silence_samples), fresh)
     if silence_samples < 16_800:
-        assert not clips
+        assert not captured_clips
     else:
-        assert len(clips) == 1 and fresh in clips[0]
-        assert tail[:2] not in clips[0]
+        assert len(captured_clips) == 1 and fresh in captured_clips[0]
+        assert tail[:2] not in captured_clips[0]
 
 
 @pytest.mark.parametrize("silence_samples", [16_799, 16_800])
-def test_pause_after_a_zero_crossing(session, monkeypatch, silence_samples):
+def test_pause_after_a_zero_crossing(session, captured_clips, silence_samples):
     # The 200 Hz tail crosses zero at sample 480 but continues for 12 more samples.
     tail = b"".join(struct.pack("<h", round(400 * math.sin(2 * math.pi * i / 120))) for i in range(492))
-    clips = clips_after_stop(session, monkeypatch, tail, bytes(2 * silence_samples), WORD)
-    assert len(clips) == int(silence_samples >= 16_800)
+    feed_after_stop(session, tail, bytes(2 * silence_samples), WORD)
+    assert len(captured_clips) == int(silence_samples >= 16_800)
 
 
 @pytest.mark.parametrize("extra_ms", [0, 5, 100])
-def test_isolated_noise_peaks_do_not_hold_a_cancelled_turn_open(session, monkeypatch, extra_ms):
+def test_isolated_noise_peaks_do_not_hold_a_cancelled_turn_open(session, captured_clips, extra_ms):
     # One sample above the level threshold per millisecond, with quiet gaps.
     room = (bytes(46) + b"\xf0\x00") * 700 + bytes(48 * extra_ms)
-    clips = clips_after_stop(session, monkeypatch, b"\x00\x10" * 960, room, WORD)
-    assert len(clips) == 1 and WORD in clips[0]
+    feed_after_stop(session, b"\x00\x10" * 960, room, WORD)
+    assert len(captured_clips) == 1 and WORD in captured_clips[0]
 
 
 @pytest.mark.parametrize("lead_ms, onset_ms, silence_ms", [(820, 20, 0), (820, 20, 420), (805, 10, 10)])
-def test_stop_remembers_a_quiet_onset_even_after_pre_roll(session, monkeypatch, lead_ms, onset_ms, silence_ms):
+def test_stop_remembers_a_quiet_onset_even_after_pre_roll(session, captured_clips, lead_ms, onset_ms, silence_ms):
     s = session
-    calls = []
-
-    async def recognize(_, pcm, rate):
-        calls.append(pcm)
-        return "cancel"
 
     async def run():
-        monkeypatch.setattr(ark, "recognize", recognize)
         s.cfg.live_silence_ms = 700
         await s.live_start(ARK_SEED)
         try:
@@ -497,10 +497,55 @@ def test_stop_remembers_a_quiet_onset_even_after_pre_roll(session, monkeypatch, 
             microphone(s)
             if s.live.turn:
                 await s.live.turn
-            assert not calls
+            assert not captured_clips
             microphone(s)
             await s.live.turn
-            assert len(calls) == 1
+            assert len(captured_clips) == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("extra_samples", [0, 492])
+def test_complete_pause_closes_the_phrase_without_waiting_for_the_next_word(session, captured_clips, extra_samples):
+    s = session
+
+    async def run():
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        try:
+            first = WORD + b"\x00\x20" * extra_samples
+            second = b"\x00\x10" * 5760
+            pause = bytes(2 * 16_800)
+            microphone(s, first + pause[:-2])
+            assert s.live.turn is None
+            microphone(s, pause[-2:])
+            assert s.live.turn is not None
+            await s.live.turn
+            microphone(s, second + pause)
+            await s.live.turn
+            assert captured_clips == [first + pause, second + pause]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_new_phrase_in_the_same_packet_supersedes_pending_transcription(session, captured_clips):
+    s = session
+
+    async def run():
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        try:
+            pause = bytes(2 * 16_800)
+            latest = b"\x00\x10" * 5760
+            # The second phrase starts before the first transcription can run.
+            microphone(s, WORD + pause + latest + pause)
+            assert s.live.turn is not None
+            await s.live.turn
+            assert captured_clips == [latest + pause]
         finally:
             await s.close()
 

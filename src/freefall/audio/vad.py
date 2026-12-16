@@ -73,8 +73,11 @@ class EnergyVAD:
     def threshold_db(self) -> float:
         return max(self.min_db, self.noise_db + self.margin_db)
 
-    def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
-        """Process every sample. Callers can skip the growing speech snapshot between partials."""
+    def feed(self, pcm: bytes, *, emit_speech: bool = True, pause_complete: bool = False) -> list[VADEvent]:
+        """Process every sample. Skip speech snapshots with emit_speech=False.
+
+        A caller tracking within-block silence may signal a complete pause on a quiet final block.
+        """
         # Count PCM16 samples so fractional milliseconds survive across chunks.
         if not pcm:
             return []
@@ -108,7 +111,13 @@ class EnergyVAD:
             # That steady sound is the room now: the next request has to rise
             # above it, and the noise alone opens nothing.
             self.noise_db = max(self.noise_db, self._steady_hi)
-        if self.paused or escaped or len(self._buf) / 2 / self.rate >= self.max_utterance_s:
+        # A sample clock can also count the quiet tail of a mixed last block.
+        if (
+            self.paused
+            or (pause_complete and not voiced)
+            or escaped
+            or len(self._buf) / 2 / self.rate >= self.max_utterance_s
+        ):
             out.append(VADEvent("end", bytes(self._buf), self._t))
             self.clear_utterance()
         return out

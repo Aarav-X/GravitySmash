@@ -73,8 +73,8 @@ class ArkConversation:
             max_utterance_s=self.max_seconds,
         )
         self.partial = bytearray()
-        # Track the quiet time needed if Stop arrives now, even before a
-        # full utterance opens. Only use it to gate audio after a cut.
+        # Track quiet samples even before speech opens, so a Stop during
+        # the onset and a completed phrase use the same pause boundary.
         self._pause_samples = self.vad.hangover_ms * (self.rate // 1000)
         self._pause_left = 0
         self._power = deque([0] * (self.rate // 100))  # 10 ms of sample energies
@@ -122,9 +122,9 @@ class ArkConversation:
         block_samples = self.rate // 25  # 40 ms, independent of packet boundaries
         self.partial.extend(pcm)
         while self.partial:
-            # 700 ms ends in the middle of a 40 ms block. Count the last
-            # quiet samples separately so the next phrase cannot erase them.
-            count = min(block_samples, self._pause_left) if self.discard else block_samples
+            # A 700 ms pause ends in the middle of a 40 ms block. Finish
+            # it before the next word can be merged into this phrase.
+            count = min(block_samples, self._pause_left or block_samples)
             size = 2 * count
             if len(self.partial) < size or not self._track_pause(count, wait=True):
                 break
@@ -133,7 +133,7 @@ class ArkConversation:
             if self.discard:
                 self.discard = self._pause_left > 0
                 continue
-            for event in self.vad.feed(block, emit_speech=False):
+            for event in self.vad.feed(block, emit_speech=False, pause_complete=not self._pause_left):
                 if event.kind == "start":
                     self._begin()
                 elif event.kind == "end":
@@ -155,7 +155,7 @@ class ArkConversation:
         width = len(self._power)
         short = self.rate // 1000
         at_edge = False
-        if self.discard and count == self._pause_left and samples[count - 1] ** 2 > max(floor, max(self._power)):
+        if count == self._pause_left and samples[count - 1] ** 2 > max(floor, max(self._power)):
             # Confirm a new peak both locally and over the full window.
             # A lone spike followed by quiet must not absorb the next word.
             edge = samples[count - 1 : count - 1 + width]
