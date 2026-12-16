@@ -110,8 +110,7 @@ class ArkConversation:
             return
         if len(pcm) % 2 or len(pcm) > 2 * self.rate * 2:
             # A missing word can reverse an instruction. Wait for a real pause.
-            self.partial.clear()
-            self.discard = True
+            self._discard_audio(gap=True)
             raise ValueError("Expected at most two seconds of PCM16")
         block_size = self.rate * 2 // 25  # 40 ms, independent of packet boundaries
         self.partial.extend(pcm)
@@ -231,10 +230,15 @@ class ArkConversation:
             if generation == self.generation and s.live is self and not s.turn_busy() and not s.guard_tripped():
                 await s.label("Listening")
 
+    def _discard_audio(self, *, gap: bool = False) -> None:
+        interrupted = self.vad.interrupt(None if gap else bytes(self.partial))
+        self.partial.clear()
+        # A second Stop can complete the pause in the middle of a block.
+        self.discard = interrupted or (self.discard and not self.vad.paused)
+
     def cancel_tools(self) -> list[asyncio.Task]:
         self.generation += 1
-        self.partial.clear()
-        self.discard = self.discard or not self.vad.paused
+        self._discard_audio()
         self._cancel_job()
         tasks = [task for task in self.pending if not task.done() and task is not asyncio.current_task()]
         for task in tasks:

@@ -346,6 +346,64 @@ def test_never_send_the_rest_of_a_cut_sentence(session, monkeypatch, reason):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "quiet_ms, onset_ms, gap_ms",
+    [(800, 20, 0), (820, 20, 0), (800, 20, 40), (820, 0, 0), (20, 0, 0)],
+)
+def test_stop_between_audio_blocks(session, monkeypatch, quiet_ms, onset_ms, gap_ms):
+    s = session
+    clips = []
+
+    async def recognize(_, pcm, rate):
+        clips.append(pcm)
+        return "cancel"
+
+    async def run():
+        monkeypatch.setattr(ark, "recognize", recognize)
+        await s.live_start(ARK_SEED)
+        samples_per_ms = s.live.rate // 1000
+        # At 800 ms the onset is still in a partial block. At 820 ms the VAD has seen it.
+        quiet = b"\x01\x00" * (samples_per_ms * quiet_ms)  # mark the pre-Stop samples
+        microphone(s, quiet + WORD[: 2 * samples_per_ms * onset_ms])
+        await s.stop()
+        s.media(frame(seq=18))
+        if onset_ms:
+            microphone(s, bytes(2 * samples_per_ms * gap_ms) + SENTENCE)
+            assert s.live.turn is None and not clips
+        microphone(s)
+        assert s.live.turn is not None
+        await s.live.turn
+        assert len(clips) == 1 and WORD in clips[0]
+        assert b"\x01\x00" not in clips[0]
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad_size", [0, 1, 96002], ids=["onset", "odd", "oversize"])
+def test_repeated_stop_counts_only_silence_since_the_cut(session, bad_size):
+    async def run():
+        s = session
+        s.cfg.live_silence_ms = 700
+        await s.live_start(ARK_SEED)
+        microphone(s, SILENCE)
+        if bad_size:
+            with pytest.raises(ValueError):
+                microphone(s, bytes(bad_size))
+        else:
+            microphone(s, WORD[:960])  # 20 ms of speech
+        await s.stop()
+        microphone(s, bytes(48 * 680))
+        await s.stop()
+        assert s.live.discard
+        microphone(s, bytes(48 * 20))  # The pause is complete but the block is not.
+        await s.stop()
+        assert not s.live.discard
+        await s.close()
+
+    asyncio.run(run())
+
+
 def test_playback_echo_does_not_become_an_instruction(session, monkeypatch):
     s = session
 

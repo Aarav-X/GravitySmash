@@ -106,12 +106,27 @@ class EnergyVAD:
             self.noise_db = max(self.noise_db, self._steady_hi)
         if self.paused or escaped or len(self._buf) / 2 / self.rate >= self.max_utterance_s:
             out.append(VADEvent("end", bytes(self._buf), self._t))
-            self._active = False
-            self._voiced_samples = 0
-            self._peak_db = -120.0
-            self._buf = bytearray()
-            self._pre = []
+            self._reset_utterance()
         return out
+
+    def _reset_utterance(self) -> None:
+        self._active = False
+        self._voiced_samples = 0
+        self._peak_db = -120.0
+        self._buf = bytearray()
+        self._pre = []
+
+    def interrupt(self, pending: bytes | None) -> bool:
+        """Forget buffered audio. Return whether a fresh pause is necessary."""
+        if pending is None:
+            # Missing audio breaks a run of silence, even if the mic was quiet before it.
+            self._silent_samples = 0
+        else:
+            # Count the short final block but ignore any events from the cancelled turn.
+            self.feed(pending, emit_speech=False)
+        self._reset_utterance()
+        # No need to wait for an initial pause if we have only ever heard silence.
+        return pending is None or (self._silent_samples < self._total_samples and not self.paused)
 
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""

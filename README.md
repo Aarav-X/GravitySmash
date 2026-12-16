@@ -201,7 +201,7 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 The brain detects speech locally and sends each complete clip to Ark for transcription and a check that you addressed the assistant. Background conversation can be uploaded and the check can make mistakes. The normal planner gets the newest screen only for accepted requests. Standard mode restrictions and confirmation settings apply. The configured decision model may also receive task context and images.
 
-New speech interrupts unfinished work from the previous voice request. Already posted actions cannot be undone. A clip that hits 30 seconds is discarded through the next pause. Press Esc twice to stop and close Live. Changing the mode or shared app ends Doubao Live. Turn it back on when ready.
+New speech interrupts unfinished work from the previous voice request. Already posted actions cannot be undone. If you press Stop while speaking, pause before your next request. The rest of the interrupted phrase and any clip that hits 30 seconds are discarded through the next pause. Press Esc twice to stop and close Live. Changing the mode or shared app ends Doubao Live. Turn it back on when ready.
 
 For a brain you start yourself, set both choices in your own `~/.config/freefall/config.toml` and restart the brain. A planner choice alone does not authorize a separate client's Live model.
 
