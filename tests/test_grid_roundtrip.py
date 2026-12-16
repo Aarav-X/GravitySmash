@@ -50,6 +50,15 @@ def test_grid_hint_lands_inside_the_numbered_control(size, rect, expected):
     assert x <= expected[0] < x + w and y <= expected[1] < y + h
 
 
+def test_pixel_mode_and_element_references_are_unchanged():
+    row = dict(n=7, role="AXButton", title="Sample", x=105, y=18, w=1, h=1)
+    table = parse_table(dict(table="t", frame_seq=1, frame=[128, 96], elements=[row]))
+    press, click = parse_all("press #7\nclick 105 18", width=128, height=96, elements=table)
+    assert press.verb == "el_press" and press.args["table"] == "t" and press.args["el"] == 7
+    assert isinstance(click, Command) and click.as_written == "click 105 18"
+    assert (click.args["x"], click.args["y"]) == (105, 18)
+
+
 def test_grid_points_on_exact_pixel_boundaries():
     # 145/1000 of 800 and 175/1000 of 720 are exactly 116 and 126.
     cmd, edge, bad = parse_all("click 145 175\npoint 1000 1000\nmove 1001 0", width=800, height=720, space=NORM1000)
