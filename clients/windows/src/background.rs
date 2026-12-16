@@ -92,12 +92,14 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             }
             PlannedEvent::Scroll { dx, dy } => {
                 let (x, y) = at.ok_or("bad_command: no point for the scroll")?;
-                // Same signs as drive mode's SendInput records (keys::records).
-                for (msg, lines) in [(WM_MOUSEWHEEL, *dy), (WM_MOUSEHWHEEL, -*dx)] {
-                    if lines == 0 {
+                // Same units and signs as drive mode's SendInput records (keys::records).
+                let (Some(down), Some(right)) = (keys::wheel_units(*dy), keys::wheel_units(*dx)) else {
+                    return Err("scroll distance exceeds the Windows wheel range".into());
+                };
+                for (msg, delta) in [(WM_MOUSEWHEEL, -down), (WM_MOUSEHWHEEL, right)] {
+                    if delta == 0 {
                         continue;
                     }
-                    let delta = lines * keys::WHEEL_DELTA;
                     let delta = i16::try_from(delta).map_err(|_| "scroll distance exceeds the Windows wheel range")?;
                     out.push(Msg::Wheel { msg, x, y, delta });
                 }
@@ -228,9 +230,11 @@ mod tests {
 
     #[test]
     fn wheel_deltas_match_drive_mode() {
+        // Screenshot pixels, DY > 0 down and DX > 0 right; wheel deltas are
+        // positive for up and right.
         let ev = [
             PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
-            PlannedEvent::Scroll { dx: 1, dy: -2 },
+            PlannedEvent::Scroll { dx: 40, dy: -80 },
         ];
         assert_eq!(
             messages(&ev).unwrap(),
@@ -239,13 +243,13 @@ mod tests {
                     msg: WM_MOUSEWHEEL,
                     x: 1.0,
                     y: 2.0,
-                    delta: -240
+                    delta: 80
                 },
                 Msg::Wheel {
                     msg: WM_MOUSEHWHEEL,
                     x: 1.0,
                     y: 2.0,
-                    delta: -120
+                    delta: 40
                 },
             ]
         );
@@ -256,7 +260,7 @@ mod tests {
             keys::Record::Mouse {
                 dx: 0,
                 dy: 0,
-                data: -240,
+                data: 80,
                 flags: keys::MOUSEEVENTF_WHEEL
             }
         );
@@ -265,10 +269,36 @@ mod tests {
             keys::Record::Mouse {
                 dx: 0,
                 dy: 0,
-                data: -120,
+                data: 40,
                 flags: keys::MOUSEEVENTF_HWHEEL
             }
         );
+    }
+
+    #[test]
+    fn scroll_down_in_background_scrolls_down_by_the_pixels_asked() {
+        let at = PlannedEvent::MouseMove { x: 5.0, y: 6.0 };
+        let wheel = |dy: i64| messages(&[at.clone(), PlannedEvent::Scroll { dx: 0, dy }]);
+        assert_eq!(
+            wheel(360).unwrap(),
+            vec![Msg::Wheel {
+                msg: WM_MOUSEWHEEL,
+                x: 5.0,
+                y: 6.0,
+                delta: -360
+            }]
+        );
+        assert_eq!(
+            wheel(-10).unwrap(),
+            vec![Msg::Wheel {
+                msg: WM_MOUSEWHEEL,
+                x: 5.0,
+                y: 6.0,
+                delta: 40
+            }]
+        );
+        assert!(wheel(40_000).unwrap_err().contains("wheel range"));
+        assert!(wheel(i64::MIN).unwrap_err().contains("wheel range"));
     }
 
     #[test]
