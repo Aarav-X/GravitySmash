@@ -32,6 +32,9 @@ from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
+from ..safety.acting import AgentActing, LockUnavailable
+from ..safety import egress
+from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -189,6 +192,13 @@ def failure_message(result) -> str:
     return text[:300]
 
 
+def acting_code(exc: AgentActing) -> str:
+    """The error code for a run the acting lock refused (safety/acting.py):
+    agent_acting when another run holds it, acting_lock when the lock file
+    cannot be opened."""
+    return "acting_lock" if isinstance(exc, LockUnavailable) else "agent_acting"
+
+
 def failure_note(result, message: str) -> str:
     """The History note of a failed task. An unverified run keeps the
     model's claim, marked as unverified so it never reads as a success."""
@@ -241,6 +251,11 @@ class Session:
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
+        # Text typed since the last Return, for the whole session: every task,
+        # MCP act and Live act gets a fresh gate, and a command typed in one
+        # and run by a Return in the next is still checked (gate.TypedLine).
+        # Unlike held, Paused and Listening keep it: the terminal keeps the line.
+        self.typed_line = TypedLine()
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
@@ -260,6 +275,10 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # True when this session presented the owner token of the app that
+        # started the brain (Hub.is_owner, public #958). Only the owner may
+        # loosen the brain's own settings; others can only tighten them.
+        self.owner = False
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -377,7 +396,7 @@ class Session:
         ):
             raise ValueError("invalid display")
         self.modes = MODES.intersection(modes) | {"dry-run"}
-        self.consent = data.get("drive_consent") is True
+        self.consent = self.drive_consent(data.get("drive_consent"))
         self.mode = data.get("mode", "dry-run")
         self.validate_mode(self.mode)
         if data.get("displays"):
@@ -394,8 +413,11 @@ class Session:
         # Clients from before capture modes limited capture to the target app.
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
-        if data.get("confirmations") is False:
-            self.confirmations = False
+        asked = data.get("confirmations")
+        if asked is True:
+            self.confirmations = True  # anyone may ask for confirmations
+        elif asked is False and self.owner:
+            self.confirmations = False  # only the app that started the brain turns them off
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -667,7 +689,7 @@ class Session:
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
-                    self.consent = d["drive_consent"] is True
+                    self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
                         await self.stop()
                         self.mode = "dry-run"
@@ -1037,6 +1059,12 @@ class Session:
         except asyncio.CancelledError:
             await self._cancelled_job(t)
             raise
+        except AgentActing as exc:
+            # Another run acts on this computer (safety/acting.py).
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            log(f"task {t.id} refused: {acting_code(exc)}")
+            await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
@@ -1117,6 +1145,10 @@ class Session:
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+        except AgentActing as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code=acting_code(exc), message=str(exc))
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -1152,6 +1184,14 @@ class Session:
             log("Could not record instant command timings")
 
     # ------------------------------------------------------------- live mode
+    def drive_consent(self, asked) -> bool:
+        """A client's drive_consent is a request (public #958): the app that
+        started the brain sets it, any other client gets Drive only when the
+        brain's own config allows it, and every client can withhold it."""
+        if asked is not True:
+            return False
+        return self.owner or getattr(self.cfg, "drive_allowed", False) is True
+
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
@@ -1161,6 +1201,15 @@ class Session:
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
+        # The app that started the brain sends the user's Live choice; any
+        # other client picks only what the brain's config allows (#957/#958).
+        if provider and not self.owner:
+            try:
+                spec = egress.check("live provider", provider, cfg)
+            except ValueError as exc:
+                log(f"refused live.start: {exc}")
+                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
+                raise LiveStartError(str(exc)) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
@@ -1316,6 +1365,10 @@ class Session:
                 await self.fresh()
                 result = await self.brain().raw(["type " + quote(text)])
                 return result
+            except AgentActing as exc:
+                # Say why first; the insert error below still closes the app's note.
+                await self.emit("error", code=acting_code(exc), message=str(exc))
+                return result
             finally:
                 if not (result and result[-1].endswith(" (ok)")):
                     # Denied, blocked, refused (Guide mode), stopped or failed:
@@ -1418,6 +1471,16 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
+                # The caller names where frames go only within what the user
+                # configured (public #957): anything else is refused, never
+                # swapped for another backend.
+                for kind in ("provider", "decider"):
+                    if args.get(kind) is not None:
+                        try:
+                            args[kind] = egress.check(kind, args[kind], self.cfg)
+                        except ValueError as exc:
+                            log(f"refused run_task: {exc}")
+                            raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
             case "act":
                 self.idle()
