@@ -1360,7 +1360,14 @@ final class PermissionsModel: ObservableObject {
     func poll() {
         stopPolling()
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        // Common modes, not default: the default mode pauses while the user
+        // interacts (tracking), which is exactly when they return from
+        // System Settings after toggling a permission. With the default
+        // mode the row could stay stale ("Not yet") after authorization
+        // instead of turning green and advancing to the next permission.
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
     func stopPolling() {
         timer?.invalidate()

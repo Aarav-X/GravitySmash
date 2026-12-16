@@ -190,3 +190,21 @@ let expectedLabels: [OnboardingStep: [String]] = [
     }
     #expect(offenders.isEmpty, "live model bindings remain in: \(offenders)")
 }
+
+// MARK: - Permission polling must not pause during interaction
+
+/// `PermissionsModel.poll()` previously used `scheduledTimer` (default
+/// run-loop mode), which pauses during event tracking — exactly while the
+/// user returns from System Settings after authorizing. The row then stayed
+/// stale ("Not yet") instead of turning green and advancing focus to the
+/// next permission. Pin: the poll timer is added in `.common` modes.
+@Test func permissionsPollUsesCommonRunLoopModes() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/AppState.swift"), encoding: .utf8)
+    #expect(src.contains("RunLoop.main.add(t, forMode: .common)"))
+    #expect(!src.contains("scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }"))
+    // Returning to the app re-checks grants immediately (onboarding view).
+    let onboarding = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/OnboardingView.swift"), encoding: .utf8)
+    #expect(onboarding.contains("didBecomeActiveNotification"))
+}
