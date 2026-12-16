@@ -37,19 +37,19 @@ def _resolve_local(source: Path, raw_url: str) -> bool:
         target_file = source
         fragment = url[1:]
     else:
-        if url.startswith(SITE_PREFIX):
-            rel = url[len(SITE_PREFIX) :]
+        url_no_frag, _, fragment = url.partition("#")
+        if url_no_frag.startswith(SITE_PREFIX):
+            rel = url_no_frag[len(SITE_PREFIX) :]
             base_dir = DOCS
-        elif "://" in url or url.startswith("//"):
+        elif "://" in url_no_frag or url_no_frag.startswith("//"):
             return True
         else:
-            parsed = urlparse(url)
+            parsed = urlparse(url_no_frag)
             rel = parsed.path
             if rel.startswith("/freefall/"):
                 rel = rel[len("/freefall") :]
             base_dir = DOCS if rel.startswith("/") else source.parent
 
-        rel, _, fragment = rel.partition("#")
         rel = rel.split("?", 1)[0]
         if not rel or rel == "/":
             target = DOCS / "index.html"
