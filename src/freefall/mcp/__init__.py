@@ -155,8 +155,11 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
-        """Look up one task by numeric ID, including notes and completion state. An ID from
-        before the app reconnected or the brain restarted is an unknown task, never another one."""
+        """Look up one task by numeric ID, including notes and completion state. Pass the
+        `task_id` from `freefall_run_task`; treat it as an opaque number. After a reconnect,
+        restart or upgrade an earlier ID may be unknown: the outcome is unavailable, so check
+        what actually happened before submitting the task again. IDs may jump to a larger
+        number after an upgrade; only the counter persists, never task history."""
         return await bridge.call("task_status", id=id)
 
     @m.tool()
