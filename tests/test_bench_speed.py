@@ -98,6 +98,16 @@ def test_table_reports_p50_p95_and_success(bench):
     assert row == "| answer | 510 / 519 | 810 / 819 | - | - | 2000 / 2000 | 1.0 | 1/2 |"
 
 
+@pytest.mark.parametrize("chord", ["cmd+f", "ctrl+f", "control+f"])
+def test_find_shortcut_opens_the_fixture_once(bench, chord):
+    fixture = bench.BenchFixture()
+    assert not fixture.apply("press control+g")
+    assert not fixture.find_open
+    assert fixture.apply(f"press {chord}")
+    assert fixture.find_open
+    assert not fixture.apply(f"press {chord}")
+
+
 def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
     """One run per scenario, fast stand-in latencies: every clock is measured
     from the end of speech and in order; the instant scroll needs no planner."""
@@ -110,17 +120,19 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
     monkeypatch.setattr(session, "make_stt", session.make_stt)
     a = args(tmp_path, scenario="all")
     results = {}
-    for name in ("search", "answer", "scroll", "click"):
+    for name in bench.SCENARIOS:
         a.scenario = name
         a.port = free_port()
         results.update(asyncio.run(bench.main_async(a)))
     search, answer, scroll = results["search"][0], results["answer"][0], results["scroll"][0]
-    for r in (search, answer, scroll):
+    find = results["find"][0]
+    for r in (search, answer, scroll, find):
         assert r["ok"], r
         assert 0 < r["endpoint_ms"] < r["feedback_ms"] <= r["done_ms"], r
     assert search["feedback_ms"] < search["action_ms"] and search["planner_turns"] >= 1
     assert answer["action_ms"] is None and answer["feedback_ms"] <= answer["answer_ms"]
     assert scroll["planner_turns"] == 0 and scroll["action_ms"] is not None
+    assert find["planner_turns"] == 0 and find["action_ms"] is not None
     click = results["click"][0]
     assert click["ok"] and click["pointer_ms"] is not None and click["pointer_ms"] <= click["action_ms"], click
 
