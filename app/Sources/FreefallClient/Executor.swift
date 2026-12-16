@@ -622,8 +622,8 @@ public final class Executor {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        if name.hasPrefix("window: ") {
-            return WindowFocus.run(String(name.dropFirst("window: ".count)), mode: mode, targetApp: targetApp, clock: clock, isCurrent: isCurrent)
+        if name.hasPrefix("[window] ") {
+            return WindowFocus.run(String(name.dropFirst("[window] ".count)), mode: mode, targetApp: targetApp, clock: clock, isCurrent: isCurrent)
         }
         let target: OpenTarget
         do {

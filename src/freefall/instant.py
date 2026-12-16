@@ -244,7 +244,7 @@ def match(
                 and _OPEN_NAME.fullmatch(query)
                 and not _WINDOW_TASK.search(query)
             ):
-                return Intent("open", text="window: " + query)
+                return Intent("open", text="[window] " + query)
 
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):
@@ -285,7 +285,7 @@ def match(
                 low_name = name.lower()
                 if window_focus and low_name.endswith((" vs code", " vscode", " visual studio code")):
                     if len(name) <= MAX_OPEN_CHARS and _OPEN_NAME.fullmatch(name) and not _TASKY.search(name):
-                        return Intent("open", text="window: " + name)
+                        return Intent("open", text="[window] " + name)
                 if low_name.endswith((" window", " tab", " vs code", " vscode", " visual studio code")):
                     return None  # A named window, tab or project needs the planner.
                 if low_name in {"vs code", "vscode"} and resolve_platform(platform) == "macos":

@@ -113,7 +113,7 @@ def test_everything_else_goes_to_the_model(text):
 )
 def test_window_focus_requires_client_capability(text, query):
     assert instant.match(text, window_focus=False) is None
-    assert instant.plan(instant.match(text, window_focus=True), 10, 10) == [f'open "window: {query}"']
+    assert instant.plan(instant.match(text, window_focus=True), 10, 10) == [f'open "[window] {query}"']
 
 
 @pytest.mark.parametrize("text", ["open a new browser window", "open Summer and send the window", "open a new window"])
@@ -452,7 +452,7 @@ def test_ambiguous_window_asks_for_clarification_without_planning(monkeypatch):
         async with client("drive", capabilities=["window.focus"]) as (ws, s):
             await send(ws, "input.text.append", text="Switch to the summer notes window")
             command = (await until(ws, "computer.commands"))["cmds"][0]
-            assert command["line"] == 'open "window: summer notes"'
+            assert command["line"] == 'open "[window] summer notes"'
             assert command["mode"] == "drive"
             await ack(ws, command, ok=False, error="window_ambiguous")
             question = (await until(ws, "say"))["text"]

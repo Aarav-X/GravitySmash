@@ -40,7 +40,7 @@ import Testing
     @Test func modesThatCannotRaiseAWindowRefuseBeforeLookup() {
         for mode in [InputMode.guide, .background] {
             let e = Executor(mode: mode)
-            let r = e.execute(.open(target: "window: Summer notes"), mapping: nil)
+            let r = e.execute(.open(target: "[window] Summer notes"), mapping: nil)
             #expect(!r.ok && e.postedCount == 0)
         }
     }
