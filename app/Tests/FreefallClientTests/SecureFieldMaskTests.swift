@@ -156,6 +156,28 @@ import Testing
         return (m, box)
     }
 
+    @Test func ownWindowsAreScannedOnMainInBothCaptureModes() async {
+        let pid = getpid()
+        let other = CGRect(x: 50, y: 90, width: 80, height: 20)
+        for scope in [SecureFieldMask.Scope.screen(front: pid), .app(pid)] {
+            let (m, box) = mask { _ in .secure(Self.secureField) }
+            m.scan = { target in
+                #expect(target == pid)
+                #expect(Thread.isMainThread)
+                return .init(rects: [other])
+            }
+            let first = await Task.detached { m.verdict(scope) }.value
+            #expect(first == .mask([Self.secureField]))
+            // Wait behind the queued refresh without guessing how long it takes.
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            #expect(box.queued.isEmpty)
+            #expect(m.verdict(scope) == .mask([Self.secureField, other]))
+            // A different process keeps its background scan and its own mask.
+            #expect(m.verdict(.app(pid + 1)) == .mask([Self.secureField]))
+            #expect(box.queued.count == 1)
+        }
+    }
+
     @Test func theFocusedFieldIsMaskedOnEveryFrameAndTheScanIsCached() {
         let (m, box) = mask { _ in .secure(CGRect(x: 1, y: 1, width: 5, height: 5)) }
         #expect(m.verdict(.screen(front: 42)) == .mask([CGRect(x: 1, y: 1, width: 5, height: 5)]))
