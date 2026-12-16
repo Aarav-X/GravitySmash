@@ -641,12 +641,19 @@ class SessionBrain(Brain):
                         stopped = i
                         break
                 if stopped is not None:
-                    # One result per line the caller sent: a refused or interrupted
-                    # line ends the batch, and the lines after it did not run.
-                    # Without these the caller gets a shorter list and cannot
-                    # tell which of its lines ran.
+                    # One result per line the caller sent: the batch ended at the
+                    # line that was refused, failed or interrupted, and the lines
+                    # after it did not run. Without these the caller gets a
+                    # shorter list and cannot tell which of its lines ran.
+                    why = (
+                        "an earlier line was refused"
+                        if last.get("verdict") == "deny"
+                        else "an earlier line failed"
+                        if last.get("error")
+                        else "interrupted"
+                    )
                     for cmd in commands[stopped:]:
-                        self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
+                        self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes
                 # back to Listening: never leave the mouse button down.
