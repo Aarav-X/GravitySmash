@@ -152,3 +152,61 @@ def test_validate_handwritten_list_and_cropped_geometry(tmp_path, capsys):
         pack.validate_input_list([dict(row, target=2)])
     with pytest.raises(ValueError, match="duplicate"):
         pack.validate_input_list([row, row])
+    with pytest.raises(ValueError, match="case"):
+        pack.validate_input_list([dict(row, id="bad id")])
+
+
+def test_derive_changes_both_geometry_and_target_index(saved, capsys):
+    args = [
+        "derive",
+        str(saved),
+        "--id",
+        "layout-36-en-0",
+        "--crop",
+        "971",
+        "514",
+        "1271",
+        "594",
+        "--size",
+        "225",
+        "60",
+    ]
+    assert pack.main(args) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["family"] == "layout-36" and row["target"] == 1
+    assert row["controls"] == [["button", "Close", 6, 6, 108, 42], ["button", "Edit", 123, 6, 225, 42]]
+    assert pack.main(args + ["--cover", "1135", "522", "1136", "523"]) == 0
+    (hidden,) = json.loads(capsys.readouterr().out)
+    assert hidden["id"] != row["id"] and hidden["family"] == row["family"]
+    assert hidden["target"] == pack.ABSENT and hidden["controls"] == row["controls"][:1]
+
+
+def test_cutting_through_target_cannot_leave_a_positive_answer(saved):
+    row = read(saved, "cases")[144]
+    out = pack.derive(row, [971, 514, 1270, 594], [299, 80])
+    assert out["target"] == pack.ABSENT
+    # Touching the right edge is not overlap under half-open bounds.
+    out = pack.derive(row, [971, 514, 1271, 594], [300, 80], [1271, 522, 1272, 523])
+    assert out["target"] == 1
+
+
+def test_covering_one_of_two_candidates_makes_the_other_unique(saved):
+    row = read(saved, "cases")[40]
+    label = pack.requested_label(row)
+    a, b = [c for c in row["controls"] if c[1] == label]
+    out = pack.derive(row, [0, 0, *row["size"]], row["size"], a[2:])
+    assert out["controls"][out["target"]] == b
+
+
+@pytest.mark.parametrize(
+    "crop,size",
+    [
+        ([-1, 0, 1271, 594], [600, 100]),
+        ([0, 0, 300, 100], [300, 100]),
+        ([971, 514, 1271, 594], [30, 8]),
+        ([971, 514, 1271, 594], [4800, 60]),
+    ],
+)
+def test_bad_projection_is_rejected(saved, crop, size):
+    with pytest.raises(ValueError):
+        pack.derive(read(saved, "cases")[144], crop, size)

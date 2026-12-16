@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import sys
 from collections import Counter
 from io import BytesIO
@@ -154,6 +155,7 @@ def validate_input_list(rows):
             raise ValueError("unexpected fields in scorer input")
         if (
             any(not isinstance(row[k], str) or not row[k].strip() for k in ("id", "family", "task"))
+            or not re.fullmatch(r"[\w.-]{1,80}", row["id"])
             or row["id"] in seen
         ):
             raise ValueError("invalid or duplicate case")
@@ -167,6 +169,13 @@ def validate_input_list(rows):
             raise ValueError(f"{row['id']}: {exc}") from exc
 
 
+def requested_label(row):
+    for word in WORDS:
+        if row["task"] == PROMPTS[row["locale"]].format(label=word):
+            return word
+    raise ValueError("unknown generated prompt")
+
+
 def validate_case(row: dict, expected):
     if set(row) != {"id", "family", "split", "locale", "task", "size", "controls", "frame_sha256"}:
         raise ValueError("unknown or missing input field")
@@ -175,8 +184,7 @@ def validate_case(row: dict, expected):
     if row["split"] not in SPLITS or row["locale"] not in PROMPTS:
         raise ValueError("split or locale")
     rectangles(row, generated=True)
-    targets = [label for label in WORDS if row["task"] == PROMPTS[row["locale"]].format(label=label)]
-    if not targets or type(expected) not in (int, str) or answer(row["controls"], targets[0]) != expected:
+    if type(expected) not in (int, str) or answer(row["controls"], requested_label(row)) != expected:
         raise ValueError("answer disagrees with visible controls")
     key = row["frame_sha256"]
     if len(key) != 64 or not set(key) <= set("0123456789abcdef"):
@@ -241,16 +249,58 @@ def export(rows, labels, split):
     ]
 
 
+def derive(row, crop, size, cover=None):
+    """Rebuild a synthetic view and its answer from the controls still visible."""
+    w, h = row["size"]
+    for box in (crop, cover):
+        if box is not None:
+            left, top, right, bottom = box
+            if not (0 <= left < right <= w and 0 <= top < bottom <= h):
+                raise ValueError("invalid crop or cover")
+    left, top, right, bottom = crop
+    width, height = size
+    if any(type(n) is not int or not 1 <= n <= 4096 for n in size):
+        raise ValueError("invalid output size")
+    controls = []
+    for kind, label, x, y, r, b in row["controls"]:
+        if x < left or y < top or r > right or b > bottom:
+            continue
+        if cover and max(x, cover[0]) < min(r, cover[2]) and max(y, cover[1]) < min(b, cover[3]):
+            continue
+        x0, x1 = [round((v - left) * width / (right - left)) for v in (x, r)]
+        y0, y1 = [round((v - top) * height / (bottom - top)) for v in (y, b)]
+        if x1 - x0 < 80 or y1 - y0 < 28:
+            raise ValueError("scaled button too small for label")
+        controls.append([kind, label, x0, y0, x1, y1])
+    target = requested_label(row)
+    suffix = digest(encode([row["frame_sha256"], crop, size, cover]))[:12]
+    out = dict(
+        id=f"{row['id']}-{suffix}",
+        family=row["family"],
+        task=row["task"],
+        size=size,
+        controls=controls,
+        target=answer(controls, target),
+    )
+    validate_input_list([out])
+    return out
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("build", "validate", "export"):
+    for action in ("build", "validate", "export", "derive"):
         p = sub.add_parser(action)
         p.add_argument("directory", type=Path)
         if action == "build":
             p.add_argument("--seed", type=int, default=1)
         if action == "export":
             p.add_argument("--split", choices=SPLITS, required=True)
+        if action == "derive":
+            p.add_argument("--id", required=True)
+            p.add_argument("--crop", type=int, nargs=4, required=True)
+            p.add_argument("--size", type=int, nargs=2, required=True)
+            p.add_argument("--cover", type=int, nargs=4)
     args = parser.parse_args(argv)
     try:
         if args.action == "build":
@@ -261,7 +311,12 @@ def main(argv=None):
             print(json.dumps({"cases": len(inputs), "scope": "geometry_and_references"}))
             return 0
         rows, labels = validate(args.directory)
-        if args.action == "export":
+        if args.action == "derive":
+            row = next((r for r in rows if r["id"] == args.id), None)
+            if row is None:
+                raise ValueError("unknown source case")
+            print(json.dumps([derive(row, args.crop, args.size, args.cover)]))
+        elif args.action == "export":
             inputs = export(rows, labels, args.split)
             validate_input_list(inputs)
             print(json.dumps(inputs))

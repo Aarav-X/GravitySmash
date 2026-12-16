@@ -35,6 +35,35 @@ protection against training contamination.
 - `export` gives the local scorer a list of cases including answers, omitting
   image files and bookkeeping. Never use that list as a model prompt.
 
+## Derive one case
+
+For the seed 11 pack above, crop out the first button and rescale the
+remaining layout. The Edit button moves from index 2 to index 1.
+
+```sh
+python scripts/bench_cases.py derive .scratch/buttons --id layout-36-en-0 \
+    --crop 971 514 1271 594 --size 225 60 > .scratch/view.json
+python scripts/bench_cases.py validate .scratch/view.json
+```
+
+Try the same command with `--cover 1135 522 1136 523`. The overlapping
+Edit button is now omitted and the answer is `TARGET_ABSENT`. Both
+rectangles use left, top, right and bottom in original pixels. Only fully
+visible buttons are redrawn. This transforms a synthetic layout, without
+resampling a screenshot. Edges round to the nearest output pixel. The
+command rejects an empty view or buttons too small for their labels.
+Keep the new ID in the source family's split and retain the command to
+reproduce the change.
+
+For a hand-written task, start with a one-element scorer list like this:
+
+```json
+[{"id":"extra-1","family":"extra","size":[320,200],"task":"Click Next.","controls":[["button","Next",12,20,108,60]],"target":0}]
+```
+
+Validate the list file before use. Changing the target to 1 should fail
+because there is only one visible button. Check the wording yourself.
+
 To add an English button label to the generator, add a short distinct word
 to `WORDS` and build into a new directory. Check that the text fits. For a
 new layout keep its variants in one split and test that at least one
