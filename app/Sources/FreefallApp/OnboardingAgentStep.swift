@@ -187,7 +187,7 @@ extension OnboardingView {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else if state.provider == "Nexus" {
-                            Text("Nexus Auto on your Fireworks Nexus plan. Uses the key from nexus login, or NEXUS_API_KEY / FIREWORKS_API_KEY.")
+                            Text("Nexus Auto on your Fireworks Nexus plan. Uses the key from nexus login, or NEXUS_API_KEY / FIREWORKS_API_KEY. Nexus has no speech-to-text: type, or pick an on-device speech model in Settings > Voice.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
                             keyRow
