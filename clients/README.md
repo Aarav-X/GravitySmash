@@ -76,8 +76,10 @@ What has run where:
   and window capture through the ScreenCast portal and PipeWire against a
   loopback stub. Other portal backends (GNOME, KDE, wlroots) and the
   RemoteDesktop portal still need live runs.
-- Wayland Private mode: the portal does not say which process owns the
-  window the user picked, so the binding is the user's pick in the dialog.
+- Wayland Private mode: requires the portal to report a window `source_type`
+  (ScreenCast v3+); streams with a monitor or omitted `source_type` are refused.
+  The portal still does not say which process owns the picked window, so the
+  binding is the user's pick in the dialog.
 
 The AppImage script remaps build paths in the binary (`--remap-path-prefix`),
 drops pip's `direct_url.json`, and fails if the home or repo path appears in

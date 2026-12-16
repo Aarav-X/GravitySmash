@@ -13,8 +13,7 @@
 //! chunk via `pread` after validating the file bounds, avoiding both read-flag
 //! faults and `SIGBUS` on truncation.
 
-use std::mem::ManuallyDrop;
-use std::os::fd::{FromRawFd, RawFd};
+use std::os::fd::{BorrowedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +39,10 @@ impl FrameSource for PipeWireFrames {
         self.slot.latest()
     }
 
+    fn latest_size(&self) -> Result<Option<[u32; 2]>, String> {
+        self.slot.latest_size()
+    }
+
     fn wait_frame(&self, timeout: Duration) -> Result<RawFrame, String> {
         self.slot.wait_frame(timeout)
     }
@@ -61,16 +64,19 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
 }
 
 /// Copies `len` bytes at `start` from a borrowed `memfd` using `pread`.
+/// Duplicates the descriptor via `F_DUPFD_CLOEXEC` before constructing a `File`
+/// so PipeWire's descriptor ownership is respected and never closed here.
 /// Refuses negative descriptors, zero lengths, or ranges past the end of the
-/// file without closing `fd` or mapping memory that could `SIGBUS`.
+/// file without mapping memory that could `SIGBUS`.
 pub fn copy_from_fd(fd: RawFd, start: usize, len: usize) -> Option<Vec<u8>> {
     if fd < 0 || len == 0 {
         return None;
     }
     let offset = u64::try_from(start).ok()?;
-    // SAFETY: PipeWire owns `fd` for the lifetime of the dequeued buffer.
-    // `ManuallyDrop` ensures Rust borrows the descriptor without closing it.
-    let file = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    // SAFETY: PipeWire keeps `fd` open for the duration of this dequeued buffer.
+    // Duplicating it creates an owned descriptor for `File` without closing `fd`.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    let file = std::fs::File::from(borrowed.try_clone_to_owned().ok()?);
     let file_len = file.metadata().ok()?.len();
     pixels::span_in(start, len, file_len)?;
     let mut out = vec![0u8; len];

@@ -299,6 +299,7 @@ pub use crate::frames::RawFrame;
 
 pub trait FrameSource {
     fn latest(&self) -> Result<Option<RawFrame>, String>;
+    fn latest_size(&self) -> Result<Option<[u32; 2]>, String>;
     fn wait_frame(&self, timeout: Duration) -> Result<RawFrame, String>;
 }
 
@@ -312,6 +313,9 @@ pub struct PortalCapture {
     /// during a resize or after stream termination and `grab` surfaces the real
     /// stream error instead of `"unknown display"`.
     last_size: [u32; 2],
+    /// Frame snapshot captured by [`Capture::refresh`] so `display_bounds`,
+    /// `windows`, and `grab` all observe the same frame dimensions in one cycle.
+    pending: Option<Result<RawFrame, String>>,
 }
 
 impl PortalCapture {
@@ -328,16 +332,15 @@ impl PortalCapture {
             frames,
             target,
             last_size: [first.width, first.height],
+            pending: None,
         })
     }
 
     fn frame_size(&self) -> [u32; 2] {
-        self.frames
-            .latest()
-            .ok()
-            .flatten()
-            .map(|f| [f.width, f.height])
-            .unwrap_or(self.last_size)
+        if let Some(Ok(ref f)) = self.pending {
+            return [f.width, f.height];
+        }
+        self.frames.latest_size().ok().flatten().unwrap_or(self.last_size)
     }
 
     fn bounds_for(&self, size: [u32; 2]) -> Option<[f64; 4]> {
@@ -356,6 +359,14 @@ impl PortalCapture {
 }
 
 impl Capture for PortalCapture {
+    fn refresh(&mut self) {
+        let next = self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT);
+        if let Ok(ref frame) = next {
+            self.last_size = [frame.width, frame.height];
+        }
+        self.pending = Some(next);
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         let size = self.frame_size();
         let Some(b) = self.bounds_for(size) else {
@@ -383,7 +394,10 @@ impl Capture for PortalCapture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT)?;
+        let f = match self.pending.take() {
+            Some(res) => res?,
+            None => self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT)?,
+        };
         self.last_size = [f.width, f.height];
         let bounds = self.bounds_for([f.width, f.height]).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
