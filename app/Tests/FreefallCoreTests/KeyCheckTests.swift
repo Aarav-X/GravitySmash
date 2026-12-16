@@ -5,7 +5,9 @@ import Testing
 /// The key check before saving: request shape and verdicts, with a stub network.
 @Suite struct KeyCheckTests {
     @Test func everyKeyProviderHasAFreeCheckWithTheKeyInAHeader() throws {
-        for p in BrainLaunch.providers where p.keyAccount != nil {
+        // Volcengine Ark has no free key-inspection endpoint: its keys are bound
+        // to a plan or endpoint ID, so the app lets the user save without checking.
+        for p in BrainLaunch.providers where p.keyAccount != nil && p.name != "Volcengine Ark" {
             let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
             #expect(r.httpMethod == "GET")
             #expect(r.url?.scheme == "https")
@@ -14,6 +16,7 @@ import Testing
             let headers = r.allHTTPHeaderFields ?? [:]
             #expect(headers.values.contains { $0.hasSuffix("sk-test") }, "\(p.name): key not sent")
         }
+        #expect(KeyCheck.request(provider: "Volcengine Ark", key: "x") == nil)
         #expect(KeyCheck.request(provider: "Local", key: "x") == nil)
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
     }

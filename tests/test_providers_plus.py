@@ -443,6 +443,38 @@ def test_ollama_is_detected_by_spec_or_its_loopback_port():
     assert "think" not in body and "reasoning_effort" not in body
 
 
+# ---------------------------------------------------------------- Volcengine Ark
+def test_ark_defaults_to_its_api_and_key():
+    cfg = Config()
+    assert cfg.base_url("ark") == "https://ark.cn-beijing.volces.com/api/v3"
+    assert cfg.key_envs["ark"] == ["ARK_API_KEY"]
+
+
+def test_ark_deepseek_turns_thinking_off(offline, server, tmp_path, monkeypatch):
+    conf = tmp_path / "ark.toml"
+    conf.write_text(f'[base_urls]\nark = "{server.url}/v1"\n')
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(
+        {"choices": [{"delta": {"content": "ok"}}]}
+    )
+    monkeypatch.setenv("ARK_API_KEY", "ark-test-key")
+    p = get_provider("ark:deepseek-v4.1-flash-1214", load_config(conf))
+    assert collect(p) == "ok"
+    req = server.requests[0]
+    assert req["body"]["thinking"] == {"type": "disabled"}
+    assert req["headers"]["authorization"] == "Bearer ark-test-key"
+
+
+def test_ark_non_deepseek_models_keep_their_default_thinking(offline, server, tmp_path):
+    conf = tmp_path / "ark.toml"
+    conf.write_text(f'[base_urls]\nark = "{server.url}/v1"\n')
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: sse(
+        {"choices": [{"delta": {"content": "ok"}}]}
+    )
+    p = get_provider("ark:doubao-seed-2.1-lite", load_config(conf))
+    collect(p)
+    assert "thinking" not in server.requests[0]["body"]
+
+
 def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
     from freefall import cli
 

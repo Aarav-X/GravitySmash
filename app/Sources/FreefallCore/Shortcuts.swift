@@ -170,12 +170,12 @@ public enum SystemShortcuts {
 
     /// Shown in the popover on the launch where a saved ⌃Space was changed.
     public static func movedNote(from old: Shortcut = Shortcut.defaultTalk, to new: Shortcut = fallbackTalk) -> String {
-        "Your talk shortcut is now \(new.display). macOS uses \(old.display) to switch the keyboard input source on this Mac. Change it in Settings > Shortcuts."
+        String(format: L10n.string("Your talk shortcut is now %1$@. macOS uses %2$@ to switch the keyboard input source on this Mac. Change it in Settings > Shortcuts."), new.display, old.display)
     }
 
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.
     public static func note(_ s: Shortcut) -> String {
-        "\(s.display) also switches the keyboard input source on this Mac. Pick another shortcut, for example \(fallbackTalk.display)."
+        String(format: L10n.string("%1$@ also switches the keyboard input source on this Mac. Pick another shortcut, for example %2$@."), s.display, Self.fallbackTalk.display)
     }
 }
 
@@ -221,44 +221,44 @@ public enum ShortcutRules {
 
     /// Common macOS system and app shortcuts (US layout key codes).
     static let known: [Known] = [
-        Known(combo: "cmd+space", name: "Spotlight"),
-        Known(combo: "option+cmd+space", name: "Finder search"),
-        Known(combo: "control+cmd+space", name: "Emoji & Symbols"),
-        Known(combo: "cmd+tab", name: "the app switcher"),
-        Known(combo: "shift+cmd+tab", name: "the app switcher"),
-        Known(combo: "cmd+`", name: "switching windows"),
-        Known(combo: "cmd+q", name: "Quit"),
-        Known(combo: "shift+cmd+q", name: "Log Out"),
-        Known(combo: "control+cmd+q", name: "Lock Screen"),
-        Known(combo: "option+cmd+escape", name: "Force Quit"),
-        Known(combo: "cmd+w", name: "Close Window"),
-        Known(combo: "cmd+h", name: "Hide"),
-        Known(combo: "option+cmd+h", name: "Hide Others"),
-        Known(combo: "cmd+m", name: "Minimize"),
-        Known(combo: "cmd+,", name: "Settings in every app"),
-        Known(combo: "control+cmd+f", name: "Full Screen"),
-        Known(combo: "cmd+c", name: "Copy"),
-        Known(combo: "cmd+v", name: "Paste"),
-        Known(combo: "cmd+x", name: "Cut"),
-        Known(combo: "cmd+z", name: "Undo"),
-        Known(combo: "shift+cmd+z", name: "Redo"),
-        Known(combo: "cmd+a", name: "Select All"),
-        Known(combo: "cmd+s", name: "Save"),
-        Known(combo: "cmd+p", name: "Print"),
-        Known(combo: "cmd+n", name: "New"),
-        Known(combo: "cmd+o", name: "Open"),
-        Known(combo: "cmd+f", name: "Find"),
-        Known(combo: "cmd+t", name: "New Tab"),
-        Known(combo: "shift+cmd+3", name: "Screenshot"),
-        Known(combo: "shift+cmd+4", name: "Screenshot"),
-        Known(combo: "shift+cmd+5", name: "Screenshot"),
-        Known(combo: "shift+cmd+/", name: "Help"),
-        Known(combo: "control+up", name: "Mission Control"),
-        Known(combo: "control+down", name: "App Exposé"),
-        Known(combo: "control+left", name: "switching Spaces"),
-        Known(combo: "control+right", name: "switching Spaces"),
-        Known(combo: "control+space", name: "Select the previous input source (only with more than one keyboard input source)", blocking: false),
-        Known(combo: "control+option+space", name: "Select the next input source (only with more than one keyboard input source)", blocking: false),
+        Known(combo: "cmd+space", name: L10n.string("Spotlight")),
+        Known(combo: "option+cmd+space", name: L10n.string("Finder search")),
+        Known(combo: "control+cmd+space", name: L10n.string("Emoji & Symbols")),
+        Known(combo: "cmd+tab", name: L10n.string("the app switcher")),
+        Known(combo: "shift+cmd+tab", name: L10n.string("the app switcher")),
+        Known(combo: "cmd+`", name: L10n.string("switching windows")),
+        Known(combo: "cmd+q", name: L10n.string("Quit")),
+        Known(combo: "shift+cmd+q", name: L10n.string("Log Out")),
+        Known(combo: "control+cmd+q", name: L10n.string("Lock Screen")),
+        Known(combo: "option+cmd+escape", name: L10n.string("Force Quit")),
+        Known(combo: "cmd+w", name: L10n.string("Close Window")),
+        Known(combo: "cmd+h", name: L10n.string("Hide")),
+        Known(combo: "option+cmd+h", name: L10n.string("Hide Others")),
+        Known(combo: "cmd+m", name: L10n.string("Minimize")),
+        Known(combo: "cmd+,", name: L10n.string("Settings in every app")),
+        Known(combo: "control+cmd+f", name: L10n.string("Full Screen")),
+        Known(combo: "cmd+c", name: L10n.string("Copy")),
+        Known(combo: "cmd+v", name: L10n.string("Paste")),
+        Known(combo: "cmd+x", name: L10n.string("Cut")),
+        Known(combo: "cmd+z", name: L10n.string("Undo")),
+        Known(combo: "shift+cmd+z", name: L10n.string("Redo")),
+        Known(combo: "cmd+a", name: L10n.string("Select All")),
+        Known(combo: "cmd+s", name: L10n.string("Save")),
+        Known(combo: "cmd+p", name: L10n.string("Print")),
+        Known(combo: "cmd+n", name: L10n.string("New")),
+        Known(combo: "cmd+o", name: L10n.string("Open")),
+        Known(combo: "cmd+f", name: L10n.string("Find")),
+        Known(combo: "cmd+t", name: L10n.string("New Tab")),
+        Known(combo: "shift+cmd+3", name: L10n.string("Screenshot")),
+        Known(combo: "shift+cmd+4", name: L10n.string("Screenshot")),
+        Known(combo: "shift+cmd+5", name: L10n.string("Screenshot")),
+        Known(combo: "shift+cmd+/", name: L10n.string("Help")),
+        Known(combo: "control+up", name: L10n.string("Mission Control")),
+        Known(combo: "control+down", name: L10n.string("App Exposé")),
+        Known(combo: "control+left", name: L10n.string("switching Spaces")),
+        Known(combo: "control+right", name: L10n.string("switching Spaces")),
+        Known(combo: "control+space", name: L10n.string("Select the previous input source (only with more than one keyboard input source)"), blocking: false),
+        Known(combo: "control+option+space", name: L10n.string("Select the next input source (only with more than one keyboard input source)"), blocking: false),
     ]
 
     static let table: [Shortcut: Known] = {
@@ -280,7 +280,7 @@ public enum ShortcutRules {
             return Conflict(message: "Add ⌃, ⌥ or ⌘ so normal typing never triggers it.", blocking: true)
         }
         if let k = table[s] {
-            return Conflict(message: "\(s.display) is used by macOS for \(k.name).", blocking: k.blocking)
+            return Conflict(message: String(format: L10n.string("%1$@ is used by macOS for %2$@."), s.display, k.name), blocking: k.blocking)
         }
         return nil
     }

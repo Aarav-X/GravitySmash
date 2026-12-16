@@ -18,6 +18,9 @@ OLLAMA_PORT = 11434
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
+# Volcengine Ark turns DeepSeek reasoning off this way; without it the model
+# can spend the whole answer budget thinking and return no text.
+ARK_THINK_OFF = {"thinking": {"type": "disabled"}}
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -46,13 +49,20 @@ class OpenAICompatibleProvider:
     vendor = "openai-compatible"
 
     def __init__(
-        self, model: str, api_key: str | None, base_url: str, vendor: str | None = None, think_off: bool = False
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        vendor: str | None = None,
+        think_off: bool = False,
+        ark_think_off: bool = False,
     ):
         if vendor:
             self.vendor = vendor
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
+        self.ark_think_off = ark_think_off
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
@@ -72,6 +82,8 @@ class OpenAICompatibleProvider:
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+        if self.ark_think_off:
+            p.update(ARK_THINK_OFF)
         return p
 
     async def stream(
@@ -123,4 +135,12 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(model, config.api_key(key_vendor), base_url, vendor=vendor, think_off=think_off)
+    ark_think_off = vendor == "ark" and model.lower().startswith("deepseek")
+    return OpenAICompatibleProvider(
+        model,
+        config.api_key(key_vendor),
+        base_url,
+        vendor=vendor,
+        think_off=think_off,
+        ark_think_off=ark_think_off,
+    )
