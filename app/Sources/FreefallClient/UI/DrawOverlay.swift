@@ -16,6 +16,8 @@ public final class DrawingStore: ObservableObject {
     var elements: [String: AXNode] = [:]
     /// What the brain should hear: cleared, dismissed, moved, paused.
     public var onEvent: ((DrawEvent) -> Void)?
+    /// The first drawing can arrive while the companion's timer is stopped.
+    var onNeedsFrame: (() -> Void)?
 
     public init() {}
 
@@ -28,6 +30,7 @@ public final class DrawingStore: ObservableObject {
         for id in evicted { forget(id) }
         if let element { elements[item.id] = element }
         now = BuddyModel.now
+        onNeedsFrame?()
     }
 
     func forget(_ id: String) {

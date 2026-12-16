@@ -201,42 +201,78 @@ struct PillContent: View {
     }
 }
 
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// One main-run-loop timer for both overlay layers. Only a settled, noninteractive
+/// companion can slow down; hidden idle has no timer but still accepts commands.
 public final class OverlayController {
+    enum Cadence: Int {
+        case stopped = 0, breathing = 15, polling = 30, active = 60
+    }
+
     public let model: BuddyModel
     /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
     public let drawing = DrawOverlayController()
     var panels: [OverlayPanel] = []
-    var timer: Timer?
+    private(set) var cadence: Cadence = .stopped
+    private(set) var timer: Timer?
     var observer: NSObjectProtocol?
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
     }
 
+    deinit {
+        timer?.invalidate()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
     public func show() {
         drawing.show()
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        startScheduling()
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 self?.drawing.rebuild()
                 self?.rebuild()
+                self?.schedule(.active)
             }
         }
     }
 
     public func hide() {
-        timer?.invalidate()
-        timer = nil
+        model.onNeedsFrame = nil
+        drawing.store.onNeedsFrame = nil
+        schedule(.stopped)
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         panels.forEach { $0.orderOut(nil) }
         OwnWindows.setTakingClicks([])
         drawing.hide()
+    }
+
+    func startScheduling() {
+        let wake: () -> Void = { [weak self] in self?.schedule(.active) }
+        model.onNeedsFrame = wake
+        drawing.store.onNeedsFrame = wake
+        schedule(.active)
+    }
+
+    private func schedule(_ next: Cadence) {
+        guard cadence != next else { return }  // Never postpone a frame on repeated wakes.
+        timer?.invalidate()
+        timer = nil
+        cadence = next
+        guard next != .stopped else {
+            model.suspendFrames()
+            return
+        }
+        let interval = 1.0 / Double(next.rawValue)
+        let t = Timer(fire: Date(timeIntervalSinceNow: interval), interval: interval, repeats: true) { [weak self] _ in
+            self?.step(pointer: Displays.pointer, now: BuddyModel.now)
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
     /// Let the model see Freefall: include the overlay in screen capture.
@@ -269,18 +305,30 @@ public final class OverlayController {
         }
     }
 
-    func step() {
-        let pointer = Displays.pointer
-        model.advance(pointer: pointer)
-        drawing.step(pointer: pointer, now: model.pose.time)
+    func step(pointer: CGPoint, now: Double) {
+        guard timer != nil else { return }
+        model.advance(pointer: pointer, now: now)
+        guard timer != nil else { return }  // A landing or confirmation can hide the overlay.
+        drawing.step(pointer: pointer, now: now)
+        guard timer != nil else { return }
         // Clicks pass through except over a pill.
-        let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
+        let hasPill = model.visible && (model.confirm != nil || (model.state != .idle && !model.labelText.isEmpty))
+        let pill = hasPill ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
         let overPill = pill?.contains(pointer) ?? false
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
+        }
+        // Always finish both layers' click cleanup before stopping, even on
+        // the frame that expired or dismissed the last drawing or pill.
+        if !drawing.store.items.isEmpty || model.needsFullRate(pointer: pointer) {
+            schedule(.active)
+        } else if model.visible {
+            schedule(model.followPointer ? .polling : .breathing)
+        } else {
+            schedule(.stopped)
         }
     }
 }

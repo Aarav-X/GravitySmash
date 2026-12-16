@@ -62,20 +62,17 @@ public final class KeyboardLayout {
         }
     }
 
+    private func ensureCurrent() {
+        // Release the cache lock before a background caller waits for the main thread.
+        if Thread.isMainThread || lock.withLock({ !warmed }) { warmUp() }
+    }
+
     /// Key stroke (code + layer modifiers) that types `char` on the current
     /// layout, or nil when no single key does. Safe to call from any thread.
     public func stroke(for char: String) -> KeyStroke? {
-        if Thread.isMainThread {
-            refreshOnMain()
-        } else {
-            lock.lock()
-            let needsWarm = !warmed
-            lock.unlock()
-            if needsWarm { DispatchQueue.main.sync { self.refreshOnMain() } }
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        return cache[char.lowercased()]
+        ensureCurrent()
+        let key = char.lowercased()
+        return lock.withLock { cache[key] }
     }
 
     /// Key code that types `char` (lowercase) on the current layout, or nil when unavailable.
@@ -180,16 +177,7 @@ public final class KeyboardLayout {
     }
 
     public var currentLayoutID: String {
-        if Thread.isMainThread {
-            refreshOnMain()
-        } else {
-            lock.lock()
-            let needsWarm = !warmed
-            lock.unlock()
-            if needsWarm { DispatchQueue.main.sync { self.refreshOnMain() } }
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        return layoutID
+        ensureCurrent()
+        return lock.withLock { layoutID }
     }
 }
