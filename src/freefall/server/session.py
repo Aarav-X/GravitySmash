@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack, suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from io import BytesIO
 
 from PIL import Image
@@ -978,6 +978,8 @@ class Session:
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
+        b = None
+        status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
@@ -1005,21 +1007,38 @@ class Session:
                 )
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+            else:
+                status = "done"
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             await self.emit("error", code="instant", message=str(exc))
         except TimeoutError:
+            status = "timeout"
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
         except Exception as exc:
+            status = "error"
             await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    def _log_instant(self, kind, status, timings):
+        # Omit arguments, client errors and the placeholder model timestamps from raw().
+        try:
+            for timing in timings:
+                safe = replace(timing, command=kind, extra={}, headers_t=None, line_start_t=None)
+                self.telemetry.event("timing", **safe.to_dict())
+            self.telemetry.event("run_done", status=status, summary=kind, turns=0, commands=len(timings))
+        except OSError:
+            log("Could not record instant command timings")
 
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None, speak=False):
