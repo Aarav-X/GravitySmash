@@ -249,3 +249,43 @@ def test_only_a_single_left_click_activates_the_pixel_target(bench, line):
     fx = bench.BenchFixture()
     fx.apply(line)
     assert not fx.clicked_search
+
+
+@pytest.mark.parametrize("script", ['open "MissingApp"\n---\nclick {button}', "click 5000 5000\nclick {button}"])
+def test_failed_or_rejected_prefix_is_not_a_clean_hit(bench, tmp_path, monkeypatch, script):
+    (run,) = click_runs(bench, tmp_path, monkeypatch, script)
+    assert run["state"] == "done" and run["acted"] == ["click 734 144"]
+    assert run["action_ms"] is not None
+    assert not run["ok"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ["click 734 144"],
+        ["click 735 144"],
+        ["click 114 144 left x2"],
+        ["click 114 144 right"],
+        ["click 114 168"],
+        ["click 180 144"],
+        ["press #2"],
+        ["click 114 144", "press return"],
+        [],
+        None,
+    ],
+)
+def test_claimed_success_does_not_prove_two_button_positions(bench, other):
+    a = {"ok": True, "action_ms": 15, "acted": ["click 734 144"]}
+    b = dict(a, acted=other)
+    assert not bench.comparable("click", "action_ms", [a, b])
+    assert bench.comparable("click", "feedback_ms", [a, b])
+    assert bench.comparable("search", "action_ms", [a, b])
+
+
+def test_canonical_single_click_variants_and_legacy_summary(bench):
+    a = {"ok": True, "action_ms": 15, "acted": ["click 668 120 left x1"]}
+    b = dict(a, acted=["  CLICK   179 167   Left "])
+    assert bench.comparable("click", "action_ms", [a, b])
+    assert bench.comparable("click", "action_ms", [a, dict(b, acted=["click 00000000114 144"])])
+    assert bench.comparable("click", "action_ms", [{"ok": True, "action_ms": 2}] * 2)
+    assert not bench.comparable("click", "action_ms", [a, {"ok": True, "action_ms": 2}])

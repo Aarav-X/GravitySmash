@@ -115,6 +115,7 @@ def count_model_frames():
 
 FIELD = (40, 120, 652, 168)
 BUTTON = (668, 120, 800, 168)
+LEFT_BUTTON = (48, 120, 180, 168)
 
 
 def pct(xs: list[float], q: float) -> float | None:
@@ -170,7 +171,7 @@ class BenchFixture:
 
     def __init__(self, *, button_left: bool = False):
         self.field = (196, 120, 808, 168) if button_left else FIELD
-        self.button = (48, 120, 180, 168) if button_left else BUTTON
+        self.button = LEFT_BUTTON if button_left else BUTTON
         self.clicked_search = False
         self.query = ""
         self.result = "No search yet"
@@ -434,6 +435,7 @@ async def one_run(
     marks: dict[str, float] = {}
     said: list[str] = []
     acted: list[str] = []
+    attempts = 0
     final: dict = {}
     done = asyncio.Event()
 
@@ -566,6 +568,8 @@ async def one_run(
                         for c in data["cmds"]:
                             await asyncio.sleep(args.exec_ms / 1000)
                             verb = c["line"].split()[0]
+                            if verb in ACTS:
+                                attempts += 1
                             if verb == "open":
                                 # The simulated Mac has no app or folder by any name, as
                                 # the real client answers for one it cannot find.
@@ -605,7 +609,7 @@ async def one_run(
             "answer": any("No search yet" in s for s in said),
             "scroll": fx.scrolled > 0,
             "find": fx.find_open,
-            "click": len(acted) == 1 and fx.clicked_search and fx.result == "Type something first",
+            "click": attempts == len(acted) == 1 and fx.clicked_search and fx.result == "Type something first",
         }[sc.expect]
     )
     end = marks.get("speech_end")
@@ -703,6 +707,10 @@ async def _run_all(args) -> dict:
                 events = []
                 for p in sorted(set(runs_dir.glob("*.jsonl")) - before):
                     events += [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+                # A rejected command never crosses the wire. A later correction
+                # cannot turn it into a clean first click.
+                if sc.expect == "click" and any(e.get("type") == "rejected" for e in events):
+                    r["ok"] = False
                 r["planner_turns"] = sum(1 for e in events if e.get("type") == "turn_done")
                 r["replans_skipped"] = sum(1 for e in events if e.get("type") == "replan_skipped")
                 r["run"] = i
@@ -735,11 +743,38 @@ COLUMNS = (
 )
 
 
+def click_positions(runs: list[dict]) -> set:
+    """Recover distinct valid placements from the recorded pixel commands."""
+    positions = set()
+    for run in runs:
+        acted = run.get("acted")
+        if not isinstance(acted, list) or len(acted) != 1 or not isinstance(acted[0], str):
+            return set()
+        parts = acted[0].casefold().split()
+        if len(parts) < 3 or parts[0] != "click" or parts[3:] not in ([], ["left"], ["x1"], ["left", "x1"]):
+            return set()
+        if not all(n.isascii() and n.isdecimal() for n in parts[1:3]):
+            return set()
+        try:
+            x, y = map(int, parts[1:3])
+        except ValueError:
+            return set()
+        box = next((b for b in (BUTTON, LEFT_BUTTON) if b[0] <= x < b[2] and b[1] <= y < b[3]), None)
+        if box is None:
+            return set()
+        positions.add(box)
+    return positions
+
+
 def comparable(name: str, key: str, runs: list[dict]) -> bool:
     """One fixed coordinate can look fast on one half of a moved-target pair."""
     if name != "click" or key != "action_ms":
         return True
-    return len(runs) >= 2 and all(r.get("ok") is True and r.get(key) is not None for r in runs)
+    if len(runs) < 2 or not all(r.get("ok") is True and r.get(key) is not None for r in runs):
+        return False
+    # Keep support for old table inputs without command logs, but never
+    # infer a second placement from duplicate or partially recorded acts.
+    return not any("acted" in r for r in runs) or len(click_positions(runs)) == 2
 
 
 def table(results: dict) -> str:

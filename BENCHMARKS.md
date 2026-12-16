@@ -23,6 +23,8 @@ Clocks, in ms from the end of speech (the last voiced audio of the recording):
 
 Scenarios: `search` (type into a field, press a button, by element), `answer` (read the screen and answer), `scroll` (an instant command), `find` (open the find bar), `click` (a pixel click that waits for the safety decision).
 
+The click action column requires successful first clicks at both button positions. Older single-position measurements are shown separately as pipeline diagnostics. The scripted planner already knows where to click.
+
 ## Speed: end of speech to what you see
 
 A spoken request goes through the brain's real wire, session, planner loop and safety gate, with stand-ins for speech to text, the model and the safety decider, and a simulated app as the client.
@@ -39,7 +41,9 @@ The code before the speed work.
 | answer | 522 / 523 | 824 / 862 | - | - | 2112 / 2212 | 2558 / 2659 | 1.0 | - | 30/30 |
 | scroll | 542 / 546 | 853 / 889 | 853 / 889 | 875 / 910 | - | 876 / 911 | 0.0 | - | 30/30 |
 | find | 502 / 504 | 1222 / 1252 | - | - | - | 1248 / 1275 | 0.0 | - | 0/30 |
-| click | 502 / 503 | 805 / 842 | 2435 / 2621 | 2460 / 2643 | - | 2988 / 3206 | 1.0 | - | 30/30 |
+| click | 502 / 503 | 805 / 842 | 2435 / 2621 | - | - | 2988 / 3206 | 1.0 | - | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2460 / 2643 ms.
 
 ### Target shown while the safety check decides
 
@@ -53,10 +57,11 @@ A click's target is shown while the safety gate decides on it, instead of after.
 | answer | 522 / 522 | 826 / 862 | - | - | 2114 / 2203 | 2560 / 2656 | 1.0 | - | 30/30 |
 | scroll | 542 / 547 | 855 / 888 | 855 / 888 | 877 / 910 | - | 879 / 912 | 0.0 | - | 30/30 |
 | find | 502 / 505 | 1224 / 1267 | - | - | - | 1250 / 1295 | 0.0 | - | 0/30 |
-| click | 502 / 504 | 807 / 841 | 2030 / 2213 | 2467 / 2637 | - | 2985 / 3207 | 1.0 | - | 30/30 |
+| click | 502 / 504 | 807 / 841 | 2030 / 2213 | - | - | 2985 / 3207 | 1.0 | - | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2467 / 2637 ms.
 
 - `click` pointer p50: 2435 ms before, 2030 ms now.
-- `click` action p50: 2460 ms before, 2467 ms now.
 
 ### Local shortcuts
 
@@ -70,7 +75,9 @@ Find bar, back, forward, reload, new tab and undo run as one key press, with no 
 | answer | 522 / 523 | 823 / 860 | - | - | 2114 / 2201 | 2562 / 2893 | 1.0 | - | 30/30 |
 | scroll | 542 / 545 | 853 / 891 | 853 / 891 | 875 / 912 | - | 876 / 913 | 0.0 | - | 30/30 |
 | find | 502 / 504 | 817 / 849 | - | 838 / 871 | - | 841 / 872 | 0.0 | - | 30/30 |
-| click | 502 / 502 | 804 / 841 | 2433 / 2614 | 2455 / 2636 | - | 2982 / 3205 | 1.0 | - | 30/30 |
+| click | 502 / 502 | 804 / 841 | 2433 / 2614 | - | - | 2982 / 3205 | 1.0 | - | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2455 / 2636 ms.
 
 - `find` success: 0/30 before, 30/30 now.
 - `find` action p50: none before, 838 ms now.
@@ -104,7 +111,9 @@ The app-server starts on the first request.
 | answer | 522 / 523 | 824 / 860 | - | - | 2426 / 2461 | 2876 / 2907 | 1.0 | - | 30/30 |
 | scroll | 542 / 543 | 852 / 889 | 852 / 889 | 874 / 912 | - | 876 / 915 | 0.0 | - | 30/30 |
 | find | 502 / 503 | 1222 / 1252 | - | - | - | 1244 / 1274 | 0.0 | - | 0/30 |
-| click | 502 / 504 | 804 / 841 | 2806 / 2854 | 2828 / 2877 | - | 3401 / 3443 | 1.0 | - | 30/30 |
+| click | 502 / 504 | 804 / 841 | 2806 / 2854 | - | - | 3401 / 3443 | 1.0 | - | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2828 / 2877 ms.
 
 ### App-server started when the session opens
 
@@ -118,11 +127,12 @@ The app-server starts while you are still talking, so the first request does not
 | answer | 522 / 523 | 822 / 862 | - | - | 884 / 928 | 1330 / 1374 | 1.0 | - | 30/30 |
 | scroll | 542 / 542 | 853 / 888 | 853 / 889 | 875 / 911 | - | 876 / 912 | 0.0 | - | 30/30 |
 | find | 502 / 504 | 1220 / 1252 | - | - | - | 1244 / 1276 | 0.0 | - | 0/30 |
-| click | 502 / 503 | 808 / 839 | 1275 / 1324 | 1296 / 1346 | - | 1874 / 1915 | 1.0 | - | 30/30 |
+| click | 502 / 503 | 808 / 839 | 1275 / 1324 | - | - | 1874 / 1915 | 1.0 | - | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 1296 / 1346 ms.
 
 - `search` action p50: 2453 ms before, 917 ms now.
 - `answer` answer p50: 2426 ms before, 884 ms now.
-- `click` action p50: 2828 ms before, 1296 ms now.
 
 ## Frames to the model on a busy screen
 
@@ -140,7 +150,9 @@ Every screen change during a turn sends its frame to the decider.
 | answer | 522 / 523 | 822 / 861 | - | - | 2113 / 2233 | 2560 / 2681 | 1.0 | 4.9 | 30/30 |
 | scroll | 541 / 551 | 856 / 896 | 856 / 896 | 878 / 923 | - | 878 / 930 | 0.0 | 0.0 | 30/30 |
 | find | 502 / 503 | 1220 / 1250 | - | - | - | 1244 / 1273 | 0.0 | 1.0 | 0/30 |
-| click | 502 / 506 | 806 / 844 | 2438 / 2621 | 2460 / 2643 | - | 2983 / 3207 | 1.0 | 7.7 | 30/30 |
+| click | 502 / 506 | 806 / 844 | 2438 / 2621 | - | - | 2983 / 3207 | 1.0 | 7.7 | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2460 / 2643 ms.
 
 ### Busy screen, after
 
@@ -154,7 +166,9 @@ A change inside an area that was already changing, with the element table unchan
 | answer | 522 / 523 | 823 / 867 | - | - | 2114 / 2241 | 2563 / 2698 | 1.0 | 3.0 | 30/30 |
 | scroll | 541 / 547 | 858 / 909 | 858 / 909 | 880 / 931 | - | 882 / 949 | 0.0 | 0.0 | 30/30 |
 | find | 501 / 504 | 818 / 850 | - | 2086 / 2227 | - | 2564 / 2830 | 1.0 | 4.0 | 30/30 |
-| click | 501 / 503 | 804 / 843 | 2029 / 2209 | 2452 / 2635 | - | 2981 / 3194 | 1.0 | 5.0 | 30/30 |
+| click | 501 / 503 | 804 / 843 | 2029 / 2209 | - | - | 2981 / 3194 | 1.0 | 5.0 | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2452 / 2635 ms.
 
 - `search` frames to model per run: 6.8 before, 5.4 now.
 - `answer` frames to model per run: 4.9 before, 3.0 now.
@@ -173,7 +187,9 @@ The busy-screen baseline without the banner.
 | answer | 521 / 525 | 822 / 859 | - | - | 2107 / 2211 | 2556 / 2663 | 1.0 | 2.0 | 30/30 |
 | scroll | 541 / 542 | 852 / 887 | 852 / 887 | 875 / 910 | - | 877 / 911 | 0.0 | 0.0 | 30/30 |
 | find | 501 / 502 | 1220 / 1252 | - | - | - | 1244 / 1276 | 0.0 | 1.0 | 0/30 |
-| click | 501 / 504 | 806 / 840 | 2429 / 2619 | 2450 / 2644 | - | 2984 / 3209 | 1.0 | 4.0 | 30/30 |
+| click | 501 / 504 | 806 / 840 | 2429 / 2619 | - | - | 2984 / 3209 | 1.0 | 4.0 | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2450 / 2644 ms.
 
 ### Quiet screen, after
 
@@ -187,7 +203,9 @@ The busy-screen code after the change, without the banner.
 | answer | 522 / 523 | 824 / 863 | - | - | 2120 / 2217 | 2567 / 2670 | 1.0 | 2.0 | 30/30 |
 | scroll | 542 / 543 | 854 / 889 | 854 / 889 | 878 / 911 | - | 878 / 912 | 0.0 | 0.0 | 30/30 |
 | find | 502 / 503 | 816 / 849 | - | 2088 / 2230 | - | 3998 / 4135 | 1.0 | 3.0 | 30/30 |
-| click | 502 / 505 | 808 / 840 | 2031 / 2214 | 2454 / 2638 | - | 2978 / 3195 | 1.0 | 4.0 | 30/30 |
+| click | 502 / 505 | 808 / 840 | 2031 / 2214 | - | - | 2978 / 3195 | 1.0 | 4.0 | 30/30 |
+
+Recorded fixed-position pipeline action p50 / p95: 2454 / 2638 ms.
 
 - `search` frames to model per run: 4.0 before, 4.0 now.
 - `search` done p50: 3044 ms before, 3052 ms now.

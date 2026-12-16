@@ -75,3 +75,11 @@ def test_a_run_file_change_shows_on_the_page(report, tmp_path):
     (tmp_path / "speed-baseline.json").write_text(json.dumps(data), encoding="utf-8")
     page = report.render(tmp_path)
     assert "1999-01-01" in page and "| search | " in page and "1234 / 1234" in page
+
+
+def test_fixed_workload_times_are_labeled_and_not_ranked_as_moved_targets(report):
+    runs = report.load("speed-baseline", report.RUNS)["results"]["click"]
+    assert runs and all(r["acted"] == ["click 734 144"] for r in runs)
+    assert not report.comparable("click", "action_ms", runs)
+    assert "fixed-position pipeline" in report.render()
+    assert all(r["action_ms"] is not None for r in runs)
