@@ -157,6 +157,11 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    /// Whether the app's microphone is capturing right now (push to talk
+    /// held, or Live on). The app owns the microphone, so it answers. The
+    /// companion shows "Listening" only then: the brain also sends that label
+    /// between tasks, when nothing is being heard.
+    public var microphoneOpen: () -> Bool = { false }
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -781,7 +786,7 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(l.label, detail: l.detail)
+                overlay?.model.setLabel(l.label, detail: l.detail, microphoneOpen: live != nil || microphoneOpen())
                 events.label(l)
             }
         case EventType.commands:
