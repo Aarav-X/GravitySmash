@@ -370,6 +370,8 @@ def test_a_local_read_is_not_cancelled_by_session_close(monkeypatch):
 
         fake_decider(monkeypatch, decide)
         session = Session(Config(decider="fake"))
+        session.capture = SimpleNamespace(stop=Mock())
+        session.ring.push(Frame(b"jpeg", 64, 40, session.clock.now()))
         pending = asyncio.create_task(session.call("decide", questions=[QUESTION]))
         await started.wait()
 
