@@ -268,10 +268,13 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var ancestor: String?
     /// The title and text of the sheet, dialog or alert it sits in.
     public var dialog: String?
+    /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
+    public var layer: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
         self.n = n
+        self.layer = layer
         self.enabled = enabled
         self.help = help
         self.ancestor = ancestor
@@ -418,8 +421,14 @@ public struct ClientState: Codable, Equatable, Sendable {
     }
     public var held: [String]
     public var frontmost_app: String?
+    /// The bundle id of the app `frontmost_app` names, under the same rule.
+    public var frontmost_bundle: String? = nil
     public var pointer: Point
     public var ax_focus: Focus?
+    /// While the app holds every frame (a password field it cannot hide,
+    /// or no Accessibility access): the reason, and since when (session clock).
+    public var frames_held: String? = nil
+    public var frames_held_since: Double? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
                 focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held
@@ -471,6 +480,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
+    /// to the app that started it. Absent from any other brain.
+    public var owner_proof: String? = nil
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
