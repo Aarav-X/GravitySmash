@@ -1477,10 +1477,8 @@ class Brain:
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
             return RunResult("error", error="no frames captured (Screen Recording permission?)")
-        if self.transcript:
-            await self.ground_target(self.transcript[-1], first)
-        else:
-            await self.ground_target(task, first)
+        utterance = self.transcript[-1] if self.transcript else task
+        await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
         while turn < self.cfg.max_turns:
