@@ -1161,6 +1161,21 @@ def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
+    if args.target == "provider":
+        if not args.provider:
+            print("bench provider requires --provider VENDOR:MODEL", file=sys.stderr)
+            return 2
+        if args.provider_n <= 0:
+            print("--provider-n must be positive", file=sys.stderr)
+            return 2
+        cfg = _config_from_args(args)
+        exit_code = 0
+        for _ in range(args.provider_n):
+            ok, message = asyncio.run(_ping(args.provider, cfg))
+            print(f"{args.provider}: {message}")
+            if not ok:
+                exit_code = 1
+        return exit_code
     if args.target == "live":
         from .bench_live import bench_live
 
@@ -1319,9 +1334,9 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser("bench", help="measure capture, provider or Live mode latency")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "provider", "live"])
     b.add_argument("-n", type=int, default=10)
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
