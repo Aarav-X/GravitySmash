@@ -1,0 +1,199 @@
+"""Live must ask about tied controls before it hands out or uses a point."""
+
+import asyncio
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from freefall.config import Config
+from freefall.decide.fake import FakeDecider
+from freefall.live import LiveAgent, Resolver, match_ax
+from freefall.live.fake import FakeLiveBackend
+from freefall.server.session import Session
+from freefall.types import Frame
+
+
+def button(title="Save", x=10, y=20, **extra):
+    return dict(role="AXButton", title=title, x=x, y=y, w=80, h=20, **extra)
+
+
+@pytest.mark.parametrize("position", [{"y": 80}, {"x": 120}])
+@pytest.mark.parametrize("layer", ["", "popover"])
+def test_same_name_different_points_need_an_ordinal(position, layer):
+    left = button(layer=layer, id="toolbar-save")
+    right = button(layer=layer, id="footer-save", **position)
+    for controls in ([left, right], [right, left]):
+        assert match_ax("Save button", controls) is None
+        assert match_ax("first Save button", controls)[0] is left
+        assert match_ax("second Save button", controls)[0] is right
+        assert match_ax("footer Save button", controls)[0] is right
+
+
+@pytest.mark.parametrize(
+    "target, distractor",
+    [
+        ("Save", "Save As"),
+        ("Invoice 123", "Invoice 1234"),
+        ("Printer", "Print"),
+        ("Notes", "Note"),
+        ("Open", "Open Recent"),
+    ],
+)
+def test_requested_words_can_break_a_fuzzy_tie_in_either_order(target, distractor):
+    for y in (10, 90):
+        wanted = button(target, y=50)
+        other = button(distractor, y=y)
+        for controls in ([other, wanted], [wanted, other]):
+            assert match_ax(target + " button", controls)[0] is wanted
+
+
+@pytest.mark.parametrize("attr", ["title", "label", "placeholder"])
+def test_which_words_are_visible_matters_more_than_an_id_or_value(attr):
+    wanted = dict(button("", y=80), **{attr: "Save"})
+    assert match_ax("the Save button", [button("Discard", id="save", value="Save"), wanted])[0] is wanted
+
+
+def test_neither_a_shared_prefix_nor_a_role_alone_is_enough_to_choose():
+    assert match_ax("Save button", [button("Save Draft"), button("Save As PDF", y=50)]) is None
+    assert match_ax("button", [button("Button"), button("Save", y=50)]) is None
+    assert match_ax("Save button", [button(), button(y=60)], threshold=1.1) is None
+
+
+def test_only_distinct_top_points_can_be_ambiguous():
+    wanted = button(y=80)
+    assert match_ax("Save", [wanted, dict(wanted, id="also-save")]) == (wanted, 1.0)
+    others = [dict(button(), w=0), dict(button(), role="AXStaticText"), button("Discard")]
+    assert match_ax("Save", [*others, wanted]) == (wanted, 1.0)
+    assert match_ax("Save button", [dict(button(), role="AXTextField"), wanted]) == (wanted, 1.0)
+    assert match_ax("Save button", [dict(button(), enabled=False), wanted]) == (wanted, 1.0)
+
+
+def make_agent(controls):
+    session = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+    session.ring.push(Frame(b"", 320, 200, 0))
+    session.live_act = AsyncMock(return_value=["click (ok)"])
+    session.emit = AsyncMock()
+    chooser = FakeDecider()
+    vision = Mock(locate=AsyncMock(return_value=(50, 30)))
+    vision.name = "fake"
+    resolver = Resolver(AsyncMock(return_value=controls), vision, session.ring.newest, chooser)
+    return LiveAgent(session, FakeLiveBackend(), resolver, chooser)
+
+
+def test_ambiguity_stops_find_act_and_draw_without_fallback_or_input():
+    async def run():
+        agent = make_agent([button(), button(y=80)])
+        assert await agent.resolver.find("Save button", wait_s=0) is None
+        reply = await agent.tool_find("Save button")
+        assert reply["clarify"] and not reply["found"] and "ref" not in reply
+        action = await agent.tool_act(['click @"Save button"', "press enter"])
+        assert not action["ok"] and action["clarify"] and action["done"] == []
+        draw = await agent.tool_draw('circle @"Save button" 30')
+        assert not draw["ok"] and draw["clarify"]
+        assert not agent.refs and not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.emit.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+        assert (await agent.tool_act('click @"second Save button"'))["ok"]
+        agent.s.live_act.assert_awaited_once_with(["click 50 90"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["click @t1", "click 51 31", "drag @t1 @t1", "circle @t1 30"])
+def test_a_saved_ref_cannot_bypass_a_new_tie(line):
+    async def run():
+        controls = [button()]
+        agent = make_agent(controls)
+        assert (await agent.tool_find("Save button"))["ref"] == "t1"
+        controls.append(button(y=80))
+        tool = agent.tool_draw if line.startswith("circle") else agent.tool_act
+        reply = await tool(line)
+        assert not reply["ok"] and reply["clarify"]
+        assert not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_an_ordinary_miss_can_still_retry_then_use_choice_or_vision(monkeypatch):
+    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 0)
+
+    async def run():
+        agent = make_agent([button()])
+        resolver = agent.resolver
+        resolver.ax_query.side_effect = [[], [button()]]
+        assert (await resolver.find("Save button")).via == "ax"
+        resolver.ax_query.side_effect = None
+        assert (await resolver.find("Publish", wait_s=0)).via == "ax+choice"
+        agent.decider.answers["target"] = "none of these"
+        assert (await resolver.find("Publish", wait_s=0)).via == "grounder:" + resolver.grounder.name
+        assert len(agent.decider.calls) == 2
+        resolver.grounder.locate.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_known_points_need_complete_geometry_to_count_as_one():
+    incomplete = [dict(role="AXButton", title="Save", y=y) for y in (10, 90)]
+    assert match_ax("Save button", incomplete) is None
+
+
+def test_a_nearby_newer_reference_cannot_authorize_a_tied_point():
+    async def run():
+        controls = [button(), dict(button("Close", y=35), h=10)]
+        agent = make_agent(controls)
+        await agent.tool_find("Save button")
+        await agent.tool_find("Close button")
+        controls.append(button(y=80))
+        reply = await agent.tool_act("click 50 30")
+        assert reply["clarify"]
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("replacement", [[], [button(y=90)], [button("Save As")]])
+def test_missing_moved_or_renamed_ax_references_need_a_new_find(replacement):
+    async def run():
+        controls = [button()]
+        agent = make_agent(controls)
+        await agent.tool_find("Save button")
+        controls[:] = replacement
+        reply = await agent.tool_act("click @t1")
+        assert not reply["ok"] and "stale" in reply["error"]
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_raw_points_between_two_saved_controls_need_a_reference():
+    async def run():
+        agent = make_agent([button(), button("Close", y=40)])
+        await agent.tool_find("Save button")
+        await agent.tool_find("Close button")
+        reply = await agent.tool_act("click 50 40")
+        assert not reply["ok"] and "raw coordinates" in reply["error"]
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("via", ["ax+choice", "grounder:fake"])
+def test_a_fallback_reference_cannot_override_a_new_ax_tie(via):
+    async def run():
+        controls = [button("Close")]
+        agent = make_agent(controls)
+        if via == "grounder:fake":
+            agent.decider.answers["target"] = "none of these"
+        found = await agent.tool_find("Save button")
+        assert found["via"] == via
+        controls[:] = [button(), button(y=80)]
+        reply = await agent.tool_act("click @t1")
+        assert not reply["ok"] and reply["clarify"]
+        assert len(agent.decider.calls) == 1
+        assert agent.resolver.grounder.locate.await_count == int(via == "grounder:fake")
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())

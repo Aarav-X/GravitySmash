@@ -122,6 +122,17 @@ class Found:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
 
 
+@dataclass(frozen=True)
+class Ambiguous:
+    """A fresh AX reply gives us multiple points for the same request."""
+
+    target: str
+
+
+def _center(c: dict) -> tuple[int, int]:
+    return int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
+
+
 def candidate_text(c: dict) -> str:
     return " ".join(str(c.get(k) or "") for k in ("title", "label", "placeholder", "id", "value"))
 
@@ -153,7 +164,13 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Best AX candidate for a description, with ordinals ("second result")."""
+    """Return a unique AX point, or None for both a miss and a tie."""
+    result = _match_ax(target, candidates, threshold)
+    return None if isinstance(result, Ambiguous) else result
+
+
+def _match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
+    """Keep a tie distinct from a miss so later tiers cannot guess a point."""
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
     roles: set[str] | None = None
@@ -169,10 +186,27 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if best < threshold:
         return None
     if ordinal is None:
-        # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
-        return c, s
+        # An open menu, popover, sheet or dialog can cover the window.
+        tied = [c for s, c in scored if s == best]
+        if len(tied) == 1:
+            return tied[0], best
+        tied = [c for c in tied if c.get("layer")] or tied
+        tied = [c for c in tied if c.get("enabled") is not False] or tied
+        if len(tied) > 1:
+            # A prefix or an ID can earn full credit. Prefer visible words
+            # that cover the request without adding unspoken ones ("Save As").
+            # A control can itself be called "Open", normally a stop word.
+            requested = set(content) or set(toks).difference(ROLE_WORDS, {"a", "an", "the"})
+            spoken = set(target.casefold().split())
+            if requested:
+                tied = [c for c in tied if _covers_request(c, requested, spoken)] or tied
+        # A client may expose the same point twice. Height and client order
+        # tell us nothing about which of two different points the user meant.
+        if len(tied) > 1 and (
+            any(not {"x", "y", "w", "h"} <= c.keys() for c in tied) or len({_center(c) for c in tied}) > 1
+        ):
+            return Ambiguous(target)
+        return tied[0], best
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
     # in reading order.
@@ -190,6 +224,11 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if i >= len(group):
         return None
     return group[i], best
+
+
+def _covers_request(c: dict, requested: set[str], spoken: set[str]) -> bool:
+    name = c.get("title") or c.get("label") or c.get("placeholder")
+    return isinstance(name, str) and requested.issubset(words(name)) and set(name.casefold().split()) <= spoken
 
 
 class ProviderGrounder:
@@ -270,12 +309,11 @@ class Resolver:
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
-        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0, "ambiguous": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
-            int(c["x"] + c["w"] / 2),
-            int(c["y"] + c["h"] / 2),
+            *_center(c),
             describe(c),
             via,
             (time.perf_counter() - t0) * 1000,
@@ -329,9 +367,28 @@ class Resolver:
         except TimeoutError:
             pass  # The table can be truncated or the client may not push one.
 
+    async def recheck(self, target: str, saved: Found) -> Found | Ambiguous | None:
+        """A saved point must not bypass a tie that appeared since find."""
+        if self.ax_query is None:
+            return saved
+        current = _match_ax(target, await self.ax_query() or [])
+        if isinstance(current, Ambiguous):
+            self.stats["ambiguous"] += 1
+            return current
+        if current is None:
+            return None if saved.via == "ax" else saved
+        c, _ = current
+        if _center(c) != (saved.x, saved.y) or (saved.via == "ax" and describe(c) != saved.label):
+            return None
+        return saved
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
-        """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        """Return just the point, if there is one."""
+        result = await self.lookup(target, wait_s=wait_s)
+        return result if isinstance(result, Found) else None
+
+    async def lookup(self, target: str, *, wait_s: float = 1.5) -> Found | Ambiguous | None:
+        """Retry a missing target. Ask about a tie before any model fallback."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
@@ -341,7 +398,10 @@ class Resolver:
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
-            m = match_ax(target, cands)
+            m = _match_ax(target, cands)
+            if isinstance(m, Ambiguous):
+                self.stats["ambiguous"] += 1
+                return m
             if m:
                 c, s = m
                 self.stats["ax"] += 1
