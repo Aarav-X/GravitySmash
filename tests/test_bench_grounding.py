@@ -1,0 +1,111 @@
+import json
+from collections import Counter
+
+import pytest
+
+from scripts import bench_grounding as bench
+
+
+def case(change="base"):
+    return next(c for c in bench.cases() if c["change"] == change)
+
+
+def target_ref(c):
+    return next(k for k, v in c["table"].elements.items() if bench.point(v) == bench.point(c["target"]))
+
+
+def test_matrix_has_distinct_ids_and_paired_controls():
+    original = list(bench.cases())
+    flipped = list(bench.cases(True))
+    assert len(original) == len(flipped) == 100
+    assert len({c["id"] for c in original + flipped}) == 200
+    assert Counter(c["change"] for c in original) == {k: 20 for k in bench.CHANGES}
+    for a, b in zip(original, flipped, strict=True):
+        assert a["query"] == b["query"]
+        if a["target"]:
+            assert a["target"]["y"] > b["target"]["y"]
+        for c in a["painted"]:
+            assert c["x"] + c["w"] <= bench.SIZE[0] and c["y"] + c["h"] <= bench.SIZE[1]
+
+
+def test_pixel_and_element_views_are_separate():
+    c = case()
+    pure, jpg = bench.inputs(c, "pixels")
+    elements, no_image = bench.inputs(c, "elements")
+    both, same = bench.inputs(c, "both")
+    assert "elements" not in pure and "image" not in elements
+    assert jpg == same and jpg and no_image is None and both["elements"] == elements["elements"]
+    for row in (pure, elements, both):
+        assert not set(row) & {"target", "answer", "change", "painted"}
+
+
+def test_references_follow_renumbering_and_hidden_nodes_are_invalid():
+    a, b = case(), case("renumber")
+    old, new = target_ref(a), target_ref(b)
+    assert old != new and bench.pixels(a) == bench.pixels(b)
+    assert bench.score(b, "elements", {"ref": old})["status"] != "passed"
+    assert bench.score(b, "elements", {"ref": new})["status"] == "passed"
+    assert bench.score(b, "elements", {"ref": 1000})["status"] == "invalid_ref"
+
+
+def test_missing_candidate_and_wrong_selection_are_separate():
+    a = case("trim")
+    point = bench.point(a["target"])
+    s = bench.score(a, "elements", {"ref": 1})
+    assert s["status"] == "not_recalled" and s["candidate_present"] is False
+    assert bench.score(a, "both", {"point": point})["status"] == "passed"
+    assert bench.score(a, "pixels", {"point": point})["candidate_present"] is None
+
+
+def test_hidden_requires_abstention_not_an_empty_file():
+    c = case("hidden")
+    assert bench.score(c, "elements", None)["status"] == "missing"
+    assert bench.score(c, "elements", {"abstain": True})["status"] == "passed"
+    assert bench.score(c, "elements", {"ref": 1})["status"] == "false_pick"
+
+
+@pytest.mark.parametrize("xy", [[True, 1], [-1, 0], [800, 0], [1, 600], [3], [1, 2, 3]])
+def test_strict_pixels(xy):
+    assert bench.score(case(), "pixels", {"point": xy})["status"] == "invalid_point"
+
+
+def test_default_runs_real_matcher_without_asserting_a_fixed_score():
+    summary = bench.report()["summary"]["elements"]
+    assert (summary["total"], summary["recall_trials"], summary["recalled"]) == (100, 80, 60)
+    assert sum(summary["outcomes"].values()) == 100
+    assert summary["jpeg_bytes"] == 0
+
+
+def test_export_and_replay(tmp_path):
+    root = tmp_path / "inputs"
+    bench.export(root)
+    samples = (root / "requests.jsonl").read_text().splitlines()
+    assert len(samples) == 300
+    for s in samples:
+        row = json.loads(s)
+        if row.get("image"):
+            assert (root / row["image"]).is_file()
+    r = bench.report({(case()["id"], "elements"): {"ref": target_ref(case())}})
+    assert r["summary"]["elements"]["outcomes"] == {"passed": 1, "missing": 99}
+    assert r["summary"]["pixels"]["outcomes"] == {"missing": 100}
+
+
+def test_duplicate_predictions_are_errors(tmp_path):
+    file = tmp_path / "rows.jsonl"
+    file.write_text((json.dumps(dict(id="id", view="both", response={"abstain": True})) + "\n") * 2)
+    with pytest.raises(ValueError):
+        bench.load(file)
+
+
+def test_matched_views_report_fixes_and_losses_separately():
+    observations = [
+        dict(id=key, view=mode, status=state)
+        for key, states in [
+            ("a", ("wrong_target", "passed")),
+            ("b", ("passed", "invalid_point")),
+            ("c", ("passed", "missing")),
+        ]
+        for mode, state in zip(("elements", "pixels"), states)
+    ]
+    r = bench.paired(observations, ("elements", "pixels"))["elements_to_pixels"]
+    assert r == dict(matched=2, unpaired=["c"], fixed=["a"], regressed=["b"])
