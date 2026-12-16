@@ -434,6 +434,34 @@ def test_doctor_says_whether_the_local_server_answers(offline, whisper):
     assert asyncio.run(probe_local("http://10.0.0.1:8178/v1")).startswith("REFUSED")
 
 
+def test_probe_local_does_not_treat_an_error_page_as_healthy():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    try:
+        status = asyncio.run(probe_local(url))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not status.startswith("answers")
+    assert "HTTP 503" in status
+
+    async def broken(_url):
+        return status
+
+    line, fix = voice_check(Config(stt="whisper-local"), probe=broken)
+    assert "not answering" in line and fix is not None
+
+
 def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
     import freefall.cli as cli
 

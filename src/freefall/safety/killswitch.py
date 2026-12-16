@@ -26,6 +26,10 @@ class KillSwitch:
             self.reason = reason
             self._stopped.set()
 
+    def wait(self, timeout: float) -> bool:
+        """Block until stopped, or until `timeout` seconds pass. True when stopped."""
+        return self._stopped.wait(timeout)
+
     @property
     def stopped(self) -> bool:
         return self._stopped.is_set()
