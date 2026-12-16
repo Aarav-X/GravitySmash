@@ -1,0 +1,69 @@
+"""`dry_run` in the config is a floor, not a default.
+
+Before, `Config.dry_run` was accepted from the config file and from
+FREEFALL_DRY_RUN and read by nothing: `freefall run --live` set it to False and
+built the brain from the flag alone, so a machine set up to never inject input
+injected input anyway, and a repo that shipped `dry_run = false` in a
+freefall.toml looked like it turned real input on when it did nothing. A flag
+cannot lift the floor now: `--live` refuses and says how to change the setting.
+"""
+
+import pytest
+
+from freefall import config
+from freefall.cli import main
+
+
+def run_live(capsys, *extra):
+    """`freefall run --live` with a scripted model, so nothing is ever captured
+    or injected whatever the outcome."""
+    code = main(["run", "--live", "--yes-live", "--text", "x", "--provider", "fake:demo", *extra])
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.delenv("FREEFALL_DRY_RUN", raising=False)
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path / "data"))
+    return tmp_path
+
+
+def test_a_config_that_says_dry_run_refuses_live(data_dir, capsys):
+    path = data_dir / "freefall.toml"
+    path.write_text("dry_run = true\n", encoding="utf-8")
+    code, out = run_live(capsys, "--config", str(path))
+    assert code == 2
+    assert "refusing --live" in out and "dry_run is on" in out
+    # It says what to change, the way the other config errors name their source.
+    assert "FREEFALL_DRY_RUN" in out
+    # The floor is the reason, not the scripted model behind it.
+    assert "scripted model" not in out
+
+
+def test_the_environment_floor_counts_too(data_dir, capsys, monkeypatch):
+    monkeypatch.setenv("FREEFALL_DRY_RUN", "1")
+    code, out = run_live(capsys)
+    assert code == 2
+    assert "refusing --live" in out and "dry_run is on" in out
+
+
+def test_without_the_setting_the_floor_does_not_refuse_live(data_dir, capsys):
+    path = data_dir / "freefall.toml"
+    path.write_text("dry_run = false\n", encoding="utf-8")
+    code, out = run_live(capsys, "--config", str(path))
+    # The next refusal answers instead (the scripted model), so the run is not
+    # stopped by a floor nobody set.
+    assert code == 2
+    assert "scripted model" in out
+    assert "dry_run is on" not in out
+
+
+def test_no_config_and_no_environment_means_no_floor(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("FREEFALL_DRY_RUN", raising=False)
+    monkeypatch.setenv("FREEFALL_DATA_DIR", str(tmp_path / "data"))
+    # No config file at all: the flags alone decide, as they did before.
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    code, out = run_live(capsys)
+    assert code == 2
+    assert "dry_run is on" not in out
