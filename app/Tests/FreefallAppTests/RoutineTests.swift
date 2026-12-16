@@ -71,6 +71,29 @@ import Testing
         #expect(try fm.contentsOfDirectory(atPath: root.path) == ["history.json"])
     }
 
+    @Test func privateHistoryKeepsTheRoutineAndCurrentSessionsPendingTasks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let url = root.appendingPathComponent("history.json")
+        let plan = try search()
+        let start = Date(timeIntervalSince1970: 1_000)
+        var tasks = (1...201).map { id in
+            TaskRecord(id: String(id), title: plan.request, state: "done", started: start, ended: start, mode: "dry-run")
+        }
+        tasks[0].routine = plan
+        tasks.append(TaskRecord(id: "a", run: "live/a", title: "Active", state: "active", started: start, mode: "dry-run"))
+        tasks.append(TaskRecord(id: "q", run: "live/q", title: "Next", state: "queued", started: start, mode: "dry-run"))
+
+        try HistoryStore.write(tasks, session: "live", to: url)
+        let saved = try JSONDecoder().decode([TaskRecord].self, from: Data(contentsOf: url))
+        #expect(try permissions(url) == 0o600)
+        #expect(saved.first?.routine == plan)
+        #expect(saved.count == 202)
+        #expect(saved.suffix(3).map(\.id) == ["200", "a", "q"])
+    }
+
     @Test func namesNeverBecomePathsAndUnprotectedFilesAreRefused() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

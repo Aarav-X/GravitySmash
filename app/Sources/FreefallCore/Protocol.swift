@@ -443,8 +443,12 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// Target-app capture: the number of the app's windows in the frame. A
     /// change (a dialog or sheet opened) always matters, however small.
     public var windows: Int?
+    /// When the pixels were captured (session clock, never after the frame's
+    /// ts). The brain counts a frame captured after a command's `at` as
+    /// showing it, even when the frame arrives before the acknowledgement.
+    public var captured: Double?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil) {
+                windows: Int? = nil, captured: Double? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -453,6 +457,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.changed_rect = changedRect
         self.region = region
         self.windows = windows
+        self.captured = captured
     }
 }
 
@@ -552,6 +557,13 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     public var risk: Double?
     public var outcome: String?
     public var reason: String?
+    /// `computer.safety.started` for a line that acts at a point: where, in
+    /// pixels of frame `frame_seq`. Feedback only (the overlay flies there).
+    public var target: WireCommand.Target?
+    public var frame_seq: UInt32?
+    /// A second `computer.safety.finished` for a line that showed a target
+    /// but was not sent after all (stale target, repeat guard, declined).
+    public var withdrawn: Bool?
 }
 
 public struct ConfirmRequest: Codable, Equatable, Sendable {
