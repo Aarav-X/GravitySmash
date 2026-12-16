@@ -410,6 +410,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// re-showing must re-center, or a window created on the wrong display
     /// (or left there by state restoration) stays stranded there.
     func centerOnPrimaryScreen(_ w: NSWindow) {
+        // Size from the content first: a freshly made hosting window is
+        // 1x32 until its first layout, so centering on w.frame.size then
+        // (and letting AppKit grow it in place on the key/focus screen)
+        // strands onboarding on the wrong display. The content's fitting
+        // size is its real size before it is ever ordered front.
+        if let host = w.contentViewController as? NSHostingController<AnyView> {
+            host.view.layoutSubtreeIfNeeded()
+            let fitting = host.view.fittingSize
+            if fitting.width > 1, fitting.height > 1 {
+                let content = w.contentRect(forFrameRect: NSRect(origin: .zero, size: fitting))
+                w.setContentSize(content.size)
+            }
+        }
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) }) ?? NSScreen.main {
             let vf = screen.visibleFrame
             let size = w.frame.size

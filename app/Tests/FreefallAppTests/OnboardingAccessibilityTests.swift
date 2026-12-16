@@ -246,4 +246,8 @@ let expectedLabels: [OnboardingStep: [String]] = [
     // (or restored) on the wrong display otherwise stays stranded there.
     #expect(src.contains("func centerOnPrimaryScreen(_ w: NSWindow)"))
     #expect(src.contains("centerOnPrimaryScreen(w)"))
+    // Size must come from the content's fitting size, not w.frame.size at
+    // creation (a fresh hosting window is 1x32 until first layout).
+    #expect(src.contains("host.view.fittingSize"))
+    #expect(src.contains("layoutSubtreeIfNeeded()"))
 }
