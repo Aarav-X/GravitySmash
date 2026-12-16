@@ -740,13 +740,16 @@ class Session:
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
                     raise ValueError("unknown task")
-                if self.current == key or (event["type"] == "task.activate" and self.job and not self.job.done()):
+                was_current = self.current == key
+                if was_current or (event["type"] == "task.activate" and self.job and not self.job.done()):
                     await self.stop()
                 if event["type"] == "task.activate":
                     # Re-activation keeps the task's origin: a model-added task stays "model".
                     await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
                 else:
-                    self.tasks.done(key)
+                    if not was_current:
+                        # stop() above already finished the running task.
+                        self.tasks.done(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
                     else:
