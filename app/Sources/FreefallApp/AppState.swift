@@ -807,7 +807,16 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            guard let self else { return }
+            let mapped = BuddyState(label: l.label)
+            self.label = mapped
+            // The brain calls its resting state Listening; the companion only
+            // says Listening while the microphone is actually open.
+            if mapped == .listening && !self.listening && !self.live {
+                self.overlay.model.set(state: .idle)
+            }
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
