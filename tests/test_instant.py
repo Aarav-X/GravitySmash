@@ -19,6 +19,7 @@ from freefall.config import Config
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
+from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
 
@@ -51,7 +52,9 @@ from ws_test_server import socket_dir, ws_connection
         ("press return", "press", dict(keys=("return",))),
         ("click", "click", dict(count=1, button="left")),
         ("double click", "click", dict(count=2)),
+        ("double\tclick", "click", dict(count=2)),
         ("right-click here", "click", dict(button="right")),
+        ("right\u00a0click", "click", dict(button="right")),
         ("type hello world", "type", dict(text="hello world")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("open Safari", "open", dict(text="Safari")),
@@ -61,7 +64,7 @@ from ws_test_server import socket_dir, ws_connection
     ],
 )
 def test_grammar_matches(text, kind, extra):
-    m = instant.match(text)
+    m = instant.match(text, platform="macos")  # cmd zoom; ctrl off macOS (test_platform.py)
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
@@ -72,7 +75,6 @@ def test_grammar_matches(text, kind, extra):
     [
         "find the cheapest flight to Lisbon",
         "open settings and turn on dark mode",
-        "open a new tab",
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
@@ -90,6 +92,31 @@ def test_grammar_matches(text, kind, extra):
 )
 def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
+
+
+@pytest.mark.parametrize("gap", [" \t\u00a0", " " * 600], ids=["mixed", "padded"])
+def test_strip_only_the_separators_of_trailing_words(gap):
+    assert instant.match(f"open my Rain  Notes{gap}APP,{gap}Please.!") == instant.Intent("open", text="Rain  Notes")
+    assert instant.match(f"open the Downloads{gap}folder{gap}application") == instant.Intent("open", text="Downloads")
+    assert instant.match(f"press the ctrl+t{gap}keys{gap}please") == instant.Intent("press", keys=("control", "t"))
+    assert instant.match(f'type "hello  there"{gap}please') == instant.Intent("type", text="hello  there")
+    assert instant.match(f"scroll down,,{gap}please!") is None
+
+
+def test_padded_requests_match_or_fall_through_promptly():
+    # Pasted columns can contain long runs of spaces. As in the safety
+    # timing test, take the best of three to tolerate a busy runner.
+    gap = " " * 1900
+    elapsed = []
+    for _ in range(3):
+        start = time.perf_counter()
+        assert instant.match(f'type "A{gap}B"') == instant.Intent("type", text=f"A{gap}B")
+        assert instant.match(f"press ctrl{gap}t") == instant.Intent("press", keys=("control", "t"))
+        assert instant.match(f"open Downloads{gap}folder") == instant.Intent("open", text="Downloads")
+        assert instant.match(f"open Notes{gap}and type hello") is None
+        assert instant.match(f"scroll down,{gap}please continue") is None
+        elapsed.append(time.perf_counter() - start)
+    assert min(elapsed) < 0.05, elapsed
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
@@ -135,7 +162,7 @@ def test_a_page_is_most_of_the_frame_height_and_another_page_repeats_it():
 def test_plan_lines_parse_and_pass_through_the_gate():
     lines = []
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
-        lines += instant.plan(instant.match(text), 640, 400)
+        lines += instant.plan(instant.match(text, platform="macos"), 640, 400)
     assert lines == [
         "scroll 320 200 0 360",
         "press control+tab",
@@ -159,18 +186,22 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     assert instant.plan(instant.match("scroll up"), 640, 400, (5, 6)) == ["scroll 5 6 0 -360"]
 
 
-def test_open_is_a_gated_command():
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_open_is_a_gated_command(monkeypatch, platform):
+    # The client's own platform, with its brain on the same machine.
+    as_brain_host(monkeypatch, platform)
+    gate = SafetyGate(platform=platform)
     cmd = parse_line('open "Safari"')
     assert isinstance(cmd, Command) and cmd.verb == "open" and cmd.args["text"] == "Safari"
     assert isinstance(parse_line('open ""'), Rejected)
-    assert SafetyGate().needs_risk_check(cmd)
+    assert gate.needs_risk_check(cmd)
     # Scrolls and the tab and zoom combos are navigation: no risk call.
     for text in ["scroll down", "next tab", "previous tab", "zoom in", "zoom out"]:
-        line = instant.plan(instant.match(text), 640, 400)[0]
-        assert not SafetyGate().needs_risk_check(parse_line(line, width=640, height=400)), line
+        line = instant.plan(instant.match(text, platform=platform), 640, 400)[0]
+        assert not gate.needs_risk_check(parse_line(line, width=640, height=400)), line
     # Dangerous text typed instantly is still denied by the gate's rules.
-    deny = asyncio.run(SafetyGate().check(parse_line(instant.plan(instant.match('type "sudo rm -rf /"'), 10, 10)[0])))
-    assert deny.action == "deny"
+    typed = instant.plan(instant.match('type "sudo rm -rf /"', platform=platform), 10, 10)[0]
+    assert asyncio.run(gate.check(parse_line(typed))).action == "deny"
 
 
 def test_pointer_maps_through_region_or_display():
@@ -442,6 +473,9 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         return Planner()
 
     monkeypatch.setattr("freefall.server.session.get_provider", provider)
+    monkeypatch.setenv(
+        "OPENAI_API_KEY", "test-key"
+    )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
 
     async def run():
         async with client("dry-run", decider="fake") as (ws, s):

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,7 +28,10 @@ MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this m
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
-TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
+# help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
+# element without a name of its own; dialog: the title and text of the dialog,
+# sheet or alert around it. The safety gate reads all three.
+TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
 ACTIONABLE = {
     "AXButton",
     "AXCheckBox",
@@ -49,12 +54,26 @@ ACTIONABLE = {
 }
 
 
+def _printable_chars(text: str) -> Iterator[str]:
+    for ch in text:
+        if ch.isprintable():
+            yield ch
+        elif unicodedata.category(ch) != "Cf":
+            yield " "
+
+
 def _clean_text(v: Any) -> str | None:
-    """One line of printable text, capped; None when empty or not a string."""
+    """One line of printable text, capped; None when empty or not a string.
+    Format characters (zero-width space and joiners, soft hyphen, direction
+    marks) are dropped rather than spaced, so "Se\u200bnd" reads as Send for
+    the safety gate instead of "Se nd"."""
     if not isinstance(v, str):
         return None
-    s = " ".join("".join(ch if ch.isprintable() else " " for ch in v).split())
-    return s[:MAX_TEXT] or None
+    # Format characters are never printable. A printable label still needs
+    # its spaces collapsed before applying the length cap.
+    if not v.isprintable():
+        v = "".join(_printable_chars(v))
+    return " ".join(v.split())[:MAX_TEXT] or None
 
 
 def _int(v: Any) -> int | None:

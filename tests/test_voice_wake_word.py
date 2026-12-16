@@ -24,7 +24,16 @@ async def playback(path, *, realtime=False):
         await asyncio.sleep(0)
 
 
-def test_wake_word_applies_to_every_utterance(tmp_path):
+def test_wake_word_applies_to_every_utterance(tmp_path, monkeypatch):
+    # The filter also rules out copying partial audio that cannot be sent.
+    feed = audio.EnergyVAD.feed
+
+    def final_only(vad, pcm, **kwargs):
+        events = feed(vad, pcm, **kwargs)
+        assert all(event.kind != "speech" for event in events)
+        return events
+
+    monkeypatch.setattr(audio.EnergyVAD, "feed", final_only)
     path = tmp_path / "conversation.wav"
     words = [
         "open the calendar for me",

@@ -8,6 +8,8 @@
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
+  parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
+                          a speech model on this computer, no key (audio/local_speech.py)
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -30,6 +32,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
+from .local_speech import LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
@@ -88,6 +91,14 @@ class MissingSTTKey(RuntimeError):
         self.vendor_label = VENDOR_LABELS.get(vendor, vendor)
 
 
+def missing_key(stt: object) -> bool:
+    """True when `stt` would refuse every utterance for want of a key, so a
+    caller can say so before recording instead of after each utterance.
+    Local, scripted and keyless backends have no key to miss. The backends'
+    own transcribe() checks the same `key_missing`, so the two never disagree."""
+    return getattr(stt, "key_missing", False) is True
+
+
 class STT(Protocol):
     name: str
 
@@ -126,8 +137,12 @@ class OpenAITranscription:
             data["language"] = self.language
         return data
 
+    @property
+    def key_missing(self) -> bool:
+        return not self._key and self.vendor not in KEYLESS_VENDORS
+
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if not self._key and self.vendor not in KEYLESS_VENDORS:
+        if self.key_missing:
             raise MissingSTTKey(self.name)
         t0 = time.perf_counter()
         data = self.form()
@@ -162,8 +177,12 @@ class GeminiTranscription:
             return self._PROMPT
         return f"The speaker uses {language_name(self.language)}. " + self._PROMPT
 
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
+
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if not self._key:
+        if self.key_missing:
             raise MissingSTTKey(self.name)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
         payload = {
@@ -234,6 +253,10 @@ class LocalWhisper(OpenAITranscription):
     def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
         super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
         self.timeout_s = timeout_s
+
+    @property
+    def key_missing(self) -> bool:
+        return False  # a Whisper server on this Mac takes no key
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -314,8 +337,12 @@ class DeepSeekTranscription:
         self.base_url = base_url
         self.last_ms = 0.0
 
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
+
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if not self._key:
+        if self.key_missing:
             raise MissingSTTKey(self.name)
         # Checked before upload: a longer recording would only come back as an
         # error after leaving the Mac. (Push to talk can run past 2 minutes.)
@@ -350,9 +377,10 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server ("Voice stays
-    on this Mac"). Live mode, which streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR
+    """True when speech-to-text is the loopback Whisper server or a speech
+    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
+    streams the mic to its model, is refused then."""
+    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -366,6 +394,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
+    if is_local(spec):
+        return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")

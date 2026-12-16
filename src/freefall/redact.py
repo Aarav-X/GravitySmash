@@ -26,6 +26,28 @@ _AUTH_SCHEMES = (
     r"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA"
     r"|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)"
 )
+# redact() looks at this much of a text and drops the rest: errors are cut to
+# a few hundred characters by every caller, and a provider's whole error body
+# must not cost the brain seconds.
+MAX_SCAN = 64 * 1024
+_TOKEN = re.compile(r"\S+")
+
+
+def _scrub_url_credentials(match: re.Match[str]) -> str:
+    """user:password@ in a URL (a proxy URL in a connection error). The
+    password may hold "/" or "@", so scrub from the first :// to the last "@"
+    of the whitespace-free token; the host and port after it stay readable.
+    find/rfind keep this linear (the regex ://\\S*@ was quadratic)."""
+    token = match.group(0)
+    start = token.find("://")
+    if start < 0:
+        return token
+    at = token.rfind("@")
+    if at < start + 3:
+        return token
+    return token[:start] + "://" + MARK + token[at:]
+
+
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer <token>, Basic <token>
     (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
@@ -85,18 +107,95 @@ def configured_secrets() -> list[str]:
     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
 
 
+def proxy_passwords() -> list[str]:
+    """Passwords in the proxies this process would use (the *_PROXY env vars,
+    else the macOS system setting), raw and percent-decoded, so an error that
+    quotes one outside a URL is still scrubbed."""
+    import urllib.request
+    from urllib.parse import unquote, urlsplit
+
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return []
+    out: set[str] = set()
+    for url in proxies.values():
+        try:
+            password = urlsplit(url if "://" in url else f"//{url}").password
+        except ValueError:
+            continue
+        if password:
+            out |= {password, unquote(password)}
+    return sorted(out)
+
+
 def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
-    """`text` with configured key values, `extra` values and token shapes scrubbed."""
+    """`text` with configured key values, the passwords of the proxies in use,
+    `extra` values, URL credentials and token shapes scrubbed."""
     if not text:
         return text
-    # Longest first across BOTH sources: replacing a short prefix value first
+    text = text[:MAX_SCAN]
+    # Longest first across ALL sources: replacing a short prefix value first
     # would leave the tail of a longer secret it prefixes visible.
+    candidates = (*proxy_passwords(), *extra)
     values = sorted(
-        {*configured_secrets(), *(v for v in extra if v and len(v) >= _MIN_SECRET_LEN)}, key=len, reverse=True
+        {*configured_secrets(), *(v for v in candidates if v and len(v) >= _MIN_SECRET_LEN)}, key=len, reverse=True
     )
     for value in values:
         if value in text:
             text = text.replace(value, MARK)
+    if "://" in text:
+        text = _TOKEN.sub(_scrub_url_credentials, text)
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text
+
+
+_URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>()]+")
+
+
+def _url_origin(match: re.Match[str]) -> str:
+    """A URL cut to scheme://host[:port]: no user, password, path or query."""
+    from urllib.parse import urlsplit
+
+    url = match.group(0)
+    scheme_end = url.find("://")
+    at = url.rfind("@")
+    if at > scheme_end:  # user:password@ (already scrubbed by redact) is dropped
+        url = url[: scheme_end + 3] + url[at + 1 :]
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "[url]"
+    if not host:
+        return "[url]"
+    rest = "/…" if parts.path.strip("/") or parts.query else ""
+    return f"{parts.scheme}://{host}{f':{port}' if port else ''}{rest}"
+
+
+def error_text(exc: BaseException, limit: int = 300) -> str:
+    """One line that names what went wrong in `exc`, safe to show and log.
+
+    Keys, proxy passwords and token shapes are scrubbed (`redact`) before the
+    text is cut, so a key is never left half visible at the limit; every URL is
+    cut to its scheme and host, so a path or query that carries a key never
+    shows; a network error that names no host gets the host it was talking to;
+    a reply that was not JSON says so. Line breaks become spaces."""
+    name = type(exc).__name__
+    detail = str(exc).strip()
+    if name == "JSONDecodeError":
+        detail = f"the reply was not valid JSON ({detail})"
+    try:  # httpx errors carry the request; .request raises when it has none
+        request = getattr(exc, "request", None)
+    except RuntimeError:
+        request = None
+    url = getattr(request, "url", None)
+    host = getattr(url, "host", None) if url is not None else None
+    # A ProviderError's message is written to be shown as is.
+    text = detail if name == "ProviderError" and detail else f"{name}: {detail}" if detail else name
+    if host and host not in detail:
+        text += f" ({host})"
+    text = _URL.sub(_url_origin, redact(text))
+    return " ".join(text.split())[:limit]
