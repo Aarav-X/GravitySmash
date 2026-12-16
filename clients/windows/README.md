@@ -7,8 +7,14 @@ WebSocket like the macOS app does.
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
-freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
+                 [--tts system|off]
+freefall-windows --fake ...      # fake backends, no capture or input posting
 ```
+
+Replies are text-only by default, including in fake runs. Pass `--tts system`
+to also speak them with local SAPI voices. With `--tts off` or no available
+voice, replies still print. See [Spoken replies](../README.md#spoken-replies)
+for an offline example.
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
