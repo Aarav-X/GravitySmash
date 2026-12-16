@@ -729,10 +729,40 @@ pub fn parse_line(
 pub const PIXELS: &str = "pixels";
 pub const NORM1000: &str = "norm1000";
 
-/// 0-1000 grid -> [0, size - 1] pixels (same rule as Gemini computer use).
+/// Map an inclusive grid point to its pixel. The far edge is the last pixel.
 pub fn grid_to_px(value: i64, size: i64) -> i64 {
-    let v = value.clamp(0, GRID - 1);
-    ((v as f64 / GRID as f64 * size as f64) as i64).min(size - 1).max(0)
+    if value <= 0 || size <= 0 {
+        return 0;
+    }
+    if value >= GRID {
+        return size - 1;
+    }
+    // Exact integer floor, widened so a huge frame cannot overflow.
+    (i128::from(value) * i128::from(size) / i128::from(GRID)) as i64
+}
+
+/// Choose the planner coordinate that lands closest to this pixel.
+pub fn px_to_grid(value: i64, size: i64) -> i64 {
+    if !(0..size).contains(&value) {
+        // Preserve off-screen cursor hints. Exact like Python while
+        // |value * GRID| <= 2^53, which covers every 32-bit element point.
+        return round((i128::from(value) * i128::from(GRID)) as f64 / size.max(1) as f64);
+    }
+    let (v, s, g) = (i128::from(value), i128::from(size), i128::from(GRID));
+    if s <= g {
+        // Every pixel is reachable. Round up because grid_to_px rounds down.
+        return ((v * g + s - 1) / s) as i64;
+    }
+    // On larger frames the grid skips pixels. Pick the nearer neighbour.
+    let lo = v * g / s;
+    let left = lo * s / g;
+    if left == v {
+        return lo as i64;
+    }
+    let right = i128::from(grid_to_px(lo as i64 + 1, size));
+    // On a tie, only the lower pixel may be inside an even-sized control
+    // because its centre is computed as start + length // 2.
+    (if v - left <= right - v { lo } else { lo + 1 }) as i64
 }
 
 /// A width or height on the grid -> pixels, at least 1.

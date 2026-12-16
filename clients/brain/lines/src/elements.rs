@@ -12,9 +12,9 @@
 
 use serde_json::{Map, Value};
 
-use freefall_pycompat::text::{is_format_char, is_printable, is_printable_char, len, lower, prefix, round, squash};
+use freefall_pycompat::text::{is_format_char, is_printable, is_printable_char, len, lower, prefix, squash};
 
-use crate::commands::{element_name, quote};
+use crate::commands::{element_name, px_to_grid, quote};
 
 /// What the prompt may carry; the client sends at most this many.
 pub const MAX_ELEMENTS: usize = 150;
@@ -122,8 +122,7 @@ impl ElementTable {
                 get_int(el, "y") + get_int(el, "h").div_euclid(2),
             );
             if space == "norm1000" {
-                cx = round(cx as f64 * 1000.0 / self.width.max(1) as f64);
-                cy = round(cy as f64 * 1000.0 / self.height.max(1) as f64);
+                (cx, cy) = (px_to_grid(cx, self.width), px_to_grid(cy, self.height));
             }
             let name = element_name(&Value::Object(el.clone()));
             let mut line = format!("#{n} {}", element_role(el));
