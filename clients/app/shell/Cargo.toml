@@ -12,6 +12,10 @@ build = "build.rs"
 name = "freefall-app"
 path = "src/main.rs"
 
+[features]
+# Set by `tauri build`: serve the embedded UI (production CSP) instead of devUrl.
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 freefall-app-core.workspace = true
 freefall-client-core.workspace = true

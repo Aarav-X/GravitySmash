@@ -94,9 +94,9 @@ fn list_tasks(app: State<'_, Arc<App>>) -> Vec<TaskInfo> {
 #[tauri::command]
 async fn brain_status(app: State<'_, Arc<App>>, retry: bool) -> Result<BrainStatus, ()> {
     let app = app.inner().clone();
-    Ok(tauri::async_runtime::spawn_blocking(move || ensure_brain(&app, retry))
+    tauri::async_runtime::spawn_blocking(move || ensure_brain(&app, retry))
         .await
-        .map_err(|_| ())?)
+        .map_err(|_| ())
 }
 
 /// Names only: whether each key is set. A stored key is never sent back.
@@ -127,9 +127,16 @@ fn ensure_brain(app: &App, start: bool) -> BrainStatus {
 }
 
 fn show_popover(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(POPOVER) {
-        let _ = w.show();
-        let _ = w.set_focus();
+    match app.get_webview_window(POPOVER) {
+        Some(w) => {
+            let shown = w.show();
+            let _ = w.set_focus();
+            eprintln!("popover: show -> {shown:?}, visible = {:?}", w.is_visible());
+        }
+        None => eprintln!(
+            "popover: no window with label {POPOVER}; windows: {:?}",
+            app.webview_windows().keys().collect::<Vec<_>>()
+        ),
     }
 }
 
