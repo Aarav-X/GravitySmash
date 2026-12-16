@@ -56,6 +56,10 @@ if ! read -r DISPLAY_NUM <"$SCRATCH/display" || [[ ! "$DISPLAY_NUM" =~ ^[0-9]+$ 
 fi
 printf 'Xvfb ready on display :%s\n' "$DISPLAY_NUM"
 export DISPLAY=":$DISPLAY_NUM"
+# GTK prefers Wayland when a compositor socket exists (a desktop session, or
+# the Wayland end-to-end test): the fixtures would open there and never show
+# on Xvfb, so the test waits for windows that never come.
+export GDK_BACKEND=x11
 
 # The accessibility bus (at-spi2-core). The registry daemon starts on demand.
 LAUNCHER=""

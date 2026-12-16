@@ -4,10 +4,17 @@
 //!
 //! Only shared-memory buffers in 32-bit RGB layouts are asked for (no DMA-BUF
 //! modifiers), so the compositor falls back to buffers the CPU can read.
+//! PipeWire does not map them for us (no `MAP_BUFFERS`): it would map a
+//! memfd with the protection the producer's flags give, and
+//! xdg-desktop-portal-wlr leaves out READABLE, so the first read faults.
+//! [`copy_from_fd`] maps each memfd read-only itself.
 //!
 //! Never run on real Linux by its author; it needs libpipewire-0.3 and clang
 //! to build, so it is compiled only where those exist (the Linux CI job).
 
+use std::ffi::c_void;
+use std::os::fd::RawFd;
+use std::os::raw::{c_int, c_long};
 use std::sync::{Arc, Mutex};
 
 use pipewire as pw;
@@ -16,7 +23,7 @@ use pw::spa;
 use pw::spa::param::video::VideoFormat;
 use pw::spa::pod::Pod;
 
-use crate::pixels::PixelFormat;
+use crate::pixels::{self, PixelFormat};
 use crate::portal_dbus::{FrameSource, RawFrame};
 
 type Latest = Arc<Mutex<Option<RawFrame>>>;
@@ -43,6 +50,50 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
     match f {
         VideoFormat::BGRx | VideoFormat::BGRA => Some(PixelFormat::BGRX),
         VideoFormat::RGBx | VideoFormat::RGBA => Some(PixelFormat::RGBX),
+        _ => None,
+    }
+}
+
+const PROT_READ: c_int = 1;
+const MAP_SHARED: c_int = 1;
+
+unsafe extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: c_long) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+}
+
+/// Copies `len` bytes at `start` out of a memfd, mapped read-only just for
+/// the copy. A range past the end of the file is refused, so a short buffer
+/// is skipped instead of faulting.
+pub fn copy_from_fd(fd: RawFd, start: usize, len: usize) -> Option<Vec<u8>> {
+    if fd < 0 {
+        return None;
+    }
+    let file_len = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?.len();
+    let end = pixels::span_in(start, len, file_len)?;
+    // SAFETY: a new read-only shared mapping of the file's first `end`
+    // bytes, which the file holds; unmapped before returning.
+    unsafe {
+        let ptr = mmap(std::ptr::null_mut(), end, PROT_READ, MAP_SHARED, fd, 0);
+        if ptr as isize == -1 || ptr.is_null() {
+            return None;
+        }
+        let out = std::slice::from_raw_parts((ptr as *const u8).add(start), len).to_vec();
+        munmap(ptr, end);
+        Some(out)
+    }
+}
+
+/// The `len` bytes at `offset` of a buffer's data: memory PipeWire gave us
+/// a pointer to, or a memfd.
+fn read(d: &mut spa::buffer::Data, offset: usize, len: usize) -> Option<Vec<u8>> {
+    match d.type_() {
+        spa::buffer::DataType::MemPtr => d.data()?.get(offset..offset.checked_add(len)?).map(<[u8]>::to_vec),
+        spa::buffer::DataType::MemFd => {
+            let raw = d.as_raw();
+            let start = pixels::buffer_start(raw.mapoffset, raw.maxsize, offset, len)?;
+            copy_from_fd(raw.fd as RawFd, start, len)
+        }
         _ => None,
     }
 }
@@ -117,23 +168,21 @@ impl PipeWireFrames {
                             let c = d.chunk();
                             (c.offset() as usize, c.size() as usize, c.stride())
                         };
-                        let Some(bytes) = d.data() else { return };
                         let [w, h] = n.size;
                         let stride = if stride > 0 { stride as usize } else { w as usize * 4 };
-                        let end = offset.saturating_add(size).min(bytes.len());
-                        if w == 0
-                            || h == 0
-                            || end <= offset
-                            || end - offset < stride * (h as usize - 1) + w as usize * 4
-                        {
+                        let Some(need) = pixels::frame_bytes(w as usize, h as usize, stride) else {
+                            return;
+                        };
+                        if size < need {
                             return;
                         }
+                        let Some(data) = read(d, offset, need) else { return };
                         let frame = RawFrame {
                             width: w,
                             height: h,
                             stride,
                             format,
-                            data: bytes[offset..end].to_vec(),
+                            data,
                         };
                         if let Ok(mut l) = shared.lock() {
                             *l = Some(frame);
@@ -211,7 +260,7 @@ impl PipeWireFrames {
                 if let Err(e) = stream.connect(
                     spa::utils::Direction::Input,
                     Some(node),
-                    pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+                    pw::stream::StreamFlags::AUTOCONNECT,
                     &mut params,
                 ) {
                     return fail(&ready_tx, e);
@@ -224,5 +273,27 @@ impl PipeWireFrames {
             .map_err(|e| format!("pipewire thread: {e}"))?;
         ready_rx.recv().map_err(|_| "pipewire thread ended".to_string())??;
         Ok(PipeWireFrames { latest, stop })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_memfd_ranges_without_faulting() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("freefall-pw-test-{}", std::process::id()));
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(&(0u8..100).collect::<Vec<_>>())
+            .unwrap();
+        let f = std::fs::File::open(&path).unwrap();
+        assert_eq!(copy_from_fd(f.as_raw_fd(), 10, 5), Some(vec![10, 11, 12, 13, 14]));
+        // Past the end of the file: skipped, not a SIGBUS.
+        assert_eq!(copy_from_fd(f.as_raw_fd(), 98, 5), None);
+        assert_eq!(copy_from_fd(-1, 0, 5), None);
+        std::fs::remove_file(&path).unwrap();
     }
 }
