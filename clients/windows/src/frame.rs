@@ -50,6 +50,12 @@ pub fn cut_off(content: [i32; 2], buffers: [i32; 2]) -> bool {
     content[0] > buffers[0] || content[1] > buffers[1]
 }
 
+/// A frame's content (`[width, height]`) holds pixels. A minimized window
+/// can send a frame that has none; the last frame with pixels stands.
+pub fn has_pixels(content: [i32; 2]) -> bool {
+    content[0] > 0 && content[1] > 0
+}
+
 fn clamp_rect(r: [f64; 4], w: u32, h: u32) -> Option<[u32; 4]> {
     let x0 = r[0].floor().max(0.0) as i64;
     let y0 = r[1].floor().max(0.0) as i64;
@@ -194,6 +200,16 @@ mod tests {
         assert!(cut_off([900, 379], [522, 379]), "wider");
         assert!(cut_off([522, 640], [522, 379]), "taller");
         assert!(cut_off([900, 300], [522, 379]), "wider and shorter is still cut off");
+    }
+
+    #[test]
+    fn a_frame_without_width_or_height_has_no_pixels() {
+        assert!(has_pixels([522, 379]));
+        assert!(has_pixels([1, 1]));
+        assert!(!has_pixels([0, 379]), "no width");
+        assert!(!has_pixels([522, 0]), "no height");
+        assert!(!has_pixels([0, 0]));
+        assert!(!has_pixels([-1, -1]));
     }
 
     #[test]

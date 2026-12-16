@@ -215,24 +215,27 @@ impl Stream {
             if let Some(f) = self.take() {
                 let read = Self::read(d3d, &f);
                 let _ = f.Close(); // hands the buffer back to the pool
-                let (img, content) = read?;
-                self.last = Some(img);
-                self.waiting = false;
-                let cut_off = frame::cut_off([content.Width, content.Height], [self.size.Width, self.size.Height]);
-                if cut_off && self.regrown != Some(content) {
-                    // The window or monitor grew past the buffers, so this
-                    // frame holds only their part of it. New buffers alone
-                    // would leave it that way until the window next redraws.
-                    // A capture always sends a first frame: start one at the
-                    // new size and wait for it. Once per size, so this cannot
-                    // loop; without that frame the cut-off one stands (still
-                    // only this item's own pixels).
-                    let (pool, session, newest) = Self::start(d3d, &self.item, content)?;
-                    self.close();
-                    (self.pool, self.session, self.newest, self.size) = (pool, session, newest, content);
-                    self.regrown = Some(content);
-                    self.waiting = true;
-                    deadline = Instant::now() + FIRST_FRAME_WAIT;
+                // A minimized window can send a frame with no pixels: the last
+                // frame with pixels stands, and no buffers are made for it.
+                if let Some((img, content)) = read? {
+                    self.last = Some(img);
+                    self.waiting = false;
+                    let cut_off = frame::cut_off([content.Width, content.Height], [self.size.Width, self.size.Height]);
+                    if cut_off && self.regrown != Some(content) {
+                        // The window or monitor grew past the buffers, so this
+                        // frame holds only their part of it. New buffers alone
+                        // would leave it that way until the window next redraws.
+                        // A capture always sends a first frame: start one at the
+                        // new size and wait for it. Once per size, so this cannot
+                        // loop; without that frame the cut-off one stands (still
+                        // only this item's own pixels).
+                        let (pool, session, newest) = Self::start(d3d, &self.item, content)?;
+                        self.close();
+                        (self.pool, self.session, self.newest, self.size) = (pool, session, newest, content);
+                        self.regrown = Some(content);
+                        self.waiting = true;
+                        deadline = Instant::now() + FIRST_FRAME_WAIT;
+                    }
                 }
             }
             if (self.last.is_some() && !self.waiting) || Instant::now() >= deadline {
@@ -245,15 +248,19 @@ impl Stream {
             .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".into())
     }
 
-    /// A frame's pixels and its content size. A window smaller than the
-    /// buffers is read as its content part; a larger one is cut off at them.
-    fn read(d3d: &D3d, f: &Direct3D11CaptureFrame) -> Result<(Bgra, SizeInt32), String> {
+    /// A frame's pixels and its content size, or none when it has no pixels.
+    /// A window smaller than the buffers is read as its content part; a
+    /// larger one is cut off at them.
+    fn read(d3d: &D3d, f: &Direct3D11CaptureFrame) -> Result<Option<(Bgra, SizeInt32)>, String> {
         let content = f.ContentSize().map_err(err("content size"))?;
+        if !frame::has_pixels([content.Width, content.Height]) {
+            return Ok(None);
+        }
         let surface = f.Surface().map_err(err("surface"))?;
         let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
         // SAFETY: the surface wraps a D3D11 texture on our device.
         let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
-        Ok((d3d.read(&texture, content)?, content))
+        Ok(Some((d3d.read(&texture, content)?, content)))
     }
 
     /// Ends the capture (and its border) and hands back the frame still waiting.
