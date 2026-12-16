@@ -53,6 +53,8 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+ACT_LINE_LIMIT = 12
+
 TOOLS = [
     ToolSpec(
         "act",
@@ -60,7 +62,11 @@ TOOLS = [
         {
             "type": "object",
             "properties": {
-                "lines": {"type": "array", "items": {"type": "string"}, "description": "One command per item."}
+                "lines": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": f"One command per item, at most {ACT_LINE_LIMIT} per call.",
+                }
             },
             "required": ["lines"],
         },
@@ -162,6 +168,8 @@ def diff_box(
     return frac, full
 
 
+QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
+
 # Outcome words that mean the line did not run. They also appear inside text
 # the user asked to type, so only the outcome is inspected, never the command.
 _ACT_FAIL = ("denied", "error", "skipped", "busy", "refused")
@@ -197,6 +205,16 @@ def _trailing_group(text: str) -> str | None:
             if depth == 0:
                 return text[i + 1 : -1]
     return None
+
+
+def act_denied(status: str) -> bool:
+    """True when one `act` or `draw` result says the safety gate or the user
+    denied that line: a bare `denied: ...` or the brain's trailing
+    `(denied: ...)` group."""
+    text = (status or "").strip()
+    if text.startswith("denied"):
+        return True
+    return (_trailing_group(text) or "").startswith("denied")
 
 
 def act_failed(status: str) -> bool:
@@ -259,9 +277,17 @@ class LiveAgent:
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
+        # Answers to finished calls by id (the newest 64): a call the
+        # server delivers again, after a reconnect, gets its answer again
+        # and never runs a second time.
+        self._answered: dict[str, dict] = {}
+        self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
+        # Bumped when an act or draw line is denied. A call queued behind the
+        # denied one (waiting on act_lock) sees it change and does not run.
+        self.denials = 0
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
@@ -287,9 +313,16 @@ class LiveAgent:
         await asyncio.gather(*others, return_exceptions=True)
         await self.backend.close()
 
-    def cancel_tools(self) -> None:
-        for t in list(self.tasks):
+    def cancel_tools(self) -> list[asyncio.Task]:
+        """Cancel the running tool calls and return them, so a caller can wait
+        until they have let go of the session. The calling task is left
+        alone: `task stop` is itself a tool and has to finish Session.stop
+        and send its reply."""
+        caller = asyncio.current_task()
+        cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
+        for t in cancelled:
             t.cancel()
+        return cancelled
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
@@ -326,7 +359,10 @@ class LiveAgent:
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
-                if f is not None and prev is not None and idle > self.keepalive_s:
+                # While the client holds frames the newest one may be stale:
+                # never resend it as if it were the screen now.
+                held = getattr(self.s, "frames_held", None) is not None
+                if f is not None and prev is not None and idle > self.keepalive_s and not held:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
@@ -380,6 +416,14 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
+            if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
+                # The same call again (a reconnect that resends it): never a
+                # second click. A running call answers when it finishes.
+                self.repeated_calls += 1
+                self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
+                if ev.call_id in self._answered:
+                    await self._reply(ev, self._answered[ev.call_id])
+                return
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
@@ -389,6 +433,8 @@ class LiveAgent:
                 self.tasks.discard(task)
                 if cid:
                     self._cancelled_calls.discard(cid)
+                    # Cancelled before it answered: still never run again.
+                    self._answered.setdefault(cid, {"ok": False, "error": "cancelled"})
                     if self._tool_tasks.get(cid) is task:
                         self._tool_tasks.pop(cid, None)
 
@@ -417,6 +463,8 @@ class LiveAgent:
                 self.user_text = ""
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
+            # Discard the partial reply before either turn_complete or the next reply arrives.
+            self.agent_text = ""
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
@@ -465,6 +513,10 @@ class LiveAgent:
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
+        if ev.call_id:
+            self._answered[ev.call_id] = result
+            while len(self._answered) > 64:
+                self._answered.pop(next(iter(self._answered)))
         try:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
@@ -540,18 +592,39 @@ class LiveAgent:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        # Refuse an oversized batch before taking the turn or sending a line.
+        # Running only its first lines and reporting success would make the
+        # model retry the whole batch and repeat the part that already ran.
+        if len(lines) > ACT_LINE_LIMIT:
+            return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        batch = tuple(lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
+        denials = self.denials
         async with self.act_lock:
-            for line in lines[:12]:
-                resolved, err = await self._resolve_line(line.strip())
-                if err:
-                    return {"ok": False, "done": done, "error": err}
-                out = await self.s.live_act([resolved])
-                status = out[-1] if out else "no result"
-                done.append(status)
-                self.last_act_t = self.s.clock.now()
-                if act_failed(status):
-                    return {"ok": False, "done": done, "error": status}
+            if self.denials != denials:
+                return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
+            # One turn for the whole batch: a typed request, an instant
+            # command or a delegated task cannot start between two lines
+            # (while the next target is looked up) and act in the middle.
+            with self.s.live_turn() as held:
+                if not held:
+                    return {
+                        "ok": False,
+                        "done": done,
+                        "error": "busy: another action is running (task stop to cancel it)",
+                    }
+                for line in batch:
+                    resolved, err = await self._resolve_line(line.strip())
+                    if err:
+                        return {"ok": False, "done": done, "error": err}
+                    out = await self.s.live_act([resolved])
+                    status = out[-1] if out else "no result"
+                    done.append(status)
+                    self.last_act_t = self.s.clock.now()
+                    if act_failed(status):
+                        if act_denied(status):
+                            self.denials += 1
+                        return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
@@ -578,9 +651,15 @@ class LiveAgent:
                 reason = p.reason if isinstance(p, Rejected) else "not a draw line"
                 return {"ok": False, "error": f"{line!r}: {reason}"}
             ready.append(p.raw)
+        denials = self.denials
         async with self.act_lock:
+            if self.denials != denials:
+                return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
             out = await self.s.live_act(ready)
-        return {"ok": not any("denied" in o or "error" in o or "not drawn" in o for o in out), "done": out}
+            if any(act_denied(o) for o in out):
+                self.denials += 1
+        failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
+        return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:
@@ -590,7 +669,8 @@ class LiveAgent:
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
-        answers = await asyncio.wait_for(self.decider.decide([q], images=[frame]), 8)
+        async with asyncio.timeout(8):
+            answers = await self.decider.decide([q], images=[frame])
         self.metrics.decisions += 1
         p = answers[0].probability if answers else None
         if p is None:
@@ -627,7 +707,7 @@ class LiveAgent:
         if op == "stop":
             await s.stop()
             return {"ok": True}
-        return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.list()][-8:]}
+        return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
     async def _watch_delegate(self, task_id: int) -> None:
         job = self.s.job
