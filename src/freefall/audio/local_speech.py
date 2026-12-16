@@ -270,12 +270,10 @@ def install(
                 finally:
                     part.unlink(missing_ok=True)
 
-
             def read(path: Path) -> Iterable[bytes]:
                 with path.open("rb") as f:
                     while chunk := f.read(CHUNK):
                         yield chunk
-
 
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
             try:
