@@ -140,6 +140,12 @@ fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
     args.text = Some("click".into());
     args.seconds = 5;
     assert_eq!(request(&args).unwrap_err(), "task stopped");
+
+    // Outside dry-run with no target, the demo planner refuses before creating any task.
+    args.mode = Mode::Background;
+    args.text = Some("show me a dry run".into());
+    args.seconds = 1;
+    assert!(request(&args).unwrap_err().contains("dry-run"));
 }
 
 #[test]
@@ -197,7 +203,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
     .map(|s| s.to_string())
     .collect();
     let a = freefall_client_core::runner::parse_args(&args).unwrap();
-    // The user presses Esc twice on the monitor's second poll.
+    // Two startup polls, then the user presses Esc twice while waiting for the task.
     let mut polls = 0;
     let esc = |t| freefall_client_core::safety::UserEvent {
         kind: freefall_client_core::safety::UserEventKind::KeyDown { escape: true },
@@ -208,7 +214,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
         target: freefall_client_core::runner::FAKE_TARGET,
         user_events: Box::new(move || {
             polls += 1;
-            if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
+            if polls == 4 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
