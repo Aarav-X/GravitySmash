@@ -164,11 +164,11 @@ def command(args: dict) -> str:
     if args.get("replay"):
         parts.append("--replay")
     if args.get("planner") == "codex-stub":
-        parts.append(f"--planner codex-stub --codex-start-ms {args['codex_start_ms']:.0f}")
+        parts.append(f"--planner codex-stub --codex-start-ms {str(args['codex_start_ms']).removesuffix('.0')}")
     if args.get("busy_screen"):
         parts.append("--busy-screen")
         if args.get("busy_ms", 250) != 250:
-            parts.append(f"--busy-ms {args['busy_ms']:.0f}")
+            parts.append(f"--busy-ms {str(args['busy_ms']).removesuffix('.0')}")
     if args.get("scenario", "all") != "all":
         parts.append(f"--scenario {args['scenario']}")
     if args.get("runs", 30) != 30:

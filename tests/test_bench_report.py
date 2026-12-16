@@ -44,6 +44,14 @@ def test_command_keeps_nondefault_timings(report):
         assert float(words[words.index(flag) + 1]) == value
 
 
+@pytest.mark.parametrize(("start", "busy"), [("111.375", "98.75"), ("1500", "100")])
+def test_command_preserves_codex_and_busy_timings(report, start, busy):
+    args = dict(planner="codex-stub", codex_start_ms=float(start), busy_screen=True, busy_ms=float(busy))
+    words = report.command(args).split()
+    assert words[words.index("--codex-start-ms") + 1] == start
+    assert words[words.index("--busy-ms") + 1] == busy
+
+
 def test_every_step_has_its_raw_run_and_every_run_is_shown(report):
     shown = {s.run for sec in report.SECTIONS for s in sec.steps}
     on_disk = {p.stem for p in report.RUNS.glob("*.json")}
