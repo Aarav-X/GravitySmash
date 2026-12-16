@@ -56,3 +56,43 @@ def test_a_usable_capture_config_still_loads(tmp_path, monkeypatch):
     path.write_text("fps = 4\njpeg_quality = 70\nmax_edge = 1280\ndisplay = 0\n")
     cfg = load_config(path)
     assert (cfg.fps, cfg.jpeg_quality, cfg.max_edge, cfg.display) == (4.0, 70, 1280, 0)
+
+
+def test_a_negative_change_threshold_is_refused(monkeypatch):
+    # A negative threshold reports every frame as changed: the gate inverted.
+    monkeypatch.setenv("FREEFALL_CHANGE_THRESHOLD", "-1")
+    with pytest.raises(ConfigError, match="change_threshold must be 0 or more"):
+        load_config()
+
+
+def test_a_negative_heartbeat_is_refused(monkeypatch):
+    monkeypatch.setenv("FREEFALL_HEARTBEAT_S", "-1")
+    with pytest.raises(ConfigError, match="heartbeat_s must be 0 or more"):
+        load_config()
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("change_threshold = nan\n", "change_threshold must be 0 or more"),
+        ("change_threshold = -0.5\n", "change_threshold must be 0 or more"),
+        ("heartbeat_s = nan\n", "heartbeat_s must be 0 or more"),
+        ("heartbeat_s = -2\n", "heartbeat_s must be 0 or more"),
+    ],
+)
+def test_the_config_file_cannot_invert_the_change_gate(text, message, tmp_path, monkeypatch):
+    # A NaN threshold never reports a change, so a changed screen is never
+    # sent; a NaN heartbeat never fires, so a still screen never refreshes.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = tmp_path / "freefall.toml"
+    path.write_text(text)
+    with pytest.raises(ConfigError, match=message):
+        load_config(path)
+
+
+def test_zero_still_means_keep_every_frame(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    path = tmp_path / "freefall.toml"
+    path.write_text("change_threshold = 0\nheartbeat_s = 0\n")
+    cfg = load_config(path)
+    assert (cfg.change_threshold, cfg.heartbeat_s) == (0.0, 0.0)
