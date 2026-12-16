@@ -90,3 +90,24 @@ import Testing
     state.tasks = [TaskRecord(id: "t1", title: "Open mail", state: "active", started: Date(), mode: "background")]
     #expect(u.taskRunning)
 }
+
+@MainActor
+@Test func installGateWaitsWhilePendingRequestIsQueuedUntilStopped() {
+    let suite = "ai.freefall.app.update-gate-pending-tests"
+    guard let store = UserDefaults(suiteName: suite) else { return }
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    let u = UpdateController(state: state, appURL: URL(fileURLWithPath: "/nonexistent/Freefall.app"), current: "0.2.0")
+
+    state.status = .connecting
+    state.ask("Open Safari")
+    #expect(!state.pendingText.isEmpty)
+    #expect(u.taskRunning)
+    #expect(UpdateCheck.installGate(taskRunning: u.taskRunning) == .waitForTask(UpdateCheck.stopTaskFirst))
+
+    state.stop()
+    #expect(state.pendingText.isEmpty)
+    #expect(!u.taskRunning)
+    #expect(UpdateCheck.installGate(taskRunning: u.taskRunning) == .ready)
+}

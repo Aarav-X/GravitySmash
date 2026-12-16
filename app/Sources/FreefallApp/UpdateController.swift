@@ -66,7 +66,7 @@ final class UpdateController: NSObject {
     }
 
     var taskRunning: Bool {
-        state.current != nil || state.menuBarActivity.isActive
+        state.current != nil || !state.pendingText.isEmpty || state.menuBarActivity.isActive
     }
 
     func runner() -> UpdateCheck.Runner? {
