@@ -164,6 +164,9 @@ class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Backup planner specs (#137), resolved by the session layer into
+    # `fallback_providers`. Empty: no fallback, behavior unchanged.
+    fallback: tuple[str, ...] = ()
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
@@ -359,6 +362,17 @@ class CommandSink(Protocol):
     def release_all(self) -> list[OSEvent]: ...
 
 
+async def _single_stream(items):
+    for item in items:
+        yield item
+
+
+async def _chain_stream(first, rest):
+    yield first
+    async for chunk in rest:
+        yield chunk
+
+
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -389,8 +403,13 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        fallback_providers=None,
     ):
         self.provider = provider
+        # Backup planners (#137): tried once each when the primary fails
+        # retryably before streaming any token. None/empty = no fallback.
+        self.fallback_providers = list(fallback_providers or [])
+        self._active_provider = provider
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
@@ -1652,6 +1671,45 @@ class Brain:
     def _frames_held_now(self) -> bool:
         return self.frames_held is not None and self.frames_held() is not None
 
+    async def _open_stream_with_fallback(self, messages, images):
+        """Open the planner stream, falling back on retryable pre-token failures (#137).
+
+        Only failures before the first chunk are retried (nothing parsed,
+        nothing dispatched, so re-asking is safe): each fallback provider
+        gets one attempt, in order, and the switch is logged. A fallback
+        whose construction failed (no key) is skipped with a note. Raises
+        the last error when every provider fails retryably; non-retryable
+        errors propagate immediately, exactly as before."""
+        providers = [self.provider, *self.fallback_providers]
+        last_error: Exception | None = None
+        for i, provider in enumerate(providers):
+            try:
+                stream = provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+                # Prime: pull the first chunk so a 429/5xx raised on open
+                # (before any token) is caught here, pre-dispatch.
+                first = await stream.__anext__()
+            except StopAsyncIteration:
+                return provider, _single_stream([])
+            except Exception as exc:
+                from ..providers.base import ProviderError
+
+                retryable = isinstance(exc, ProviderError) and getattr(exc, "retryable", False)
+                if not retryable or i == len(providers) - 1:
+                    raise
+                last_error = exc
+                nxt = providers[i + 1]
+                detail = error_text(exc, limit=200)
+                self.print(f"provider {provider.name} failed ({detail}); falling back to {nxt.name}")
+                self._log(
+                    "provider_fallback",
+                    **{"from": str(provider.name)[:80], "to": str(nxt.name)[:80], "error": detail},
+                )
+                continue
+            return provider, _chain_stream(first, stream)
+        assert last_error is not None  # providers non-empty; loop always raises or returns
+        raise last_error
+
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1771,7 +1829,8 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        active_provider, stream = await self._open_stream_with_fallback(messages, images)
+        self._active_provider = active_provider
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1780,7 +1839,7 @@ class Brain:
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued
-            pt = getattr(self.provider, "timing", None)
+            pt = getattr(active_provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
                 if done_queued:
@@ -1878,7 +1937,7 @@ class Brain:
                     await aclose()
                 except Exception:
                     pass
-        pt = getattr(self.provider, "timing", None)
+        pt = getattr(active_provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
@@ -2325,7 +2384,9 @@ class Brain:
                         f"stopped ({error_text(exc, limit=200)}). Try again, or pick another model."
                     )
                 if self._model_failed:
-                    result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
+                    result.failed_model = str(
+                        getattr(getattr(self, "_active_provider", None) or self.provider, "name", "") or "the model"
+                    )[:80]
                 break
             reread = False
             result.commands += n
