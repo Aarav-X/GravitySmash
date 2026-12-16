@@ -218,17 +218,103 @@ def test_the_planners_kill_switch_ends_a_recovery_wait_promptly():
     asyncio.run(run())
 
 
-def test_another_hold_during_recovery_refuses_the_waiting_action():
+def frame_waiter(monkeypatch, s):
+    waiting = asyncio.Event()
+    wait = s.ring.wait_for
+
+    async def registered(predicate, timeout, poll=None):
+        waiting.set()
+        return await wait(predicate, timeout, poll)
+
+    monkeypatch.setattr(s.ring, "wait_for", registered)
+    return waiting
+
+
+async def report(s, held=False):
+    data = dict(held=[], pointer=dict(x=1, y=1))
+    if held:
+        data["frames_held"] = HELD
+    await s.receive(json.dumps(dict(type="client.state", data=data)))
+
+
+@pytest.mark.parametrize("entry", ["mcp", "live", "insert"])
+@pytest.mark.parametrize("resume", ["held", "cleared", "fresh"])
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_another_hold_during_recovery_refuses_the_waiting_action(monkeypatch, entry, resume, intermediate):
     async def run():
-        async with client("background", target_app="FixtureApp") as (ws, s):
-            await state(ws, frames_held=HELD)
-            await state(ws)
-            work = asyncio.create_task(s.call("act", lines=["click 10 10"]))
-            await asyncio.sleep(0)
-            await state(ws, frames_held=HELD)
-            with pytest.raises(ValueError, match="held:"):
-                await asyncio.wait_for(work, 2)
-            assert not s.pending
+        async with client("dry-run", target_app="FixtureApp") as (ws, s):
+            await report(s, True)
+            await report(s)
+            waiting = frame_waiter(monkeypatch, s)
+            work = (
+                await s.insert_answer("draft")
+                if entry == "insert"
+                else asyncio.create_task(act(s, entry, ["click 10 10"]))
+            )
+            await asyncio.wait_for(waiting.wait(), 2)
+            assert s.ring._waiters and not work.done()
+
+            async def outcome():
+                try:
+                    return None, await work
+                except ValueError as exc:
+                    return str(exc), None
+
+            result = asyncio.create_task(outcome())
+            # Session.receive does not yield for these reports/frames: a clear
+            # and JPEG can both arrive before the notified waiter runs again.
+            await report(s, True)
+            if intermediate:
+                await s.receive(frame(18))
+            if resume != "held":
+                await report(s)
+            if resume == "fresh":
+                await s.receive(frame(19))
+                assert s.frame_hold() is None
+            commands, (error, _) = await finish(ws, result)
+            assert error and error.startswith("held:")
+            assert commands == [] and not s.pending and not s.turn_busy()
+
+            if resume != "fresh":
+                await report(s)
+                await s.receive(frame(19))
+            # A new request may use the recovered frame; the old one was not replayed.
+            commands, _ = await finish(ws, asyncio.create_task(s.call("act", lines=["click 10 10"])))
+            assert len(commands) == 1 and commands[0]["frame_seq"] == 19
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("op", ["observe", "decide", "planner"])
+@pytest.mark.parametrize("intermediate", [False, True])
+def test_recovery_readers_and_planner_can_wait_through_another_hold(monkeypatch, op, intermediate):
+    async def run():
+        async with client("dry-run") as (_, s):
+            await report(s, True)
+            await report(s)
+            waiting = frame_waiter(monkeypatch, s)
+            if op == "planner":
+                request = s.brain(planning=True)._wait_frames()
+            elif op == "decide":
+                request = s.call("decide", questions=[dict(name="saved", kind="predicate", instructions="Saved?")])
+            else:
+                request = s.call("observe")
+            work = asyncio.create_task(request)
+            await asyncio.wait_for(waiting.wait(), 2)
+            assert not work.done()
+            await report(s, True)
+            if intermediate:
+                await s.receive(frame(18))
+            await report(s)
+            await s.receive(frame(19))
+            result = await asyncio.wait_for(work, 2)
+            if op == "observe":
+                assert result["seq"] == 19
+            elif op == "decide":
+                assert result[0]["name"] == "saved"
+            else:
+                assert result is None
+            assert s.frame_hold() is None and not s.acted and not s.pending
 
     asyncio.run(run())
 

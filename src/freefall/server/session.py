@@ -1045,7 +1045,8 @@ class Session:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
 
-    async def fresh(self, *, allow_held=False):
+    async def fresh(self, *, allow_held=False, reject_new_hold=False):
+        generation = self._frame_generation
         while True:
             if self.frames_held is not None:
                 if allow_held:
@@ -1054,12 +1055,19 @@ class Session:
             after = self.fresh_after
             if after is None and self.frame_hold() is None:
                 return
-            if not await self.ring.wait_for(
+            frame = await self.ring.wait_for(
                 lambda f, after=after: (
-                    self.frames_held is not None or (self.frame_hold(f) is None and (after is None or f.t > after))
+                    (reject_new_hold and self._frame_generation != generation)
+                    or self.frames_held is not None
+                    or (self.frame_hold(f) is None and (after is None or f.t > after))
                 ),
                 5,
-            ):
+            )
+            if reject_new_hold and self._frame_generation != generation:
+                raise ValueError(
+                    "held: a new screen hold interrupted this waiting action; observe again before retrying"
+                )
+            if frame is None:
                 raise ValueError("waiting for a fresh frame")
             # Another hold or Stop can land while this wait is pending.
             if self.frames_held is not None or self.fresh_after != after:
@@ -1416,7 +1424,7 @@ class Session:
             if self.frames_held is not None:
                 # The last frame may be stale: nothing acts on it.
                 return [self.held_message()]
-            await self.fresh()
+            await self.fresh(reject_new_hold=True)
             try:
                 return await self.brain().raw(lines)
             finally:
@@ -1446,7 +1454,7 @@ class Session:
         async def run():
             result = []
             try:
-                await self.fresh()
+                await self.fresh(reject_new_hold=True)
                 result = await self.brain().raw(["type " + quote(text)])
                 return result
             except AgentActing as exc:
@@ -1587,7 +1595,7 @@ class Session:
                 self.validate_mode(self.mode)
 
                 async def act():
-                    await self.fresh()
+                    await self.fresh(reject_new_hold=True)
                     return await self.brain().raw(args["lines"])
 
                 self.job = asyncio.create_task(act())
