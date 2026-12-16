@@ -28,10 +28,10 @@
     "ax.elements",
     "live",
     "voice.out",
+    "tutorial",
     "draw",
     "draw.visible",
-    "routines",
-    "tutorial"
+    "routines"
   ],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],

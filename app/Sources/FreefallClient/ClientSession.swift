@@ -245,10 +245,7 @@ public final class ClientSession {
             guard let self, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
-        connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
-        }
+        connection.onClose = { [weak self] why in self?.connectionClosed(why) }
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
             let t = UserInputTap(clock: clock)
@@ -281,6 +278,14 @@ public final class ClientSession {
             self.send(EventType.drawEvent, e)
         }
         installCrashRelease()
+    }
+
+    func connectionClosed(_ why: String) {
+        // The companion replaces the lesson bubble with a recovery notice.
+        // Finish the lesson first so close() leaves that notice on screen.
+        clearTutorial()
+        events.disconnected(why)
+        close()
     }
 
     public func close() {
@@ -698,7 +703,7 @@ public final class ClientSession {
                 // Blocked, or allowed and then not sent after all (stale target,
                 // repeat guard): no click comes, so the Drop goes back now.
                 if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
-                if s.outcome == "block" { overlay?.model.showError(s.reason.map { String($0.prefix(40)) } ?? "Blocked for safety") }
+                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
@@ -740,7 +745,8 @@ public final class ClientSession {
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
-                overlay?.model.showError(e.message)
+                // A plain line that fits; the app puts the whole reason in the answer card.
+                overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
                 events.error(e)
             }
         default:
