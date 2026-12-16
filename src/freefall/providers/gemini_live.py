@@ -34,6 +34,9 @@ DEFAULT_AUDIO_SAMPLE_RATE = 16_000
 MAX_VIDEO_FPS = 1.0
 RESUMPTION_HANDLE_TTL_S = 2 * 60 * 60  # 2 hours per Gemini Live API docs
 DEFAULT_RECV_TIMEOUT_S = 60.0
+# How long close() lets a socket replaced by a rotation finish its close
+# handshake before it drops the connection (websockets waits up to 10 s).
+OLD_SOCKET_CLOSE_WAIT_S = 1.0
 
 
 def build_ws_url(base_url: str = DEFAULT_BASE_URL) -> str:
@@ -246,7 +249,7 @@ class GeminiLiveSession:
         self._rotation_done = asyncio.Event()
         self._rotation_done.set()
         self._rotation_deadline: float | None = None
-        self._closing: set[asyncio.Task[None]] = set()  # replaced sockets still closing
+        self._closing: dict[asyncio.Task[None], Any] = {}  # replaced sockets still closing
         self._last_frame_at: float | None = None
         self._cancel_event = asyncio.Event()
         self._closed = False
@@ -322,11 +325,24 @@ class GeminiLiveSession:
 
     async def close(self) -> None:
         await self._shut()
-        if self._closing:
-            # A socket replaced by a rotation may still be in its close
-            # handshake. asyncio.wait, not gather: cancelling close() must
-            # not cancel those closes.
-            await asyncio.wait(set(self._closing))
+        if not self._closing:
+            return
+        # A socket replaced by a rotation may still be in its close handshake.
+        # asyncio.wait, not gather: cancelling close() must not cancel those
+        # closes. Give them a moment, then drop what is left, so a stalled
+        # server cannot keep Live "on" for the whole websockets close_timeout
+        # and no close outlives the session.
+        _, late = await asyncio.wait(set(self._closing), timeout=OLD_SOCKET_CLOSE_WAIT_S)
+        for task in late:
+            transport = getattr(self._closing.get(task), "transport", None)
+            try:
+                if transport is not None:
+                    transport.abort()
+            except Exception:
+                pass
+            task.cancel()
+        if late:
+            await asyncio.wait(late)
 
     async def _shut(self) -> None:
         """Close the current socket and wake waiting writers. A failed setup
@@ -356,12 +372,13 @@ class GeminiLiveSession:
         The old socket of a rotation can take the whole websockets
         close_timeout (10 s) to close. Its replacement does not wait for that.
         """
+        ws = self._ws
         cm = self._detach_socket()
         if cm is None:
             return
         task = asyncio.get_running_loop().create_task(_exit_quietly(cm))
-        self._closing.add(task)
-        task.add_done_callback(self._closing.discard)
+        self._closing[task] = ws  # close() can drop its connection
+        task.add_done_callback(lambda done: self._closing.pop(done, None))
 
     async def reconnect(self, timing: StreamTiming | None = None) -> bool:
         """Reconnect using the latest valid session resumption handle."""

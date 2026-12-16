@@ -3,7 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from websockets.exceptions import ConnectionClosedOK
@@ -213,6 +213,36 @@ def test_close_waits_for_a_replaced_socket_that_is_still_closing():
             await shut
         first.__aexit__.assert_awaited_once()
         assert all("setup" in json.loads(c.args[0]) for c in new.send.await_args_list)
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_close_drops_a_replaced_socket_whose_close_stalls():
+    """Stopping Live right after a rotation must not wait out the old socket's
+    close_timeout, and no close may keep running after the session."""
+
+    async def run():
+        with patch("freefall.providers.gemini_live.OLD_SOCKET_CLOSE_WAIT_S", 0.05):
+            async with _connected() as (session, first, second):
+                old = first.__aenter__.return_value
+                old.transport = MagicMock()
+                new = second.__aenter__.return_value
+                new.recv.side_effect = [SETUP, '{"serverContent":{}}']
+                closing, release = _slow_close(first)  # never released
+                assert await session.recv_message() == {"serverContent": {}}
+                await closing.wait()
+                old_close = set(session._closing)
+                assert len(old_close) == 1
+                loop = asyncio.get_running_loop()
+                started = loop.time()
+                await session.close()
+                assert loop.time() - started < 0.5
+                old.transport.abort.assert_called_once_with()
+                second.__aexit__.assert_awaited_once()
+                assert all(task.cancelled() for task in old_close)
+                assert not session._closing
+                assert not [t for t in asyncio.all_tasks() if t.get_coro().__name__ == "_exit_quietly"]
+                assert not release.is_set()
 
     asyncio.run(asyncio.wait_for(run(), 2))
 
