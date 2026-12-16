@@ -65,6 +65,14 @@ make_app() {
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi
+  if [ "$name" = "Freefall" ]; then
+    for lproj in Resources/*.lproj; do
+      [ -d "$lproj" ] && cp -R "$lproj" "$app/Contents/Resources/"
+    done
+    for bundle in "$BIN"/Freefall_*.bundle; do
+      [ -d "$bundle" ] && cp -R "$bundle" "$app/Contents/Resources/"
+    done
+  fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
     sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"

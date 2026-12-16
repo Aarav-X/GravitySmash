@@ -19,8 +19,7 @@ public struct CompanionNotice: Equatable, Sendable {
 
     /// `text` on one line within `limit` characters: whole words, then "…".
     public static func fit(_ text: String, limit: Int = limit) -> String {
-        let one = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-            .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        let one = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard one.count > limit else { return one }
         var out = ""
         for word in one.split(separator: " ") {
@@ -29,7 +28,7 @@ public struct CompanionNotice: Equatable, Sendable {
             out = next
         }
         if out.isEmpty { out = String(one.prefix(limit - 1)) }  // one long word
-        while let last = out.last, ",;:-".contains(last) { out.removeLast() }
+        while let last = out.last, ",;:-，；：、".contains(last) { out.removeLast() }
         return out + "…"
     }
 
@@ -38,38 +37,38 @@ public struct CompanionNotice: Equatable, Sendable {
     /// A plain line for an `error` event. Short messages pass as they are;
     /// long ones get a plain summary by code, and the card keeps the message.
     public static func error(code: String, message: String) -> CompanionNotice {
-        let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let msg = L(message.trimmingCharacters(in: .whitespacesAndNewlines))
         if msg.count <= limit, !msg.isEmpty { return CompanionNotice(short: msg, full: msg) }
         let lower = msg.lowercased()
         let short: String
         switch code {
         case "timeout":
-            short = "Took too long, so I stopped"
+            short = L("Took too long, so I stopped")
         case "stuck":
-            short = "Stuck on the same step, so I stopped"
+            short = L("Stuck on the same step, so I stopped")
         case "max_turns":
-            short = "Ran out of steps before finishing"
+            short = L("Ran out of steps before finishing")
         case "unverified":
-            short = "Done, but I could not confirm it"
+            short = L("Done, but I could not confirm it")
         case "instant":
-            short = "That command did not run"
+            short = L("That command did not run")
         case "insert":
-            short = "Insert did not run"
+            short = L("Insert did not run")
         case "audio", "audio_busy", "audio_empty":
-            short = "I could not hear that"
+            short = L("I could not hear that")
         case "capture_start":
-            short = "Screen capture stopped"
+            short = L("Screen capture stopped")
         default:
             if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
-                short = "The model refused the key"
+                short = L("The model refused the key")
             } else if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") {
-                short = "The model is busy or out of quota"
+                short = L("The model is busy or out of quota")
             } else if lower.contains("timed out") || lower.contains("took longer") || lower.contains("timeout") {
-                short = "The model took too long"
+                short = L("The model took too long")
             } else if lower.contains("connect") || lower.contains("network") || lower.contains("offline") {
-                short = "Could not reach the model"
+                short = L("Could not reach the model")
             } else {
-                short = "That did not work"
+                short = L("That did not work")
             }
         }
         return CompanionNotice(short: short, full: msg.isEmpty ? short : msg)
@@ -80,24 +79,31 @@ public struct CompanionNotice: Equatable, Sendable {
     /// Lost the connection; Freefall is trying again by itself.
     public static func reconnecting(reason: String, attempt: Int, of total: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let full = why.isEmpty
+            ? Lf("Freefall lost its connection to the brain. It is reconnecting by itself (try %d of %d). Nothing runs until it is back.",
+                 attempt, total)
+            : Lf("Freefall lost its connection to the brain (%@). It is reconnecting by itself (try %d of %d). Nothing runs until it is back.",
+                 why, attempt, total)
         return CompanionNotice(
-            short: "Lost the brain. Reconnecting",
-            full: "Freefall lost its connection to the brain" + (why.isEmpty ? "" : " (\(why))")
-                + ". It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back.")
+            short: L("Lost the brain. Reconnecting"),
+            full: full)
     }
 
     /// Back after a lost connection.
     public static let reconnected = CompanionNotice(
-        short: "Back online",
-        full: "Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it.")
+        short: L("Back online"),
+        full: L("Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it."))
 
     /// Every try failed: the user decides what next.
     public static func gaveUp(reason: String, tries: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let full = why.isEmpty
+            ? Lf("Freefall could not reach the brain after %d tries. Check Settings > Brain, or ask again to try once more.", tries)
+            : Lf("Freefall could not reach the brain after %d tries (%@). Check Settings > Brain, or ask again to try once more.",
+                 tries, why)
         return CompanionNotice(
-            short: "Can't reach the brain",
-            full: "Freefall could not reach the brain after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
-                + ". Check Settings > Brain, or ask again to try once more.")
+            short: L("Can't reach the brain"),
+            full: full)
     }
 }
 

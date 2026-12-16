@@ -109,9 +109,10 @@ public enum BrainLaunch {
     /// in the app are not pushed to it.
     public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
         let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
+        var note = Lf("Using the brain already running at %@.", brainURL)
         if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
+            note += " " + Lf("Your %@ key is saved in Freefall, but this brain was started outside the app and uses its own environment (%@).",
+                             L(p.name), account)
         }
         return note
     }
@@ -291,8 +292,8 @@ public enum BrainLaunch {
         throw LaunchError.notInstalled
     }
 
-    public static let notInstalledMessage =
-        "Freefall could not find its brain. In the Freefall folder, run: make app"
+    public static let notInstalledMessage = L(
+        "Freefall could not find its brain. In the Freefall folder, run: make app")
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download, not
@@ -301,24 +302,24 @@ public enum BrainLaunch {
         let t = logTail
         if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
             || t.contains("Library not loaded") || t.contains("code signature")) {
-            return "Freefall's built-in brain is damaged. Download Freefall again and replace the app."
+            return L("Freefall's built-in brain is damaged. Download Freefall again and replace the app.")
         }
         if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "The brain's Python setup is incomplete. In the Freefall folder, run: make app"
+            return L("The brain's Python setup is incomplete. In the Freefall folder, run: make app")
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
-            return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."
+            return Lf("Port %d is taken by another program. Quit it, or change the brain URL in Settings.", port)
         }
         if t.contains("must be private") {
-            return "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"
+            return L("The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall")
         }
         if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
+            return L("The brain needs Python 3.11 or newer. Run: make app")
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {
-            return "The brain stopped: \(last.prefix(160))"
+            return Lf("The brain stopped: %@", String(last.prefix(160)))
         }
-        return "The brain did not start. See ~/Library/Logs/Freefall/brain.log"
+        return L("The brain did not start. See ~/Library/Logs/Freefall/brain.log")
     }
 }

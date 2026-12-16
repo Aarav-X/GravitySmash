@@ -1,0 +1,4 @@
+"NSScreenCaptureUsageDescription" = "Freefall 需要查看你的屏幕，才能看到你询问的内容并检查自己的操作。";
+"NSMicrophoneUsageDescription" = "按住通话键时，Freefall 会听取你的语音请求。";
+"NSAppleEventsUsageDescription" = "当你要求 Freefall 操作 Mac 上的应用时，它会使用 Apple Events 控制这些应用。";
+"NSAccessibilityUsageDescription" = "Freefall 使用辅助功能替你点击按钮和输入文字，并在你触碰鼠标或键盘时立即停止。";

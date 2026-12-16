@@ -48,7 +48,11 @@ let package = Package(
     ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
-        .target(name: "FreefallCore", swiftSettings: v5),
+        .target(
+            name: "FreefallCore",
+            resources: [.copy("Resources/zh-Hans.lproj")],
+            swiftSettings: v5
+        ),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "FreefallClient",

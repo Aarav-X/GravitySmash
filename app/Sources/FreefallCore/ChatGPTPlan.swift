@@ -12,8 +12,8 @@ public enum ChatGPTPlan {
     public static let providerName = "ChatGPT plan"
 
     /// The one line shown next to the option.
-    public static let explainer =
-        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in."
+    public static let explainer = L(
+        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in.")
 
     public enum SignIn: Equatable, Sendable {
         case unchecked, missing, chatgpt, apiKey, signedOut, unknown
@@ -21,12 +21,12 @@ public enum ChatGPTPlan {
         /// One plain sentence for Settings and onboarding.
         public var summary: String {
             switch self {
-            case .unchecked: return "Checking for the Codex CLI"
-            case .missing: return "Codex CLI not found. Install it, then run codex login in Terminal."
-            case .chatgpt: return "Codex CLI found, signed in with ChatGPT."
-            case .apiKey: return "Codex is signed in with an API key, not a ChatGPT plan. Run codex login and pick ChatGPT."
-            case .signedOut: return "Codex CLI found but not signed in. Run codex login in Terminal."
-            case .unknown: return "Codex CLI found; could not tell if it is signed in."
+            case .unchecked: return L("Checking for the Codex CLI")
+            case .missing: return L("Codex CLI not found. Install it, then run codex login in Terminal.")
+            case .chatgpt: return L("Codex CLI found, signed in with ChatGPT.")
+            case .apiKey: return L("Codex is signed in with an API key, not a ChatGPT plan. Run codex login and pick ChatGPT.")
+            case .signedOut: return L("Codex CLI found but not signed in. Run codex login in Terminal.")
+            case .unknown: return L("Codex CLI found; could not tell if it is signed in.")
             }
         }
 
