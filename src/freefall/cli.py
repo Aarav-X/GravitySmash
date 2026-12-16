@@ -696,7 +696,9 @@ def cmd_doctor(args) -> int:
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
-        print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
+        mic_unavailable = any(name == "Microphone" and status == "unavailable" for name, status, _ in perms)
+        summary = "Text dry run is ready" if mic_unavailable else "All good"
+        print(f'\n{summary}. Try a safe dry run: freefall run --text "open the Downloads folder"')
     else:
         print(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):
