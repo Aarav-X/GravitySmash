@@ -824,6 +824,7 @@ async def _run_async(args, cfg: Config) -> int:
             if live and monitor.idle_for() < 1.5:
                 brain.interrupt("user input")
         task = tasks.add(text, activate=True)
+        brain.note_task_id = task.id
         tele.event("task_start", task_id=task.id)
         out(f"task #{task.id}: {text}")
         # Signal stop before cancelling a stalled stream. A provider that
