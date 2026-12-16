@@ -82,6 +82,8 @@ class VoicePipeline:
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
     had_final_decision_failure: bool = field(default=False, init=False)
+    # Optional best-effort model load on the first speech in each run.
+    warm_stt: Callable[[], Awaitable[None]] | None = field(default=None, kw_only=True)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
@@ -118,6 +120,7 @@ class VoicePipeline:
         pending: asyncio.Task | None = None
         pending_fired = False
         accept_partials = False
+        warmup: asyncio.Future | None = None
 
         async def partial(pcm: bytes, rate: int) -> None:
             nonlocal pending_fired
@@ -163,6 +166,8 @@ class VoicePipeline:
                 for ev in vad.feed(pcm):
                     if ev.kind == "start":
                         accept_partials = True
+                        if self.warm_stt is not None and warmup is None:
+                            warmup = asyncio.ensure_future(self.warm_stt())
                         last_partial = time.monotonic()
                         self._fired = False
                     elif ev.kind == "speech":
@@ -182,9 +187,11 @@ class VoicePipeline:
             return self.events
         finally:
             accept_partials = False
-            if pending is not None:
-                pending.cancel()
-                await asyncio.gather(pending, return_exceptions=True)
+            # Only the final transcription reports a load failure to the caller.
+            for task in (pending, warmup):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     async def _final(self, pcm: bytes, rate: int, start: float) -> None:
         t0 = time.perf_counter()

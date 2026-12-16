@@ -897,6 +897,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    from .decide.local import LocalDecider
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -916,6 +917,17 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     pipe = VoicePipeline(stt, decider, partial_every_s=cfg.partial_every_s, on_intent=on_intent, on_final=on_final)
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+
+    # The CLI consumes intents and finals only. The built-in local decider
+    # scores intent_complete at 0.5, so a partial can never start this task.
+    if type(decider) is LocalDecider and pipe.act_threshold > 0.5:
+        from .audio import local_speech
+
+        pipe.partial_every_s = float("inf")
+        # The first partial used to load the on-device model while we listened.
+        if isinstance(stt, local_speech.LocalTranscription):
+            pipe.warm_stt = stt.warm
+
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def mic_with_feedback():
