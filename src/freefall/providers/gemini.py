@@ -110,8 +110,16 @@ class GeminiProvider:
                     feedback = ev.get("promptFeedback")
                     if isinstance(feedback, dict) and feedback.get("blockReason"):
                         raise ProviderError("Gemini blocked the prompt")
-                    for cand in ev.get("candidates", []):
-                        for part in cand.get("content", {}).get("parts", []):
+                    candidates = ev.get("candidates", [])
+                    if not isinstance(candidates, list):
+                        raise ProviderError("Gemini sent invalid candidates")
+                    for cand in candidates:
+                        if not isinstance(cand, dict):
+                            raise ProviderError("Gemini sent an invalid candidate")
+                        content = cand.get("content", {})
+                        if not isinstance(content, dict) or not isinstance(content.get("parts", []), list):
+                            raise ProviderError("Gemini sent invalid candidate content")
+                        for part in content.get("parts", []):
                             text = part.get("text")
                             if text and not part.get("thought"):
                                 self.timing.mark_token()
