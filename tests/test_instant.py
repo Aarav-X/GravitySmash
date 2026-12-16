@@ -52,7 +52,9 @@ from ws_test_server import socket_dir, ws_connection
         ("press return", "press", dict(keys=("return",))),
         ("click", "click", dict(count=1, button="left")),
         ("double click", "click", dict(count=2)),
+        ("double\tclick", "click", dict(count=2)),
         ("right-click here", "click", dict(button="right")),
+        ("right\u00a0click", "click", dict(button="right")),
         ("type hello world", "type", dict(text="hello world")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("open Safari", "open", dict(text="Safari")),
@@ -78,7 +80,6 @@ def test_grammar_matches(text, kind, extra):
     [
         "find the cheapest flight to Lisbon",
         "open settings and turn on dark mode",
-        "open a new tab",
         "open the browser window again",
         "open sample project VS Code",
         "open the file in Preview",
@@ -120,9 +121,43 @@ def test_window_lookup_does_not_swallow_other_tasks(text):
     assert instant.match(text, window_focus=True) is None
 
 
+def test_window_focus_respects_browser_shortcut_scope():
+    assert instant.match("open a new tab", window_focus=True, app="Safari", platform="macos") == instant.Intent(
+        "press", keys=("cmd", "t")
+    )
+    assert instant.match("open a new tab", window_focus=True, app="Mail", platform="macos") is None
+
+
 def test_vscode_open_name_is_specific_to_the_mac_client():
     assert instant.match("open VS Code", platform="linux").text == "VS Code"
     assert instant.match("open VS Code", platform="windows").text == "VS Code"
+
+
+@pytest.mark.parametrize("gap", [" \t\u00a0", " " * 600], ids=["mixed", "padded"])
+def test_strip_only_the_separators_of_trailing_words(gap):
+    assert instant.match(f"open my Rain  Notes{gap}APP,{gap}Please.!") == instant.Intent("open", text="Rain  Notes")
+    assert instant.match(f"open the Downloads{gap}folder{gap}application") == instant.Intent("open", text="Downloads")
+    assert instant.match(f"press the ctrl+t{gap}keys{gap}please") == instant.Intent("press", keys=("control", "t"))
+    assert instant.match(f'type "hello  there"{gap}please') == instant.Intent("type", text="hello  there")
+    assert instant.match(f"scroll down,,{gap}please!") is None
+
+
+def test_padded_requests_match_or_fall_through_promptly():
+    # Pasted columns can contain long runs of spaces. As in the safety
+    # timing test, take the best of three to tolerate a busy runner.
+    gap = " " * 1900
+    elapsed = []
+    for _ in range(3):
+        start = time.perf_counter()
+        assert instant.match(f'type "A{gap}B"') == instant.Intent("type", text=f"A{gap}B")
+        assert instant.match(f"press ctrl{gap}t") == instant.Intent("press", keys=("control", "t"))
+        assert instant.match(f"open Downloads{gap}folder", window_focus=True) == instant.Intent(
+            "open", text="Downloads"
+        )
+        assert instant.match(f"open Notes{gap}and type hello") is None
+        assert instant.match(f"scroll down,{gap}please continue") is None
+        elapsed.append(time.perf_counter() - start)
+    assert min(elapsed) < 0.05, elapsed
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
@@ -500,6 +535,9 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
         return Planner()
 
     monkeypatch.setattr("freefall.server.session.get_provider", provider)
+    monkeypatch.setenv(
+        "OPENAI_API_KEY", "test-key"
+    )  # stand-in planner: no real key, but a task's start checks that one is set (missing_key)
 
     async def run():
         async with client("dry-run", decider="fake") as (ws, s):
