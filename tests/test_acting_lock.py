@@ -3,6 +3,7 @@ follow-up): a second live run refuses while another one holds the lock,
 however it was started."""
 
 import asyncio
+import errno
 import os
 import subprocess
 import sys
@@ -161,3 +162,47 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
     assert "Another Freefall agent is acting" in capsys.readouterr().err
+
+
+def test_a_filesystem_that_cannot_lock_refuses_in_plain_words(monkeypatch, capsys):
+    # A home folder on a network share with locking turned off raises ENOLCK,
+    # which is not "another run holds it": the run has to refuse, and say why,
+    # instead of failing with a traceback nobody can act on.
+    acted = []
+
+    def no_locks(fd, op):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(acting.fcntl, "flock", no_locks)
+    with pytest.raises(acting.LockUnavailable, match="cannot lock its acting file"):
+        with acting.acting():
+            acted.append(True)
+    assert acted == []  # nothing acted without the lock
+
+    async def refused(args, cfg):
+        with acting.acting():
+            pass
+
+    monkeypatch.setattr(cli, "_run_async", refused)
+    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
+    assert cli.cmd_run(args) == 2
+    err = capsys.readouterr().err
+    assert "can hold file locks" in err and "Traceback" not in err
+
+
+def test_an_interrupted_lock_call_is_tried_again(monkeypatch):
+    # flock gives up with EINTR when a signal arrives; the lock is free, so a
+    # second call takes it. Refusing there would blame the user's folder.
+    calls = []
+    real_flock = acting.fcntl.flock
+
+    def interrupted_once(fd, op):
+        calls.append(op)
+        if len(calls) == 1:
+            raise OSError(errno.EINTR, "Interrupted system call")
+        return real_flock(fd, op)
+
+    monkeypatch.setattr(acting.fcntl, "flock", interrupted_once)
+    with acting.acting():
+        pass
+    assert len(calls) == 2
