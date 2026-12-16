@@ -169,6 +169,30 @@ def test_backend_factory_selects_by_platform():
     assert isinstance(make_input_backend(True), WindowsBackend)
 
 
+@pytest.mark.parametrize(
+    "text, returns",
+    [
+        ("中" * 19 + "\r\nnext", 1),
+        ("x" * 39 + "\r\n", 1),
+        ("x" * 19 + "\r\n" + "y" * 17 + "\r\nend", 2),
+        ("x" * 19 + "\rA\nB", 2),
+    ],
+)
+def test_type_posts_one_return_per_line_break_across_chunks(backend, text, returns):
+    from freefall.act import windows as W
+    from freefall.act.events import TYPE_CHUNK, HeldState, plan_events
+    from freefall.commands import parse_line, quote
+
+    b, sent = backend
+    events = plan_events(parse_line("type " + quote(text)), None, HeldState())
+    assert "".join(e.text for e in events) == text
+    for event in events:
+        assert 0 < len(event.text) <= TYPE_CHUNK
+        b.post(event)
+    flags = [i.ki.dwFlags for batch in sent for i in batch if i.ki.wVk == W.VK_NAMES["return"]]
+    assert flags == [0, W.KEYEVENTF_KEYUP] * returns
+
+
 def test_unicode_newlines_and_tabs_use_virtual_keys(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent
