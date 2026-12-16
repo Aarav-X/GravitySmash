@@ -17,6 +17,7 @@ use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_BTNFACE, CreateSolidBrush, DEFAULT_GUI_FONT, DeleteObject, Ellipse, EndPaint, FillRect,
     GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
@@ -30,6 +31,10 @@ use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -155,9 +160,53 @@ fn brain_up() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
+/// A brain this app started, in a job that ends its whole process tree when
+/// dropped or when the app exits for any reason (a venv's python.exe is a
+/// launcher that starts the real interpreter as a child).
+struct Brain {
+    child: Child,
+    job: HANDLE,
+}
+
+impl Brain {
+    fn exited(&mut self) -> bool {
+        self.child.try_wait().map(|s| s.is_some()).unwrap_or(true)
+    }
+}
+
+impl Drop for Brain {
+    fn drop(&mut self) {
+        // SAFETY: our own job handle, closed once: KILL_ON_JOB_CLOSE ends the tree.
+        unsafe {
+            let _ = CloseHandle(self.job);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn kill_on_close_job() -> Result<HANDLE, String> {
+    // SAFETY: a new unnamed job; the limit struct is sized for the call.
+    unsafe {
+        let job = CreateJobObjectW(None, None).map_err(|e| format!("brain job: {e}"))?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Err(e) = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as *const std::ffi::c_void,
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) {
+            let _ = CloseHandle(job);
+            return Err(format!("brain job: {e}"));
+        }
+        Ok(job)
+    }
+}
+
 /// Use a running brain as is (its own keys); otherwise start one with the
 /// saved model and only that model's key, as its environment.
-fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Child>, String> {
+fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>, String> {
     if brain_up() {
         return Ok(None);
     }
@@ -174,21 +223,33 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Child>,
     }
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = cmd
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("brain: {e}"))?;
+    let job = kill_on_close_job()?;
+    let child = match cmd.creation_flags(CREATE_NO_WINDOW).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            // SAFETY: our own job, unused.
+            unsafe {
+                let _ = CloseHandle(job);
+            }
+            return Err(format!("brain: {e}"));
+        }
+    };
+    let mut brain = Brain { child, job };
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the child's process handle, alive while `brain.child` is. The
+    // launcher's own children start after this and join the job too.
+    unsafe { AssignProcessToJobObject(job, HANDLE(brain.child.as_raw_handle())) }
+        .map_err(|e| format!("brain job: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if brain_up() {
-            return Ok(Some(child));
+            return Ok(Some(brain));
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Ok(Some(status)) = brain.child.try_wait() {
             return Err(format!("The brain stopped at start ({status}). Run freefall doctor."));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    let _ = child.kill();
     Err("The brain did not start within 30 s.".into())
 }
 
@@ -208,15 +269,14 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             )));
         }
     };
-    let mut brain: Option<Child> = None;
+    let mut brain: Option<Brain> = None;
     let mut client: Option<Client<WsTransport>> = None;
     let mut active = false;
+    // A push to talk that could not connect: its other chunks do not retry.
+    let mut talk_failed = false;
     let mut last_frame = Instant::now();
-    let connect = |settings: &Settings, brain: &mut Option<Child>| -> Result<Client<WsTransport>, String> {
-        if brain
-            .as_mut()
-            .is_none_or(|b| b.try_wait().map(|s| s.is_some()).unwrap_or(true))
-        {
+    let connect = |settings: &Settings, brain: &mut Option<Brain>| -> Result<Client<WsTransport>, String> {
+        if brain.as_mut().is_none_or(Brain::exited) {
             *brain = ensure_brain(settings, &ui)?;
         }
         let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
@@ -255,7 +315,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 Err(_) => break,
             },
         };
-        let start = |client: &mut Option<Client<WsTransport>>, brain: &mut Option<Child>| {
+        let start = |client: &mut Option<Client<WsTransport>>, brain: &mut Option<Brain>| {
             if client.is_none() {
                 match connect(&settings, brain) {
                     Ok(c) => *client = Some(c),
@@ -278,7 +338,10 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 }
             }
             Some(ToWorker::Audio(pcm)) => {
-                start(&mut client, &mut brain);
+                if client.is_none() && !talk_failed {
+                    start(&mut client, &mut brain);
+                    talk_failed = client.is_none();
+                }
                 if let Some(c) = client.as_mut()
                     && let Err(e) = c.send_audio(&pcm)
                 {
@@ -286,6 +349,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 }
             }
             Some(ToWorker::AudioEnd(pointer)) => {
+                talk_failed = false;
                 if let Some(c) = client.as_mut() {
                     match c.capture_once().and_then(|_| c.end_audio(pointer)) {
                         Ok(()) => (active, last_frame) = (true, Instant::now()),
@@ -310,8 +374,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 let restart = s.model != settings.model;
                 settings = s;
                 client = None;
-                if restart && let Some(mut b) = brain.take() {
-                    let _ = b.kill();
+                if restart {
+                    brain = None; // its job ends the old brain
                 }
             }
             None => {}
@@ -353,9 +417,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             last_frame = Instant::now();
         }
     }
-    if let Some(mut b) = brain {
-        let _ = b.kill();
-    }
+    drop(brain);
 }
 
 // --------------------------------------------------------------- push to talk
@@ -1169,7 +1231,7 @@ fn run_inner() -> Result<(), String> {
     };
     let worker_settings = settings.clone();
     let poster: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(post.clone());
-    std::thread::spawn(move || worker(worker_rx, post, worker_settings));
+    let worker_thread = std::thread::spawn(move || worker(worker_rx, post, worker_settings));
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
             main,
@@ -1208,5 +1270,7 @@ fn run_inner() -> Result<(), String> {
             DispatchMessageW(&msg);
         }
     }
+    // Quit was sent on WM_DESTROY: wait for the worker to stop the brain it started.
+    let _ = worker_thread.join();
     Ok(())
 }
