@@ -22,7 +22,7 @@ use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
-use crate::pixels::{self, Canvas, PixelFormat};
+use crate::pixels::{self, Canvas};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
 
 fn e<E: std::fmt::Display>(err: E) -> String {
@@ -168,8 +168,8 @@ impl Portal {
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
-        if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
-            return Err("Private mode needs a window, and a whole screen was picked".into());
+        if private {
+            portal::validate_private_source(&stream)?;
         }
         let fd: OwnedFd = self
             .conn
@@ -295,18 +295,12 @@ impl Drop for PortalSession {
 
 // ------------------------------------------------------------------ frames
 
-/// The newest frame PipeWire delivered.
-#[derive(Debug, Clone)]
-pub struct RawFrame {
-    pub width: u32,
-    pub height: u32,
-    pub stride: usize,
-    pub format: PixelFormat,
-    pub data: Vec<u8>,
-}
+pub use crate::frames::RawFrame;
 
 pub trait FrameSource {
-    fn latest(&self) -> Option<RawFrame>;
+    fn latest(&self) -> Result<Option<RawFrame>, String>;
+    fn latest_size(&self) -> Result<Option<[u32; 2]>, String>;
+    fn wait_frame(&self, timeout: Duration) -> Result<RawFrame, String>;
 }
 
 /// Capture over a portal stream.
@@ -315,23 +309,42 @@ pub struct PortalCapture {
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    /// Last known valid frame dimensions, so `display_bounds` remains defined
+    /// during a resize or after stream termination and `grab` surfaces the real
+    /// stream error instead of `"unknown display"`.
+    last_size: [u32; 2],
+    /// Frame snapshot captured by [`Capture::refresh`] so `display_bounds`,
+    /// `windows`, and `grab` all observe the same frame dimensions in one cycle.
+    pending: Option<Result<RawFrame, String>>,
 }
 
 impl PortalCapture {
-    pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
-        PortalCapture {
+    /// Wait for the stream's first valid frame so display dimensions and scale
+    /// are known before the session starts.
+    pub fn new(
+        session: Rc<PortalSession>,
+        frames: Box<dyn FrameSource>,
+        target: Option<TargetBinding>,
+    ) -> Result<Self, String> {
+        let first = frames.wait_frame(portal::FIRST_FRAME_TIMEOUT)?;
+        Ok(PortalCapture {
             session,
             frames,
             target,
+            last_size: [first.width, first.height],
+            pending: None,
+        })
+    }
+
+    fn frame_size(&self) -> [u32; 2] {
+        if let Some(Ok(ref f)) = self.pending {
+            return [f.width, f.height];
         }
+        self.frames.latest_size().ok().flatten().unwrap_or(self.last_size)
     }
 
-    fn frame_size(&self) -> Option<[u32; 2]> {
-        self.frames.latest().map(|f| [f.width, f.height])
-    }
-
-    fn bounds(&self) -> Option<[f64; 4]> {
-        let b = self.session.stream.bounds(self.frame_size())?;
+    fn bounds_for(&self, size: [u32; 2]) -> Option<[f64; 4]> {
+        let b = self.session.stream.bounds(Some(size))?;
         // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
             [0.0, 0.0, b[2], b[3]]
@@ -339,12 +352,27 @@ impl PortalCapture {
             b
         })
     }
+
+    fn bounds(&self) -> Option<[f64; 4]> {
+        self.bounds_for(self.frame_size())
+    }
 }
 
 impl Capture for PortalCapture {
+    fn refresh(&mut self) {
+        let next = self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT);
+        if let Ok(ref frame) = next {
+            self.last_size = [frame.width, frame.height];
+        }
+        self.pending = Some(next);
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
-        let Some(b) = self.bounds() else { return Vec::new() };
-        let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
+        let size = self.frame_size();
+        let Some(b) = self.bounds_for(size) else {
+            return Vec::new();
+        };
+        let scale = size[0] as f64 / b[2];
         vec![DisplayInfo {
             id: 1,
             width_pt: b[2],
@@ -360,14 +388,18 @@ impl Capture for PortalCapture {
 
     fn windows(&self) -> Vec<WindowInfo> {
         match self.target {
-            Some(t) => portal::private_window(&self.session.stream, t, self.frame_size()),
+            Some(t) => portal::private_window(&self.session.stream, t, Some(self.frame_size())),
             None => Vec::new(),
         }
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        let bounds = self.bounds().ok_or("unknown stream size")?;
+        let f = match self.pending.take() {
+            Some(res) => res?,
+            None => self.frames.wait_frame(portal::REFRESH_FRAME_TIMEOUT)?,
+        };
+        self.last_size = [f.width, f.height];
+        let bounds = self.bounds_for([f.width, f.height]).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,
