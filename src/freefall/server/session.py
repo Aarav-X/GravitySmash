@@ -968,9 +968,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
         if vendor == "nexus" and self.cfg.api_key_source(vendor) == NEXUS_KEYCHAIN_SOURCE:
-            # Only this refresh runs off the loop: the lookup above blocks when
-            # no key is cached, because an await here could miss a stop. A key
-            # changed by `nexus login` is used from the next task on.
+            # Refresh off the loop; a rotated key applies from the next task.
             asyncio.get_running_loop().run_in_executor(None, refresh_nexus_keychain_key)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):

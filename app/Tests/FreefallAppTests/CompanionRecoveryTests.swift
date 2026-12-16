@@ -102,7 +102,7 @@ struct CompanionRecoveryTests {
         s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
         watch.cancel()
         #expect(state.label == .listening)
-        #expect(shown == [.idle])  // never Listening on the way: VoiceOver would announce it
+        #expect(shown == [.idle])  // no Listening in between
 
         state.listening = true
         s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Thinking"]))

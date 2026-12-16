@@ -114,8 +114,7 @@ public final class ClientSession {
     /// in Settings silences the session that is already open.
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
     public var events = SessionEvents()
-    /// The brain calls its resting state Listening; the overlay says so only
-    /// while this is true.
+    /// Overlay shows Listening only while the microphone is open.
     public var microphoneOpen: () -> Bool = { true }
     public let clock = SessionClock()
     public let executor: Executor

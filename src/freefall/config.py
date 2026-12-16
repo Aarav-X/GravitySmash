@@ -132,14 +132,12 @@ _nexus_key: str | None = None
 
 
 def nexus_keychain_key() -> str | None:
-    """The key the Nexus CLI stored at `nexus login` (macOS Keychain), kept
-    in memory once found: the brain asks for it on its event loop."""
+    """The key the Nexus CLI stored at `nexus login`, cached after lookup."""
     return _nexus_key or refresh_nexus_keychain_key()
 
 
 def refresh_nexus_keychain_key() -> str | None:
-    """Read the Keychain again (blocks up to 2 s). A read that fails without
-    an answer, such as a locked Keychain, keeps the key already found."""
+    """Read the Keychain again; a failed read keeps the cached key."""
     global _nexus_key
     if sys.platform != "darwin":
         return None
