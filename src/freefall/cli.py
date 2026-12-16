@@ -745,7 +745,7 @@ async def _run_async(args, cfg: Config) -> int:
         tele = Telemetry(cfg.runs_dir, clock)
     except OSError as exc:  # e.g. started in C:\Program Files or /, which the user cannot write
         # Another working folder only helps a relative runs_dir (the default),
-        # not one with a root or drive (\\data on Windows has no drive).
+        # not one with a root or a drive (/data has no drive on Windows).
         fix = (
             "pass --runs-dir with a folder you can write to"
             if Path(cfg.runs_dir).anchor
