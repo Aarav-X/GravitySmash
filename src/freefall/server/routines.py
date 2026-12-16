@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
-from ..tasks.routines import Routine
+from ..tasks.routines import Routine, RoutineError
 from .dispatch import recoverable
 
 
@@ -12,21 +12,31 @@ def _key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
+MAX_ROUTINES = 32
+
+
 def catalog(data: dict) -> dict[str, Routine]:
     rows = data.get("routines")
-    if not isinstance(rows, list) or len(rows) > 32:
-        raise ValueError("invalid routine list")
+    if not isinstance(rows, list):
+        raise RoutineError("routines: expected a list of named routines")
+    if len(rows) > MAX_ROUTINES:
+        raise RoutineError(f"routines: at most {MAX_ROUTINES} named routines (this set has {len(rows)})")
     result = {}
-    for row in rows:
+    first: dict[str, int] = {}
+    for position, row in enumerate(rows, 1):
+        where = f"routine {position}"
         if not isinstance(row, dict) or set(row) != {"name", "plan"}:
-            raise ValueError("invalid named routine")
+            raise RoutineError(f"{where}: expected exactly name and plan")
         name = row["name"]
-        if not isinstance(name, str) or len(name) > 80 or not name.isprintable() or not _key(name):
-            raise ValueError("invalid routine name")
+        if not isinstance(name, str) or not name.isprintable() or not _key(name):
+            raise RoutineError(f"{where}: the name must be printable text with at least one word")
+        if len(name) > 80:
+            raise RoutineError(f"{where}: the name is {len(name)} characters; at most 80")
         key = _key(name)
-        if key in result:
-            raise ValueError("duplicate routine name")
-        result[key] = Routine.read(row["plan"])
+        if key in first:
+            raise RoutineError(f"{where} ({name!r}): the name is already used by routine {first[key]}")
+        first[key] = position
+        result[key] = Routine.read(row["plan"], where=f"{where} ({name!r})")
     return result
 
 
