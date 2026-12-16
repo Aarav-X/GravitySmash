@@ -7,14 +7,14 @@
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
-//! scripted accessibility tree, input recorder). It stays silent unless
+//! scripted accessibility tree, input recorder). All runs stay silent unless
 //! explicitly given `--tts system`. A headless client denies every confirmation.
 
 use std::time::{Duration, Instant};
 
 use crate::backend::{Backends, Speech};
 use crate::fakes;
-use crate::privacy::{CaptureScope, TargetBinding};
+use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::safety::{UserEvent, UserEventKind};
 use crate::session::{Client, ClientConfig, UserMonitor};
@@ -94,8 +94,9 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
 };
 
 impl Args {
-    fn system_speech(&self) -> bool {
-        self.tts == Some(Tts::System) || (!self.fake && self.tts.is_none())
+    /// Replies are text-only unless the user opts into local speech.
+    pub fn system_speech(&self) -> bool {
+        self.tts == Some(Tts::System)
     }
 }
 
@@ -219,8 +220,19 @@ pub fn run_with_speech(
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
+        // Select once. Capture still checks the bound instance on every frame.
+        let display = if cfg.platform.as_deref() == Some("windows") {
+            match backends.capture.displays().as_slice() {
+                [] => return Err("no display".into()),
+                [only] => only.id,
+                displays => private_display(hooks.target, displays, &backends.capture.windows())
+                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+            }
+        } else {
+            1
+        };
         cfg.scope = CaptureScope::Private {
-            display: 1,
+            display,
             binding: hooks.target,
             name: name.clone(),
         };
@@ -455,8 +467,9 @@ mod tests {
     }
 
     #[test]
-    fn speech_is_local_by_default_and_fake_runs_stay_silent() {
-        assert!(parse_args(&[]).unwrap().system_speech());
+    fn speech_requires_explicit_opt_in() {
+        assert!(!parse_args(&[]).unwrap().system_speech());
+        assert!(parse_args(&s(&["--tts", "system"])).unwrap().system_speech());
         assert!(!parse_args(&s(&["--fake"])).unwrap().system_speech());
         assert!(!parse_args(&s(&["--tts", "off"])).unwrap().system_speech());
         assert!(parse_args(&s(&["--fake", "--tts", "system"])).unwrap().system_speech());

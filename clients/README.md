@@ -83,9 +83,10 @@ Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
 
 ## Spoken replies
 
-Windows speaks each `say` line with local SAPI voices. Use `--tts off`
-for text only. Replies still print if no voice is available. Linux stays
-silent until it has a speech backend.
+Replies are text-only by default. On Windows, pass `--tts system` to
+speak each `say` line with local SAPI voices. With `--tts off` or no
+available voice, replies still print. Linux stays silent until it has a
+speech backend.
 
 If both US English and Simplified Chinese voices are installed and one is
 the default, the client chooses one voice per line. Lines with Han characters

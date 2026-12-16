@@ -236,8 +236,13 @@ fn spoken_replies_finish_or_stop_after_the_terminal_output() {
     let Some(b) = scripted_brain("fake:speech") else {
         return;
     };
-    for (mode, cancel) in [("off", false), ("system", false), ("system", true)] {
-        let args = ["--fake", "--brain", &b.url, "--text", "two replies", "--tts", mode].map(str::to_owned);
+    for (mode, cancel) in [("", false), ("off", false), ("system", false), ("system", true)] {
+        // Exercise the non-fake default too, with only in-memory backends and hooks.
+        let mut args = vec!["--brain", &b.url, "--text", "two replies"];
+        if !mode.is_empty() {
+            args.extend(["--fake", "--tts", mode]);
+        }
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
         let voice = fakes::FakeSpeech::default();
         let calls = voice.calls.clone();
         let playing = voice.playing.clone();
