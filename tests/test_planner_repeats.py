@@ -115,3 +115,13 @@ def test_dry_run_stops_when_the_plan_starts_over():
     result = asyncio.run(brain.run("open the browser"))
     assert result.status == "done" and len(provider.calls) == 2
     assert sum("repeated" in c or "skipped" in c for c in brain.confirmed) == 2  # only `press win` ran twice
+
+
+def test_the_same_thing_is_opened_only_once():
+    plan = 'open "https://youtube.com"\n'
+    again = 'open "https://www.youtube.com/"\n'
+    brain, provider, _, _ = _live([plan, again, plan, plan], max_turns=6)
+    brain.cfg.dry_run = True
+    result = asyncio.run(brain.run("open youtube and nothing else"))
+    assert result.status == "done" and len(provider.calls) == 3
+    assert sum("skipped" in c for c in brain.confirmed) == 2

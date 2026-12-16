@@ -133,8 +133,15 @@ def test_brazilian_portuguese_requests_ask(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["abra a calculadora", "abra o gerenciador de arquivos", "escreva bom dia", "clique no botão do menu",
-     "role a página para baixo", "pesquise o tempo em Porto Alegre", "abra meus documentos"],
+    [
+        "abra a calculadora",
+        "abra o gerenciador de arquivos",
+        "escreva bom dia",
+        "clique no botão do menu",
+        "role a página para baixo",
+        "pesquise o tempo em Porto Alegre",
+        "abra meus documentos",
+    ],
 )
 def test_brazilian_portuguese_everyday_requests_stay_safe(text):
     assert risk_level(text) == 0.0
