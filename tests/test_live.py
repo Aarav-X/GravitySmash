@@ -1406,3 +1406,80 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_stop_during_start_closes_agent_and_never_publishes_live_state(monkeypatch):
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+    orig_connect = FakeLiveBackend.connect
+    orig_close = FakeLiveBackend.close
+    closed = 0
+
+    async def slow_connect(self, system_prompt, tools):
+        connecting.set()
+        await release.wait()
+        await orig_connect(self, system_prompt, tools)
+
+    async def tracked_close(self):
+        nonlocal closed
+        closed += 1
+        await orig_close(self)
+
+    monkeypatch.setattr(FakeLiveBackend, "connect", slow_connect)
+    monkeypatch.setattr(FakeLiveBackend, "close", tracked_close)
+
+    async def run():
+        s, _ = local_session()
+        emitted = []
+
+        async def emit(kind, **data):
+            emitted.append((kind, data))
+
+        s.emit = emit
+        try:
+            starter = asyncio.create_task(s.live_start())
+            await asyncio.wait_for(connecting.wait(), 1)
+            await s.live_stop()
+            release.set()
+            await asyncio.wait_for(starter, 1)
+            assert s.live is None
+            assert closed == 1
+            assert not any(k == "live.state" and d.get("on") is True for k, d in emitted), emitted
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_concurrent_live_start_only_starts_one_backend(monkeypatch):
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+    orig_connect = FakeLiveBackend.connect
+    connects = 0
+
+    async def slow_connect(self, system_prompt, tools):
+        nonlocal connects
+        connects += 1
+        connecting.set()
+        await release.wait()
+        await orig_connect(self, system_prompt, tools)
+
+    monkeypatch.setattr(FakeLiveBackend, "connect", slow_connect)
+
+    async def run():
+        s, _ = local_session()
+        try:
+            first = asyncio.create_task(s.live_start())
+            await asyncio.wait_for(connecting.wait(), 1)
+            second = asyncio.create_task(s.live_start())
+            await asyncio.wait_for(second, 1)
+            release.set()
+            await asyncio.wait_for(first, 1)
+            assert connects == 1
+            assert s.live is not None
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(run())

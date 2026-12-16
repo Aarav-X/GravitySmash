@@ -278,6 +278,8 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        self._live_starting = False
+        self._live_gen = 0
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -1246,66 +1248,76 @@ class Session:
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
-        if self.live is not None or self.guard_tripped():
+        if self.live is not None or self._live_starting or self.guard_tripped():
             return
-        cfg = self.cfg
-        if provider is not None and not isinstance(provider, str):
-            raise ValueError("invalid live provider")
-        spec = provider or cfg.live_provider
-        # The app that started the brain sends the user's Live choice; any
-        # other client picks only what the brain's config allows (#957/#958).
-        if provider and not self.owner:
-            try:
-                spec = egress.check("live provider", provider, cfg)
-            except ValueError as exc:
-                log(f"refused live.start: {exc}")
-                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
-                raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
-            # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
-            await self.emit(
-                "live.state",
-                on=False,
-                provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
-            )
-            raise ValueError("live mode is off while voice stays on this Mac")
-        backend = None
+        self._live_starting = True
+        gen = self._live_gen
         try:
-            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
-            grounder = None
-            if cfg.grounder:
+            cfg = self.cfg
+            if provider is not None and not isinstance(provider, str):
+                raise ValueError("invalid live provider")
+            spec = provider or cfg.live_provider
+            # The app that started the brain sends the user's Live choice; any
+            # other client picks only what the brain's config allows (#957/#958).
+            if provider and not self.owner:
                 try:
-                    grounder = ProviderGrounder(cfg.grounder, cfg)
-                except Exception:
-                    grounder = None
-            ax = self.ax_query if "ax.query" in self.capabilities else None
-            decider = get_decider(cfg.decider, cfg)
-            elements = self.elements if self.target_app and not self.local else None
-            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-            agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-            await agent.start()
-        except Exception as exc:
-            # Say why (no key, a dead proxy) instead of a bare "cannot start".
-            # redact() scrubs URL credentials and the proxy passwords in use.
-            reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
-            print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
-            if backend is not None:
-                with suppress(Exception):  # keep the original startup error
-                    await backend.close()
-            name = backend.name if backend is not None else spec
-            await self.emit("live.state", on=False, provider=redact(name), error=reason)
-            raise LiveStartError(reason) from None
-        self.live = agent
-        self.drop_audio()
-        self.audio_overflow = False
-        await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
-        # Listening tells clients to drop pending commands and release held input.
-        if not self.turn_busy():
-            await self.label("Listening")
+                    spec = egress.check("live provider", provider, cfg)
+                except ValueError as exc:
+                    log(f"refused live.start: {exc}")
+                    await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
+                    raise LiveStartError(str(exc)) from None
+            if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+                # Live streams the microphone to its model; "voice stays on this
+                # Mac" (stt = whisper-local) rules that out, so refuse in code.
+                await self.emit(
+                    "live.state",
+                    on=False,
+                    provider=spec,
+                    error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
+                )
+                raise ValueError("live mode is off while voice stays on this Mac")
+            backend = None
+            try:
+                backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+                grounder = None
+                if cfg.grounder:
+                    try:
+                        grounder = ProviderGrounder(cfg.grounder, cfg)
+                    except Exception:
+                        grounder = None
+                ax = self.ax_query if "ax.query" in self.capabilities else None
+                decider = get_decider(cfg.decider, cfg)
+                elements = self.elements if self.target_app and not self.local else None
+                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                await agent.start()
+            except Exception as exc:
+                # Say why (no key, a dead proxy) instead of a bare "cannot start".
+                # redact() scrubs URL credentials and the proxy passwords in use.
+                reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+                print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
+                if backend is not None:
+                    with suppress(Exception):  # keep the original startup error
+                        await backend.close()
+                name = backend.name if backend is not None else spec
+                await self.emit("live.state", on=False, provider=redact(name), error=reason)
+                raise LiveStartError(reason) from None
+            if self._live_gen != gen or self.guard_tripped():
+                with suppress(Exception):
+                    await agent.close()
+                return
+            self.live = agent
+            self.drop_audio()
+            self.audio_overflow = False
+            await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+            # Listening tells clients to drop pending commands and release held input.
+            if not self.turn_busy():
+                await self.label("Listening")
+        finally:
+            self._live_starting = False
 
     async def live_stop(self, notify=True, *, disconnected=False):
+        self._live_gen += 1
         agent, self.live = self.live, None
         if agent is None:
             return
