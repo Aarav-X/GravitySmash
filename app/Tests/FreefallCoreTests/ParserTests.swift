@@ -55,6 +55,17 @@ import Testing
         #expect(cmd("press cmd++") == .press(keys: ["cmd", "+"]))
     }
 
+    @Test func backtickKeyIsKept() {
+        // cmd+` switches between an app's windows.
+        for line in ["press cmd+`", "press cmd + `", "press(cmd+`)", "- press cmd+`", "`press cmd+``"] {
+            #expect(cmd(line) == .press(keys: ["cmd", "`"]), "\(line)")
+        }
+        #expect(cmd("press `") == .press(keys: ["`"]))
+        // A backtick that only closes inline code is still dropped.
+        #expect(cmd("press cmd+l`") == .press(keys: ["cmd", "l"]))
+        #expect(cmd("`press cmd++`") == .press(keys: ["cmd", "+"]))
+    }
+
     @Test func proseIsIgnored() {
         #expect(CommandParser.parse("I will click the search field now") == nil)
         #expect(CommandParser.parse("Type the query into the box") == nil)
