@@ -83,6 +83,9 @@ pub struct Real {
     pub backends: Backends,
     pub target: Option<TargetBinding>,
     pub monitor: Option<ChannelMonitor>,
+    /// Why no monitor started; folded into the "needs a way to stop" refusal
+    /// so a portal error (for example "An app id is required") is visible.
+    pub monitor_error: Option<String>,
 }
 
 /// Acting modes need a way for the user to stop the agent.
@@ -97,10 +100,20 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
     }
 }
 
+/// The refusal with why the stop monitor did not start (public #906): the
+/// portal's own words, such as "An app id is required", instead of only
+/// "none is available".
+pub fn with_cause(why: String, cause: Option<String>) -> String {
+    match cause {
+        Some(c) => format!("{why}: {c}"),
+        None => why,
+    }
+}
+
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
-    let monitor = require_monitor(a.mode, real.monitor)?;
+    let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
@@ -161,6 +174,12 @@ mod linux {
     use crate::proc::ProcProbe;
     use crate::target::{self, Candidate};
 
+    /// How long `--private NAME` waits for the app to register on the AT-SPI
+    /// bus after `DbusSource::connect` turned accessibility on, and how often
+    /// it looks (see [`target::resolve_waiting`]).
+    const REGISTER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+    const REGISTER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
     fn atspi_candidates(src: &mut atspi_dbus::DbusSource, probe: &ProcProbe) -> Vec<Candidate> {
         src.app_names()
             .into_iter()
@@ -194,11 +213,11 @@ mod linux {
             DisplayServer::X11 => {
                 let x = x11::X11::connect()?;
                 let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => {
+                    (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
                         let mut candidates = x.candidates(&probe);
                         candidates.extend(atspi_candidates(a, &probe));
-                        Some(target::resolve(name, &target::merge(candidates))?)
-                    }
+                        candidates
+                    })?),
                     _ => None,
                 };
                 let capture = x11::X11Capture::new(x, target)?;
@@ -207,7 +226,10 @@ mod linux {
                 } else {
                     Box::new(input::ElementsOnly)
                 };
-                let monitor = x11::start_monitor(tx).ok().map(|_| monitor);
+                let (monitor, monitor_error) = match x11::start_monitor(tx) {
+                    Ok(()) => (Some(monitor), None),
+                    Err(err) => (None, Some(err)),
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -217,11 +239,14 @@ mod linux {
                     },
                     target,
                     monitor,
+                    monitor_error,
                 })
             }
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
+                    (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
+                        atspi_candidates(a, &probe)
+                    })?),
                     _ => None,
                 };
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
@@ -234,7 +259,10 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
+                    Ok(()) => (Some(monitor), None),
+                    Err(err) => (None, Some(err)),
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -244,6 +272,7 @@ mod linux {
                     },
                     target,
                     monitor,
+                    monitor_error,
                 })
             }
         }
@@ -305,6 +334,14 @@ mod tests {
                 .contains("stop the agent")
         );
         assert!(require_monitor(Mode::Background, Some(ChannelMonitor::new().0)).is_ok());
+        // public #906: the portal's reason reaches the refusal.
+        let why = require_monitor(Mode::Background, None).unwrap_err();
+        let full = with_cause(why.clone(), Some("An app id is required".into()));
+        assert!(
+            full.starts_with(&why) && full.ends_with(": An app id is required"),
+            "{full}"
+        );
+        assert_eq!(with_cause(why.clone(), None), why);
         let (m, tx) = ChannelMonitor::new();
         let mut poll = user_monitor(m);
         tx.send(monitor::Signal::Stop).unwrap();
