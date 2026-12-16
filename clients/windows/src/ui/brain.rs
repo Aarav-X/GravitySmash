@@ -804,7 +804,7 @@ mod tests {
         );
         // Credentials, query, fragment, backslash authority confusion, bare IPv6, non-http schemes rejected.
         assert_eq!(
-            validate_stt_url("https://user:pass@api.example.com/v1", false),
+            validate_stt_url("https://user:pass@example.com/v1", false),
             Err(STT_URL_RULE)
         );
         assert_eq!(

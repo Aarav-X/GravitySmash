@@ -404,7 +404,7 @@ mod tests {
             base_url("ollama", &none, Some("base_urls.ollama = 'http://h:2'")).as_deref(),
             Some("http://h:2")
         );
-        assert_eq!(url_host("https://user@h.example:9/x"), Some("h.example"));
+        assert_eq!(url_host("https://user@example.com:9/x"), Some("example.com"));
         assert_eq!(url_host("http://[::1]:1/"), Some("::1"));
     }
 

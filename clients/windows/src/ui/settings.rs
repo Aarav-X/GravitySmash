@@ -1319,7 +1319,7 @@ mod tests {
         static AN: std::sync::OnceLock<app_notes::Answer> = std::sync::OnceLock::new();
         Facts {
             open_at_sign_in: false,
-            data_dir: "C:\\Users\\me\\AppData\\Roaming\\Freefall",
+            data_dir: "%APPDATA%\\Freefall",
             version: "Version 0.2.0",
             brain_note: None,
             chatgpt: &CG,

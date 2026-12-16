@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(validate_link("javascript:alert(1)"), Err("open_scheme_refused"));
         assert_eq!(validate_link("ms-msdt:/id"), Err("open_scheme_refused"));
         assert_eq!(validate_link("https://user:pass@example.com"), Err("open_invalid_url"));
-        assert_eq!(validate_link(r"C:\Users\me\Documents").unwrap(), None);
+        assert_eq!(validate_link(r"C:\ProgramData\Freefall\Documents").unwrap(), None);
     }
 
     #[test]

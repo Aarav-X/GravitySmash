@@ -167,6 +167,7 @@ def background_hint(platform: str | None = None) -> str:
     """Platform-specific background-mode hint for app clients."""
     return WINDOWS_BACKGROUND_HINT if resolve_platform(platform) == "windows" else BACKGROUND_HINT
 
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """

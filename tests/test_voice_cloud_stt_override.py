@@ -81,7 +81,7 @@ def test_stt_base_url_rejects_remote_cleartext_and_credentials(monkeypatch):
     with pytest.raises(ValueError, match="cleartext http://"):
         make_stt("openai-compatible:whisper-1", Config())
 
-    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "https://user:pass@remote-voice.example.com/v1")
+    monkeypatch.setenv("FREEFALL_STT_BASE_URL", "https://user:pass@example.com/v1")
     with pytest.raises(ValueError, match="credentials"):
         make_stt("openai-compatible:whisper-1", Config())
 

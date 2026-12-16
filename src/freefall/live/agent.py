@@ -59,6 +59,7 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+
 LIVE_PROMPT = live_prompt()
 ACT_LINE_LIMIT = 12
 
