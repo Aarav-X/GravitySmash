@@ -20,6 +20,57 @@ const APP: TargetBinding = TargetBinding {
 };
 const T: Duration = Duration::from_millis(200);
 
+#[test]
+fn owner_identity_is_required_before_a_screen_or_command() {
+    use freefall_client_core::session::OwnerProof;
+    for reply in [
+        None,
+        Some("wrong"),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    ] {
+        let (end, other) = mem_pair();
+        let (backends, handles) = fakes::backends(None);
+        let mut config = ClientConfig::new("freefall-windows/0.2");
+        config.owner = Some(OwnerProof {
+            nonce: "n".repeat(64),
+            app: "b".repeat(64),
+            brain: "a".repeat(64),
+        });
+        assert!(!format!("{:?}", config.owner).contains(&"a".repeat(64)));
+        let mut brain = Brain(other);
+        brain.say(
+            "session.created",
+            json!({"session":"s_1", "brain":"test", "owner_proof":reply}),
+        );
+        let mut client = Client::new(config, end, backends);
+        assert_eq!(
+            client.start(T).is_ok(),
+            reply == Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        let create = brain.expect("session.create");
+        assert_eq!(create["owner_nonce"], "n".repeat(64));
+        assert!(create.get("owner_token").is_none());
+        assert!(brain.idle(), "no screen or task before identity was verified");
+        assert!(handles.posted.borrow().is_empty());
+    }
+    let (end, other) = mem_pair();
+    let (backends, handles) = fakes::backends(None);
+    let mut config = ClientConfig::new("freefall-windows/0.2");
+    config.owner = Some(OwnerProof {
+        nonce: "n".repeat(64),
+        app: "b".repeat(64),
+        brain: "a".repeat(64),
+    });
+    let mut brain = Brain(other);
+    brain.say(
+        "computer.commands",
+        json!({"cmds":[{"cmd_id":"c1", "line":"press return"}]}),
+    );
+    let mut client = Client::new(config, end, backends);
+    assert!(client.start(T).is_err());
+    assert!(handles.posted.borrow().is_empty());
+}
+
 struct Brain(MemTransport);
 
 impl Brain {
@@ -388,6 +439,30 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
     assert_eq!(r[6]["observed"]["via"], json!("noop"), "say is not input");
     assert!(h.posted.borrow().is_empty(), "nothing posted in guide");
     assert!(h.acted.borrow().is_empty(), "no accessibility action in guide");
+}
+
+#[test]
+fn guide_accepts_v1_ink_without_claiming_an_overlay_or_posting_input() {
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "circle 40 18 12", "mode": "guide"},
+            {"cmd_id": "c2", "line": "arrow 10 80 40 18", "mode": "guide"},
+            {"cmd_id": "c3", "line": "highlight 4 10 80 16", "mode": "guide"},
+            {"cmd_id": "c4", "line": "clear", "mode": "guide"},
+            {"cmd_id": "c5", "line": "click 40 18", "mode": "guide"},
+        ]),
+    );
+    assert_eq!(r.len(), 5);
+    for res in &r[..4] {
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(res["observed"]["via"], "noop");
+    }
+    assert_eq!(r[4]["error"], "bad_command: guide mode never acts");
+    assert!(h.posted.borrow().is_empty());
+    assert!(h.acted.borrow().is_empty());
 }
 
 #[test]
@@ -1041,4 +1116,118 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn an_asked_confirmation_goes_to_the_person_and_their_answer_to_the_brain() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    let request = |brain: &mut Brain, id: &str| {
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 30}),
+        )
+    };
+    // Ask without an asker: denied, never approved by default.
+    request(&mut brain, "k0");
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], false);
+
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let answers = Rc::new(RefCell::new(vec![true, false]));
+    let (seen, next) = (asked.clone(), answers.clone());
+    c.set_confirm_asker(Box::new(move |r| {
+        seen.borrow_mut().push((r.summary.clone(), r.countdown_s));
+        next.borrow_mut().remove(0)
+    }));
+    for (id, approved) in [("k1", true), ("k2", false)] {
+        request(&mut brain, id);
+        c.pump(T).unwrap();
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": id, "approved": approved})
+        );
+    }
+    assert_eq!(asked.borrow().len(), 2);
+    assert_eq!(asked.borrow()[0], ("press return (send)".to_string(), 30.0));
+}
+
+#[test]
+fn esc_twice_while_the_person_decides_turns_a_yes_into_a_no() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    let pending = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let feed = pending.clone();
+    c.set_user_monitor(Box::new(move || std::mem::take(&mut *feed.borrow_mut())));
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    let during = pending.clone();
+    c.set_confirm_asker(Box::new(move |_| {
+        during.borrow_mut().extend([esc(1.0), esc(1.2)]);
+        true
+    }));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "delete", "countdown_s": 30}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], "escape");
+    assert_eq!(brain.expect("confirm.reply")["approved"], false);
+    assert!(c.stopped());
+}
+
+#[test]
+fn the_observer_sees_each_command_before_it_runs() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    c.set_command_observer(Box::new(move |cmd, at, m| {
+        assert_eq!(m.is_some(), at.is_some() || cmd.cmd_id == "b", "{cmd:?}");
+        log.borrow_mut().push((cmd.line.clone(), at))
+    }));
+    brain.say(
+        ev::COMMANDS,
+        json!({"frame_seq": 1, "cmds": [
+            {"cmd_id": "a", "line": "click 10 20"},
+            {"cmd_id": "b", "line": "press return"},
+            {"cmd_id": "c", "line": "click 10 20", "frame_seq": 9}
+        ]}),
+    );
+    c.pump(T).unwrap();
+    brain.expect(ev::COMMAND_RESULTS);
+    let seen = seen.borrow();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].0, "click 10 20");
+    assert_eq!(
+        seen[0].1,
+        Some([10.5, 20.5]),
+        "the pixel centre, mapped like the click itself"
+    );
+    assert_eq!(seen[1], ("press return".to_string(), None), "a key has no point");
+    assert_eq!(seen[2].1, None, "no mapping for an unknown frame: no point");
+}
+
+#[test]
+fn push_to_talk_sends_pcm_frames_then_the_end_with_the_pointer() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    c.send_audio(&[0, 0, 1, 0]).unwrap();
+    c.send_audio(&[2, 0]).unwrap();
+    for seq in [1, 2] {
+        let m = brain.expect("media");
+        assert_eq!((m["kind"].clone(), m["seq"].clone()), (json!(2), json!(seq)));
+    }
+    assert!(c.send_audio(&[1]).is_err(), "half a sample");
+    assert!(c.send_audio(&[]).is_err());
+    c.end_audio(Some([640.0, 360.0])).unwrap();
+    assert_eq!(brain.expect(ev::INPUT_AUDIO_END), json!({"pointer": [640.0, 360.0]}));
+    c.end_audio(None).unwrap();
+    assert_eq!(brain.expect(ev::INPUT_AUDIO_END), json!({"pointer": null}));
 }
