@@ -72,10 +72,14 @@ def test_dict_fields_are_not_read_from_the_environment(monkeypatch):
     assert cfg.key_envs == Config().key_envs and cfg.base_urls == Config().base_urls
 
 
-def test_pointer_variables_apply_only_when_set(monkeypatch):
-    assert load_config().dexter_allow_cleartext is False
+def test_pointer_variables_apply_only_when_set(monkeypatch, tmp_path):
+    path = tmp_path / "freefall.toml"
+    path.write_text('pointer = "dexter"\ndexter_allow_cleartext = true\n', encoding="utf-8")
+    assert load_config(path).pointer == "dexter"
+    monkeypatch.setenv("FREEFALL_POINTER", "")
     monkeypatch.setenv("FREEFALL_DEXTER_ALLOW_CLEARTEXT", "")
-    assert load_config().dexter_allow_cleartext is False
+    cfg = load_config(path)
+    assert cfg.pointer == "dexter" and cfg.dexter_allow_cleartext is True
     monkeypatch.setenv("FREEFALL_DEXTER_ALLOW_CLEARTEXT", "yes")
     monkeypatch.setenv("FREEFALL_POINTER_GUARD_BOX", "0,0,10,10")
     cfg = load_config()
