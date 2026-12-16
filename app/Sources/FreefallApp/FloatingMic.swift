@@ -15,15 +15,18 @@ final class FloatingMicPanel: NSPanel {
     private var pressedControl: Control?
     private var pressedOrigin = NSPoint.zero
     private var dragged = false
-    static let size = NSSize(width: 150, height: 42)
-    static let settingsWidth: CGFloat = 32
-    static let activeMicWidth: CGFloat = 38
+    private var taskChanges: AnyCancellable?
+    static let buttonWidth: CGFloat = 32
+    static let inset: CGFloat = 3
+    static func size(hasTask: Bool) -> NSSize {
+        NSSize(width: buttonWidth * (hasTask ? 3 : 2) + inset * 2, height: buttonWidth + inset * 2)
+    }
 
     init(state: AppState, openCommands: @escaping () -> Void, openSettings: @escaping () -> Void, hide: @escaping () -> Void) {
         defaults = state.defaults
         self.openSettings = openSettings
         self.state = state
-        super.init(contentRect: NSRect(origin: .zero, size: Self.size),
+        super.init(contentRect: NSRect(origin: .zero, size: Self.size(hasTask: state.current != nil)),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "Freefall microphone"
         setAccessibilityLabel(title)
@@ -36,9 +39,25 @@ final class FloatingMicPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .none
         contentView = MicHost(rootView: FloatingMicView(state: state, openCommands: openCommands, openSettings: openSettings, hide: hide))
+        taskChanges = state.$tasks.map { $0.contains { $0.state == "active" } }
+            .removeDuplicates().sink { [weak self] hasTask in
+                self?.resize(hasTask: hasTask)
+            }
     }
 
-    static func origin(in area: NSRect, saved: [Double]?) -> NSPoint {
+    private func resize(hasTask: Bool) {
+        let size = Self.size(hasTask: hasTask)
+        guard frame.size != size else { return }
+        pressedControl = nil
+        guard pressedAt == nil else { return }
+        let origin = frame.origin
+        setFrame(NSRect(origin: origin, size: size), display: true)
+        if activeDisplay != nil {
+            placeOnDisplay(at: origin, force: true)
+        }
+    }
+
+    static func origin(in area: NSRect, size: NSSize, saved: [Double]?) -> NSPoint {
         let dx = max(0, area.width - size.width), dy = max(0, area.height - size.height)
         guard let saved, saved.count == 2, saved.allSatisfy({ $0.isFinite && (0...1).contains($0) }) else {
             return NSPoint(x: area.minX + max(0, dx - 16), y: area.minY + max(0, dy - 16))
@@ -46,26 +65,27 @@ final class FloatingMicPanel: NSPanel {
         return NSPoint(x: area.minX + dx * saved[0], y: area.minY + dy * saved[1])
     }
 
-    static func relative(_ point: NSPoint, in area: NSRect) -> [Double] {
+    static func relative(_ point: NSPoint, in area: NSRect, size: NSSize) -> [Double] {
         [min(1, max(0, (point.x - area.minX) / max(1, area.width - size.width))),
          min(1, max(0, (point.y - area.minY) / max(1, area.height - size.height)))]
     }
 
-    private func placeOnDisplay(at point: NSPoint, saveDrag: Bool = false) {
+    private func placeOnDisplay(at point: NSPoint, saveDrag: Bool = false, force: Bool = false) {
         guard let display = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? screen ?? NSScreen.main,
               let id = display.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return }
         let area = display.visibleFrame
-        guard saveDrag || id.uint32Value != activeDisplay || area != visibleArea else { return }
+        guard force || saveDrag || id.uint32Value != activeDisplay || area != visibleArea else { return }
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(id.uint32Value)?.takeRetainedValue() else { return }
         let key = "floatingMicPosition." + (CFUUIDCreateString(nil, uuid) as String)
-        if saveDrag { defaults.set(Self.relative(frame.origin, in: area), forKey: key) }
+        if saveDrag { defaults.set(Self.relative(frame.origin, in: area, size: frame.size), forKey: key) }
         activeDisplay = id.uint32Value
         visibleArea = area
-        setFrameOrigin(Self.origin(in: area, saved: defaults.array(forKey: key) as? [Double]))
+        setFrameOrigin(Self.origin(in: area, size: frame.size, saved: defaults.array(forKey: key) as? [Double]))
     }
 
     func showOnCurrentDisplay() {
         activeDisplay = nil
+        resize(hasTask: state.current != nil)
         placeOnDisplay(at: NSEvent.mouseLocation)
         orderFrontRegardless()
         displayTimer?.invalidate()
@@ -85,8 +105,8 @@ final class FloatingMicPanel: NSPanel {
     }
 
     private func control(at x: CGFloat) -> Control {
-        if x >= frame.width - 3 - Self.settingsWidth { return .settings }
-        if x >= 3 + Self.activeMicWidth, let task = state.current { return .stop(task.id) }
+        if x >= frame.width - Self.inset - Self.buttonWidth { return .settings }
+        if x >= Self.inset + Self.buttonWidth, let task = state.current { return .stop(task.id) }
         return .mic
     }
 
@@ -114,6 +134,7 @@ final class FloatingMicPanel: NSPanel {
                     }
                 }
                 pressedControl = nil
+                resize(hasTask: state.current != nil)
             }
         default:
             super.sendEvent(event)
@@ -135,36 +156,37 @@ struct FloatingMicView: View {
     let hide: () -> Void
     @ViewState private var level = 0.0
 
+    private var micSymbol: String {
+        if state.listening || state.live { return "mic.fill" }
+        if state.floatingRequested { return "hourglass" }
+        if state.floatingMicProblem != nil { return "exclamationmark.triangle.fill" }
+        return "mic.slash.fill"
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button {
                 state.toggleFloatingMic()
             } label: {
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle().fill(state.listening || state.live ? P.canopy : P.surfaceSunken)
-                        Image(systemName: state.listening || state.live ? "mic.fill" : "mic.slash.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(state.listening || state.live ? Color.white : P.ink2)
-                    }.frame(width: 27, height: 27)
-                    if state.current == nil {
-                        Text(state.floatingMicLabel).font(T.label).foregroundStyle(P.ink)
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                    }
+                ZStack {
+                    Circle().fill(state.listening || state.live ? P.canopy : P.surfaceSunken)
+                    Image(systemName: micSymbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(state.listening || state.live ? Color.black : P.ink)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: 26, height: 26)
+                .frame(width: FloatingMicPanel.buttonWidth, height: FloatingMicPanel.buttonWidth)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(width: state.current == nil ? nil : FloatingMicPanel.activeMicWidth)
             .accessibilityLabel(state.floatingMicAction)
             .accessibilityValue(state.floatingMicLabel)
             .help(state.floatingMicHelp)
             if let task = state.current {
                 Button { state.stop() } label: {
-                    Label("Stop", systemImage: "stop.fill")
+                    Image(systemName: "stop.fill")
                         .font(T.label).foregroundStyle(P.cutaway)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: FloatingMicPanel.buttonWidth, height: FloatingMicPanel.buttonWidth)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -173,23 +195,21 @@ struct FloatingMicView: View {
             }
             Button(action: openSettings) {
                 Image(systemName: "gearshape")
-                    .foregroundStyle(.secondary)
-                    .frame(width: FloatingMicPanel.settingsWidth)
-                    .frame(maxHeight: .infinity)
+                    .foregroundStyle(P.ink2)
+                    .frame(width: FloatingMicPanel.buttonWidth, height: FloatingMicPanel.buttonWidth)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Freefall Settings")
             .help("Open Freefall Settings")
         }
-        .padding(3)
-        .background(.regularMaterial, in: Capsule())
+        .padding(FloatingMicPanel.inset)
+        .background(P.surface, in: Capsule())
         .overlay {
             Capsule().strokeBorder(state.listening ? P.canopy.opacity(0.35 + level * 0.65) : P.hairlineStrong,
                                    lineWidth: state.listening ? 1 + level * 2 : 0.7)
                 .allowsHitTesting(false)
         }
-        .frame(width: FloatingMicPanel.size.width, height: FloatingMicPanel.size.height)
         .contextMenu {
             Button("Settings…", action: openSettings)
             Button("Open command window", action: openCommands)
