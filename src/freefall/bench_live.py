@@ -651,11 +651,12 @@ async def bench_live(args, cfg: Config) -> int:
     results: list[RunResult] = []
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     tripped = None
+    combinations = [(m, c) for c in clients for m in modes]
     try:
         for i in range(1, args.runs + 1):
             if tripped:
                 break
-            for mode, client in [(m, c) for c in clients for m in modes]:
+            for index, (mode, client) in enumerate(combinations):
                 if tripped:
                     break
                 try:
@@ -687,7 +688,8 @@ async def bench_live(args, cfg: Config) -> int:
                     tripped = f"{_col(r)} run {i}: {r.guard_tripped}"
                     print(f"FRAME GUARD TRIPPED ({tripped}); stopping the whole bench")
                     break
-                await asyncio.sleep(args.pause)
+                if i < args.runs or index + 1 < len(combinations):
+                    await asyncio.sleep(args.pause)
     finally:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
         bench.server.close()

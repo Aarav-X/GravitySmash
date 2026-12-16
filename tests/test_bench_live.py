@@ -250,6 +250,8 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
             return run(mode, i, client, ok=client == "headless", end_to_first_ms=100 * i)
 
     monkeypatch.setattr(bench_live, "Bench", FakeBench)
+    pause = AsyncMock()
+    monkeypatch.setattr(bench_live.asyncio, "sleep", pause)
     args = build_parser().parse_args(
         [
             "bench",
@@ -271,6 +273,7 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 1  # an overlay run failed
+    assert pause.await_count == 3
     assert seen == [
         ("planner", "headless", 1),
         ("planner", "overlay", 1),
