@@ -19,6 +19,16 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 CLOCKS = ("endpoint_ms", "feedback_ms", "pointer_ms", "action_ms", "answer_ms", "done_ms")
 
+# Language and expected requests in the generated controls. Each tuple
+# bounds the audible start and end, not the detector's measured latency.
+SPEECH = {
+    "single-en": ("en", [(0, 480)]),
+    "single-zh": ("zh", [(0, 480)]),
+    "pause-zh": ("zh", [(0, 1520)]),
+    "two-zh": ("zh", [(0, 480), (1200, 1680)]),
+    "silence": ("zh", []),
+}
+
 
 def unique(items):
     obj = {}
@@ -136,6 +146,53 @@ def local_checks(path):
     return rows
 
 
+def check_speech_events(row, requests):
+    """Recheck the observed events independently of the report's verdict."""
+    require(isinstance(row, dict), "production observation missing")
+    starts, ends = row.get("starts_ms"), row.get("ends_ms")
+    require(isinstance(starts, list) and isinstance(ends, list), "missing boundaries")
+    require(len(starts) == len(ends) == len(requests), "unexpected utterance count")
+    require(row.get("triggered") is bool(requests) and row.get("no_end") is (not requests), "wrong trigger state")
+    require(row.get("count_ok") is True and row["cut_off"] is (False if requests else None), "wrong endpoint status")
+    for start, end, (onset, last) in zip(starts, ends, requests, strict=True):
+        require(all(type(t) in (int, float) and math.isfinite(t) for t in (start, end)), "invalid time")
+        require(onset <= start < onset + 480 and last <= end <= last + 3000, "missed speech or early endpoint")
+    if len(requests) == 2:
+        require(ends[0] <= requests[1][0], "requests were not separated")
+
+
+def speech_checks(doc):
+    """Check only the fixed offline controls. Never load a backend from a report."""
+    require(doc["schema"] == "speech-endpoints-v1" and doc["controls"] is True, "expected synthetic speech controls")
+    if doc.get("voice_policy") != "available":
+        return [dict(id="speech/voice", passed=False, reason="production voice policy unavailable")]
+    cases = doc["cases"]
+    require(isinstance(cases, dict) and cases.keys() == SPEECH.keys(), "wrong control set")
+    rows = []
+    for name, (language, requests) in SPEECH.items():
+        case = cases[name]
+        require(
+            case["language"] == language
+            and type(case["expected_utterances"]) is int
+            and case["expected_utterances"] == len(requests),
+            "wrong speech label",
+        )
+        require(case["last_voiced_ms"] == (requests[-1][1] if requests else None), "wrong end of speech")
+        chunks = case["chunks"]
+        require(set(chunks) == {"20", "30", "40"}, "wrong packet sizes")
+        for ms in ("20", "30", "40"):
+            key = f"speech/{name}/{ms}"
+            try:
+                check_speech_events(chunks[ms].get("voice"), requests)
+            except ValueError as exc:
+                rows.append(dict(id=key, passed=False, reason=str(exc)))
+            except (KeyError, TypeError, AttributeError, OverflowError):
+                rows.append(dict(id=key, passed=False, reason="invalid observation"))
+            else:
+                rows.append(dict(id=key, passed=True))
+    return rows
+
+
 def published(root):
     runs = root / "benchmarks"
     files = sorted(runs.glob("*.json"))
@@ -157,9 +214,12 @@ def published(root):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--suite", type=Path, help="additional local result assertions")
+    p.add_argument("--speech-controls", type=Path, help="verify a generated --compare-endpoints report")
     args = p.parse_args(argv)
     try:
         checks = published(ROOT)
+        if args.speech_controls:
+            checks += speech_checks(read(args.speech_controls))
         if args.suite:
             checks += local_checks(args.suite)
         require(len({r["id"] for r in checks}) == len(checks), "duplicate check name")

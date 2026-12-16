@@ -92,3 +92,96 @@ def test_cli_reports_a_failed_extra_check(tmp_path, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["passed"] + 1 == data["total"]
     assert data["checks"][-1] == dict(id="custom", passed=False, reason="report unavailable")
+
+
+def speech_controls():
+    cases = {}
+    for name, language, end, count in [
+        ("single-en", "en", 480, 1),
+        ("single-zh", "zh", 480, 1),
+        ("pause-zh", "zh", 1520, 1),
+        ("two-zh", "zh", 1680, 2),
+        ("silence", "zh", None, 0),
+    ]:
+        chunks = {}
+        for packet in ("20", "30", "40"):
+            starts = [100, 1300][:count]
+            times = [1080, 2280] if count == 2 else [end + (500 if language == "en" else 600)] if count else []
+            chunks[packet] = dict(
+                voice=dict(
+                    starts_ms=starts,
+                    ends_ms=times,
+                    triggered=bool(count),
+                    no_end=not count,
+                    count_ok=True,
+                    cut_off=False if count else None,
+                )
+            )
+        cases[name] = dict(language=language, last_voiced_ms=end, expected_utterances=count, chunks=chunks)
+    return dict(
+        schema="speech-endpoints-v1",
+        controls=True,
+        voice_policy="available",
+        cases=cases,
+        summary=dict(recordings=5, trials=15, voice=dict(triggered=12, count_mismatches=0, cut_off=0)),
+    )
+
+
+def test_release_checks_identify_the_packet_even_if_the_summary_claims_success(tmp_path, capsys):
+    path = tmp_path / "voice.json"
+    data = speech_controls()
+    path.write_text(json.dumps(data))
+    assert bench.main(["--speech-controls", str(path)]) == 0
+    successes = json.loads(capsys.readouterr().out)
+    assert len([c for c in successes["checks"] if c["id"].startswith("speech/")]) == 15
+    data["cases"]["pause-zh"]["chunks"]["30"]["voice"]["ends_ms"] = [990, 2040]
+    path.write_text(json.dumps(data))
+    assert bench.main(["--speech-controls", str(path)]) == 1
+    failed = [c for c in json.loads(capsys.readouterr().out)["checks"] if not c["passed"]]
+    assert [c["id"] for c in failed] == ["speech/pause-zh/30"]
+
+
+@pytest.mark.parametrize(
+    "case,patch",
+    [
+        ("single-en", dict(ends_ms=[])),
+        ("pause-zh", dict(ends_ms=[1120])),
+        ("two-zh", dict(starts_ms=[100, 1100], ends_ms=[500, 2200])),
+        ("two-zh", dict(starts_ms=[100, 1300], ends_ms=[1410, 2200])),
+        ("silence", dict(triggered=True)),
+        ("single-zh", dict(count_ok=1)),
+        ("single-zh", dict(starts_ms=[True])),
+    ],
+)
+def test_missing_or_inconsistent_boundaries_are_not_release_evidence(case, patch):
+    d = speech_controls()
+    d["cases"][case]["chunks"]["40"]["voice"].update(patch)
+    assert [c["id"] for c in bench.speech_checks(d) if not c["passed"]] == [f"speech/{case}/40"]
+
+
+def test_raw_detector_cannot_stand_in_for_untested_production_policy(tmp_path, capsys):
+    path = tmp_path / "speech.json"
+    path.write_text(json.dumps(dict(speech_controls(), voice_policy="unsupported")))
+    assert bench.main(["--speech-controls", str(path)]) == 1
+    row = json.loads(capsys.readouterr().out)["checks"][-1]
+    assert not row["passed"] and "unavailable" in row["reason"]
+
+
+@pytest.mark.parametrize("mutation", ["missing", "substitution", "label", "count", "chunk", "custom"])
+def test_fixed_controls_must_match_the_test_plan(mutation):
+    data = speech_controls()
+    group = data["cases"]["pause-zh"]
+    if mutation == "missing":
+        del data["cases"]["silence"]
+    if mutation == "substitution":
+        group["language"] = "en"
+    if mutation == "label":
+        group["last_voiced_ms"] = 480
+    if mutation == "count":
+        group["expected_utterances"] = True
+    if mutation == "chunk":
+        del group["chunks"]["20"]
+    if mutation == "custom":
+        data["controls"] = False
+    with pytest.raises(ValueError):
+        bench.speech_checks(data)

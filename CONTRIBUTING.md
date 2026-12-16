@@ -57,6 +57,13 @@ Windows yet is skipped by name in `tests/conftest.py` with its reason and
 issue, never the whole job.
 
 
+## Benchmark and release checks
+
+When changing a benchmark or preparing a release, run `make bench-check` on
+the checkout. It checks recorded trial counts and regenerates the published
+page in memory. See the [regression guide](scripts/bench_regressions.md)
+for speech endpoint controls and comparisons of saved reports.
+
 ## Rules
 
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
