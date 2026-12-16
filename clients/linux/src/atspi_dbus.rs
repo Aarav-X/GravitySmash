@@ -31,6 +31,28 @@ fn e<E: std::fmt::Display>(err: E) -> String {
     format!("at-spi: {err}")
 }
 
+/// Choose by canonical GetName values, never the localized GetActions labels.
+fn press_action_index(
+    count: usize,
+    preferred: &[&str],
+    mut get_name: impl FnMut(i32) -> Result<String, String>,
+) -> Result<i32, String> {
+    if count == 0 {
+        return Err("bad_command: the element has no action".into());
+    }
+    let count = i32::try_from(count).map_err(|_| "bad_command: too many actions")?;
+    let names: HashMap<String, i32> = (0..count)
+        .map(|index| get_name(index).map(|name| (name.to_lowercase(), index)))
+        .collect::<Result<_, _>>()?;
+    // Action 0 could delete, expand, or open a menu: only known press actions.
+    preferred
+        .iter()
+        .find_map(|name| names.get(*name).copied())
+        .ok_or_else(|| {
+            "bad_command: the element has no press action (click, press, activate, toggle, jump or open)".into()
+        })
+}
+
 pub struct DbusSource {
     conn: Connection,
 }
@@ -169,20 +191,9 @@ impl Source for DbusSource {
 
     fn do_action(&mut self, o: &ObjRef, preferred: &[&str]) -> Result<(), String> {
         let actions: Vec<(String, String, String)> = self.call(&o.bus, &o.path, ACTION, "GetActions", &())?;
-        if actions.is_empty() {
-            return Err("bad_command: the element has no action".into());
-        }
-        let names: HashMap<String, i32> = actions
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (a.0.to_lowercase(), i as i32))
-            .collect();
-        // Only a known press-like action: the first action of an unknown
-        // element could do anything (delete, expand, open a menu).
-        let index = preferred
-            .iter()
-            .find_map(|p| names.get(*p).copied())
-            .ok_or("bad_command: the element has no press action (click, press, activate, toggle, jump or open)")?;
+        let index = press_action_index(actions.len(), preferred, |index| {
+            self.call(&o.bus, &o.path, ACTION, "GetName", &(index,))
+        })?;
         let ok: bool = self.call(&o.bus, &o.path, ACTION, "DoAction", &(index,))?;
         if ok {
             Ok(())
@@ -214,5 +225,83 @@ impl Source for DbusSource {
         } else {
             Err("bad_command: the field refused the text".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atspi::PRESS_ACTIONS;
+
+    #[test]
+    fn canonical_names_do_not_depend_on_the_localized_label() {
+        for (localized, canonical) in [
+            ("Click", "click"),
+            ("clicar", "click"),
+            ("klicken", "click"),
+            ("pulsar", "click"),
+            ("cliquer", "click"),
+            ("Clicar", "CLICK"),
+        ] {
+            let mut queried = Vec::new();
+            let index = press_action_index(1, &PRESS_ACTIONS, |index| {
+                queried.push(index);
+                Ok(canonical.into())
+            });
+            assert_eq!(index, Ok(0), "localized label: {localized}");
+            assert_eq!(queried, [0]);
+        }
+    }
+
+    #[test]
+    fn preference_order_wins_over_the_default_slot() {
+        let names = ["press", "click", "open"];
+        let index = press_action_index(names.len(), &PRESS_ACTIONS, |index| Ok(names[index as usize].into()));
+        assert_eq!(index, Ok(1));
+    }
+
+    #[test]
+    fn unknown_canonical_names_do_not_fall_back_to_localized_names_or_action_zero() {
+        let actions = [("click", "delete"), ("press", "dismiss")];
+        let index = press_action_index(actions.len(), &PRESS_ACTIONS, |index| {
+            Ok(actions[index as usize].1.into())
+        });
+        assert!(index.unwrap_err().contains("no press action"));
+    }
+
+    #[test]
+    fn duplicate_names_preserve_the_last_index() {
+        let names = ["click", "press", "click"];
+        let index = press_action_index(names.len(), &PRESS_ACTIONS, |index| Ok(names[index as usize].into()));
+        assert_eq!(index, Ok(2));
+    }
+
+    #[test]
+    fn name_query_failure_prevents_a_partial_selection() {
+        let mut queried = Vec::new();
+        let index = press_action_index(3, &PRESS_ACTIONS, |index| {
+            queried.push(index);
+            if index == 0 {
+                Ok("click".into())
+            } else {
+                Err("fixture name query failure".into())
+            }
+        });
+        assert_eq!(index, Err("fixture name query failure".into()));
+        assert_eq!(queried, [0, 1]);
+    }
+
+    #[test]
+    fn an_empty_action_list_does_not_query_names() {
+        let index = press_action_index(0, &PRESS_ACTIONS, |_| panic!("no name query expected"));
+        assert_eq!(index, Err("bad_command: the element has no action".into()));
+    }
+
+    #[test]
+    fn action_count_must_fit_the_protocol_index_type() {
+        let index = press_action_index(i32::MAX as usize + 1, &PRESS_ACTIONS, |_| {
+            panic!("no name query expected")
+        });
+        assert_eq!(index, Err("bad_command: too many actions".into()));
     }
 }
