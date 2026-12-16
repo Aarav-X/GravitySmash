@@ -134,12 +134,12 @@ extension OnboardingView {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(cli.accountName).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(L(cli.accountName)).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
                     Text("Signed in on this Mac").font(.callout).foregroundStyle(OB.ink2)
                 }
-                Text(cli.cardLine).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                Text(L(cli.cardLine)).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 if case .provider(let name) = cli.route {
-                    Text(dataLine(name)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                    Text(L(dataLine(name))).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -149,7 +149,7 @@ extension OnboardingView {
                     .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText).labelStyle(.titleAndIcon)
                     .obLabel("\(cli.accountName): selected")
             } else {
-                Button(cli.buttonTitle) { use(cli) }
+                Button(L(cli.buttonTitle)) { use(cli) }
                     .buttonStyle(OBSecondaryButton())
                     .obControl(cli.buttonTitle, hint: cli.cardLine)
             }
@@ -189,7 +189,7 @@ extension OnboardingView {
                             keyRow
                         }
                         modelRow
-                        Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                        Text(L(dataLine(state.provider))).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
                         Label("ChatGPT plan: \(state.chatgptSignIn.summary)", systemImage: "info.circle")
@@ -220,7 +220,7 @@ extension OnboardingView {
                         }
                     }
                     .obControl("\(chosen.name) API key", hint: "Checked with \(chosen.name), then saved to the local key file. Return does this.")
-                    Button(keyCheck == .checking ? "Checking" : "Check and save", action: checkAndSaveKey)
+                    Button(L(keyCheck == .checking ? "Checking" : "Check and save"), action: checkAndSaveKey)
                         .buttonStyle(OBSecondaryButton())
                         .disabled(!keyDraft.canSave || keyCheck == .checking)
                         .obControl("Check and save key", hint: "Asks \(chosen.name) whether the key works (a free request, no screenshot), then saves it to the local key file")

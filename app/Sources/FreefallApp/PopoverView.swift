@@ -54,7 +54,7 @@ struct PopoverView: View {
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
             let s = state.menuBarActivity.displayLabel
-            return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
+            return s == .idle ? (String(localized: "Ready"), P.landed) : (s.word, s.dot)
         }
     }
 
@@ -81,12 +81,12 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
-                Text(offer.note).font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
+                Text(L(offer.note)).font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
             HStack(spacing: 10) {
-                Button(offer.title) { if !state.acceptModelOffer() { openSettings() } }.buttonStyle(PrimaryButton())
+                Button(L(offer.title)) { if !state.acceptModelOffer() { openSettings() } }.buttonStyle(PrimaryButton())
                 if offer.provider != nil {
                     Button("Other models") { openSettings() }.buttonStyle(LinkButton())
                 }
@@ -203,7 +203,7 @@ struct PopoverView: View {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
+                Text(L(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts"))
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()

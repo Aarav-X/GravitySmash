@@ -40,17 +40,19 @@ public enum ModelChoice {
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
-        let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
+        let why = p.scripted
+            ? String(localized: "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done.")
+            : String(localized: "\(p.name) needs a key before it can work.")
         if chatgpt.usable {
-            return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
-                         note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
+            return Offer(provider: ChatGPTPlan.providerName, title: String(localized: "Use my ChatGPT plan"),
+                         note: why + String(localized: " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key."))
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
-            return Offer(provider: ready.name, title: "Use \(ready.name)",
-                         note: why + " Your \(ready.name) key is already saved.")
+            return Offer(provider: ready.name, title: String(localized: "Use \(ready.name)"),
+                         note: why + String(localized: " Your \(ready.name) key is already saved."))
         }
-        return Offer(provider: nil, title: "Pick a real model",
-                     note: why + (p.scripted ? "" : " Paste it in Settings > Models, or pick another model."))
+        return Offer(provider: nil, title: String(localized: "Pick a real model"),
+                     note: why + (p.scripted ? "" : String(localized: " Paste it in Settings > Models, or pick another model.")))
     }
 
     /// Saving a key while the Demo model is selected selects that key's

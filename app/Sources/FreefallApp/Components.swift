@@ -20,7 +20,7 @@ struct Keycap: View {
     let text: String
     var lit = false
     var body: some View {
-        Text(text)
+        Text(L(text))
             .font(T.mono)
             .foregroundStyle(P.ink2)
             .padding(.horizontal, 6)
@@ -116,7 +116,7 @@ struct SectionHeader: View {
     var trailing: AnyView? = nil
     var body: some View {
         HStack {
-            Text(text).font(T.caption).foregroundStyle(P.ink3)
+            Text(L(text)).font(T.caption).foregroundStyle(P.ink3)
             Spacer()
             trailing
         }
@@ -182,7 +182,7 @@ struct CanopySwitch: ToggleStyle {
 struct FormHeader: View {
     let text: String
     init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(T.caption).foregroundStyle(P.ink3) }
+    var body: some View { Text(L(text)).font(T.caption).foregroundStyle(P.ink3) }
 }
 
 func formatDuration(_ s: Double) -> String {

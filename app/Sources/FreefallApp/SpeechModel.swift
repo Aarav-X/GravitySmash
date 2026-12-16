@@ -126,7 +126,7 @@ struct SpeechRecognitionSection: View {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
             }
-            Text(note).font(T.callout).foregroundStyle(P.ink2)
+            Text(L(note)).font(T.callout).foregroundStyle(P.ink2)
         }
         .onAppear { models.refresh() }
         Section(header: FormHeader("Models on this Mac")) {
@@ -146,7 +146,7 @@ struct SpeechRecognitionSection: View {
     func row(_ m: LocalSpeechModel) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Text(m.name)
+                Text(L(m.name))
                 Text(m.size).font(T.caption).foregroundStyle(P.ink3)
                 Spacer()
                 switch models.state(m.id) {
@@ -167,8 +167,8 @@ struct SpeechRecognitionSection: View {
                     .disabled(models.working != nil)
                 }
             }
-            Text(m.note).font(T.callout).foregroundStyle(P.ink2)
-            if case .failed(let why) = models.state(m.id) { Text(why).font(T.callout).foregroundStyle(.red) }
+            Text(L(m.note)).font(T.callout).foregroundStyle(P.ink2)
+            if case .failed(let why) = models.state(m.id) { Text(L(why)).font(T.callout).foregroundStyle(.red) }
             if let why = models.removalErrors[m.id] { Text(why).font(T.callout).foregroundStyle(.red) }
         }
     }

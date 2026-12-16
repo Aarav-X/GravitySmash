@@ -18,7 +18,7 @@ from PIL import Image
 from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
-from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, MissingSTTKey, drop_foreign_hallucination, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
@@ -509,6 +509,9 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            # Noise read as words in another language ("Thank you.",
+            # "Продолжение следует...") is not a request from a CJK user.
+            text = drop_foreign_hallucination(text, self.cfg.stt_language)
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return

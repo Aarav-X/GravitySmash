@@ -399,3 +399,45 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")
+
+# Characters from the Chinese, Japanese and Korean scripts.
+_CJK_RANGES = ((0x4E00, 0x9FFF), (0x3400, 0x4DBF), (0x3040, 0x30FF), (0xAC00, 0xD7AF))
+# Phrases a speech model invents on noise when told to answer in Chinese.
+_ZH_NOISE_PHRASES = frozenset({
+    "你", "您", "你好", "谢谢", "谢谢你", "谢谢大家", "谢谢观看", "感谢观看", "谢谢收看",
+    "请不吝点赞订阅转发打赏支持明镜与点点栏目", "请不吝点赞", "订阅", "转发", "点赞",
+    "字幕", "请订阅", "感谢收看", "再见", "请订阅频道",
+})
+
+
+def _is_cjk(ch: str) -> bool:
+    return any(lo <= ord(ch) <= hi for lo, hi in _CJK_RANGES)
+
+
+def script_has_cjk(text: str) -> bool:
+    return any(_is_cjk(ch) for ch in text)
+
+
+def drop_foreign_hallucination(text: str, language: str | None) -> str:
+    """When the user's language is Chinese, Japanese or Korean, a speech model
+    still hallucinates on noise: short phrases in another language ("Thank
+    you.", "Продолжение следует...") or, once told the language, a bare "你" or
+    "谢谢观看". A real request in that language contains a CJK character (with
+    or without English nouns) and more than a single character, so anything
+    else is dropped as noise."""
+    try:
+        base = normalize_language(language)
+    except ValueError:
+        return text
+    if base not in {"zh", "ja", "ko"} or not text.strip():
+        return text
+    if not script_has_cjk(text):
+        return ""
+    if base == "zh":
+        cjk = [ch for ch in text if _is_cjk(ch)]
+        if len(cjk) <= 1 and text.strip() not in {"停"}:
+            return ""
+        norm = "".join(ch for ch in text if ch.isalnum())
+        if norm in _ZH_NOISE_PHRASES or text.strip().strip("。！？!?…") in _ZH_NOISE_PHRASES:
+            return ""
+    return text
