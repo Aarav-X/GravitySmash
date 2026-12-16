@@ -47,25 +47,29 @@ async def replay(brain, routine: Routine) -> RunResult | None:
         return await _replay(brain, routine)
 
 
+def _stopped(session, brain) -> bool:
+    return session.guard_tripped() or session.stopping or brain.killswitch.stopped or brain.interrupted.is_set()
+
+
 async def _replay(brain, routine: Routine) -> RunResult | None:
     session = brain.executor.s
     brain.task = routine.request
     if not await brain.ring.wait_first():
         return RunResult("error", error="No screen frame for this routine")
     for index, step in enumerate(routine.steps, 1):
-        if session.guard_tripped() or session.stopping or brain.killswitch.stopped or brain.interrupted.is_set():
+        if _stopped(session, brain):
             return RunResult("stopped")
         # Frames held by the app: the newest is from before the hold, so no
         # step resolves on it. Wait for a newer one, or stop and name the cause.
         if (why := await brain._wait_frames()) is not None:
             return RunResult("error", error=f"the app stopped sending the screen: {why}")
-        if session.guard_tripped() or session.stopping or brain.killswitch.stopped:
+        if _stopped(session, brain):
             return RunResult("stopped")
         frame = brain.ring.newest()
         if not frame or not brain.elements or step.action == "plan":
             return None
         table = await brain.elements.wait_for(frame.seq, frame.width, frame.height)
-        if session.guard_tripped() or session.stopping:
+        if _stopped(session, brain):
             return RunResult("stopped")
         frame = brain.ring.newest()
         if not table or not frame or table.frame_seq != frame.seq or not table.fits(frame.width, frame.height):
@@ -89,7 +93,7 @@ async def _replay(brain, routine: Routine) -> RunResult | None:
         if index < len(routine.steps) and not brain.cfg.dry_run:
             # A changed or unchanged table must correspond to a subsequent frame.
             if not await brain.ring.wait_for(lambda f, seq=frame.seq: f.seq > seq, brain.cfg.app_response_timeout_s):
-                return None
+                return RunResult("stopped") if _stopped(session, brain) else None
     result = RunResult("done", "Routine finished", commands=len(routine.steps), timings=brain.timings)
     brain._log("run_done", status=result.status, summary=result.summary, turns=0, commands=result.commands)
     return result

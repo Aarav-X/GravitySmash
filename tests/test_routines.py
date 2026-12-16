@@ -406,3 +406,52 @@ def test_replay_resolves_its_first_step_on_a_frame_from_after_the_hold(tmp_path,
             assert client.lines == ['type #9 "Jev"', "press #8"]
 
     asyncio.run(run())
+
+
+def test_interrupt_during_frame_hold_stops_replay_without_planning(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register()
+            state = dict(held=[], frontmost_app=None, pointer={"x": 1, "y": 1})
+            await client.receive("client.state", frames_held=HELD, frames_held_since=1.0, **state)
+            await client.receive("input.text.append", text="run weekly report")
+            await asyncio.sleep(0.1)
+            assert client.session.planning is not None
+            client.session.planning.interrupted.set()
+            await client.receive("client.state", **state)
+            client.frame(dict(BUTTON, n=9, title="Unrelated"))
+            await asyncio.wait_for(client.session.job, timeout=4)
+            assert client.data("task.updated")[-1]["state"] == "stopped"
+            assert client.commands == []
+
+    asyncio.run(run())
+
+
+def test_killswitch_during_elements_wait_stops_replay_without_planning(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            await client.register()
+            seq = client.session.ring.seq + 1
+            client.session.clock.t0_mono -= 0.05
+            client.session.media(HEADER.pack(1, 0.1, seq) + jpeg())
+            await client.receive("input.text.append", text="run weekly report")
+            await asyncio.sleep(0.05)
+            assert client.session.planning is not None
+            client.session.planning.killswitch.trigger("Esc twice")
+            await asyncio.wait_for(client.session.job, timeout=4)
+            assert client.data("task.updated")[-1]["state"] == "stopped"
+            assert client.commands == []
+
+    asyncio.run(run())
+
+
+def test_interrupt_during_next_frame_wait_stops_replay_without_planning(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register()
+            client.after = lambda c: c.session.planning.interrupted.set()
+            done = await client.ask()
+            assert done["state"] == "stopped"
+            assert client.lines == ['type #1 "Jev"']
+
+    asyncio.run(run())
