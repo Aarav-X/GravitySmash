@@ -59,17 +59,20 @@ class TaskStore:
         return Task(r[0], r[1], r[2])
 
     def add(self, title: str, activate: bool = False) -> Task:
-        now = time.time()
-        status = "queued"
-        if activate or self.active() is None:
-            self._deactivate()
-            status = "active"
-        cur = self.db.execute(
-            "INSERT INTO tasks (title, status, created, updated) VALUES (?,?,?,?)", (title, status, now, now)
-        )
-        self.db.commit()
-        self.log("task_add", title, cur.lastrowid)
-        return Task(cur.lastrowid, title, status)
+        with self.db:
+            # Reserve the write lock before checking for an active task, so
+            # another CLI process cannot change the answer before the insert.
+            self.db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            status = "queued"
+            if activate or self.active() is None:
+                self._deactivate()
+                status = "active"
+            cur = self.db.execute(
+                "INSERT INTO tasks (title, status, created, updated) VALUES (?,?,?,?)", (title, status, now, now)
+            )
+            self._insert_history("task_add", title, cur.lastrowid)
+            return Task(cur.lastrowid, title, status)
 
     def _deactivate(self) -> None:
         self.db.execute("UPDATE tasks SET status='queued', updated=? WHERE status='active'", (time.time(),))
@@ -77,19 +80,19 @@ class TaskStore:
     def activate(self, task_id: int) -> Task | None:
         if self.get(task_id) is None:
             return None
-        self._deactivate()
-        self.db.execute("UPDATE tasks SET status='active', updated=? WHERE id=?", (time.time(), task_id))
-        self.db.commit()
-        self.log("task_activate", "", task_id)
-        return self.get(task_id)
+        with self.db:
+            self._deactivate()
+            self.db.execute("UPDATE tasks SET status='active', updated=? WHERE id=?", (time.time(), task_id))
+            self._insert_history("task_activate", "", task_id)
+            return self.get(task_id)
 
     def done(self, task_id: int) -> Task | None:
-        if self.get(task_id) is None:
-            return None
-        self.db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (time.time(), task_id))
-        self.db.commit()
-        self.log("task_done", "", task_id)
-        return self.get(task_id)
+        with self.db:
+            cur = self.db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (time.time(), task_id))
+            if not cur.rowcount:
+                return None
+            self._insert_history("task_done", "", task_id)
+            return self.get(task_id)
 
     def get(self, task_id: int) -> Task | None:
         r = self.db.execute("SELECT id, title, status FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -136,11 +139,14 @@ class TaskStore:
         return [r[0] for r in rows][::-1]
 
     def log(self, kind: str, text: str, task_id: int | None = None) -> None:
+        with self.db:
+            self._insert_history(kind, text, task_id)
+
+    def _insert_history(self, kind: str, text: str, task_id: int | None) -> None:
         self.db.execute(
             "INSERT INTO history (task_id, session, kind, text, created) VALUES (?,?,?,?,?)",
             (task_id, self.session, kind, text, time.time()),
         )
-        self.db.commit()
 
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
