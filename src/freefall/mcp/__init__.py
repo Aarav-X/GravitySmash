@@ -15,10 +15,15 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
+from ..commands import quote
 from ..config import load_config
 from ..server import Session, socket_path
+from ..server.session import insert_text
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+
+# The brain's `point` line: one short printable instruction (src/freefall/commands.py).
+POINT_CHARS = 200
 
 
 class LocalHTTP(FastMCP):
@@ -198,8 +203,14 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        # The brain's `point` line takes one short printable instruction, so the
+        # text is collapsed to one line first (a model writes prose, and prose
+        # wraps) and refused here, with a reason the caller can act on, when it is
+        # still not something the pointer lane can use.
+        text = insert_text(instruction)
+        if not text or len(text) > POINT_CHARS:
+            raise ValueError(f"a point instruction must be 1 to {POINT_CHARS} printable characters on one line")
+        return await bridge.call("act", lines=["point " + quote(text)])
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:
