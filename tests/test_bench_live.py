@@ -347,7 +347,8 @@ def test_bench_runs_live_on_the_model_its_flag_names(tmp_path, monkeypatch):
         return None
 
     async def _fake_client_up(log, client):
-        return type("P", (), {"returncode": None})(), _FakeSession(), None
+        proc = type("P", (), {"returncode": None, "terminate": lambda self: None, "wait": lambda self, timeout=None: 0})()
+        return proc, _FakeSession(), None
 
     async def _fake_assert_private(s):
         return None
