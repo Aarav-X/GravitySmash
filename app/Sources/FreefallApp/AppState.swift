@@ -316,6 +316,7 @@ final class AppState: ObservableObject {
     @Published var pairingAddress: String?
     @Published var pairingURL: String?
     @Published var pairingExpiresIn: Int?
+    @Published var pairingExpiresAt: Date?
     @Published var pairingDevices: [PairingDevice] = []
     var wantsPairing = false
     @Published var label: BuddyState = .idle
@@ -550,11 +551,37 @@ final class AppState: ObservableObject {
 
     /// Apply a pairing.updated event from the brain.
     func applyPairing(_ updated: PairingUpdated) {
+        let wasOn = pairingOn
         pairingOn = updated.on
         pairingAddress = updated.address
         pairingURL = updated.pair_url
         pairingExpiresIn = updated.expires_in
+        pairingExpiresAt = updated.on ? updated.expires_in.map { Date().addingTimeInterval(Double($0)) } : nil
         pairingDevices = updated.devices
+        // Esc twice (or the brain stopping phone access) turns it off on the Mac
+        // too: the next reconnect must not silently turn it back on from stale intent.
+        if wasOn && !updated.on { wantsPairing = false }
+    }
+
+    /// Whether the one-time QR/link is still valid at `now`.
+    func pairingCodeValid(at now: Date = Date()) -> Bool {
+        pairingOn && pairingURL != nil && (pairingExpiresAt.map { $0 > now } ?? false)
+    }
+
+    /// Rotate the one-time code without turning phone access off or losing paired devices.
+    func refreshPairingCode() {
+        wantsPairing = true
+        if let session, status == .connected {
+            session.startPairing()
+        } else if status != .connecting {
+            connect()
+        }
+    }
+
+    /// Persistent indicator text while phone access is on (menu bar title/tooltip).
+    var pairingIndicatorNote: String? {
+        guard pairingOn else { return nil }
+        return pairingDevices.isEmpty ? "Phone access on" : "Phone access on, \(pairingDevices.count) paired"
     }
 
     /// Turn loopback phone pairing on or off; turning it on connects the brain first.
