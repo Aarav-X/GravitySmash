@@ -1470,6 +1470,16 @@ pub fn run() -> i32 {
 
 fn run_inner() -> Result<(), String> {
     win::init()?;
+    // Reopening from an app launcher reveals the tray window instead of
+    // starting a second owner/brain and competing for the talk shortcut.
+    // SAFETY: only the existing Freefall window is shown; no input is sent.
+    if let Ok(existing) = unsafe { FindWindowW(w!("FreefallMain"), w!("Freefall")) } {
+        unsafe {
+            let _ = ShowWindow(existing, SW_RESTORE);
+            let _ = SetForegroundWindow(existing);
+        }
+        return Ok(());
+    }
     let settings = load_settings();
     // SAFETY: stock system brush.
     let face = HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut _);
