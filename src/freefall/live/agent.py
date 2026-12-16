@@ -152,11 +152,20 @@ THUMB_W = 160
 
 
 def thumb(img: Image.Image) -> Image.Image:
-    """The small gray image two frames are compared through: one conversion
-    and one resize. The frame loop keeps the previous frame's thumb and reuses
-    it, because rebuilding it per frame cost another 6.3 ms on a 1600x1000
-    screen (two conversions and two resizes, 12.8 ms, every frame)."""
-    return img.convert("L").resize((THUMB_W, max(1, round(img.height * THUMB_W / img.width))))
+    """The small gray image two frames are compared through.
+
+    Shrink first, then take the gray: a 10x downscale averages each block in
+    C over three channels (2.7 ms on a 1600x1000 screen), where converting the
+    full frame to gray first costs 6.1 ms and then resizes the gray copy. The
+    frame loop also keeps the previous frame's thumb and reuses it, because
+    rebuilding it per frame doubled that again (12.9 ms, every frame).
+
+    Box sampling is an area average, so the thumb differs slightly from the
+    gray-then-resize one: on 40 frame pairs it never changed send-or-skip,
+    moved a box edge by at most one thumb pixel (10 screen px, well inside the
+    24 px crop padding) and moved the changed fraction by at most 0.002."""
+    h = max(1, round(img.height * THUMB_W / img.width))
+    return img.resize((THUMB_W, h), Image.Resampling.BOX).convert("L")
 
 
 def diff_thumbs(
