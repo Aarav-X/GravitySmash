@@ -10,6 +10,7 @@ from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
 from freefall.providers.gemini_live import GeminiLiveSession, ProviderError
+from freefall.types import Frame
 
 SETUP = '{"setupComplete":{}}'
 RESUME = '{"sessionResumptionUpdate":{"resumable":true,"newHandle":"h1"}}'
@@ -108,7 +109,7 @@ def test_live_writer_queued_on_old_socket_rechecks_after_rotation():
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
-@pytest.mark.parametrize("stop", ["cancel_read", "reject_setup", "close_before_open", "close_during_open"])
+@pytest.mark.parametrize("stop", ["cancel_read", "reject_setup", "close_during_open"])
 def test_live_unfinished_rotation_releases_waiting_writer(stop):
     async def run():
         waiting = asyncio.Event()
@@ -117,15 +118,11 @@ def test_live_unfinished_rotation_releases_waiting_writer(stop):
         async def pause(*args):
             waiting.set()
             await release.wait()
-            if stop == "close_before_open":
-                return None
             return ws if stop == "close_during_open" else '{"error":{"status":"INVALID_ARGUMENT"}}'
 
         async with _connected() as (session, first, second):
             ws = second.__aenter__.return_value
-            if stop == "close_before_open":
-                first.__aexit__.side_effect = pause
-            elif stop == "close_during_open":
+            if stop == "close_during_open":
                 second.__aenter__.side_effect = pause
             else:
                 ws.recv.side_effect = pause
@@ -135,7 +132,7 @@ def test_live_unfinished_rotation_releases_waiting_writer(stop):
             await asyncio.sleep(0)
             if stop == "cancel_read":
                 read.cancel()
-            elif stop.startswith("close_"):
+            elif stop == "close_during_open":
                 await session.close()
                 second.__aexit__.assert_not_awaited()
             release.set()
@@ -143,11 +140,79 @@ def test_live_unfinished_rotation_releases_waiting_writer(stop):
                 await read
             with pytest.raises(ProviderError):
                 await writer
-            if stop == "close_before_open":
-                second.__aenter__.assert_not_awaited()
-            else:
-                second.__aexit__.assert_awaited_once()
+            second.__aexit__.assert_awaited_once()
         assert all("setup" in json.loads(c.args[0]) for c in ws.send.await_args_list)
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def _slow_close(cm):
+    """The old socket's close handshake runs until `release` is set, as one
+    can for the whole websockets close_timeout (10 s)."""
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def close(*args):
+        closing.set()
+        await release.wait()
+
+    cm.__aexit__.side_effect = close
+    return closing, release
+
+
+def test_a_slow_old_socket_close_does_not_hold_back_the_new_socket_or_its_senders():
+    async def run():
+        async with _connected() as (session, first, second):
+            new = second.__aenter__.return_value
+            closing, release = _slow_close(first)
+            waiting, replies = _hold_setup(new)
+            read = asyncio.create_task(session.recv_message())
+            await waiting.wait()  # the new socket is open while the old one still closes
+            await closing.wait()
+            audio = asyncio.create_task(session.send_audio(b"\x01\x00" * 160))
+            frame = asyncio.create_task(session.send_frame(Frame(jpeg=b"\xff\xd8jpeg", width=2, height=2, t=0.0)))
+            await asyncio.sleep(0)
+            replies.put_nowait(SETUP)
+            replies.put_nowait('{"serverContent":{"turnComplete":true}}')
+            assert await read == {"serverContent": {"turnComplete": True}}
+            assert await frame is True
+            await audio
+            sent = [json.loads(c.args[0]) for c in new.send.await_args_list]
+            assert not release.is_set()  # all of it before the old close finished
+            release.set()
+        assert "setup" in sent[0]
+        assert sent[1]["realtimeInput"]["audio"]["mimeType"] == "audio/pcm;rate=16000"
+        assert sent[2]["realtimeInput"]["video"]["mimeType"] == "image/jpeg"
+        assert len(sent) == 3
+        first.__aexit__.assert_awaited_once()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_close_waits_for_a_replaced_socket_that_is_still_closing():
+    async def run():
+        async with _connected() as (session, first, second):
+            new = second.__aenter__.return_value
+            closing, release = _slow_close(first)
+            waiting, replies = _hold_setup(new)
+            read = asyncio.create_task(session.recv_message())
+            await waiting.wait()
+            await closing.wait()
+            writer = asyncio.create_task(session.send_text("pending"))
+            await asyncio.sleep(0)
+            shut = asyncio.create_task(session.close())
+            with pytest.raises(ProviderError):
+                await writer  # woken at once, not after the old close
+            second.__aexit__.assert_awaited_once()
+            replies.put_nowait(SETUP)
+            with pytest.raises(ProviderError):
+                await read
+            await asyncio.sleep(0)
+            assert not shut.done()
+            release.set()
+            await shut
+        first.__aexit__.assert_awaited_once()
+        assert all("setup" in json.loads(c.args[0]) for c in new.send.await_args_list)
 
     asyncio.run(asyncio.wait_for(run(), 2))
 

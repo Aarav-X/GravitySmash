@@ -57,6 +57,14 @@ def _decode_ws_message(raw: str | bytes | bytearray) -> dict[str, Any]:
     return data
 
 
+async def _exit_quietly(cm: Any) -> None:
+    """Close a WebSocket context manager, ignoring a close that fails."""
+    try:
+        await cm.__aexit__(None, None, None)
+    except Exception:
+        pass
+
+
 @dataclass
 class LiveSessionConfig:
     """Configuration for a Gemini Live API session."""
@@ -238,6 +246,7 @@ class GeminiLiveSession:
         self._rotation_done = asyncio.Event()
         self._rotation_done.set()
         self._rotation_deadline: float | None = None
+        self._closing: set[asyncio.Task[None]] = set()  # replaced sockets still closing
         self._last_frame_at: float | None = None
         self._cancel_event = asyncio.Event()
         self._closed = False
@@ -278,7 +287,7 @@ class GeminiLiveSession:
             await self._await_setup_complete()
         except BaseException:
             # A socket that never finished setup is closed, not left in self._ws.
-            await self.close()
+            await self._shut()
             raise
 
     def _ws_closed_error(self, exc: ConnectionClosed) -> ProviderError:
@@ -312,23 +321,47 @@ class GeminiLiveSession:
                 return
 
     async def close(self) -> None:
+        await self._shut()
+        if self._closing:
+            # A socket replaced by a rotation may still be in its close
+            # handshake. asyncio.wait, not gather: cancelling close() must
+            # not cancel those closes.
+            await asyncio.wait(set(self._closing))
+
+    async def _shut(self) -> None:
+        """Close the current socket and wake waiting writers. A failed setup
+        or rotation uses this, so it never waits for an old socket's close."""
         self._closed = True
         self._rotation_done.set()
         await self._close_socket()
 
-    async def _close_socket(self) -> None:
+    def _detach_socket(self) -> Any:
         # A close during __aenter__ must leave its manager for the rotation
         # to exit once the socket actually opens.
         if self._ws is None:
-            return
+            return None
         cm = self._ws_cm
         self._ws_cm = None
         self._ws = None
+        return cm
+
+    async def _close_socket(self) -> None:
+        cm = self._detach_socket()
         if cm is not None:
-            try:
-                await cm.__aexit__(None, None, None)
-            except Exception:
-                pass
+            await _exit_quietly(cm)
+
+    def _close_socket_later(self) -> None:
+        """Close the current socket without waiting for its close handshake.
+
+        The old socket of a rotation can take the whole websockets
+        close_timeout (10 s) to close. Its replacement does not wait for that.
+        """
+        cm = self._detach_socket()
+        if cm is None:
+            return
+        task = asyncio.get_running_loop().create_task(_exit_quietly(cm))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
 
     async def reconnect(self, timing: StreamTiming | None = None) -> bool:
         """Reconnect using the latest valid session resumption handle."""
@@ -407,7 +440,7 @@ class GeminiLiveSession:
         self._rotation_deadline = None
         self._rotation_done.clear()
         try:
-            await self._close_socket()
+            self._close_socket_later()
             if self._closed:
                 raise ProviderError("Gemini Live WebSocket is not connected")
             self.state.reconnect_count += 1
@@ -416,7 +449,7 @@ class GeminiLiveSession:
         except BaseException:
             # Wake waiting writers on failure or cancellation without letting
             # them write to a half-open socket.
-            await self.close()
+            await self._shut()
             raise
         finally:
             self._rotation_done.set()
