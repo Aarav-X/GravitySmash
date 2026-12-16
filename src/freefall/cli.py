@@ -1348,7 +1348,13 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--json", help="also copy results.json here")
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
-    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--host", default="127.0.0.1", help="loopback only unless --allow-network")
+    serve.add_argument(
+        "--allow-network",
+        action="store_true",
+        help="allow a --host that is not loopback. Anyone who can reach it can plan on your API keys: "
+        "the brain does not authenticate network clients",
+    )
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
@@ -1575,10 +1581,64 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def is_loopback_host(host: str) -> bool:
+    """127.0.0.0/8, ::1 or `localhost`: an address only this computer reaches."""
+    import ipaddress
+
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip().strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def windows_planner_with_a_key(cfg: Config) -> str | None:
+    """When the configured planner has no key: the default model of a service
+    that has one, the one saved last by the Start menu setup first. None when
+    the planner has its key, or no service has one."""
+    if _vendor_has_key(cfg, cfg.provider):
+        return None
+    from . import winkeys
+
+    first = winkeys.preferred()
+    for vendor in ([first] if first else []) + [v for v in winkeys.SERVICES if v != first]:
+        if vendor in DEFAULT_PING_MODELS and cfg.api_key(vendor) is not None:
+            return DEFAULT_PING_MODELS[vendor]
+    return None
+
+
 def cmd_serve(args):
     from .server import serve
 
+    if not is_loopback_host(args.host) and not getattr(args, "allow_network", False):
+        # Every Freefall client connects over loopback, and a client from the
+        # network is not authenticated: on 0.0.0.0 anyone on the same network
+        # could plan on this computer's API keys.
+        print(
+            f"error: --host {args.host} is not a loopback address. The brain serves this computer only "
+            "(127.0.0.1). To listen on a network anyway, add --allow-network: anyone who can reach it "
+            "could use your API keys.",
+            file=sys.stderr,
+        )
+        return 2
+    saved_keys: list[str] = []
+    if sys.platform == "win32":
+        # Keys the Start menu entry saved (DPAPI, this Windows user only); the
+        # environment wins over them.
+        from . import winkeys
+
+        try:
+            saved_keys = winkeys.load_into_environ()
+        except winkeys.KeyStoreError as exc:
+            print(f"note: saved keys not loaded: {exc}", flush=True)
     cfg = _config_from_args(args)
+    if sys.platform == "win32" and getattr(args, "provider", None) is None:
+        if picked := windows_planner_with_a_key(cfg):
+            print(f"note: model {cfg.provider} has no key; planning with {picked}, which has one", flush=True)
+            cfg.provider = picked
+    if saved_keys:
+        print(f"note: keys saved for this Windows user: {', '.join(saved_keys)}", flush=True)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)

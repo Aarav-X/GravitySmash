@@ -105,7 +105,9 @@ above are fully tested on macOS.
 
 ## Packaging
 
-`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
+`packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` or, with
+`-Arch arm64`, `Freefall-<version>-arm64.msi` for Windows 11 on ARM
+(Snapdragon and other ARM64 PCs) (WiX 5, pinned):
 the release client in `bin\` (added to PATH), the python.org Windows
 embeddable Python in `brain\python\` (version and SHA-256 pinned in the
 script), the brain and its dependencies next to it, `freefall-brain.cmd`
@@ -114,12 +116,28 @@ to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
 
+The same build then wraps the MSI in `Freefall-Setup-<version>-<arch>.exe`
+(`packaging/Bundle.wxs`, a WiX Burn bundle with the standard bootstrapper
+UI): double-click, accept the license, Install, then Launch opens the Start
+menu entry. It is one Apps and features entry and installs and removes the
+MSI inside it; `check-msi.ps1 -Setup` installs and uninstalls it silently.
+Neither file is code-signed yet, so Smart App Control blocks them until
+they are.
+
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
   entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
   Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
+  click or type yet. On first launch, when no API key is in the environment
+  or saved, it asks which service to use and for its key (not shown as it
+  is typed), and saves the key with Windows DPAPI under
+  `%LOCALAPPDATA%\Freefall\keys`, encrypted for that Windows account on that
+  PC (`python -m freefall.winkeys`; `setx` would leave it in plain text in
+  the registry). The brain loads saved keys only for variables that are not
+  already set, and plans with the saved service's default model when the
+  configured planner has no key. "D" runs the offline demo instead
+  (`--provider fake:demo`; nothing leaves the PC). It starts the brain in its own minimized window through
   `freefall-brain.cmd`, unless a brain already answers. It waits up to a
   minute for the connection check to pass (`freefall-windows --fake` with no
   task: fake backends, so the check installs no input hooks and captures no
@@ -173,7 +191,22 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
 - **Still unsigned:** the client and the compiled parts of some dependency
   wheels (cffi, cryptography, msgpack, pillow, pydantic-core, pywin32,
   rpds-py, websockets). The build prints them; Smart App Control judges those
-  by reputation.
+  by reputation. A client you build yourself has no reputation, so with Smart
+  App Control on, Windows blocks `freefall-windows.exe` ("An Application
+  Control policy has blocked this file") until it is signed with a trusted
+  code-signing certificate. New Windows on ARM PCs often ship with Smart App
+  Control on (Settings > Privacy & security > Windows Security > App & browser
+  control > Smart App Control).
+- **ARM64 is native, never mixed:** `-Arch arm64` builds the client for
+  `aarch64-pc-windows-msvc`, bundles python.org's embed-arm64 zip (its own
+  pinned SHA-256; its Visual C++ runtime DLLs are signed "Microsoft
+  Corporation") and installs `win_arm64` wheels from the same hash lock
+  (websockets has none and uses its pure-Python wheel). The build fails if any
+  `.exe`, `.dll` or `.pyd` in the package is not an ARM64 binary, and the
+  install check fails unless the installed client and Python are. The default
+  `-Arch` is the build machine's own architecture. Both MSIs share one upgrade
+  code, so installing the ARM64 MSI replaces an x64 install (which Windows on
+  ARM would run emulated) and the other way round.
 - **Isolated brain:** `freefall-brain.cmd` runs `python.exe -I -B`, so user
   site-packages, `PYTHONPATH` and `PYTHONUSERBASE` cannot load code into it.
 - **No build-machine paths:** the client is built with `--remap-path-prefix`
@@ -185,8 +218,18 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   folder or the cargo home.
 
 It builds a file; it does not sign, upload or publish. The `msi` CI job runs it
-on every pull request, with Python 3.13 as the host.
+on every pull request, with Python 3.13 as the host, and `msi-arm64` does the
+same for `-Arch arm64` on a Windows 11 on ARM runner (`windows-11-arm`): the
+bundled ARM64 Python import-checks the brain, and `check-msi.ps1` starts the
+installed brain and connects the installed client to it, natively.
 
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
+pwsh clients/windows/packaging/build-msi.ps1 -HostPython python -Arch arm64
 ```
+
+Cross-building `-Arch arm64` on an x64 PC works (`rustup target add
+aarch64-pc-windows-msvc` and the MSVC ARM64 build tools), but that PC cannot
+run the ARM64 Python: the build compiles the brain with the host Python and
+skips the import checks with a warning. Run `check-msi.ps1` on an ARM64
+machine before shipping such an MSI.

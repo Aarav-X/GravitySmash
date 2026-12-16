@@ -55,7 +55,10 @@ MAX_REDIRECTS = 5
 GITHUB_HOSTS = frozenset(
     {"github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 )
-PLATFORMS = ("macos-arm64", "windows-x64", "linux-x86_64")
+# A manifest naming a platform this build does not know is refused whole, so
+# a release that adds windows-arm64 to its manifest needs this build or newer
+# on every platform.
+PLATFORMS = ("macos-arm64", "windows-x64", "windows-arm64", "linux-x86_64")
 KEYS_FILE = Path(__file__).with_name("update_keys.json")
 
 # End to end tests only (app/scripts/e2e_update.sh): a fake GitHub on this
@@ -72,6 +75,7 @@ TOP_KEYS = {"schema", "version", "tag", "published", "notes_url", "assets"}
 ASSET_KEYS = {
     "macos-arm64": {"name", "sha256", "size", "team_id"},
     "windows-x64": {"name", "sha256", "size", "publisher"},
+    "windows-arm64": {"name", "sha256", "size", "publisher"},
     "linux-x86_64": {"name", "sha256", "size"},
 }
 
@@ -243,6 +247,10 @@ def platform_id(system: str | None = None, machine: str | None = None) -> str:
         return "macos-arm64"
     if system == "windows" and machine in ("amd64", "x86_64"):
         return "windows-x64"
+    # Windows 11 on ARM. An x64 Python emulated there can report ARM64 too; it
+    # then gets the native ARM64 build, which replaces the x64 one on install.
+    if system == "windows" and machine in ("arm64", "aarch64"):
+        return "windows-arm64"
     if system == "linux" and machine in ("x86_64", "amd64"):
         return "linux-x86_64"
     return f"{system}-{machine}"

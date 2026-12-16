@@ -3,9 +3,10 @@
 Public #810: on Windows 11 with Smart App Control (only signed or reputable
 code runs), the unsigned _asyncio.pyd and _overlapped.pyd of the
 python-build-standalone CPython were blocked, so the brain could not start.
-The build script now pins the python.org embed-amd64 zip by version and
-SHA-256, checks every python.org binary's Authenticode signature, and the CI
-and release jobs provide a host Python of the same minor version for pip.
+The build script now pins the python.org embed-amd64 and embed-arm64 zips by
+version and SHA-256, checks every python.org binary's Authenticode signature,
+and the CI and release jobs provide a host Python of the same minor version for
+pip. The ARM64 MSI (Windows 11 on ARM) gets the arm64 zip and win_arm64 wheels.
 These checks read the files only; the MSI itself is built on Windows in CI.
 """
 
@@ -29,6 +30,14 @@ def default(param: str) -> str:
     return m.group(2)
 
 
+def targets() -> dict[str, dict[str, str]]:
+    """build-msi.ps1's $Targets table: per -Arch, the Rust target, python.org's
+    zip name, the zip's pinned SHA-256 and pip's wheel platform."""
+    table = re.search(r"\$Targets = @\{\n(.*?)\n\}", SCRIPT, re.S).group(1)
+    rows = re.findall(r'^  "(\w+)"\s*= @\{ (.*?) \}$', table, re.M)
+    return {arch: dict(re.findall(r'(\w+) = "([^"]+)"', body)) for arch, body in rows}
+
+
 def msi_job(text: str) -> str:
     m = re.search(r"(?ms)^  msi:\n(.*?)(?=^  [\w-]+:\n|\Z)", text)
     assert m, "no msi job"
@@ -36,10 +45,31 @@ def msi_job(text: str) -> str:
 
 
 def test_the_bundled_python_is_the_pinned_python_org_embeddable_zip():
-    version, sha = default("PythonVersion"), default("PythonSha256")
+    version = default("PythonVersion")
     assert re.fullmatch(r"3\.\d+\.\d+", version)
-    assert re.fullmatch(r"[0-9a-f]{64}", sha)
-    assert "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip" in SCRIPT
+    t = targets()
+    assert t == {
+        "x64": {
+            "Rust": "x86_64-pc-windows-msvc",
+            "PyArch": "amd64",
+            # python.org's SHA-256 for python-3.13.17-embed-amd64.zip
+            "PySha256": "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
+            "Wheel": "win_amd64",
+        },
+        "arm64": {
+            "Rust": "aarch64-pc-windows-msvc",
+            "PyArch": "arm64",
+            # python.org's SHA-256 for python-3.13.17-embed-arm64.zip
+            "PySha256": "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614",
+            "Wheel": "win_arm64",
+        },
+    }
+    assert version == "3.13.17", "bump both PySha256 values with the version"
+    assert '[ValidateSet("x64", "arm64")] [string] $Arch' in SCRIPT
+    # An override is optional and must still be a full SHA-256; empty means the pin.
+    assert "[ValidatePattern('^([0-9a-fA-F]{64})?$')] [string] $PythonSha256 = \"\"" in SCRIPT
+    assert "if (-not $PythonSha256) { $PythonSha256 = $T.PySha256 }" in SCRIPT
+    assert "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($T.PyArch).zip" in SCRIPT
     assert "Get-FileHash -Algorithm SHA256" in SCRIPT
     # No unsigned standalone CPython, and no URL or checksum from outside the script.
     assert "python-build-standalone" not in SCRIPT.split("#>", 1)[1]
@@ -59,24 +89,28 @@ def test_every_python_org_binary_needs_its_exact_signer():
     assert (
         "-notmatch" not in SCRIPT
         and "-match " not in SCRIPT
-        and "-like" not in SCRIPT.split("$PeFilter", 1)[1].split('Write-Host "3/4')[0]
+        and "-like" not in SCRIPT.split("$PeFilter", 1)[1].split('Write-Host "3/5')[0]
     )
     psf = re.search(r"\$PsfThumbprints = @\((.*?)\n\)", SCRIPT, re.S).group(1)
     ms = dict(re.findall(r'"([0-9A-F]+)" = "([^"]+)"', re.search(r"\$MsSigners = @\{(.*?)\n\}", SCRIPT, re.S).group(1)))
     thumbs = re.findall(r'"([0-9A-F]+)"', psf) + list(ms)
-    assert len(thumbs) == 5 and all(re.fullmatch(r"[0-9A-F]{40}", t) for t in thumbs)
-    # The runtime DLLs' own signature, and the Windows system catalog's that a
-    # Windows runner reported for vcruntime140_1.dll (public msi job, 49a36d7).
+    assert len(thumbs) == 7 and all(re.fullmatch(r"[0-9A-F]{40}", t) for t in thumbs)
+    # The runtime DLLs' own signature (x64, and arm64 from the 3.13.17
+    # embed-arm64 zip), and the Windows system catalog's that a Windows runner
+    # reported instead: for vcruntime140_1.dll on x64 (public msi job, 49a36d7)
+    # and for vcruntime140.dll on windows-11-arm (msi-arm64 job).
     assert ms == {
         "2650247AC56048BC7928663C02733D25898A1D6E": "Microsoft Windows Software Compatibility Publisher",
+        "21CA9DD6DA7C57C3A599880D17317D7BDA31899C": "Microsoft Corporation",
         "AD714D3C4B2B794A95441375C954130E9109EF4C": "Microsoft Windows",
+        "667BBA1E1F478221AA65DE4F75187A751B03A453": "Microsoft Windows",
     }
     for ext in (".exe", ".dll", ".pyd"):
         assert f'"{ext}"' in SCRIPT
 
 
 def test_every_signature_mismatch_is_listed_before_failing():
-    check = SCRIPT.split("$Unexpected = @()", 1)[1].split('Write-Host "3/4')[0]
+    check = SCRIPT.split("$Unexpected = @()", 1)[1].split('Write-Host "3/5')[0]
     loop, after = check.split("if ($Unexpected.Count -gt 0)", 1)
     assert "throw" not in loop, "the loop must collect every mismatch, not stop at the first"
     assert "foreach ($line in $Unexpected) { Write-Host" in after and "throw" in after
@@ -90,7 +124,8 @@ def test_dependencies_install_from_the_windows_hash_lock():
         '$Locked = @("--require-hashes", "--only-binary", ":all:", "--index-url", "https://pypi.org/simple", "-r", $Lock)'
         in SCRIPT
     )
-    assert "& $Pip @Common @Locked --target $SitePackages --report $Report" in SCRIPT
+    # The shipped copy gets the MSI architecture's wheels, whatever the build machine is.
+    assert "& $Pip @Common @Locked --platform $T.Wheel --target $SitePackages --report $Report" in SCRIPT
     assert "check-report --target windows --report $Report" in SCRIPT
     assert "--no-build-isolation --no-index $Root" in SCRIPT
     # Nothing installs from an unhashed resolution any more.
@@ -147,3 +182,16 @@ def test_markers_are_evaluated_strictly(dmg):
     assert dmg._for_platform(both, "win32", "3.13") and not dmg._for_platform(both, "win32", "3.14")
     with pytest.raises(SystemExit, match="unsupported marker"):
         dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
+
+
+def test_the_arm64_package_leaves_out_the_x64_only_runtime_dll():
+    """python.org's embed-arm64 zip ships vcruntime140_1.dll as an x64 DLL
+    (msi-arm64 job on 91d4733: "not arm64: brain\\python\\vcruntime140_1.dll
+    (machine 0x8664)"). ARM64 code never uses it: the build leaves it out, but
+    only after no staged binary names it, and only when it is that x64 DLL."""
+    block = SCRIPT[SCRIPT.index('if ($Arch -eq "arm64") {\n  $Fh4') : SCRIPT.index("$Foreign = @(")]
+    assert '$Fh4 = "vcruntime140_1.dll"' in block
+    assert block.index('throw "these ARM64 files name $Fh4') < block.index("Remove-Item -LiteralPath $X64Only")
+    assert "(Get-PeMachine $X64Only) -ne 0x8664" in block
+    # The x64 package keeps it: x64 code does use it.
+    assert SCRIPT.count("Remove-Item -LiteralPath $X64Only") == 1

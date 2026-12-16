@@ -5,6 +5,8 @@
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
+#   Freefall-windows-arm64.msi      the same, -Arch arm64, built on a windows-11-arm runner
+#   Freefall-windows-<arch>-setup.exe  the setup program around each MSI (Bundle.wxs)
 # The DMG is ad-hoc signed until the signing secrets exist in the `release`
 # environment (MACOS_CERT_P12 as base64, MACOS_CERT_PASSWORD, MACOS_SIGN_ID);
 # notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
@@ -140,10 +142,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # One MSI per Windows architecture, each built, installed and checked on a
+  # runner of that architecture (windows-11-arm for Windows on ARM).
   msi:
-    name: msi
-    runs-on: windows-latest
+    name: msi-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -151,27 +161,41 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
+      - name: rustup (only if the runner image has none)
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            case "$RUNNER_ARCH" in ARM64) host=aarch64-pc-windows-msvc ;; *) host=x86_64-pc-windows-msvc ;; esac
+            curl --proto '=https' --tlsv1.2 -sSfLo "$RUNNER_TEMP/rustup-init.exe" "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+            "$RUNNER_TEMP/rustup-init.exe" -y --default-toolchain none --profile minimal --no-modify-path
+            echo "$USERPROFILE/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Rust toolchain (pinned)
         shell: bash
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
       - name: Build the MSI
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
         run: |
           if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)') { throw "tag $env:TAG is not vMAJOR.MINOR.PATCH" }
           $version = $Matches[1]
-          clients/windows/packaging/build-msi.ps1 -HostPython python -Version $version
+          clients/windows/packaging/build-msi.ps1 -HostPython python -Version $version -Arch $env:ARCH
           # Install it on this runner, check what a user sees, and remove it.
-          clients/windows/packaging/check-msi.ps1 -Msi "clients/windows/packaging/out/Freefall-$version-x64.msi" -Version $version
+          clients/windows/packaging/check-msi.ps1 -Msi "clients/windows/packaging/out/Freefall-$version-$env:ARCH.msi" -Version $version -Setup "clients/windows/packaging/out/Freefall-Setup-$version-$env:ARCH.exe"
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item "clients/windows/packaging/out/Freefall-$version-x64.msi" out/Freefall-windows-x64.msi
+          Copy-Item "clients/windows/packaging/out/Freefall-$version-$env:ARCH.msi" "out/Freefall-windows-$env:ARCH.msi"
+          Copy-Item "clients/windows/packaging/out/Freefall-Setup-$version-$env:ARCH.exe" "out/Freefall-windows-$env:ARCH-setup.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: release-msi
-          path: out/Freefall-windows-x64.msi
+          name: release-msi-${{ matrix.arch }}
+          path: |
+            out/Freefall-windows-${{ matrix.arch }}.msi
+            out/Freefall-windows-${{ matrix.arch }}-setup.exe
           if-no-files-found: error
           retention-days: 7
 

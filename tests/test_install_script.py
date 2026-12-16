@@ -225,9 +225,21 @@ def test_linux_other_arch_is_refused(tmp_path, linux_release):
 
 
 def test_windows_prints_the_msi_link(tmp_path, linux_release):
-    r = run(tmp_path, linux_release, tmp_path / "x", FREEFALL_OS="MINGW64_NT-10.0")
+    r = run(tmp_path, linux_release, tmp_path / "x", FREEFALL_OS="MINGW64_NT-10.0", FREEFALL_ARCH="AMD64")
     assert r.returncode == 0
-    assert linux_release.as_uri() + "/Freefall-windows-x64.msi" in r.stdout
+    lines = r.stdout.splitlines()
+    first = next(i for i, ln in enumerate(lines) if ln.strip().startswith(linux_release.as_uri()))
+    assert lines[first].strip() == linux_release.as_uri() + "/Freefall-windows-x64.msi"
+    assert not (tmp_path / "x").exists()
+
+
+def test_windows_on_arm_prints_the_arm64_msi_link(tmp_path, linux_release):
+    r = run(tmp_path, linux_release, tmp_path / "x", FREEFALL_OS="MINGW64_NT-10.0", FREEFALL_ARCH="ARM64")
+    assert r.returncode == 0
+    lines = r.stdout.splitlines()
+    first = next(i for i, ln in enumerate(lines) if ln.strip().startswith(linux_release.as_uri()))
+    assert lines[first].strip() == linux_release.as_uri() + "/Freefall-windows-arm64.msi"
+    assert "ARM64" in r.stdout
     assert not (tmp_path / "x").exists()
 
 

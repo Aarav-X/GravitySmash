@@ -36,7 +36,11 @@ def test_the_package_keeps_its_identity():
     # The same upgrade code, so a new MSI upgrades the v0.2.0 one in place.
     assert pkg.get("UpgradeCode") == "8CE23E8A-4ACA-422D-93C7-FC73103F1D20"
     assert pkg.get("Scope") == "perMachine" and pkg.get("Name") == pkg.get("Manufacturer") == "Freefall"
-    assert pkg.find(f"{W}MajorUpgrade") is not None
+    upgrade = pkg.find(f"{W}MajorUpgrade")
+    assert upgrade is not None
+    # One UpgradeCode for the x64 and arm64 MSIs: either replaces the other,
+    # even at the same version, so one Freefall is ever installed.
+    assert upgrade.get("AllowSameVersionUpgrades") == "yes"
 
 
 def test_a_start_menu_entry_runs_the_launcher():
@@ -151,8 +155,12 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
 
 def test_no_new_program_ships_for_the_start_menu():
     # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
+    # It is the binary cargo reported for the -Arch target (--target and
+    # CARGO_TARGET_DIR both move it), staged under its usual name.
+    copied = re.findall(r"Copy-Item[^\n]*\.exe[^\n]*", SCRIPT)
+    assert copied == ['Copy-Item -LiteralPath $ClientExe -Destination (Join-Path $Stage "bin\\freefall-windows.exe")']
+    assert '$Msg.reason -eq "compiler-artifact" -and $Msg.target.name -eq "freefall-windows"' in SCRIPT
+    assert "--target $T.Rust --message-format=json-render-diagnostics" in SCRIPT
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 

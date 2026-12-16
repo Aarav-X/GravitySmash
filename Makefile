@@ -18,7 +18,7 @@ help:
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
-	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
+	@echo "make check-windows  type-check the real Windows backends, x64 and ARM64, from any OS (rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc)"
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
@@ -77,9 +77,11 @@ CLIENTS := clients/Cargo.toml
 .PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
 
 # The Windows backends type-check from any OS: `rustup target add
-# x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
+# x86_64-pc-windows-msvc aarch64-pc-windows-msvc` for the pinned toolchain
+# first (no linker needed). ARM64 is Windows 11 on ARM (the arm64 MSI).
 RUST_TOOLCHAIN := 1.98.1
 WINDOWS_TARGET := x86_64-pc-windows-msvc
+WINDOWS_ARM_TARGET := aarch64-pc-windows-msvc
 
 # The Linux client's real backends compile only for Linux. check-linux
 # type-checks them for x86_64 Linux from macOS or Windows with the pinned
@@ -130,7 +132,7 @@ test-windows:
 check-windows:
 	RUSTFLAGS="-D warnings" RUSTC="$$(rustup which --toolchain $(RUST_TOOLCHAIN) rustc)" \
 		"$$(rustup which --toolchain $(RUST_TOOLCHAIN) cargo)" check --locked --manifest-path $(CLIENTS) \
-		--workspace --all-targets --target $(WINDOWS_TARGET)
+		--workspace --all-targets --target $(WINDOWS_TARGET) --target $(WINDOWS_ARM_TARGET)
 
 test-linux:
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux
@@ -230,9 +232,11 @@ ci-python: venv
 # Linux), then every client test, end to end against the real brain.
 ci-rust: venv
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets -- -D warnings
-	@if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $(WINDOWS_TARGET); then \
-		echo "missing: rustup target add $(WINDOWS_TARGET) --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi
+	@for t in $(WINDOWS_TARGET) $(WINDOWS_ARM_TARGET); do \
+		if ! rustup target list --toolchain $(RUST_TOOLCHAIN) --installed | grep -qx $$t; then \
+		echo "missing: rustup target add $$t --toolchain $(RUST_TOOLCHAIN)"; exit 1; fi; done
 	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_TARGET) -- -D warnings
+	$(CARGO) clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets --target $(WINDOWS_ARM_TARGET) -- -D warnings
 	FREEFALL_PYTHON=$(abspath $(PY)) $(CARGO) test --locked --manifest-path $(CLIENTS)
 	# The deny patterns' timing guard (debug builds skip it).
 	$(CARGO) test --locked --release --manifest-path $(CLIENTS) -p freefall-gate --test backtracking

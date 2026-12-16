@@ -1,0 +1,2 @@
+# cmd.exe misreads labels and goto in LF-only batch files: check them out with CRLF everywhere.
+*.cmd text eol=crlf
