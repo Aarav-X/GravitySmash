@@ -48,7 +48,7 @@ def test_moving_controls_and_vanished_targets():
     events = list(bench.demo(7))
     assert list(bench.demo(7)) == events
     report, _ = bench.read(events)
-    assert report["summary"]["stale_attempts"] == 24
+    assert report["summary"]["stale_attempts"] == 48
     assert report["summary"]["outcomes"] == {"hit": 72, "withheld": 24}
     assert report["by_condition"]["ax/moved"]["recoveries"] == 12
     assert report["by_condition"]["pixel/vanished"]["first_hits"] == 0
@@ -124,3 +124,42 @@ def test_cli_roundtrip(tmp_path, capsys):
     path.write_text(capsys.readouterr().out, encoding="utf-8")
     assert bench.main([str(path), "--compare", str(path)]) == 0
     assert '"paired_hits": 72' in capsys.readouterr().out
+
+
+def replacement():
+    return next(r for r in bench.demo(11) if r.get("variant") == "replaced")
+
+
+def test_same_position_does_not_prove_same_control():
+    row = replacement()
+    assert row["slot"] == row["changes"][0]["slot"] == row["attempts"][0]["slot"]
+    result = bench.score(row)
+    assert not result["first_hit"] and result["recovered"] and result["stale_attempts"] == 1
+    row["attempts"].pop(0)
+    row["misses"] = 0
+    assert bench.score(row)["first_hit"]
+
+
+@pytest.mark.parametrize("where", ["initial", "change", "attempt"])
+def test_without_instance_evidence_replacement_is_not_a_clean_hit(where):
+    row = replacement()
+    at = {"initial": row, "change": row["changes"][0], "attempt": row["attempts"][0]}[where]
+    del at["targetId"]
+    with pytest.raises(ValueError, match="targetId"):
+        bench.score(row)
+
+
+def test_claimed_hit_of_retired_instance_is_inconsistent():
+    row = replacement()
+    row["attempts"][-1]["targetId"] = "old"
+    with pytest.raises(ValueError, match="attempts"):
+        bench.score(row)
+
+
+def test_replacement_pair_needs_identical_target_history():
+    one = list(bench.demo(4))
+    two = deepcopy(one)
+    row = next(r for r in two if r.get("variant") == "replaced")
+    row["changes"][0]["targetId"] = row["attempts"][1]["targetId"] = "unrelated"
+    with pytest.raises(ValueError, match="matching"):
+        bench.pair(bench.read(one), bench.read(two))

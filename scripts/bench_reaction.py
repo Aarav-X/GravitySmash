@@ -57,6 +57,12 @@ def score(sample):
     stale = None
     changes = sample.get("changes", [])
     attempts = sample.get("attempts")
+    current = sample.get("targetId")
+    tracked = current is not None
+    if tracked and (not isinstance(current, str) or not current):
+        raise ValueError("invalid initial targetId")
+    if sample.get("variant") == "replaced" and (not tracked or not changes):
+        raise ValueError("replacement needs distinct targetId values")
     if changes and attempts is None:
         raise ValueError("changing targets require observed attempts")
     if attempts is not None:
@@ -69,22 +75,29 @@ def score(sample):
             for event in group:
                 t = nat(event["atNs"])
                 value = event["slot"]
-                events.append((t, kind, nat(value) if value is not None else None))
+                identity = event.get("targetId")
+                if value is not None and tracked and (not isinstance(identity, str) or not identity):
+                    raise ValueError("missing event targetId")
+                if identity is not None and (not tracked or value is None):
+                    raise ValueError("unexpected event targetId")
+                events.append((t, kind, nat(value) if value is not None else None, identity))
         old = set()
         accepted = None
         missed = 0
-        for t, kind, value in sorted(events):
+        for t, kind, value, identity in sorted(events, key=lambda event: event[0]):
             if t <= previous or accepted is not None:
                 raise ValueError("ambiguous event order")
             previous = t
             if kind == "change":
-                old.add(slot)
-                slot = value
-            elif slot is not None and value == slot:
+                if (value, identity) == (slot, current):
+                    raise ValueError("a same-slot replacement needs a new targetId")
+                old.add((slot, current))
+                slot, current = value, identity
+            elif slot is not None and (value, identity) == (slot, current):
                 accepted = t
             else:
                 missed += 1
-                stale += int(value is not None and value in old)
+                stale += int(value is not None and (value, identity) in old)
         if accepted != end or missed != misses:
             raise ValueError("attempts do not match the fixture result")
     if outcome == "withheld" and (not changes or slot is not None or misses):
@@ -156,7 +169,8 @@ def read(records):
                 r["change"],
                 r["slot"],
                 r["delay_ms"],
-                [(e["atNs"] - item["visibleAtNs"], e["slot"]) for e in item.get("changes", [])],
+                item.get("targetId"),
+                [(e["atNs"] - item["visibleAtNs"], e["slot"], e.get("targetId")) for e in item.get("changes", [])],
             )
         )
     if not rows or not info or len(rows) > nat(info["plannedTrials"]):
@@ -217,7 +231,12 @@ def demo(seed):
                     attempts = []
                     slot = pos
                     outcome = "hit"
-                    if variant != "stationary":
+                    identity = {}
+                    if variant == "replaced":
+                        identity["targetId"] = "old"
+                        changes.append(dict(atNs=t + 100_000_000, slot=pos, targetId="new"))
+                        attempts.append(dict(atNs=t + 200_000_000, slot=pos, targetId="old"))
+                    elif variant != "stationary":
                         slot = None if variant == "vanished" else (pos + 1) % 6
                         changes.append(dict(atNs=t + 100_000_000, slot=slot))
                     if variant == "moved":
@@ -226,7 +245,7 @@ def demo(seed):
                         hit = None
                         outcome = "withheld"
                     else:
-                        attempts.append(dict(atNs=hit, slot=slot))
+                        attempts.append(dict(atNs=hit, slot=slot, **({"targetId": "new"} if identity else {})))
                     yield dict(
                         event="trial",
                         trial=i,
@@ -237,7 +256,8 @@ def demo(seed):
                         visibleAtNs=t,
                         hitAtNs=hit,
                         outcome=outcome,
-                        misses=int(variant == "moved"),
+                        misses=int(variant in ("moved", "replaced")),
+                        **identity,
                         changes=changes,
                         attempts=attempts,
                     )

@@ -37,6 +37,11 @@ to exist in the native logs.
   on the fixture clock. A change sets the current valid slot, or null when
   the original target disappears. A click on a retired position counts as
   stale. Without attempts the stale count stays unknown.
+- A slot is a screen position. For replacements, give the initial trial,
+  changes and attempts a nonempty `targetId` identifying the control
+  instance. A new control in the same slot needs a new ID. Clicking the
+  old instance counts as a stale attempt. Without these IDs such a change
+  cannot be scored. An original stationary trial needs only the slot.
 - `withheld` is only valid after disappearance with no attempted click.
   A clean hit and a recovery after a miss are always counted separately.
   An ambiguous event order, contradictory result or privacy stop invalidates
