@@ -345,3 +345,9 @@ def test_anthropic_rejects_stream_without_message_stop(mock, monkeypatch):
     with pytest.raises(ProviderError, match="ended before message_stop"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+def test_openai_compatible_uses_unit_temperature_for_kimi_models():
+    from freefall.providers.openai_compatible import build_payload
+
+    assert build_payload("kimi-k2.5", MSGS, (FRAME,), 256)["temperature"] == 1
+    assert build_payload("moonshotai/kimi-k2.7-code-highspeed", MSGS, (FRAME,), 256)["temperature"] == 1
+    assert build_payload("qwen/qwen3.5-9b", MSGS, (FRAME,), 256)["temperature"] == 0.2
