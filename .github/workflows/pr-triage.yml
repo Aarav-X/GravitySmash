@@ -11,12 +11,22 @@
 # TRIAGE_LABEL (default possible-duplicate), TRIAGE_KINDS (duplicate, or
 # duplicate,overlap), TRIAGE_SKIP_LABEL (default not-duplicate: a pull request
 # with this label is left out of the next reports).
+#
+# The report can read another public repository: the `repo` input of a manual
+# run, or the variable TRIAGE_REPO (a fork that reads its upstream). That is
+# reading only. The write job runs only when the report is about this
+# repository, and always writes here.
 name: PR triage
 
 on:
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
+    inputs:
+      repo:
+        description: "Repository to read, OWNER/NAME (default: this one). Another repository is read only."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -45,10 +55,11 @@ jobs:
       - name: Group the open pull requests (reads only)
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          TRIAGE_REPO: ${{ inputs.repo || vars.TRIAGE_REPO || github.repository }}
           TRIAGE_SKIP_LABEL: ${{ vars.TRIAGE_SKIP_LABEL }}
         run: |
           mkdir -p .scratch/triage/plan
-          python scripts/pr_triage.py report --repo "$GITHUB_REPOSITORY" \
+          python scripts/pr_triage.py report --repo "$TRIAGE_REPO" \
             --md .scratch/triage/report.md --json .scratch/triage/triage.json \
             --plan .scratch/triage/plan/plan.json
           # A job summary holds 1 MiB; the full report is in the artifact.
@@ -69,11 +80,12 @@ jobs:
           retention-days: 14
 
   # Off by default. The one job with a write token: it has the script from the
-  # default branch and plan.json, and no pull request text.
+  # default branch and plan.json, and no pull request text. Never for a report
+  # about another repository: its numbers mean other pull requests here.
   write:
     name: write
     needs: report
-    if: vars.TRIAGE_WRITE == '1'
+    if: vars.TRIAGE_WRITE == '1' && (inputs.repo || vars.TRIAGE_REPO || github.repository) == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

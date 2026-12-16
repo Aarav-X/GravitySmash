@@ -81,7 +81,9 @@ the same function). Rules only, no model, and read-only: the report is in the
 run's summary. It lists facts; a maintainer decides. A pull request with the
 `not-duplicate` label is left out. With the repository variable
 `TRIAGE_WRITE=1` it also adds a `possible-duplicate` label and one comment per
-group (the names are variables, see the workflow).
+group (the names are variables, see the workflow). A manual run can read
+another public repository (`gh workflow run pr-triage.yml -f repo=OWNER/NAME`,
+for a fork that looks at its upstream); it never writes there.
 
 
 ## Rules

@@ -360,7 +360,12 @@ def test_the_workflow_never_runs_on_pull_request_events_and_writes_only_when_ask
     assert "pull_request" not in text
     report, write = text.split("\n  write:\n")
     assert "write" not in report.split("jobs:")[1].replace("--plan", "")  # the read job holds no write permission
-    assert "if: vars.TRIAGE_WRITE == '1'" in write
+    assert "if: vars.TRIAGE_WRITE == '1' && " in write
+    # Another repository can be read, never written to.
+    target = "(inputs.repo || vars.TRIAGE_REPO || github.repository)"
+    assert f"TRIAGE_REPO: ${{{{ {target[1:-1]} }}}}" in report and '--repo "$TRIAGE_REPO"' in report
+    assert f"&& {target} == github.repository\n" in write
+    assert '--repo "$GITHUB_REPOSITORY"' in write and "TRIAGE_REPO" not in write.split("steps:")[1]
     assert re.findall(r"^      (\S+): write", write, re.M) == ["pull-requests", "issues"]
     # No expression in any `run:` block: values reach the script through env.
     for block in re.findall(r"run: \|\n((?:          .*\n?)+)|run: (.*)", text):
