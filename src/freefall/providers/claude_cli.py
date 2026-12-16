@@ -126,6 +126,7 @@ class ClaudeCLIProvider:
         proc.stdin.close()
         self.timing.mark_headers()
         result_error: str | None = None
+        got_result = False
         try:
             async for raw in proc.stdout:
                 line = raw.strip()
@@ -150,17 +151,20 @@ class ClaudeCLIProvider:
                     self.timing.output_tokens = usage.get("output_tokens")
                     if ev.get("is_error"):
                         result_error = str(ev.get("result") or "unknown error")
-                    break  # the result line is the last one; stdin stays closed
+                    got_result = True
+                    break  # the result line is the last one; the reply is complete
         finally:
             if proc.returncode is None:
                 try:
                     await asyncio.wait_for(proc.wait(), 2)
                 except asyncio.TimeoutError:
-                    proc.kill()
+                    proc.kill()  # slow to exit after its answer (or the brain stopped reading)
                     await proc.wait()
         if result_error is not None:
             raise ProviderError(f"Claude CLI error: {result_error}")
-        if proc.returncode not in (0, None):
+        # Once the result line arrived the reply is complete: an exit code from
+        # our own kill of a slow-to-exit CLI is not a failure.
+        if not got_result and proc.returncode not in (0, None):
             err = (await proc.stderr.read()).decode("utf-8", "replace").strip()
             raise ProviderError(f"Claude CLI exited with code {proc.returncode}: {err[:300]}")
         self.timing.mark_done()

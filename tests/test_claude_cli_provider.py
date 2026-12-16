@@ -131,3 +131,22 @@ def test_stdin_reaches_the_cli(tmp_path):
     import json
 
     assert json.loads(seen.read_text())["message"]["content"][-1]["text"] == "hello"
+
+
+def test_slow_exit_after_result_is_not_a_failure(tmp_path):
+    binary = _stub(
+        tmp_path,
+        """
+        cat >/dev/null
+        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}'
+        echo '{"type":"result","is_error":false,"result":"done"}'
+        sleep 10
+        """,
+    )
+    assert "".join(_collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])) == "done"
+
+
+def test_exit_without_result_is_a_failure(tmp_path):
+    binary = _stub(tmp_path, "cat >/dev/null\necho boom >&2\nexit 3\n")
+    with pytest.raises(ProviderError, match="exited with code 3"):
+        _collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])
