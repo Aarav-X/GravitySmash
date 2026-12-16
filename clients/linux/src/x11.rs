@@ -487,13 +487,12 @@ impl X11Capture {
             let rgb = rgb?;
             let clip = keep
                 .iter()
-                .find(|r| {
-                    r[0] <= w.rect[0]
-                        && r[1] <= w.rect[1]
-                        && r[0] + r[2] >= w.rect[0] + w.rect[2]
-                        && r[1] + r[3] >= w.rect[1] + w.rect[3]
+                .map(|k| pixels::to_canvas(*k, plan.region, size))
+                .find(|c| {
+                    let r = pixels::to_canvas(w.rect.map(|v| v as f64), plan.region, size);
+                    c[0] >= r[0] && c[1] >= r[1] && c[0] + c[2] <= r[0] + r[2] && c[1] + c[3] <= r[1] + r[3]
                 })
-                .map(|r| pixels::to_canvas(*r, plan.region, size));
+                .ok_or("window outside the plan")?;
             let dx = (w.rect[0] as f64 - plan.region[0]).round() as i64;
             let dy = (w.rect[1] as f64 - plan.region[1]).round() as i64;
             reads.push((w.frame, (rgb, cw, ch, dx, dy, clip)));
