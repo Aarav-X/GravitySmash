@@ -163,3 +163,53 @@ def test_replacement_pair_needs_identical_target_history():
     row["changes"][0]["targetId"] = row["attempts"][1]["targetId"] = "unrelated"
     with pytest.raises(ValueError, match="matching"):
         bench.pair(bench.read(one), bench.read(two))
+
+
+@pytest.mark.parametrize("field", ["controlledWindow", "permissionsGranted"])
+@pytest.mark.parametrize("index", [0, 2, -1])
+def test_window_or_permission_loss_stops_the_read(field, index):
+    records = fixture()
+    records[0].update(permissionsGranted=True, controlledWindow=True)
+    records[index][field] = False
+    with pytest.raises(ValueError, match="window"):
+        bench.read(records)
+
+
+def test_no_native_timestamp_does_not_fall_back_to_session_clock():
+    records = fixture()
+    records[4]["brainMarks"] = dict(clock="session", frame_t=0, decided_t=1, posted_t=2, acked_t=3)
+    row = bench.read(records)[0]["trials"][-1]
+    assert row["unobserved"] and row["appearance_to_hit_ms"] is None
+    assert row["brain_ms"]["frame_to_decided"] == 1000
+
+
+def test_pair_keeps_missing_context_separate_from_overlay_off():
+    a = fixture()
+    assert bench.read(a)[0]["controlled_window"] is None
+    a[0].update(
+        device="fixture",
+        mode="test",
+        client="A",
+        model="fixed",
+        scale=1.5,
+        controlledWindow=True,
+        permissionsGranted=True,
+        overlay=False,
+    )
+    b = deepcopy(a)
+    b[0]["overlay"] = True
+    result = bench.pair(bench.read(a), bench.read(b))
+    assert result["missing_context"] == [] and result["left"]["overlay"] is False
+    for change in ({"scale": 2}, {"model": "other"}):
+        b[0].update(change)
+        with pytest.raises(ValueError, match="context"):
+            bench.pair(bench.read(a), bench.read(b))
+        b[0].update(a[0], overlay=True)
+
+
+@pytest.mark.parametrize("change", [{"scale": False}, {"scale": 0}, {"scale": float("nan")}, {"overlay": 1}])
+def test_invalid_display_evidence(change):
+    records = fixture()
+    records[0].update(change)
+    with pytest.raises(ValueError):
+        bench.read(records)

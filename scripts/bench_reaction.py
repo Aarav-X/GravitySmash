@@ -145,8 +145,17 @@ def read(records):
     for item in records:
         if finished or item.get("guard_tripped"):
             raise ValueError("record after summary or fixture privacy stop")
+        for flag in ("controlledWindow", "permissionsGranted"):
+            if flag in item and item[flag] is not True:
+                raise ValueError("no controlled window or fixture permission")
         event = item["event"]
         if event == "start" and not info:
+            if "scale" in item:
+                scale = item["scale"]
+                if type(scale) not in (float, int) or not math.isfinite(scale) or scale <= 0:
+                    raise ValueError("invalid display scale")
+            if "overlay" in item and type(item["overlay"]) is not bool:
+                raise ValueError("invalid overlay state")
             info = item
             continue
         if not info:
@@ -185,6 +194,10 @@ def read(records):
         device=info.get("device"),
         mode=info.get("mode"),
         model=info.get("model"),
+        scale=info.get("scale"),
+        overlay=info.get("overlay"),
+        controlled_window=info.get("controlledWindow"),
+        permissions_granted=info.get("permissionsGranted"),
         planned=info["plannedTrials"],
         complete=finished and len(rows) == info["plannedTrials"],
         summary=summary(rows),
@@ -199,8 +212,11 @@ def pair(left, right):
     b, y = right
     if not a["complete"] or not b["complete"] or x != y or (a["seed"], a["source"]) != (b["seed"], b["source"]):
         raise ValueError("only complete runs with matching stimuli can be paired")
-    if any(a[k] != b[k] for k in ("mode", "device")) or (a["client"] != b["client"] and a["model"] != b["model"]):
-        raise ValueError("keep the same device and mode, vary only one of client and model")
+    context = ("mode", "device", "scale", "controlled_window", "permissions_granted")
+    if any(a[k] != b[k] for k in context) or (
+        a["model"] != b["model"] and (a["client"], a["overlay"]) != (b["client"], b["overlay"])
+    ):
+        raise ValueError("keep the same fixture context, vary only the client setup or the model")
     diffs = [
         j["appearance_to_hit_ms"] - i["appearance_to_hit_ms"]
         for i, j in zip(a["trials"], b["trials"], strict=True)
@@ -209,7 +225,9 @@ def pair(left, right):
     return dict(
         left=a,
         right=b,
-        missing_context=[k for k in ("mode", "device", "client", "model") if not a[k] or not b[k]],
+        missing_context=[
+            k for k in (*context, "client", "model", "overlay") if a[k] in (None, "") or b[k] in (None, "")
+        ],
         paired_hits=len(diffs),
         median_right_minus_left_ms=statistics.median(diffs) if diffs else None,
     )

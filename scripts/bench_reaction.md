@@ -19,6 +19,15 @@ mode and capture conditions fixed. Add non-sensitive model, client, device
 and mode labels to the start record if available. Missing labels are listed
 by the comparator.
 
+An instrumented fixture can also put `scale` (positive display scale),
+`overlay` (boolean), `controlledWindow` and `permissionsGranted` (booleans)
+on its start event. These are optional extension fields. Missing evidence
+remains null. A negative window or permission check on any event stops the
+reader. A pair with different display scales or inconsistent checks is
+rejected. Vary the client setup (including its overlay) or the model,
+keeping the other fixed. These fields document what the recorder reported.
+The reader never inspects live OS permissions or authenticates a log.
+
 ## Input
 
 A start record contains `event` set to `start`, `seed` and `plannedTrials`.
