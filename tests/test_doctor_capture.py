@@ -34,6 +34,7 @@ def test_doctor_capture_options(monkeypatch, tmp_path, capsys, platform, options
     monkeypatch.setattr(cli, "_perm_checks", lambda: [("Screen capture", "ok", "ready")])
     monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
     monkeypatch.setattr(cli, "_port_open", lambda *_: False)
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
     monkeypatch.setattr(cli, "_local_servers", AsyncMock(return_value=[("ollama", "reachable (1 models)")]))
     for name in ("voice_check", "pointer_check", "chatgpt_plan_check"):
         monkeypatch.setattr(cli, name, lambda _: ("off", None))

@@ -227,7 +227,7 @@ def test_run_dry_run_with_vercel_against_the_fake_gateway(offline, server, monke
     vercel_cfg(monkeypatch, server)
     monkeypatch.setattr("freefall.act.backend.live_backend", lambda: pytest.fail("unexpected live input"))
     conf = tmp_path / "c.toml"
-    conf.write_text(f'data_dir = "{tmp_path}"\nruns_dir = "{tmp_path / "runs"}"\n')
+    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\nruns_dir = "{(tmp_path / "runs").as_posix()}"\n')
     _fake_capture(monkeypatch)
     code = main(
         [
@@ -372,7 +372,7 @@ def test_models_command_lists_only_qualifying_models(offline, server, monkeypatc
     """Done check: `freefall models --provider openrouter --vision --tools`."""
     catalog_cfg(monkeypatch, server, tmp_path)
     conf = tmp_path / "c.toml"
-    conf.write_text(f'data_dir = "{tmp_path}"\n')
+    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n')
     assert main(["models", "--config", str(conf), "--provider", "openrouter", "--vision", "--tools"]) == 0
     out = capsys.readouterr().out
     assert "openrouter:google/gemini-3.1-flash-lite" in out
@@ -458,6 +458,7 @@ def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
     monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("off", None))
     monkeypatch.setattr(cli, "voice_check", lambda cfg: ("fake", None))
     monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("none", None))
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])  # no real CLI runs
     monkeypatch.setattr(cli, "load_config", lambda *a, **k: Config(provider="vercel:openai/gpt-6-luna"))
     assert main(["doctor"]) == 0
     out = capsys.readouterr().out
