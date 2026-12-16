@@ -39,6 +39,13 @@ def money(value):
     return format(value, "f") if value is not None else None
 
 
+def estimated(record):
+    flag = record.get("estimated", False)
+    if type(flag) is not bool:
+        raise ValueError("estimated must be a boolean")
+    return flag
+
+
 def planner_task(path, model):
     """Only planner tokens are present in old turn logs. Never read a folder."""
     calls = []
@@ -71,10 +78,12 @@ def calculate(tasks, book):
             if unit not in SCALE:
                 raise ValueError("unknown price unit")
             prices[name, unit] = number(price)
-        sources[name] = dict(source=record["source"], date=record["date"])
+        sources[name] = dict(source=record["source"], date=record["date"], estimated=estimated(record))
     tasks_seen = set()
     calls_seen = set()
     parts = defaultdict(Decimal)
+    projections = defaultdict(Decimal)
+    estimated_calls = 0
     costs = []
     missing = []
     successes = 0
@@ -96,6 +105,8 @@ def calculate(tasks, book):
         if not task["calls"] and task.get("no_calls") is not True:
             raise ValueError("declare no_calls explicitly for a local shortcut")
         cost = Decimal(0)
+        estimate = Decimal(0)
+        includes_estimates = False
         gap = len(missing)
         for c in task["calls"]:
             call = c["id"]
@@ -105,6 +116,9 @@ def calculate(tasks, book):
             role, model, usage = c["role"], c["model"], c["usage"]
             if not role or not model or not isinstance(usage, dict) or not usage:
                 raise ValueError("expected a final usage record")
+            projected = estimated(c) or sources.get(model, {}).get("estimated", False)
+            includes_estimates |= projected
+            estimated_calls += projected
             expected = {unit for name, unit in prices if name == model}
             valid = True
             for unit in sorted(expected | usage.keys()):
@@ -132,14 +146,29 @@ def calculate(tasks, book):
                     valid = False
                     continue
                 amount = qty * rate / SCALE[unit]
-                parts[role] += amount
-                cost += amount
-            fully_priced += valid
-        costs.append(dict(id=tid, verified=verified, known_subtotal=money(cost), complete=len(missing) == gap))
+                if projected:
+                    projections[role] += amount
+                    estimate += amount
+                else:
+                    parts[role] += amount
+                    cost += amount
+            fully_priced += valid and not projected
+        costs.append(
+            dict(
+                id=tid,
+                verified=verified,
+                known_subtotal=money(cost),
+                estimated_subtotal=money(estimate),
+                has_estimates=includes_estimates,
+                complete=len(missing) == gap and not includes_estimates,
+            )
+        )
     if not costs:
         raise ValueError("empty benchmark")
     known = sum(parts.values(), Decimal(0))
-    complete = None if missing else known
+    projected_cost = sum(projections.values(), Decimal(0))
+    combined = known + projected_cost if estimated_calls and not missing else None
+    complete = None if missing or estimated_calls else known
     per_success = complete / successes if complete is not None and successes and not unknown_goals else None
     return dict(
         schema="task-cost-v1",
@@ -150,6 +179,12 @@ def calculate(tasks, book):
         unknown_goals=unknown_goals,
         calls=len(calls_seen),
         complete_calls=fully_priced,
+        estimated_calls=estimated_calls,
+        estimated_subtotal=money(projected_cost),
+        projected_total=money(combined),
+        projected_per_success=money(
+            combined / successes if combined is not None and successes and not unknown_goals else None
+        ),
         usage_known=measured,
         price_known=price_known,
         planned_units=planned_units,
@@ -159,6 +194,7 @@ def calculate(tasks, book):
         cost_per_call=money(complete / len(calls_seen)) if complete is not None and calls_seen else None,
         per_100_tasks=money(complete * 100 / len(costs)) if complete is not None else None,
         known_by_role={k: money(v) for k, v in sorted(parts.items())},
+        estimated_by_role={k: money(v) for k, v in sorted(projections.items())},
         missing=missing,
         task_rows=costs,
     )

@@ -18,6 +18,20 @@ planner-log reader only looks at turn_done token counts in one explicit
 file. Those logs do not by themselves establish task success or cover
 other roles, so cost per success is unavailable in that mode.
 
+## Estimates
+
+Set `"estimated": true` on a call with estimated usage or a model price
+record with assumed rates. Either flag moves the whole affected call into
+the estimated subtotal, even if it costs zero. The flag defaults to false.
+It describes the supplied data and is not a check against a bill.
+
+If any call uses estimates, the regular total, per-success price and
+per-call price stay null. With all units available, `projected_total`
+combines the two subtotals. `projected_per_success` also needs complete
+verdicts and at least one success. Any missing rate or count suppresses
+both projections. As with partial costs, a user ledger containing an
+estimated call exits 1 so it cannot silently pass an exact-cost check.
+
 ## Example ledger with synthetic units
 
 ```json

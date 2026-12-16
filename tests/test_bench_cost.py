@@ -97,6 +97,49 @@ def test_price_source_required():
         bench.calculate([task("a", True, input=1)], b)
 
 
+def test_estimated_usage_is_not_an_observed_charge(tmp_path, capsys):
+    a, b = task("a", False, input=20000), task("b", True, input=30000)
+    a["calls"][0]["estimated"] = True
+    path = tmp_path / "mixed.json"
+    path.write_text(json.dumps(dict(prices=prices(input=1), tasks=[a, b])))
+    assert bench.main(["--ledger", str(path)]) == 1
+    r = json.loads(capsys.readouterr().out)
+    assert r["estimated_calls"] == r["complete_calls"] == 1
+    assert r["known_subtotal"] == "0.03" and r["estimated_by_role"] == {"planner": "0.02"}
+    assert r["total"] is r["cost_per_call"] is r["cost_per_success"] is r["per_100_tasks"] is None
+    assert r["projected_total"] == r["projected_per_success"] == "0.05"
+
+
+def test_estimated_zero_rate_and_missing_count_do_not_imply_free_service():
+    book = prices(requests=0)
+    book["models"]["example"]["estimated"] = True
+    a = task("a", True, requests=1)
+    d = bench.calculate([a], book)
+    assert d["total"] is None and d["projected_total"] == "0" and d["estimated_calls"] == 1
+    a["calls"][0]["usage"]["requests"] = None
+    incomplete = bench.calculate([a], book)
+    assert incomplete["projected_total"] is incomplete["projected_per_success"] is None
+    assert incomplete["missing"][0]["missing_usage"]
+
+
+def test_estimated_price_and_usage_count_once_even_for_unknown_verdict():
+    book = prices(requests=1)
+    book["models"]["example"]["estimated"] = True
+    a = task("a", None, requests=1)
+    a["calls"][0]["estimated"] = True
+    d = bench.calculate([a], book)
+    assert d["estimated_calls"] == 1 and d["projected_total"] == "1"
+    assert d["projected_per_success"] is None and d["task_rows"][0]["has_estimates"]
+
+
+@pytest.mark.parametrize("value", [0, 1, "false", None])
+def test_estimated_flag_requires_boolean(value):
+    a = task("a", True, requests=1)
+    a["calls"][0]["estimated"] = value
+    with pytest.raises(ValueError, match="estimated"):
+        bench.calculate([a], prices(requests=1))
+
+
 def test_demo_crosses_six_workloads_and_four_conditions():
     d = bench.demo()
     result = bench.calculate(d["tasks"], d["prices"])
