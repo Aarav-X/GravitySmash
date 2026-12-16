@@ -78,20 +78,59 @@ public enum BrainLaunch {
         return out
     }
 
+    /// Cap on custom speech-to-text words, matching Python's MAX_STT_CUSTOM_WORDS.
+    public static let maxCustomWords = 100
+
+    /// Trim, drop empty entries, deduplicate case-insensitively (first
+    /// spelling wins), and cap at maxCustomWords.
+    public static func normalizeCustomWords(_ words: [String]) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for raw in words {
+            let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !word.isEmpty else { continue }
+            let key = word.lowercased()
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+            out.append(word)
+            if out.count == maxCustomWords { break }
+        }
+        return out
+    }
+
+    /// Parse the multiline/comma-separated editor text into a normalized list.
+    public static func parseCustomWords(_ text: String) -> [String] {
+        let parts = text.split(whereSeparator: { $0 == "," || $0.isNewline }).map(String.init)
+        return normalizeCustomWords(parts)
+    }
+
+    /// In-memory fingerprint of the custom words a brain was started with.
+    public static func customWordsFingerprint(_ words: [String]) -> Int {
+        var h = Hasher()
+        for word in normalizeCustomWords(words) { h.combine(word) }
+        return h.finalize()
+    }
+
     /// Environment for the brain the app starts: the app's own environment,
     /// plus the Keychain keys (child process only; never arguments, files or
     /// the WebSocket), plus the key names (never values) so the brain can say
-    /// where its key came from, plus the exit-with-app switch: the brain quits
-    /// when the app closes its stdin, so a crashed app never leaves a brain
-    /// with stale keys behind.
+    /// where its key came from, plus the owner token for this launch, plus the
+    /// speech-to-text custom words, plus the exit-with-app switch: the brain
+    /// quits when the app closes its stdin, so a crashed app never leaves a
+    /// brain with stale keys behind.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil,
+                                        customWords: [String] = []) -> [String: String] {
         var env = base
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
+        let words = normalizeCustomWords(customWords)
+        if !words.isEmpty {
+            env["FREEFALL_STT_CUSTOM_WORDS"] = words.joined(separator: ",")
+        }
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env
