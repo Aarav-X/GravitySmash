@@ -15,6 +15,10 @@ field, a Search button and a result label, rendered with PIL), so every number
 is a property of Freefall's own pipeline under those stated latencies, not of
 any model or Mac.
 
+The loopback server closes after each trial. The planner count comes from
+that session's finished log. Server setup and cleanup are outside the
+reported speech and action timings.
+
 Clocks, all on the client, measured from the end of speech (the last voiced
 20 ms frame of the WAV, as it was sent):
 
@@ -48,6 +52,7 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -363,6 +368,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
     said: list[str] = []
     acted: list[str] = []
     final: dict = {}
+    session_id = None
     done = asyncio.Event()
 
     def mark(key: str) -> None:
@@ -461,6 +467,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                     msg = json.loads(raw)
                     kind, data = msg["type"], msg["data"]
                     if kind == "session.created":
+                        session_id = data.get("session")
                         talker = asyncio.create_task(speak())
                         continue
                     if "endpoint" not in marks:
@@ -535,6 +542,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
 
     return {
         "ok": bool(ok),
+        "session": session_id,
         "state": final.get("state"),
         "endpoint_ms": since("endpoint"),
         "feedback_ms": since("feedback"),
@@ -544,6 +552,17 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         "done_ms": since("done"),
         "acted": acted,
     }
+
+
+def planner_turns(runs_dir: Path, session_id: str | None) -> int:
+    """Read only this trial's log after its session has closed."""
+    from freefall.telemetry import iter_run
+
+    if session_id is None:  # timed out or disconnected before session.created
+        return 0
+    if not re.fullmatch(r"s_[0-9a-f]{32}", session_id):
+        raise ValueError("unexpected benchmark session id")
+    return sum(e["type"] == "turn_done" for e in iter_run(runs_dir / f"{session_id}.jsonl"))
 
 
 async def main_async(args) -> dict:
@@ -577,52 +596,48 @@ async def main_async(args) -> dict:
     hub = Hub(cfg)
     names = [args.scenario] if args.scenario != "all" else list(SCENARIOS)
     out: dict = {}
-    async with serve(hub.websocket, "127.0.0.1", args.port, max_size=8 << 20, origins=[None]):
-        for name in names:
-            sc = SCENARIOS[name]
-            pcm_clean = load_pcm(name)
-            speech_end_s = last_voiced_s(pcm_clean)
-            script = scratch / f"speed-script-{args.label}-{name}.txt"
-            script.write_text(sc.script)
+    for name in names:
+        sc = SCENARIOS[name]
+        pcm_clean = load_pcm(name)
+        speech_end_s = last_voiced_s(pcm_clean)
+        script = scratch / f"speed-script-{args.label}-{name}.txt"
+        script.write_text(sc.script)
+        if codex_settings is not None:
+            turns = [[ln for ln in t.splitlines() if ln.strip()] for t in sc.script.split("---")]
+            codex_settings.write_text(
+                json.dumps({"CODEX_STUB_LINES": json.dumps(turns), "BENCH_CODEX_START_MS": str(args.codex_start_ms)})
+            )
+        runs = []
+        for i in range(1, args.runs + 1):
+            jitter = lambda: rng.uniform(1 - args.jitter, 1 + args.jitter)  # noqa: E731
+            stt_holder["stt"] = BenchSTT(sc.transcript, args.stt_ms * jitter() / 1000)
+            os.environ.update(
+                FREEFALL_FAKE_SCRIPT_FILE=str(script),
+                FREEFALL_FAKE_TTFT_MS=str(args.ttft_ms * jitter()),
+                FREEFALL_FAKE_CHUNK_MS="10",
+                FREEFALL_FAKE_DECIDE_MS=str(args.decide_ms),
+                FREEFALL_FAKE_ANSWERS=json.dumps({"step_done": 0.95, "risk": 0, "needs_replan": 0.05}),
+            )
+            pcm = mix_noise(pcm_clean, rng)
+            # Leaving the server context joins Hub.websocket, including
+            # Session.close(). The client handshake alone doesn't wait for it.
+            async with serve(hub.websocket, "127.0.0.1", args.port, max_size=8 << 20, origins=[None]) as server:
+                port = server.sockets[0].getsockname()[1]
+                r = await one_run(port, sc, pcm, speech_end_s, args, rng)
             if codex_settings is not None:
-                turns = [[ln for ln in t.splitlines() if ln.strip()] for t in sc.script.split("---")]
-                codex_settings.write_text(
-                    json.dumps(
-                        {"CODEX_STUB_LINES": json.dumps(turns), "BENCH_CODEX_START_MS": str(args.codex_start_ms)}
-                    )
-                )
-            runs = []
-            for i in range(1, args.runs + 1):
-                jitter = lambda: rng.uniform(1 - args.jitter, 1 + args.jitter)  # noqa: E731
-                stt_holder["stt"] = BenchSTT(sc.transcript, args.stt_ms * jitter() / 1000)
-                os.environ.update(
-                    FREEFALL_FAKE_SCRIPT_FILE=str(script),
-                    FREEFALL_FAKE_TTFT_MS=str(args.ttft_ms * jitter()),
-                    FREEFALL_FAKE_CHUNK_MS="10",
-                    FREEFALL_FAKE_DECIDE_MS=str(args.decide_ms),
-                    FREEFALL_FAKE_ANSWERS=json.dumps({"step_done": 0.95, "risk": 0, "needs_replan": 0.05}),
-                )
-                pcm = mix_noise(pcm_clean, rng)
-                before = set(runs_dir.glob("*.jsonl")) if runs_dir.exists() else set()
-                r = await one_run(args.port, sc, pcm, speech_end_s, args, rng)
-                await asyncio.sleep(0.2)  # let the session close its log
-                if codex_settings is not None:
-                    from freefall.providers import chatgpt
+                from freefall.providers import chatgpt
 
-                    await chatgpt.close_all()  # every run starts like a fresh app launch
-                events = []
-                for p in sorted(set(runs_dir.glob("*.jsonl")) - before):
-                    events += [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
-                r["planner_turns"] = sum(1 for e in events if e.get("type") == "turn_done")
-                r["run"] = i
-                runs.append(r)
-                print(
-                    f"{name} {i}: {'ok' if r['ok'] else 'FAIL'} state={r['state']} endpoint={r['endpoint_ms']} "
-                    f"feedback={r['feedback_ms']} action={r['action_ms']} answer={r['answer_ms']} "
-                    f"done={r['done_ms']} turns={r['planner_turns']}",
-                    flush=True,
-                )
-            out[name] = runs
+                await chatgpt.close_all()  # every run starts like a fresh app launch
+            r["planner_turns"] = planner_turns(runs_dir, r.pop("session"))
+            r["run"] = i
+            runs.append(r)
+            print(
+                f"{name} {i}: {'ok' if r['ok'] else 'FAIL'} state={r['state']} endpoint={r['endpoint_ms']} "
+                f"feedback={r['feedback_ms']} action={r['action_ms']} answer={r['answer_ms']} "
+                f"done={r['done_ms']} turns={r['planner_turns']}",
+                flush=True,
+            )
+        out[name] = runs
     return out
 
 

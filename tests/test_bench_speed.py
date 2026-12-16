@@ -71,6 +71,45 @@ def test_silence_has_no_speech_end(bench):
     assert bench.last_voiced_s(b"\0\0" * bench.RATE) == 0.0
 
 
+def test_each_trial_counts_only_its_own_finished_log(bench, tmp_path, monkeypatch):
+    from freefall.server import Session, dispatch, session
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
+    monkeypatch.setattr(session, "make_stt", session.make_stt)
+    monkeypatch.setattr(bench, "load_pcm", lambda name: b"\0\x20" * 2880)
+    close = Session.close
+
+    async def finish(self):
+        # Scroll needs no planner. Give this session one last event and put
+        # a different session's log in the same directory during the trial.
+        log = self.telemetry
+        log.path.with_name(f"other-{self.id}.jsonl").write_text('{"type":"turn_done"}\n' * 3, encoding="utf-8")
+        await asyncio.sleep(0.3)  # finish after the old 200 ms grace period
+        log.event("turn_done")
+        await close(self)
+
+    monkeypatch.setattr(Session, "close", finish)
+    a = args(tmp_path, runs=2, scenario="scroll", endpoint="release:40")
+    runs = asyncio.run(bench.main_async(a))["scroll"]
+    assert [(r["run"], r["ok"], r["planner_turns"]) for r in runs] == [(1, True, 1), (2, True, 1)]
+    assert all("session" not in r for r in runs)
+
+
+def test_missing_session_and_broken_session_log_are_distinct(bench, tmp_path):
+    from freefall.telemetry import RunRecordError
+
+    assert bench.planner_turns(tmp_path, None) == 0  # no session.created
+    with pytest.raises(ValueError, match="session id"):
+        bench.planner_turns(tmp_path, "../other")
+    session = "s_" + "a" * 32
+    with pytest.raises(FileNotFoundError):
+        bench.planner_turns(tmp_path, session)
+    (tmp_path / f"{session}.jsonl").write_bytes(b'{"type":"turn_done"}\n{')
+    with pytest.raises(RunRecordError, match="line 2"):
+        bench.planner_turns(tmp_path, session)
+
+
 def test_replay_covers_every_fixture_a_fan_and_a_cough(bench, tmp_path):
     results = bench.replay(args(tmp_path, runs=2))
     assert {"pause", "trailing", "scroll+fan", "scroll+cough", *bench.SCENARIOS} <= set(results)
@@ -108,7 +147,9 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
 
     monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
     monkeypatch.setattr(session, "make_stt", session.make_stt)
-    a = args(tmp_path, scenario="all")
+    # On Windows Python 3.12, a ready callback can wake a 10 ms timer on the
+    # same 15.625 ms clock tick. Allow two ticks even after the 10% jitter.
+    a = args(tmp_path, scenario="all", stt_ms=40)
     results = {}
     for name in ("search", "answer", "scroll", "click"):
         a.scenario = name
