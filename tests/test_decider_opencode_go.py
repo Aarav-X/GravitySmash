@@ -101,6 +101,19 @@ def test_decisions_request_and_answers(monkeypatch):
     assert result[2].score == 1.25 and result[0].latency_ms >= 0
 
 
+def test_an_unexpected_reply_is_a_clean_provider_error(mock_go, monkeypatch):
+    d = get_decider("opencode-go:jev-1.14", cfg_with(monkeypatch, OPENCODE_API_KEY=KEY))
+    for reply in (
+        httpx.Response(200, json={"oops": 1}),
+        httpx.Response(200, content=b"not json"),
+        httpx.Response(200, json={"answers": [{"name": "done", "type": "predicate"}]}),
+    ):
+        mock_go(lambda r, reply=reply: reply)
+        with pytest.raises(ProviderError) as exc:
+            asyncio.run(d.decide(QUESTIONS[:1]))
+        assert "opencode-go:jev-1.14" in str(exc.value)
+
+
 def test_no_questions_makes_no_request(mock_go, monkeypatch):
     seen = mock_go(lambda r: httpx.Response(200, json={"answers": []}))
     d = get_decider("opencode-go:jev-1.14", cfg_with(monkeypatch, OPENCODE_API_KEY=KEY))

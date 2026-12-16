@@ -116,10 +116,36 @@ def test_request_carries_go_headers_and_a_stable_session_id(mock, monkeypatch):
     assert other.session_id != p.session_id  # a new task/conversation gets its own session id
 
 
-def test_a_session_id_is_never_empty_even_when_injected(mock, monkeypatch):
+def test_a_session_id_is_never_empty_even_when_injected():
+    base = "https://opencode.ai/inference/go/openai/v1"
+    for blank in (None, "", "   "):
+        p = OpenCodeGoProvider("deepseek-v4.1-flash", KEY, base, session_id=blank)
+        sid = p.headers()["x-opencode-session"]
+        assert len(sid) == 32 and sid == sid.strip()
+    assert OpenCodeGoProvider("deepseek-v4.1-flash", KEY, base, session_id="  abc  ").session_id == "abc"
+
+
+def test_an_unsupported_effort_does_not_suppress_thinking_off(mock, monkeypatch):
+    seen = mock(lambda r: streaming_reply())
+    cfg = cfg_with(monkeypatch, OPENCODE_API_KEY=KEY)
+    cfg.reasoning_effort = "minimal"  # not one of Go's efforts
+    collect(get_provider("opencode-go:deepseek-v4.1-flash", cfg))
+    assert json.loads(seen[0].content)["reasoning_effort"] == "none"
+
+
+def test_deepseek_uses_the_0_1000_grid_and_others_keep_pixels(mock, monkeypatch):
     mock(lambda r: streaming_reply())
-    p = OpenCodeGoProvider("deepseek-v4.1-flash", KEY, "https://opencode.ai/inference/go/openai/v1")
-    assert len(p.headers()["x-opencode-session"]) >= 16
+    cfg = cfg_with(monkeypatch, OPENCODE_API_KEY=KEY)
+    assert get_provider("opencode-go:deepseek-v4.1-flash", cfg).coordinate_space == "norm1000"
+    assert get_provider("opencode-go:deepseek-v4.1-flash-fast", cfg).coordinate_space == "norm1000"
+    assert get_provider("opencode-go:kimi-k3", cfg).coordinate_space == "pixels"
+
+
+def test_a_model_that_is_only_a_variant_suffix_is_refused(mock, monkeypatch):
+    seen = mock(lambda r: streaming_reply())
+    with pytest.raises(ValueError, match="must not be empty"):
+        get_provider("opencode-go:#low", cfg_with(monkeypatch, OPENCODE_API_KEY=KEY))
+    assert seen == []
 
 
 def test_the_plain_compatible_provider_would_be_refused(mock, monkeypatch):

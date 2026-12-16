@@ -12,7 +12,9 @@ part of the API model id; it selects a reasoning effort. Freefall maps the
 efforts Go accepts (`none`, `low`, `medium`, `high`, `max`) to the request's
 `reasoning_effort` field and drops an unknown suffix. `deepseek-v4.1-flash`
 reasons by default, which delays the first command line, so thinking is off
-(`none`) unless a variant or the `reasoning_effort` config says otherwise.
+(`none`) unless a valid variant or the `reasoning_effort` config says
+otherwise. DeepSeek models plan on the 0-1000 grid, like the direct DeepSeek
+provider, because in pixels they tend to miss vertically.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from __future__ import annotations
 import uuid
 
 from .. import __version__
+from ..commands import NORM1000
 from .base import ProviderError
 from .openai_compatible import OpenAICompatibleProvider
 
@@ -40,6 +43,11 @@ def variant(model: str) -> str:
     return effort if sep and effort in EFFORTS else ""
 
 
+def _effort(value: str | None) -> str:
+    effort = (value or "").strip().lower()
+    return effort if effort in EFFORTS else ""
+
+
 class OpenCodeGoProvider(OpenAICompatibleProvider):
     vendor = "opencode-go"
 
@@ -53,12 +61,24 @@ class OpenCodeGoProvider(OpenAICompatibleProvider):
         config_effort: str = "",
     ):
         name = model_id(model)
-        effort = (reasoning_effort or variant(model) or config_effort or "").strip().lower()
+        if not name:
+            raise ValueError("opencode-go model must not be empty")
+        # First valid source wins: explicit reasoning_effort, the model's
+        # #variant suffix, then the config. Unsupported values are skipped so
+        # they do not suppress the thinking-off default below.
+        effort = next(
+            (e for e in (_effort(reasoning_effort), variant(model), _effort(config_effort)) if e),
+            "",
+        )
         if not effort and name in THINKS_BY_DEFAULT:
             effort = "none"
         super().__init__(name, api_key, base_url, vendor="opencode-go")
-        self.session_id = session_id or uuid.uuid4().hex
-        self.reasoning_effort = effort if effort in EFFORTS else ""
+        self.session_id = (session_id or "").strip() or uuid.uuid4().hex
+        self.reasoning_effort = effort
+        # Asked for pixels, DeepSeek models often miss vertically; on the
+        # 0-1000 grid they land on the target (same as providers/deepseek.py).
+        if "deepseek" in name.lower():
+            self.coordinate_space = NORM1000
 
     def headers(self) -> dict[str, str]:
         if not self._key:
@@ -67,12 +87,6 @@ class OpenCodeGoProvider(OpenAICompatibleProvider):
         h["x-opencode-session"] = self.session_id
         h["user-agent"] = f"freefall/{__version__}"
         return h
-
-    def payload(self, messages, images, max_tokens) -> dict:
-        p = super().payload(messages, images, max_tokens)
-        if self.reasoning_effort:
-            p["reasoning_effort"] = self.reasoning_effort
-        return p
 
 
 def create(model: str, config) -> OpenCodeGoProvider:

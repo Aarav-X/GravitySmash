@@ -68,7 +68,16 @@ class OpenCodeGoDecisions:
                 f"HTTP {response.status_code} from {httpx.URL(self.base_url).host}: "
                 f"{_safe_error_text(response.content)}"
             )
-        return answers(questions, response.json()["answers"], self.name, start)
+        try:
+            data = response.json()
+        except ValueError:
+            raise ProviderError(f"{self.name}: decisions reply is not JSON") from None
+        if not isinstance(data, dict) or not isinstance(data.get("answers"), list):
+            raise ProviderError(f"{self.name}: decisions reply has no answers list")
+        try:
+            return answers(questions, data["answers"], self.name, start)
+        except (ValueError, TypeError) as exc:
+            raise ProviderError(f"{self.name}: invalid decisions reply ({exc})") from None
 
 
 def create(model: str, config) -> OpenCodeGoDecisions:
