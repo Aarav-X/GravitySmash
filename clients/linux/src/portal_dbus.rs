@@ -153,7 +153,10 @@ impl Portal {
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
+        if let Err(err) = self.request(SC, "SelectSources", &token, &(&handle, o)) {
+            if !portal::retry_select_sources(&err) {
+                return Err(err);
+            }
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
             let mut o = Options::new();
@@ -476,8 +479,10 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     let mut p = Portal::connect()?;
     // An unsandboxed client must name an app id on the bus before it can bind
     // GlobalShortcuts; GNOME refuses with "An app id is required" (public
-    // #906). Registering must be the connection's first portal call, and it
-    // is best-effort: older portals have no Registry (monitor::bind_error).
+    // #906). App id registration must be the connection's first portal call,
+    // and it is best-effort: older portals have no Registry (monitor::bind_error).
+    // White space in key names is never a valid D-Bus identifier.
+    // Keep this order: Register, then CreateSession.
     let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
     let registered = p
         .conn
