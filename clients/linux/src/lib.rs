@@ -114,12 +114,9 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_cli(CLIENT_NAME, &args, &mut std::io::stdout(), &mut std::io::stderr()) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
+        Err(code) => return code,
     };
     let print = |line: String| println!("{line}");
     let result = if a.fake {
