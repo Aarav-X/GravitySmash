@@ -11,6 +11,15 @@ struct PopoverView: View {
     @ViewState private var activityHeight: CGFloat = 0
     @FocusState var askFocused: Bool
 
+    /// AppKit reads the view's frame when attaching the controller. Give it
+    /// the measured width up front so the popover can't widen off screen.
+    func makePopoverController() -> NSHostingController<PopoverView> {
+        let host = NSHostingController(rootView: self)
+        host.sizingOptions = [.preferredContentSize]
+        host.view.setFrameSize(host.preferredContentSize)
+        return host
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)

@@ -139,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         commandPanel?.close()
-        popover.contentViewController = NSHostingController(rootView: commandView(on: screen))
+        popover.contentViewController = commandView(on: screen).makePopoverController()
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
     }
 

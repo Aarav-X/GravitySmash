@@ -14,7 +14,10 @@ import Testing
     state.status = .connected
     state.tasks = []  // AppState loads history independently of the settings suite.
     let limit: CGFloat = 600
-    let host = NSHostingController(rootView: PopoverView(state: state, maximumHeight: limit))
+    let host = PopoverView(state: state, maximumHeight: limit).makePopoverController()
+    // AppKit positions the popover before the first window layout.
+    #expect(host.preferredContentSize.width == 360)
+    #expect(host.view.frame.width == 360)
     let window = NSWindow(contentViewController: host)
     defer { window.orderOut(nil) }
 
