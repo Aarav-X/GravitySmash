@@ -227,3 +227,19 @@ let expectedLabels: [OnboardingStep: [String]] = [
     // Policy is refreshed after ordering front and on window close.
     #expect(src.contains("updateActivationPolicyForWindows()"))
 }
+
+// MARK: - Onboarding window must land on the main screen
+
+/// With multiple displays, `NSWindow.center()` centers on the key screen,
+/// which left first-run onboarding parked on an upper display (y=-860)
+/// while the user looked at the main one: frontmost, but invisible.
+/// `show()` must center on the main screen's visible frame instead.
+@Test func showCentersOnMainScreenVisibleFrame() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
+    #expect(src.contains("NSScreen.main"))
+    #expect(src.contains("visibleFrame"))
+    #expect(src.contains("setFrameOrigin(origin)"))
+    #expect(!src.contains("\n        w.center()\n"))
+}

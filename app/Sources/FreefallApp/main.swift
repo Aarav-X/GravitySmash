@@ -423,7 +423,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
-        w.center()
+        // Center on the MAIN screen's visible frame, not w.center(): with
+        // multiple displays w.center() uses the key screen, which left
+        // first-run onboarding parked on an upper display (y=-860) while
+        // the user looked at the main one — present, frontmost, invisible.
+        if let screen = NSScreen.main {
+            let vf = screen.visibleFrame
+            let size = w.frame.size
+            let origin = NSPoint(
+                x: vf.minX + max(0, (vf.width - size.width) / 2),
+                y: vf.minY + max(0, (vf.height - size.height) / 2))
+            w.setFrameOrigin(origin)
+        } else {
+            w.center()
+        }
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         updateActivationPolicyForWindows()
