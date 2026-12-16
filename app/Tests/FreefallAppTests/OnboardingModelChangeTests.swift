@@ -144,6 +144,27 @@ import Testing
 }
 
 @MainActor
+@Test(arguments: [("  \t", BrainLaunch.provider(named: "Local").defaultModel),
+                  ("  fixture-vision:4b \n", "fixture-vision:4b")])
+func restoredLocalModelFieldShowsTheModelTheBrainUses(_ saved: String, _ expected: String) throws {
+    let suite = "ai.freefall.restored-model.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    store.set("Local", forKey: "provider")
+    store.set(saved, forKey: "model")
+    let reopened = AppState(store: store)
+    #expect(reopened.model == expected && reopened.providerSpec == "ollama:\(expected)")
+
+    store.set(ChatGPTPlan.providerName, forKey: "provider")
+    store.set("default", forKey: "model")
+    store.set("Local", forKey: "providerBeforeChatGPT")
+    store.set(saved, forKey: "modelBeforeChatGPT")
+    let fromPlan = AppState(store: store)
+    fromPlan.setUseChatGPTPlan(false)
+    #expect(fromPlan.model == expected && fromPlan.providerSpec == "ollama:\(expected)")
+}
+
+@MainActor
 @Test func turningOffTheChatGPTPlanStillRestoresALegacyModelSelection() throws {
     let suite = "ai.freefall.restore-plan.\(UUID().uuidString)"
     let store = try #require(UserDefaults(suiteName: suite))

@@ -390,7 +390,7 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         let savedProvider = d.string(forKey: "provider") ?? "OpenAI"
         provider = savedProvider
-        model = d.string(forKey: "model") ?? BrainLaunch.provider(named: savedProvider).defaultModel
+        model = BrainLaunch.provider(named: savedProvider).resolvedModel(d.string(forKey: "model"))
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -675,18 +675,17 @@ final class AppState: ObservableObject {
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
     /// The selection the Mac app will actually use if this provider is picked.
-    func modelForProvider(_ name: String) -> String {
+    func modelForProvider(_ name: String, restoring previous: String? = nil) -> String {
         let option = BrainLaunch.provider(named: name)
         if option.name == "Demo" { return option.defaultModel }
         let saved = name == provider ? model : defaults.string(forKey: "lastModel." + option.vendor)
-        guard let saved, !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return option.defaultModel }
-        return saved
+        return option.resolvedModel(previous ?? saved)
     }
 
     func selectProvider(_ name: String, restoring previous: String? = nil) {
         // On upgrade the current choice is stored only in the old provider/model pair.
         if provider != name { defaults.set(model, forKey: "lastModel." + BrainLaunch.provider(named: provider).vendor) }
-        let next = previous ?? modelForProvider(name)
+        let next = modelForProvider(name, restoring: previous)
         provider = name
         model = next
     }
