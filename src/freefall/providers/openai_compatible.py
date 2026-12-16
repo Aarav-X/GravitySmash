@@ -3,11 +3,12 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
+import os
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
 
 from ..commands import model_space
-from ..config import _is_loopback
+from ..config import _is_loopback, check_base_url
 from ..redact import redact_provider_text
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -129,12 +130,18 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 
 
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
-    key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
-    base_url = config.base_url(vendor)
+    # A named app profile owns both values. Never borrow a key from the shell, config or another adapter.
+    if vendor == "openai-compatible" and (url := os.environ.get("FREEFALL_APP_COMPATIBLE_BASE_URL")):
+        base_url = url.rstrip("/")
+        check_base_url(vendor, base_url)
+        key = os.environ.get("FREEFALL_APP_COMPATIBLE_API_KEY") or None
+    else:
+        base_url = config.base_url(vendor)
+        key = config.api_key(vendor if vendor in config.key_envs else "openai-compatible")
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
     return OpenAICompatibleProvider(
         model,
-        config.api_key(key_vendor),
+        key,
         base_url,
         vendor=vendor,
         think_off=think_off,

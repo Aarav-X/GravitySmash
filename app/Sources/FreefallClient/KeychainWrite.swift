@@ -10,7 +10,7 @@ public enum KeychainWrite {
 }
 
 /// API keys live in the login Keychain as generic passwords (service
-/// `ai.freefall.app`, account = the env var name). They are never read back
+/// `ai.freefall.app`, account = the env var name or a URL-scoped profile ID). They are never read back
 /// into the UI, only "Saved in Keychain", and never written to files.
 /// `FREEFALL_KEYCHAIN_SERVICE` points tests at a throwaway service.
 public enum KeychainStore {
@@ -48,7 +48,8 @@ public enum KeychainStore {
     public static func delete(account: String) -> Bool {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account]
-        return SecItemDelete(q as CFDictionary) == errSecSuccess
+        let status = SecItemDelete(q as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     /// The keys for `accounts` that are saved, as env var name -> value.

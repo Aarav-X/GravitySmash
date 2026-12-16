@@ -152,6 +152,9 @@ final class AppState: ObservableObject {
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
+    @Published var customProviders: [CustomProvider] {
+        didSet { defaults.set(try? JSONEncoder().encode(customProviders), forKey: "customProviders") }
+    }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
@@ -388,8 +391,12 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let saved = d.data(forKey: "customProviders").flatMap { try? JSONDecoder().decode([CustomProvider].self, from: $0) }
+        let profiles = (saved ?? []).filter { $0.normalized() == $0 }
+        let selected = d.string(forKey: "provider") ?? "OpenAI"
+        customProviders = profiles
+        provider = selected
+        model = profiles.first { $0.selection == selected }?.model ?? d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -443,6 +450,7 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
+    var customProvider: CustomProvider? { customProviders.first { $0.selection == provider } }
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
@@ -476,7 +484,7 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, custom: customProvider)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -493,7 +501,8 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        if let customProvider { return customProvider.recipient }
+        return Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
     var disclosureText: String {
@@ -561,7 +570,9 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        var accounts = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        if let customProvider, customProvider.usesKey { accounts.append(customProvider.account) }
+        return accounts
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -594,6 +605,16 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        if provider.hasPrefix(CustomProvider.prefix),
+           customProvider == nil || !autoStartBrain || BrainLaunch.localEndpoint(brainURL) == nil {
+            let why = customProvider == nil ? "Pick a saved provider in Settings > Models."
+                : "Custom providers need a local brain address and Start the brain automatically in Settings > Models."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -653,7 +674,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          profile: self.customProvider, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -667,15 +688,21 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
+        let change = BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil || status == .connecting)
+        switch change {
         case .nothing:
             return
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
         case .restart:
+            let restart = UUID()
+            connectionAttempt = restart
+            session?.close()
+            session = nil
+            status = .connecting
             DispatchQueue.global().async { [self] in
                 brain.stop()
-                DispatchQueue.main.async { self.connect() }
+                DispatchQueue.main.async { if self.connectionAttempt == restart { self.connect() } }
             }
         }
     }
@@ -695,7 +722,7 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+            model = customProvider?.model ?? BrainLaunch.provider(named: name).defaultModel
         }
         applyBrainSettings()
     }
