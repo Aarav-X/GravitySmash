@@ -102,6 +102,29 @@ def test_capture_start_messages_fit_the_overlay() -> None:
             assert len(table[message]) <= 40
 
 
+def test_onboarding_keeps_progress_counts_and_voiceover_states() -> None:
+    tables = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")
+    assert tables["en"]["manualSetup.open"] == "Open"
+    assert tables["en"]["manualSetup.closed"] == "Closed"
+    for language, table in tables.items():
+        assert table["manualSetup.open"] != table["manualSetup.closed"]
+        if language != "en":
+            assert table["manualSetup.open"] != table["Open"]
+        assert table["Step %lld of %lld: %@, what is sent"]
+        assert table["%lld percent"]
+        assert table["Downloading %@"]
+
+
+def test_companion_summaries_fit_without_clipping() -> None:
+    path = localize.RESOURCES.parent / "Sources/FreefallCore/CompanionNotice.swift"
+    source = path.read_text(encoding="utf-8")
+    summaries = re.findall(r'\bshort(?: =|:) String\(localized: "([^"]+)"\)', source)
+    assert "Back online" in summaries
+    for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
+        for key in summaries:
+            assert len(table[key]) <= 40, key
+
+
 def test_port_is_a_string_in_every_language() -> None:
     key = "Port %@ is taken by another program. Quit it, or change the brain URL in Settings."
     for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():

@@ -13,8 +13,13 @@ struct HistoryView: View {
         Self.filter(state.tasks, matching: query)
     }
 
+    private static func searchTerm(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func filter(_ tasks: [TaskRecord], matching query: String) -> [TaskRecord] {
-        query.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let term = searchTerm(query)
+        return term.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(term) }
     }
 
     var groups: [(String, [TaskRecord])] {
@@ -50,7 +55,7 @@ struct HistoryView: View {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
             } else {
-                Text(query.isEmpty ? String(localized: "No tasks yet") : String(localized: "No tasks match your search")).font(T.body).foregroundStyle(P.ink2)
+                Text(Self.searchTerm(query).isEmpty ? String(localized: "No tasks yet") : String(localized: "No tasks match your search")).font(T.body).foregroundStyle(P.ink2)
             }
         }
         .tint(P.canopy)
