@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession, IDirect3D11CaptureFramePoolStatics2,
+    IGraphicsCaptureSessionStatics,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -42,6 +45,102 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
+}
+
+// The WinRT statics below are fetched with `windows::core::factory`, a fresh
+// activation on every call, and never with the class's own static methods
+// (`GraphicsCaptureSession::IsSupported()`,
+// `Direct3D11CaptureFramePool::CreateFreeThreaded(...)`). Those go through
+// windows-rs's process-wide `FactoryCache`: under the MTA apartment that
+// `win::init` joins, the free-threaded marshaler makes the agility check pass
+// for a factory that is not agile, so the raw pointer is cached and leaked,
+// and the next thread that uses it reads freed memory (access violation
+// c0000005 seen on Windows 11 26200 when a second thread opened capture).
+//
+// Windows unloads GraphicsCapture.dll when the last reference goes, but the
+// worker thread the DLL starts for capture sessions outlives the frame pools
+// that started it: the thread's start address is in the DLL, and the next
+// dispatch executes it after the unload (c0000005 at
+// "<Unloaded_GraphicsCapture.dll>", seen on Windows 11 26200 when a second
+// session opened after the first closed). Holding a statics reference does
+// not stop it (checked with the debugger: the DLL was unloaded anyway), so
+// the DLL is pinned once with LoadLibraryExW and never freed.
+
+static PINNED: std::sync::atomic::AtomicPtr<core::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+fn pin_capture_dll() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::core::PCWSTR;
+    if !PINNED.load(Ordering::Acquire).is_null() {
+        return Ok(());
+    }
+    // SystemRoot is always set on Windows; System32 is the folder the DLL
+    // lives in for both 64-bit and WOW64 processes (SysWOW64 is a redirection).
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut path: Vec<u16> = root
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .encode_utf16()
+        .collect();
+    for c in "\\System32\\GraphicsCapture.dll".encode_utf16() {
+        path.push(c);
+    }
+    path.push(0);
+    // SAFETY: a NUL-terminated path in a live buffer, and a null file handle.
+    let module = unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .map_err(err("GraphicsCapture.dll"))?;
+    // Never freed: the handle is the pin (HMODULE has no Drop, so letting it go releases nothing).
+    if PINNED
+        .compare_exchange(std::ptr::null_mut(), module.0, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    // Never freed: the handle is the pin. HMODULE has no Drop, so letting it
+    // go here releases nothing.
+    let _ = module;
+    Ok(())
+}
+
+fn is_supported() -> Result<bool, String> {
+    let statics: IGraphicsCaptureSessionStatics =
+        windows::core::factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>()
+            .map_err(err("session statics"))?;
+    let mut supported = false;
+    // SAFETY: a valid statics interface and an out pointer to a local bool.
+    unsafe { (Interface::vtable(&statics).IsSupported)(Interface::as_raw(&statics), &mut supported) }
+        .ok()
+        .map_err(err("IsSupported"))?;
+    Ok(supported)
+}
+
+fn create_free_threaded(
+    device: &IDirect3DDevice,
+    format: DirectXPixelFormat,
+    buffers: i32,
+    size: SizeInt32,
+) -> Result<Direct3D11CaptureFramePool, String> {
+    let statics: IDirect3D11CaptureFramePoolStatics2 =
+        windows::core::factory::<Direct3D11CaptureFramePool, IDirect3D11CaptureFramePoolStatics2>()
+            .map_err(err("frame pool statics"))?;
+    let mut pool: Option<Direct3D11CaptureFramePool> = None;
+    // SAFETY: a valid statics interface and device, and an out pointer to a
+    // local Option the callee fills with one reference.
+    unsafe {
+        (Interface::vtable(&statics).CreateFreeThreaded)(
+            Interface::as_raw(&statics),
+            Interface::as_raw(device),
+            format,
+            buffers,
+            size,
+            &mut pool as *mut _ as *mut _,
+        )
+    }
+    .ok()
+    .map_err(err("frame pool"))?;
+    pool.ok_or_else(|| "capture: no frame pool".into())
 }
 
 struct D3d {
@@ -136,8 +235,7 @@ struct Stream {
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+        let pool = create_free_threaded(&d3d.winrt, FORMAT, 2, size)?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
@@ -255,7 +353,8 @@ pub struct WinCapture {
 
 impl WinCapture {
     pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
-        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+        pin_capture_dll()?;
+        if !is_supported().unwrap_or(false) {
             return Err("capture: Windows.Graphics.Capture is not supported here (Windows 10 1903 or later)".into());
         }
         let monitors = monitors();
