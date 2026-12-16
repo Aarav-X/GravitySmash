@@ -177,6 +177,18 @@ def command(args: dict) -> str:
         parts.append(f"--seed {args['seed']}")
     if args.get("endpoint", "vad") != "vad":
         parts.append(f"--endpoint {args['endpoint']}")
+    for key, default in (
+        ("stt_ms", 300),
+        ("ttft_ms", 1200),
+        ("decide_ms", 400),
+        ("jitter", 0.15),
+        ("exec_ms", 20),
+        ("render_ms", 150),
+        ("ax_ms", 100),
+        ("timeout", 30),
+    ):
+        if args.get(key, default) != default:
+            parts.append(f"--{key.replace('_', '-')} {args[key]}")
     return " ".join(parts)
 
 
