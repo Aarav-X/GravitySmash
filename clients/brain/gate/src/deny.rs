@@ -89,20 +89,81 @@ pub fn windows_search(text: &str) -> Result<bool, fancy_regex::Error> {
     re.is_match(&drop_carets(&unquoted))
 }
 
+/// Expand simple cmd.exe `set` assignments and `%var%` / `!var!` uses in
+/// the same text: `cmd /v:on /c "set x=del&!x! /q file"` runs del.
+fn cmd_variable_text(text: &str) -> String {
+    if !text.to_lowercase().contains("set") {
+        return text.to_string();
+    }
+    let re = normalizer();
+    let mut values: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for c in re.cmd_set.captures_iter(text) {
+        let body = c
+            .get(1)
+            .or_else(|| c.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        if let Some((name, value)) = body.split_once('=') {
+            let name = name.trim();
+            if !name.is_empty() && re.cmd_name.is_match(name) {
+                values.insert(name.to_lowercase(), value.trim().to_string());
+            }
+        }
+    }
+    if values.is_empty() {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for _ in 0..2 {
+        let new = re
+            .cmd_var
+            .replace_all(&out, |c: &Captures| {
+                let name = c
+                    .get(1)
+                    .or_else(|| c.get(2))
+                    .map(|m| m.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                values
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| c.get(0).map(|m| m.as_str().to_string()).unwrap_or_default())
+            })
+            .into_owned();
+        if new == out {
+            break;
+        }
+        out = new;
+    }
+    out
+}
+
 /// `windows_deny(text)`: a Windows shell command, on the raw text
-/// (backslashes are path separators there), and again without cmd.exe's
-/// `^` escapes, which cmd drops (`cmd /c ^del`, `d^el` runs del).
+/// (backslashes are path separators there), expanded cmd.exe variables, and
+/// again without cmd.exe's `^` escapes, which cmd drops (`cmd /c ^del`,
+/// `d^el` runs del).
 pub fn windows_deny_text(text: &str) -> bool {
     let re = windows_deny_re();
-    if re.is_match(text).unwrap_or(true) {
-        return true;
+    let expanded = cmd_variable_text(text);
+    let candidates: Vec<&str> = if expanded != text {
+        vec![text, expanded.as_str()]
+    } else {
+        vec![text]
+    };
+    for t in candidates {
+        if re.is_match(t).unwrap_or(true) {
+            return true;
+        }
+        if t.contains('^') {
+            // Python: _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t)).
+            let unquoted = normalizer().cmd_quote_caret.replace_all(t, "${1}");
+            if re.is_match(&drop_carets(&unquoted)).unwrap_or(true) {
+                return true;
+            }
+        }
     }
-    if !text.contains('^') {
-        return false;
-    }
-    // Python: _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text)).
-    let unquoted = normalizer().cmd_quote_caret.replace_all(text, "${1}");
-    re.is_match(&drop_carets(&unquoted)).unwrap_or(true)
+    false
 }
 
 /// Python `_CARET.sub("", text)` with `_CARET = (?<!["'/])\^`: drop every
@@ -130,6 +191,9 @@ struct Normalizer {
     quoted: Regex,
     cmd_quote_caret: Regex,
     escape: Regex,
+    cmd_set: Regex,
+    cmd_var: Regex,
+    cmd_name: Regex,
 }
 
 fn normalizer() -> &'static Normalizer {
@@ -154,6 +218,9 @@ fn normalizer() -> &'static Normalizer {
         // Python: \\(?=[A-Za-z0-9]). The kept character is never a
         // backslash, so consuming it finds the same matches.
         escape: Regex::new(r"\\([A-Za-z0-9])").unwrap(),
+        cmd_set: Regex::new(r#"(?i)\bset\s+(?:"([^"\r\n]+)"|([^&\r\n|<>]+))"#).unwrap(),
+        cmd_var: Regex::new(r"%([^%&\r\n|<>]+)%|!([^!&\r\n|<>]+)!").unwrap(),
+        cmd_name: Regex::new(r"\A[\w.$-]+\z").unwrap(),
     })
 }
 
