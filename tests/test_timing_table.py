@@ -82,3 +82,15 @@ def test_an_ascii_command_that_fills_the_column_is_left_alone():
     exact = "x" * COMMAND_COLUMN
     assert truncate(exact, COMMAND_COLUMN) == exact
     assert pad(exact, COMMAND_COLUMN) == exact
+
+
+def test_the_bench_progress_line_lines_up_with_a_wide_name():
+    from freefall.bench_live import RunResult, _progress
+
+    plain = _progress(RunResult("live", 1, "headless"), 1)
+    wide = _progress(RunResult("live", 1, "无头"), 1)
+    assert display_width(plain) == display_width(wide)
+    # the run number and everything after it start in the same column
+    _, plain_rest = split_at(plain, 18)
+    _, wide_rest = split_at(wide, 18)
+    assert plain_rest == wide_rest
