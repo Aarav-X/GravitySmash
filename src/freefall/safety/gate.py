@@ -228,18 +228,19 @@ _PS_VALUED = (
 _ARGS_SEP = r"""[\s'",@(]"""
 _WIN_SHELL = (
     r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
-    rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
-    rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
+    rf"(?:(?:{_ARGS_SEP}*+(?:-++{_PS_VALUED}|(?:-++|/)(?!{_WIN_COMMANDS})[\w:]++))++\s*+"
+    rf"|(?:{_ARGS_SEP}*+(?:-++|/)[\w:]++)++\s++|\s++))"
 )
 # Start-Process (also saps and start) starts the program named after it.
 _WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
 # PowerShell with an encoded command, which nobody can read before it runs:
 # -EncodedCommand in any shortened form (-e, -ec, -en ... -EncodedC), after
-# other switches and what Start-Process passes on.
-_PS_ENCODED = rf"""{_PS_DASH}e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?(?=[\s'",])"""
+# other switches and what Start-Process passes on. pwsh also reads the switch
+# after a run of dashes (`--enc`, `--EncodedCommand`).
+_PS_ENCODED = rf"""{_PS_DASH}++e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?(?=[\s'",])"""
 _PS_RUNS_ENCODED = (
     rf"""(?:powershell|pwsh)(?:\.exe)?['"]?{_ARGS_SEP}++"""
-    rf"(?:(?!{_PS_ENCODED}){_PS_DASH}(?:{_PS_VALUED}|[\w:]++){_ARGS_SEP}++)*+{_PS_ENCODED}"
+    rf"(?:(?!{_PS_ENCODED}){_PS_DASH}++(?:{_PS_VALUED}|[\w:]++){_ARGS_SEP}++)*+{_PS_ENCODED}"
 )
 # Turning Microsoft Defender off or excluding paths from it: Set-MpPreference
 # with a -Disable... switch (or its d... alias: -drtm) or an -Exclusion...
