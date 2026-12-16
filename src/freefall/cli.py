@@ -491,11 +491,23 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     from .point import PointerError, pointer_url
     from .point.dexter import cleartext_remote
     from .point.dexter import probe as dexter_probe
+    from .point.uitars import probe as uitars_probe
 
+    vendor, rest = split_spec(cfg.pointer)
     try:
         url = pointer_url(cfg.pointer, cfg)
     except PointerError as exc:
         return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
+    if vendor == "uitars":
+        try:
+            status = asyncio.run((probe or uitars_probe)(url, cfg.api_key("uitars"), rest))
+        except PointerError as exc:
+            return f"NOT REACHABLE: {exc}", (
+                f"The pointer lane is on but UI-TARS is not reachable at {url}. "
+                "Start your local OpenAI-compatible server, fix base_urls.uitars / FREEFALL_UITARS_BASE_URL, "
+                "or unset FREEFALL_POINTER."
+            )
+        return f"{url} ok, {status}. Frames flow only from a client with a target app.", None
     try:
         status = asyncio.run((probe or dexter_probe)(url, cfg.api_key("dexter")))
     except PointerError as exc:

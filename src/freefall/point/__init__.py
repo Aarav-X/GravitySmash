@@ -8,6 +8,7 @@ scroll). Each line goes through the safety gate and the client like any other.
     pointer = ""                          off (default)
     pointer = "dexter"                    dexter-server at FREEFALL_DEXTER_URL
     pointer = "dexter:ws://host:8765/ws"  dexter-server at that URL
+    pointer = "uitars:<model>"            UI-TARS on OpenAI-compatible HTTP (base_urls.uitars)
 """
 
 from __future__ import annotations
@@ -17,8 +18,9 @@ from typing import Protocol
 
 from ..config import Config, split_spec
 from .dexter import DexterPointer, PointerError, PointResult, check_url, cleartext_remote
+from .uitars import UITarsPointer
 
-__all__ = ["Pointer", "PointResult", "PointerError", "get_pointer", "pointer_url", "guard_for"]
+__all__ = ["Pointer", "PointResult", "PointerError", "UITarsPointer", "get_pointer", "pointer_url", "guard_for"]
 
 
 class Pointer(Protocol):
@@ -36,8 +38,18 @@ class Pointer(Protocol):
 
 def pointer_url(spec: str, cfg: Config) -> str:
     vendor, rest = split_spec(spec)
+    if vendor == "uitars":
+        if not rest:
+            raise PointerError("pointer uitars needs a model id (for example uitars:UI-TARS-1.5-7B-4bit)")
+        try:
+            url = cfg.base_url("uitars")
+        except ValueError as exc:
+            raise PointerError(str(exc)) from None
+        if not url:
+            raise PointerError("pointer uitars needs base_urls.uitars or FREEFALL_UITARS_BASE_URL")
+        return url
     if vendor != "dexter":
-        raise PointerError(f"unknown pointer {spec!r} (use dexter or dexter:ws://host:port/ws)")
+        raise PointerError(f"unknown pointer {spec!r} (use dexter, dexter:ws://host:port/ws, or uitars:<model>)")
     url = rest or cfg.dexter_url
     if not url:
         raise PointerError("pointer dexter needs FREEFALL_DEXTER_URL (for example ws://127.0.0.1:8770/ws)")
@@ -66,6 +78,16 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
 def get_pointer(spec: str, cfg: Config) -> Pointer | None:
     if not spec or spec.strip().lower() in ("off", "none"):
         return None
+    vendor, rest = split_spec(spec)
+    if vendor == "uitars":
+        url = pointer_url(spec, cfg)
+        return UITarsPointer(
+            rest,
+            url,
+            api_key=cfg.api_key("uitars"),
+            max_seconds=cfg.pointer_max_seconds,
+            guard=guard_for(cfg),
+        )
     from .. import __version__
 
     return DexterPointer(
