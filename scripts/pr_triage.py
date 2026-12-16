@@ -49,7 +49,8 @@ SCHEMA = 1
 FILES_JACCARD = 0.5  # share of changed files two pull requests have in common
 TITLE_JACCARD = 0.3  # share of title words two pull requests have in common
 MAX_FANOUT = 12  # an issue with more neighbours than this is a tracker, not a topic
-RARE_FILE = 20  # "rarely changed": at most this many open pull requests change the file
+RARE_FILE = 20  # "rarely changed": at most this many open pull requests change the file,
+RARE_SHARE = 0.03  # or this share of them, when the pile is large enough for that to be more
 MAX_GROUP = 8  # a weaker link never grows a group past this size
 COHESION = 0.5  # nor joins two groups unless this share of their pairs is linked
 MAX_PATCHES = 700  # pull requests whose hunks are read in one run (one request each)
@@ -408,8 +409,9 @@ def find_edges(prs: dict[int, PR], links: dict, hunks: dict[int, dict], opts) ->
         if files >= opts.files and titles >= opts.titles:
             edges.setdefault((a, b), Edge(a, b, 1, f"files overlap {files:.2f}, titles {titles:.2f}"))
     touched = Counter({path: len(numbers) for path, numbers in by_file.items()})
+    rare = max(opts.rare_file, round(RARE_SHARE * len(prs)))  # the pile grows, so the bar grows with it
     for a, b in linked_pairs(prs, links):  # one author's own stack is not a duplicate
-        code = same_code(prs[a], prs[b], touched, hunks, opts.rare_file)
+        code = same_code(prs[a], prs[b], touched, hunks, rare)
         if code and (a, b) not in edges:
             how = "one mentions the other" if links[a, b] == "mentions" else f"linked by {links[a, b]}"
             rank = 0 if links[a, b] == "mentions" else 1 if links[a, b].startswith("issue ") else 2
