@@ -256,21 +256,21 @@ class WindowsBackend:
         if e.kind == "unicode":
             # Line breaks and tabs go as VK_RETURN / VK_TAB: most Windows controls
             # ignore a KEYEVENTF_UNICODE LF or TAB. Everything else is UTF-16 units.
+            # Dispatch one character at a time: Store/WinUI controls (e.g. Windows 11
+            # Notepad) can corrupt characters when a long string is sent in one batch.
             text = (e.text or "").replace("\r\n", "\n")
-            inputs = []
             for ch in text:
                 vk = VK_NAMES["return"] if ch in ("\n", "\r") else VK_NAMES["tab"] if ch == "\t" else None
                 if vk is not None:
-                    inputs.extend(self._vk_inputs(vk, up=False))
-                    inputs.extend(self._vk_inputs(vk, up=True))
-                    continue
-                units = ch.encode("utf-16-le")
-                for i in range(0, len(units), 2):
-                    code_unit = units[i] | (units[i + 1] << 8)
-                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            self._dispatch(inputs)
-            if inputs:
-                time.sleep(0.004)
+                    self._dispatch(self._vk_inputs(vk, up=False) + self._vk_inputs(vk, up=True))
+                else:
+                    units = ch.encode("utf-16-le")
+                    ch_inputs = []
+                    for i in range(0, len(units), 2):
+                        code_unit = units[i] | (units[i + 1] << 8)
+                        ch_inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                        ch_inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                    self._dispatch(ch_inputs)
+                time.sleep(0.002)
             return
         raise ValueError(f"unknown event kind {e.kind}")

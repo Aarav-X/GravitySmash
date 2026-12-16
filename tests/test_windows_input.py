@@ -134,7 +134,7 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
 
     b, sent = backend
     b.post(OSEvent("unicode", text="a\U0001f600"))
-    inputs = sent[-1]
+    inputs = [inp for batch in sent for inp in batch]
     assert len(inputs) == 6
     assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
     assert [i.ki.dwFlags for i in inputs] == [
