@@ -27,7 +27,8 @@ class ExecResult:
     posted_client_t: float | None = None
     injected: bool = False
     error: str | None = None
-    opened_app: bool = False  # True only when the client confirmed an app for this open
+    opened_app: str | None = None
+    open_is_app: bool = False  # The client can confirm the kind without knowing the display name.
 
 
 class Executor:
