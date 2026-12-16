@@ -242,4 +242,8 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(src.contains("visibleFrame"))
     #expect(src.contains("setFrameOrigin(origin)"))
     #expect(!src.contains("\n        w.center()\n"))
+    // Re-showing an existing window must re-center it too: a window created
+    // (or restored) on the wrong display otherwise stays stranded there.
+    #expect(src.contains("func centerOnPrimaryScreen(_ w: NSWindow)"))
+    #expect(src.contains("centerOnPrimaryScreen(w)"))
 }

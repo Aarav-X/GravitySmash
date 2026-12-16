@@ -400,6 +400,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.setActivationPolicy(needsRegular ? .regular : .accessory)
     }
 
+    /// Center a window on the PRIMARY screen's visible frame. Neither
+    /// w.center() (key screen) nor NSScreen.main (screen with keyboard
+    /// focus) is reliable with multiple displays: both left first-run
+    /// onboarding parked on an upper display (y=-860) while the user
+    /// looked at the primary one — present, frontmost, invisible. The
+    /// primary screen is the one whose frame contains the origin (0,0).
+    /// Applied on every show(), including an already-created window:
+    /// re-showing must re-center, or a window created on the wrong display
+    /// (or left there by state restoration) stays stranded there.
+    func centerOnPrimaryScreen(_ w: NSWindow) {
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) }) ?? NSScreen.main {
+            let vf = screen.visibleFrame
+            let size = w.frame.size
+            let origin = NSPoint(
+                x: vf.minX + max(0, (vf.width - size.width) / 2),
+                y: vf.minY + max(0, (vf.height - size.height) / 2))
+            w.setFrameOrigin(origin)
+        } else {
+            w.center()
+        }
+    }
+
     func show(_ name: String) {
         popover.performClose(nil)
         // Activate FIRST, then order the window front. Freefall is an
@@ -414,7 +436,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         if let w = windows[name] {
+            centerOnPrimaryScreen(w)
             w.makeKeyAndOrderFront(nil)
+            updateActivationPolicyForWindows()
             return
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
@@ -423,22 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
-        // Center on the PRIMARY screen's visible frame. Neither w.center()
-        // (key screen) nor NSScreen.main (screen with keyboard focus) is
-        // reliable with multiple displays: both left first-run onboarding
-        // parked on an upper display (y=-860) while the user looked at the
-        // primary one — present, frontmost, invisible. The primary screen
-        // is the one whose frame contains the origin (0,0).
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) }) ?? NSScreen.main {
-            let vf = screen.visibleFrame
-            let size = w.frame.size
-            let origin = NSPoint(
-                x: vf.minX + max(0, (vf.width - size.width) / 2),
-                y: vf.minY + max(0, (vf.height - size.height) / 2))
-            w.setFrameOrigin(origin)
-        } else {
-            w.center()
-        }
+        centerOnPrimaryScreen(w)
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         updateActivationPolicyForWindows()
