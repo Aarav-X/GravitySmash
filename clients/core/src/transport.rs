@@ -57,23 +57,48 @@ pub struct WsTransport {
     ws: WebSocket<TcpStream>,
 }
 
+/// A write that cannot finish for this long means the brain has stopped
+/// reading (a wedged planner, a full socket buffer). Long enough to ride out
+/// a slow planner turn, short enough that a wedged brain does not hang the
+/// client forever with nothing on screen and no way out but Ctrl-C.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl WsTransport {
     pub fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
+        Self::connect_with(url, timeout, WRITE_TIMEOUT)
+    }
+
+    /// `write_timeout` bounds one frame write; tests use a short one.
+    pub fn connect_with(url: &str, timeout: Duration, write_timeout: Duration) -> Result<Self, String> {
         let addr = loopback_addr(url)?;
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+        stream
+            .set_write_timeout(Some(write_timeout))
+            .map_err(|e| e.to_string())?;
         let (ws, _resp) = tungstenite::client::client(url, stream).map_err(|e| format!("handshake failed: {e}"))?;
         Ok(WsTransport { ws })
     }
 }
 
+/// A write that timed out means the brain is not reading: say so, rather
+/// than the bare OS error, and end the session instead of hanging.
+fn send_error(e: tungstenite::Error) -> String {
+    if let tungstenite::Error::Io(io) = &e
+        && matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+    {
+        return "the brain stopped reading (write timed out)".into();
+    }
+    e.to_string()
+}
+
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.ws.send(Message::text(text)).map_err(|e| e.to_string())
+        self.ws.send(Message::text(text)).map_err(send_error)
     }
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.ws.send(Message::binary(bytes)).map_err(|e| e.to_string())
+        self.ws.send(Message::binary(bytes)).map_err(send_error)
     }
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
         self.ws
