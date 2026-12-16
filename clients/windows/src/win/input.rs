@@ -484,6 +484,9 @@ fn find_start_menu_shortcut(app: &str) -> Option<std::path::PathBuf> {
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             {
                 let low = stem.to_lowercase();
+                if !crate::ui::open_target::shortcut_allowed(&low, needle) {
+                    continue; // an uninstaller is never what `open "App"` means
+                }
                 if low == needle {
                     return Some(path);
                 }

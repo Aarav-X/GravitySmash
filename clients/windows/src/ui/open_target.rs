@@ -62,6 +62,28 @@ pub fn validate_link(name: &str) -> Result<Option<String>, &'static str> {
     Ok(Some(text.to_string()))
 }
 
+/// Start menu shortcuts that remove or repair an app ("Uninstall Zoom",
+/// "Zoom 卸载"), never what `open "Zoom"` means. Only an `open` that names
+/// one of these words itself may reach such a shortcut.
+const UNINSTALL_WORDS: [&str; 9] = [
+    "uninstall",
+    "uninstaller",
+    "deinstall",
+    "désinstaller",
+    "desinstalar",
+    "disinstalla",
+    "卸载",
+    "解除安裝",
+    "アンインストール",
+];
+
+/// May `open "{needle}"` launch the Start menu shortcut named `stem`?
+/// (Both compared in lower case.) An uninstaller only when asked for by name.
+pub fn shortcut_allowed(stem: &str, needle: &str) -> bool {
+    let (stem, needle) = (stem.to_lowercase(), needle.to_lowercase());
+    !UNINSTALL_WORDS.iter().any(|w| stem.contains(w) && !needle.contains(w))
+}
+
 /// Spoken Windows folder names under `%USERPROFILE%`.
 pub fn known_folder(name: &str, home: &Path) -> Option<PathBuf> {
     let sub = match name.trim().to_ascii_lowercase().as_str() {
@@ -179,5 +201,16 @@ mod tests {
         assert!(resolve("~/../Windows", home, &|_| true).is_err());
         assert!(resolve("%COMSPEC%", home, &|_| false).is_err());
         assert!(resolve("foo^bar", home, &|_| false).is_err());
+    }
+
+    #[test]
+    fn open_never_runs_an_uninstaller_it_was_not_asked_for() {
+        assert!(shortcut_allowed("Zoom", "zoom"));
+        assert!(shortcut_allowed("Zoom Workplace", "zoom"));
+        assert!(!shortcut_allowed("Uninstall Zoom", "zoom"));
+        assert!(!shortcut_allowed("Zoom Uninstaller", "zoom"));
+        assert!(!shortcut_allowed("卸载 微信", "微信"));
+        // Asked for by name: allowed.
+        assert!(shortcut_allowed("Uninstall Zoom", "uninstall zoom"));
     }
 }
