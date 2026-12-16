@@ -276,9 +276,9 @@ KEY_ENV_FOR = {
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
-# Freefall.app: provider names in Settings -> brain vendor. Keys live in the
-# login Keychain (service ai.freefall.app, account = env var name) and reach
-# only the brain the app starts, as that process's environment.
+# Freefall.app: provider names in Settings -> brain vendor. Keys live in a
+# local owner-only JSON file (~/.config/freefall/app-keys.json, env var name ->
+# key) and reach only the brain the app starts, as that process's environment.
 APP_ID = "ai.freefall.app"
 APP_PROVIDERS = {
     "openrouter": "openrouter",
@@ -296,8 +296,26 @@ APP_PROVIDERS = {
 APP_KEYS_ENV = "FREEFALL_APP_KEYS"
 
 
-def app_keychain_service() -> str:
-    return os.environ.get("FREEFALL_KEYCHAIN_SERVICE") or APP_ID
+def app_keys_path() -> Path:
+    """Freefall.app's local key file (same path and override as KeyStore.swift)."""
+    override = os.environ.get("FREEFALL_KEY_STORE_PATH")
+    return Path(override) if override else Path.home() / ".config" / "freefall" / "app-keys.json"
+
+
+def saved_app_keys() -> set[str] | None:
+    """Key names saved by Freefall.app in its local key file (never the values).
+
+    None when the file exists but cannot be read, so the doctor can say it
+    could not check instead of claiming no key is saved."""
+    try:
+        data = json.loads(app_keys_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {k for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
 def _run_quiet(argv: list[str]):
@@ -309,12 +327,11 @@ def _run_quiet(argv: list[str]):
         return None
 
 
-def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
-    """(provider picked in Freefall.app, is its key saved in the Keychain).
+def app_selection(run=_run_quiet, keys=saved_app_keys) -> tuple[str | None, bool | None]:
+    """(provider picked in Freefall.app, is its key saved in the local key file).
 
-    Reads the app's settings and asks the Keychain whether an item exists
-    (`security find-generic-password` without -g/-w: attributes only, the key
-    is never read or printed, and there is no prompt)."""
+    Reads the app's settings and looks the key name up in Freefall's owner-only
+    JSON key file (names only: key values are never read here or printed)."""
     r = run(["/usr/bin/defaults", "read", APP_ID, "provider"])
     if r is None or r.returncode != 0 or not r.stdout.strip():
         return None, None
@@ -322,8 +339,8 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
     if account is None:
         return name, None
-    k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
-    return name, (None if k is None else k.returncode == 0)
+    names = keys()
+    return name, (None if names is None else account in names)
 
 
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
@@ -347,7 +364,7 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
-                f"Freefall.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
+                f"Freefall.app uses {app_provider}. Its key {account} is saved in Freefall's local key file and goes "
                 "only to the brain the app starts. A brain you start here reads this terminal instead."
             )
         elif app_key_saved is False:
@@ -356,7 +373,7 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
                 "request in the app fails. Paste it in Freefall > Settings > Models."
             )
         else:
-            lines.append(f"Freefall.app uses {app_provider}; could not check the Keychain for {account}.")
+            lines.append(f"Freefall.app uses {app_provider}; could not read the local key file for {account}.")
     return lines
 
 
@@ -1474,7 +1491,7 @@ def serve_notes(cfg: Config) -> list[str]:
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+        where = "from Freefall.app (local key file)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 

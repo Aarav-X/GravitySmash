@@ -4,11 +4,11 @@ import Testing
 @testable import FreefallCore
 
 /// First run with a real provider, the way the app does it: the key sits in a
-/// throwaway Keychain item, the app-owned brain is started with no key in its
-/// inherited environment, so the Keychain is the only way in. A dry-run task
+/// throwaway key file, the app-owned brain is started with no key in its
+/// inherited environment, so the key file is the only way in. A dry-run task
 /// goes through the reference client with a synthetic frame (no screen
 /// capture, nothing posted). Opt in, with OPENROUTER_API_KEY in the environment
-/// of the test run only (the test copies it into the throwaway Keychain item):
+/// of the test run only (the test copies it into the throwaway key file):
 ///
 ///   FREEFALL_E2E_KEYS=1 app/scripts/test.sh --filter KeysEndToEndTests
 ///
@@ -73,18 +73,19 @@ import Testing
         return (try? String(contentsOf: outURL, encoding: .utf8)) ?? out
     }
 
-    @Test(.enabled(if: KeysEndToEndTests.enabled)) func demoThenRealProviderThroughTheKeychain() throws {
+    @Test(.enabled(if: KeysEndToEndTests.enabled)) func demoThenRealProviderThroughTheKeyFile() throws {
         let key = try #require(Self.env["OPENROUTER_API_KEY"])
-        let saved = KeychainStore.service
-        KeychainStore.service = "ai.freefall.test.\(UUID().uuidString)"
+        let saved = KeyStore.filePath
+        KeyStore.filePath = NSTemporaryDirectory() + "ai.freefall.test.\(UUID().uuidString).json"
         defer {
-            KeychainStore.delete(account: "OPENROUTER_API_KEY")
-            KeychainStore.service = saved
+            KeyStore.delete(account: "OPENROUTER_API_KEY")
+            try? FileManager.default.removeItem(atPath: KeyStore.filePath)
+            KeyStore.filePath = saved
         }
         let b = BrainProcess()
         b.install = BrainLaunch.Install(python: Self.python, root: Self.root)
         b.logURL = scratch("brain.log")
-        b.baseEnvironment = Self.env.filter { !$0.key.hasSuffix("_API_KEY") }  // Keychain is the only way in
+        b.baseEnvironment = Self.env.filter { !$0.key.hasSuffix("_API_KEY") }  // the key file is the only way in
         defer { b.stop() }
         let port = BrainProcessTests().freePort()
         let jpeg = try fixtureJPEG()
@@ -92,18 +93,18 @@ import Testing
 
         // 1. Keyless demo, as a new user's first dry run.
         let demo = BrainProcessTests().ensure(b, port: port, spec: BrainLaunch.spec(provider: "Demo", model: ""),
-                                              keys: { KeychainStore.keys(for: BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: live)) })
+                                              keys: { KeyStore.keys(for: BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: live)) })
         #expect(demo == .started, "log: \(b.logTail())")
         let demoOut = try dryRun(port: port, text: "show me a dry run", jpeg: jpeg)
         #expect(demoOut.contains("'state': 'done'"), "demo client: \(demoOut.suffix(1500))")
 
-        // 2. The user pastes a key (Onboarding/Settings: KeychainStore.save, then brainSettingsChanged).
-        #expect(KeychainStore.save(key, account: "OPENROUTER_API_KEY"))
+        // 2. The user pastes a key (Onboarding/Settings: KeyStore.save, then brainSettingsChanged).
+        #expect(KeyStore.save(key, account: "OPENROUTER_API_KEY"))
         let spec = BrainLaunch.spec(provider: "OpenRouter", model: "")
         let real = BrainProcessTests().ensure(b, port: port, spec: spec,
-                                              keys: { KeychainStore.keys(for: BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: live)) })
+                                              keys: { KeyStore.keys(for: BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: live)) })
         #expect(real == .started && b.spec == spec, "log: \(b.logTail())")
-        #expect(b.logTail().contains("uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"), "log: \(b.logTail())")
+        #expect(b.logTail().contains("uses OPENROUTER_API_KEY, from Freefall.app (local key file)"), "log: \(b.logTail())")
         let realOut = try dryRun(port: port, text: "Find the blue Search button and say what it does. Dry run: change nothing.", jpeg: jpeg)
         #expect(realOut.contains("'state': 'done'"), "real client: \(realOut.suffix(2000))")
         #expect(realOut.contains("say ") || realOut.contains("computer.commands"), "the model answered: \(realOut.suffix(2000))")

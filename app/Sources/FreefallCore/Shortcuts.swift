@@ -181,7 +181,7 @@ public enum SystemShortcuts {
 
 /// "Is a key saved" answers, remembered for a few seconds. The popover asks
 /// for every provider on each redraw while its model card shows, and each
-/// answer is a Keychain query. `clear()` after a key is saved or removed.
+/// answer is a key-file lookup. `clear()` after a key is saved or removed.
 public final class KeyPresence {
     private var seen: [String: (saved: Bool, at: Date)] = [:]
     private let lookup: (String) -> Bool

@@ -33,7 +33,7 @@ struct SettingsView: View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
                 Label {
-                    Text(p.rawValue).font(T.body)
+                    Text(LocalizedStringKey(p.rawValue)).font(T.body)
                 } icon: {
                     Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 20, height: 20)
@@ -57,7 +57,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                Text(LocalizedStringKey((pane ?? .general).rawValue)).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.top, 14)
             }
@@ -198,12 +198,12 @@ struct SettingsView: View {
         }()
         return HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(text).font(T.caption).foregroundStyle(P.ink2)
+            Text(LocalizedStringKey(text)).font(T.caption).foregroundStyle(P.ink2)
         }
     }
 
-    @ViewState var keyDraft = KeychainDraft()
-    @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState var keyDraft = KeyDraft()
+    @ViewState var keyAccount = "DEEPSEEK_API_KEY"  // the default provider
 
     var models: some View {
         Form {
@@ -213,24 +213,24 @@ struct SettingsView: View {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
                 .onChange(of: keyAccount) { _, _ in
-                    keyDraft = KeychainDraft()
+                    keyDraft = KeyDraft()
                 }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
-                    LabeledContent("Saved in Keychain") {
+                if KeyStore.has(account: keyAccount) && !keyDraft.replacing {
+                    LabeledContent("Saved in local key file") {
                         Button("Replace") { keyDraft.beginReplacement() }
                     }
                 } else {
                     HStack {
                         SecureField("Paste the key", text: $keyDraft.value)
                         Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
+                            if keyDraft.save(using: { KeyStore.save($0, account: keyAccount) }) {
                                 state.keySaved(account: keyAccount)
                             }
                         }.disabled(!keyDraft.canSave)
                     }
                 }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                if keyDraft.saveFailed { Text("Could not save to the local key file. Try again.").foregroundStyle(.red) }
+                Text("Keys stay in a local file on this Mac (~/.config/freefall/app-keys.json, owner-only permissions), not in the macOS Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -415,7 +415,7 @@ struct SettingsView: View {
                 .disabled(!state.voiceOn)
                 Text(state.voiceEngine == .system
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
+                     : (KeyStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
                         : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
                     .font(T.callout).foregroundStyle(P.ink2)

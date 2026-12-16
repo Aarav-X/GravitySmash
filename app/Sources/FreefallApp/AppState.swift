@@ -125,7 +125,7 @@ struct MenuBarActivity {
 }
 
 /// App-wide state. Settings persist in UserDefaults, history in Application
-/// Support, API keys in the Keychain (never in files).
+/// Support, API keys in a local key file (~/.config/freefall/app-keys.json, 0600).
 final class AppState: ObservableObject {
     /// Where settings persist. `--self-test` swaps in a throwaway suite before
     /// `shared` is first touched, so a test never changes the user's settings.
@@ -253,7 +253,7 @@ final class AppState: ObservableObject {
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(speechSettings, key: { KeyStore.read(account: "OPENAI_API_KEY") })
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
@@ -266,7 +266,7 @@ final class AppState: ObservableObject {
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
-        testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        testVoice = Speech.make(s, openAIKey: { KeyStore.read(account: "OPENAI_API_KEY") })
         testVoice?.speak(text)
     }
 
@@ -339,12 +339,12 @@ final class AppState: ObservableObject {
     let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
-    /// Keychain read for the brain we start; `--self-test` reads nothing.
-    var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
-    /// Is a key saved for this account (existence only); `--shot` answers without the Keychain.
+    /// Key file read for the brain we start; `--self-test` reads nothing.
+    var brainKeys: ([String]) -> [String: String] = { KeyStore.keys(for: $0) }
+    /// Is a key saved for this account (existence only); `--shot` answers without the key file.
     var keyIsSaved: (String) -> Bool = { AppState.keyPresence.has($0) }
     /// Remembered for a few seconds: the popover's model card asks on every redraw.
-    static let keyPresence = KeyPresence(lookup: { KeychainStore.has(account: $0) })
+    static let keyPresence = KeyPresence(lookup: { KeyStore.has(account: $0) })
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
     /// no input tap, no Drop flight and no voice, so its dry run asks for no
     /// permission, records nothing, draws nothing on screen and stays silent.
@@ -380,8 +380,8 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        provider = d.string(forKey: "provider") ?? "DeepSeek"
+        model = d.string(forKey: "model") ?? "deepseek-flash"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -467,7 +467,7 @@ final class AppState: ObservableObject {
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                              openAIKey: KeyStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal)
     }
 
@@ -549,7 +549,7 @@ final class AppState: ObservableObject {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
 
-    /// Keychain accounts handed to the brain we start, as environment variables
+    /// Key accounts handed to the brain we start, as environment variables
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
@@ -560,13 +560,13 @@ final class AppState: ObservableObject {
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+                                             keySaved: account.map { KeyStore.has(account: $0) } ?? false)
     }
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        guard let account = p.keyAccount, !KeyStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
@@ -706,14 +706,14 @@ final class AppState: ObservableObject {
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        cfg.speechKey = { KeyStore.read(account: "OPENAI_API_KEY") }
         if quietSessions {
             cfg.captureEnabled = false
             cfg.blankFrames = true
             cfg.inputTap = false
             cfg.flyToTargets = false
             cfg.speakLive = false
-            cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
+            cfg.speech = nil  // silent: no spoken `say`, no key file read for a cloud voice
             cfg.speechKey = { nil }
         }
         let s = ClientSession(config: cfg, overlay: overlay)

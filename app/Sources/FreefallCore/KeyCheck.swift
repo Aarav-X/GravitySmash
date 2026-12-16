@@ -1,6 +1,6 @@
 import Foundation
 
-/// Checks a pasted API key before it is saved to the Keychain: one free
+/// Checks a pasted API key before it is saved to the local key file: one free
 /// request that lists models or describes the key. No screenshot, no prompt,
 /// nothing billed. The request goes where the brain will send that key: the
 /// company's own API, or the base URL the user set for it (a gateway or a
@@ -27,11 +27,11 @@ public enum KeyCheck {
 
         public var message: String {
             switch self {
-            case .valid: return "Key checked and saved in the Keychain."
+            case .valid: return "Key checked and saved in the local key file."
             case .limited: return "Key accepted and saved, but the company says it is over its limit or out of credit."
             case .refused: return "The company refused this key. Check it and paste it again."
             case .unreachable: return "Could not check the key (no connection?). Save it anyway, or try again."
-            case .notVerified: return "Saved in the Keychain, not verified: your custom base URL could not confirm the key."
+            case .notVerified: return "Saved in the local key file, not verified: your custom base URL could not confirm the key."
             }
         }
     }

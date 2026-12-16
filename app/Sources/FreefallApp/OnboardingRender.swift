@@ -5,7 +5,7 @@ import SwiftUI
 
 /// `FreefallApp --render-onboarding DIR`: every onboarding screen to PNG with
 /// SwiftUI's ImageRenderer, light and dark, at 2x. Needs no visible screen,
-/// no window server capture, no brain, no microphone. A throwaway Keychain
+/// no window server capture, no brain, no microphone. A throwaway key file
 /// service is used so no real key is read, and settings live in a throwaway suite.
 @MainActor
 enum OnboardingRender {
@@ -85,7 +85,7 @@ enum OnboardingRender {
     /// A fresh state shaped like a first launch: OpenAI picked, no key, Live
     /// off, consent given (so the later steps show their normal state).
     static func reset(_ s: AppState) {
-        s.keyIsSaved = { _ in false }  // a first launch: no key saved, no Keychain read
+        s.keyIsSaved = { _ in false }  // a first launch: no key saved, no key file read
         s.provider = "OpenAI"
         s.model = "gpt-6-luna"
         s.chatgptSignIn = .missing
@@ -103,7 +103,7 @@ enum OnboardingRender {
     }
 
     static func run(to dir: String) -> Bool {
-        KeychainStore.service = "ai.freefall.onboarding-render"
+        KeyStore.filePath = NSTemporaryDirectory() + "ai.freefall.onboarding-render-\(ProcessInfo.processInfo.processIdentifier).json"
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let out = URL(fileURLWithPath: dir)

@@ -2,7 +2,7 @@ import FreefallClient
 import Testing
 
 @Test func failedKeyReplacementKeepsTheDraftForRetry() {
-    var draft = KeychainDraft()
+    var draft = KeyDraft()
     draft.beginReplacement()
     draft.value = " example-value "
     #expect(draft.replacing)
@@ -22,8 +22,8 @@ import Testing
     #expect(draft.value.isEmpty)
 }
 
-@Test func whitespaceIsNotSentToKeychain() {
-    var draft = KeychainDraft()
+@Test func whitespaceIsNotSavedToKeyFile() {
+    var draft = KeyDraft()
     draft.value = " \n"
     #expect(!draft.canSave)
     #expect(!draft.save { _ in
