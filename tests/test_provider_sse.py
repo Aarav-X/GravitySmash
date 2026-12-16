@@ -64,3 +64,10 @@ def test_interleaved_alternative(monkeypatch):
         'data: {"choices":[{"index":0,"delta":{"content":"b"}}]}'
     )
     assert collect(monkeypatch, body) == ["a", "b"]
+
+
+@pytest.mark.parametrize("delta", ['"bad"', '{"content":42}', '{"content":["private"]}'])
+def test_bad_delta(monkeypatch, delta):
+    with pytest.raises(ProviderError) as exc:
+        collect(monkeypatch, 'data: {"choices":[{"delta":' + delta + "}]}")
+    assert "private" not in str(exc.value)

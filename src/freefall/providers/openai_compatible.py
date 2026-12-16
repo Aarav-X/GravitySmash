@@ -114,7 +114,14 @@ class OpenAICompatibleProvider:
                 # The planner consumes one command stream. Never interleave alternatives.
                 if choice.get("index", 0) != 0:
                     continue
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta")
+                if delta is None:
+                    continue
+                if not isinstance(delta, dict):
+                    raise ProviderError(f"{self.vendor} sent an invalid stream delta")
+                text = delta.get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ProviderError(f"{self.vendor} sent non-text stream content")
                 if text:
                     self.timing.mark_token()
                     yield text
