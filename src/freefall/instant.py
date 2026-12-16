@@ -161,9 +161,14 @@ def match(
     if not s:
         return None
     low = s.lower()
-    verb, _, rest = s.partition(" ")
-    verb = verb.lower()
-    rest = rest.strip()
+    # Split the verb on any whitespace run, not just a literal space: pasted
+    # or dictated text may carry a tab or nonbreaking space after the verb
+    # ("press\tcmd+t"), which must not send the command to the model (#422).
+    verb_match = re.match(r"^(\S+)(?:\s+(.*))?$", s, re.S)
+    if verb_match is None:
+        return None
+    verb = verb_match.group(1).lower()
+    rest = (verb_match.group(2) or "").strip()
 
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
     if not any(q in s for q in "\"'“”‘«»"):

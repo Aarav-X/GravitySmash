@@ -48,6 +48,10 @@ from ws_test_server import socket_dir, ws_connection
         ("zoom in", "press", dict(keys=("cmd", "="))),
         ("zoom out", "press", dict(keys=("cmd", "-"))),
         ("press cmd+t", "press", dict(keys=("cmd", "t"))),
+        # Any whitespace after the verb, not just a literal space (#422):
+        # pasted text with a tab or nonbreaking space is still this command.
+        ("press\tcmd+t", "press", dict(keys=("cmd", "t"))),
+        ("press\u00a0cmd+t", "press", dict(keys=("cmd", "t"))),
         ("press command shift t", "press", dict(keys=("cmd", "shift", "t"))),
         ("press return", "press", dict(keys=("return",))),
         ("click", "click", dict(count=1, button="left")),
@@ -57,7 +61,11 @@ from ws_test_server import socket_dir, ws_connection
         ("right\u00a0click", "click", dict(button="right")),
         ("type hello world", "type", dict(text="hello world")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
+        ("type\thello", "type", dict(text="hello")),
+        ("type\u00a0hello", "type", dict(text="hello")),
         ("open Safari", "open", dict(text="Safari")),
+        ("open\tSafari", "open", dict(text="Safari")),
+        ("open\u00a0Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
