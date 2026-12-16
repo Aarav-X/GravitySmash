@@ -16,10 +16,10 @@ import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Awaitable, Callable
 
+from .. import instant
 from ..decide import base as dq
-from ..decide.base import Decider
 from ..decide.local import LocalDecider
-from ..instant import DEFAULT_NOTCHES, NOTCH_PX, Intent
+from ..decide.base import Decider
 from .early import EarlyTranscriber
 from .stt import STT
 from .utterance import clean_transcript
@@ -36,14 +36,31 @@ INTENT_COMPLETE = dq.Question(
 )
 
 
-def voice_scroll(text: str) -> Intent | None:
+def voice_scroll(text: str) -> instant.Intent | None:
     """Only one default-size scroll. Never build command lines from speech."""
     words = text.casefold().rstrip(".!")
     if words in ("scroll down", "прокрути вниз", "прокрутим вниз", "листай вниз"):
-        return Intent("scroll", dy=DEFAULT_NOTCHES * NOTCH_PX)
+        return instant.Intent("scroll", dy=instant.DEFAULT_NOTCHES * instant.NOTCH_PX)
     if words in ("scroll up", "прокрути вверх", "прокрутим вверх", "листай вверх"):
-        return Intent("scroll", dy=-DEFAULT_NOTCHES * NOTCH_PX)
+        return instant.Intent("scroll", dy=-instant.DEFAULT_NOTCHES * instant.NOTCH_PX)
     return None
+
+
+@dataclass
+class _PartialDecision:
+    previous: instant.Intent | None = None
+    judged: str | None = None
+
+    def should_ask(self, text: str, early_scroll: bool, min_words: int) -> bool:
+        if text == self.judged:
+            return False
+        self.judged = None
+        if not early_scroll:
+            return len(text.split()) >= min_words
+        candidate = voice_scroll(text)
+        stable = candidate is not None and candidate == self.previous
+        self.previous = candidate
+        return stable
 
 
 @dataclass
@@ -142,42 +159,32 @@ class VoicePipeline:
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
+        decision = _PartialDecision()
         self.had_final_decision_failure = False
         self._fired = False
         pending: asyncio.Task | None = None
         pending_fired = False
         accept_partials = False
-        previous = judged = None
         early: EarlyTranscriber | None = None
 
         async def partial(pcm: bytes, rate: int) -> None:
-            nonlocal pending_fired, previous, judged
+            nonlocal pending_fired
             t0 = time.perf_counter()
             try:
                 text = clean_transcript(await self.stt.transcribe(pcm, rate))
             except Exception:
-                previous = judged = None
+                decision.previous = decision.judged = None
                 return
             if not accept_partials:
                 return
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
-            candidate = voice_scroll(text) if self.early_scroll else None
-            stable = candidate is not None and candidate == previous
-            previous = candidate
-            if self._fired or text == judged:
-                return
-            judged = None
-            if self.early_scroll:
-                # A changed or incomplete prefix never falls through to early planning.
-                if not stable:
-                    return
-            elif len(text.split()) < self.min_words_for_intent:
+            if self._fired or not decision.should_ask(text, self.early_scroll, self.min_words_for_intent):
                 return
             p, dms = await self._addressed(text, partial=True)
             if p is not None:
-                judged = text
+                decision.judged = text
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
@@ -188,6 +195,7 @@ class VoicePipeline:
             nonlocal pending, accept_partials, early
             # A recognizer or decider may still return a result when cancelled.
             accept_partials = False
+            decision.previous = decision.judged = None
             # Stop unpublished partials. An intent callback that already
             # started may need the final transcript before it can return.
             if pending is not None and not pending_fired:
@@ -220,7 +228,6 @@ class VoicePipeline:
                             # fan heard before the request is not taken for voice.
                             early = EarlyTranscriber(self.stt, rate, noise_db=vad.noise_db)
                         fed = True  # this chunk is the VAD's pre-roll, not the pause
-                        previous = judged = None
                         accept_partials = True
                         last_partial = time.monotonic()
                         self._fired = False
