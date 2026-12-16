@@ -170,6 +170,10 @@ private func node(_ role: String, _ frame: CGRect?, secure: Bool = false, pid: p
         #expect(ex.execute(Command.fillLogin(name: "expense-site"), mapping: nil).error == "login_scope_mismatch")
 
         ex.boundTarget = { ProcessIdentity(pid: 7, startSec: 1, startUsec: 0) }
+        ex.targetApp = nil
+        ex.frontmostPID = { Issue.record("private mode without a target app used the frontmost app"); return 99 }
+        #expect(ex.execute(Command.fillLogin(name: "expense-site"), mapping: nil).error == "login_scope_mismatch")
+        ex.targetApp = "FixtureApp"
         var seen: [pid_t] = []
         ex.loginContext = { pid in
             seen.append(pid)

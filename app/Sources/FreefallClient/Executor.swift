@@ -845,14 +845,12 @@ public final class Executor {
         if isCancelled() { return fail("login_cancelled") }
         // Resolve the one app this session may touch; never another frontmost app.
         let pid: pid_t
-        if targetApp != nil {
-            if privateMode {
-                guard let bound = boundTarget() else { return fail("login_scope_mismatch") }
-                pid = bound.pid
-            } else {
-                guard let target = targetApp, let resolved = resolveTargetPID(target) else { return fail("no_target_app") }
-                pid = resolved
-            }
+        if privateMode {
+            guard targetApp != nil, let bound = boundTarget() else { return fail("login_scope_mismatch") }
+            pid = bound.pid
+        } else if targetApp != nil {
+            guard let target = targetApp, let resolved = resolveTargetPID(target) else { return fail("no_target_app") }
+            pid = resolved
         } else {
             guard let front = frontmostPID() else { return fail("login_scope_mismatch") }
             pid = front
