@@ -895,18 +895,17 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
-        NSLog("Freefall: talk down (live=%d listening=%d status=%@ disclosure=%d)", live ? 1 : 0, listening ? 1 : 0,
-              "\(status)", disclosureAccepted ? 1 : 0)
+        AppLog.line("talk down (live=\(live) listening=\(listening) status=\(status) disclosure=\(disclosureAccepted))")
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
-        guard !listening else { NSLog("Freefall: talk ignored (already listening)"); return }
+        guard !listening else { AppLog.line("talk ignored: already listening"); return }
         guard !live else {
             // Live already hears the microphone: say so instead of doing nothing.
-            NSLog("Freefall: talk ignored (Live is on)")
+            AppLog.line("talk ignored: Live is on")
             overlay.model.showError("Live is on: talk to it directly, or turn Live off first")
             return
         }
         guard disclosureAccepted else {
-            NSLog("Freefall: talk needs the disclosure")
+            AppLog.line("talk ignored: the disclosure is not accepted")
             needsDisclosure = true
             showDisclosure()
             return
@@ -925,13 +924,13 @@ final class AppState: ObservableObject {
             listening = true
             overlay.model.set(state: .listening)
         } catch {
-            NSLog("Freefall: microphone start failed: %@", "\(error)")
+            AppLog.line("microphone start failed: \(error)")
             overlay.model.showError("Microphone unavailable")
         }
     }
 
     func stopListening() {
-        NSLog("Freefall: talk up (listening=%d live=%d)", listening ? 1 : 0, live ? 1 : 0)
+        AppLog.line("talk up (listening=\(listening) live=\(live))")
         guard listening, !live else { return }
         mic.stop()
         listening = false
