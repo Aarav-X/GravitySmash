@@ -298,10 +298,37 @@ class LiveAgent:
         await self.backend.connect(LIVE_PROMPT, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
-            asyncio.create_task(self._events()),
-            asyncio.create_task(self._frames()),
-            asyncio.create_task(self._audio()),
+            asyncio.create_task(self._supervised("events", self._events)),
+            asyncio.create_task(self._supervised("screen", self._frames)),
+            asyncio.create_task(self._supervised("audio", self._audio)),
         ]
+
+    async def _supervised(self, name: str, pump) -> None:
+        """Run one pump. If it ends on an error, Live stops and the client is
+        told why, so Live never stays on with a dead microphone, screen or
+        event stream. Cancellation (Stop, close) passes through unchanged."""
+        try:
+            await pump()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self._pump_failed(name, exc)
+
+    async def _pump_failed(self, name: str, exc: Exception) -> None:
+        from ..redact import redact
+
+        reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+        error = f"Live {name} stopped: {reason}"
+        self.metrics.errors.append(error[:200])
+        print(error, file=sys.stderr, flush=True)
+        s = self.s
+        if self.closed or s.live is not self:
+            return  # already closing, or no longer this session's Live
+        # Like a provider disconnect (see _events), this runs in the failed
+        # pump's own task, which close() leaves alone.
+        await s.live_stop(notify=False)
+        if s.live is None:
+            await s.emit("live.state", on=False, provider=self.backend.name, error=error)
 
     async def close(self) -> None:
         self.closed = True
