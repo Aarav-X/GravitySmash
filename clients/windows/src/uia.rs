@@ -33,7 +33,8 @@ pub fn role(control_type: i32) -> &'static str {
     use control::*;
     match control_type {
         BUTTON | SPLIT_BUTTON => "button",
-        EDIT | DOCUMENT => "field",
+        EDIT => "field",
+        DOCUMENT => "document", // a whole page or document: not a text field for the focus floor
         HYPERLINK => "link",
         TAB_ITEM => "tab",
         MENU_ITEM => "menuitem",
@@ -241,7 +242,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Res
         return Err("bad_command: secure text fields are never read or typed by element".into());
     }
     let p = e.patterns;
-    let field = matches!(role(e.control_type), "field" | "combobox");
+    let field = matches!(role(e.control_type), "field" | "combobox" | "document");
     Ok(match action {
         AxAction::Focus => UiaAct::Focus,
         AxAction::Press if p.invoke => UiaAct::Invoke,
@@ -253,7 +254,10 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Res
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
         AxAction::Press => return Err("bad_command: element has no press action".into()),
-        AxAction::Insert(text) if p.value => UiaAct::SetValue(format!("{}{text}", current.unwrap_or_default())),
+        AxAction::Insert(text) if p.value => {
+            let current = current.ok_or("bad_command: could not read the current field value")?;
+            UiaAct::SetValue(format!("{current}{text}"))
+        }
         AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
     })
 }
@@ -262,6 +266,14 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Res
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn a_document_is_not_a_text_field() {
+        // The brain treats "field" as a text field that keeps focus; a
+        // Document is a whole web page or document.
+        assert_eq!(role(control::DOCUMENT), "document");
+        assert_eq!(role(control::EDIT), "field");
+    }
 
     #[test]
     fn maps_controls_and_never_lists_password_fields_or_other_processes() {
@@ -397,8 +409,12 @@ mod tests {
         assert_eq!(plan_act(button, &AxAction::Focus, None).unwrap().via(), "ax-focus");
         assert!(plan_act(button, &AxAction::Insert("x".into()), None).is_err());
         assert_eq!(plan_act(field, &AxAction::Press, None).unwrap(), UiaAct::Focus);
-        let set = plan_act(field, &AxAction::Insert("lo".into()), Some("hel")).unwrap();
+        let insert = AxAction::Insert("lo".into());
+        let set = plan_act(field, &insert, Some("hel")).unwrap();
         assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
+        let empty = plan_act(field, &insert, Some("")).unwrap();
+        assert_eq!(empty, UiaAct::SetValue("lo".into()));
+        assert!(plan_act(field, &insert, None).is_err());
         assert!(plan_act(pw, &AxAction::Insert("secret".into()), None).is_err());
         assert!(plan_act(pw, &AxAction::Press, None).is_err());
         let mut check = UiaElement {
