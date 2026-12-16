@@ -20,6 +20,7 @@ import Testing
 
 @MainActor @Test func draggingFromTheMicButtonDoesNotToggleIt() throws {
     let state = onboardingState()
+    state.tasks = []  // This fixture starts idle regardless of the saved history.
     var settingsOpened = 0
     let panel = FloatingMicPanel(state: state, openCommands: {}, openSettings: { settingsOpened += 1 }, hide: {})
     state.showDisclosure = {}
