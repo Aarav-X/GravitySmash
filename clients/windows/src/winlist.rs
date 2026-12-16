@@ -144,20 +144,24 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// Return the 0.2.0 stem and the case-insensitive stem. A mixed-case
+/// suffix could be part of the name a user already matched in 0.2.0.
+fn exe_stems(path: &str) -> (&str, &str) {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    match file.rsplit_once('.') {
+        Some((stem, "exe" | "EXE")) => (stem, stem),
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => (file, stem),
+        _ => (file, file),
+    }
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
-    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
-    let want = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let want = want
-        .strip_suffix(".exe")
-        .or_else(|| want.strip_suffix(".EXE"))
-        .unwrap_or(want);
-    !want.is_empty() && stem.eq_ignore_ascii_case(want)
+    let (old_stem, stem) = exe_stems(image_path);
+    let (old_want, want) = exe_stems(name);
+    (!old_want.is_empty() && old_stem.eq_ignore_ascii_case(old_want))
+        || (!want.is_empty() && stem.eq_ignore_ascii_case(want))
 }
 
 /// Pick the app instance for `--private NAME`: the process of the topmost
@@ -335,6 +339,23 @@ mod tests {
     }
 
     #[test]
+    fn private_matches_a_mixed_case_exe_suffix_on_either_side() {
+        assert!(exe_matches("notepad.exe", "C:/Windows/Notepad.Exe"));
+        assert!(exe_matches(r"C:\Apps\笔记.Pro.eXe", "笔记.pro"));
+        assert!(!exe_matches("editor.exe.bak", "editor"));
+        assert!(!exe_matches("editor.exe.exe", "editor"));
+    }
+
+    #[test]
+    fn private_keeps_names_that_matched_before_mixed_case_suffixes_were_stripped() {
+        assert!(exe_matches("a.EXe", "a.EXe.exe"));
+        assert!(exe_matches("a.EXe.exe", "a.EXe"));
+        assert!(exe_matches(".ExE", ".ExE"));
+        assert!(!exe_matches(".exe", ".EXE"));
+        assert!(!exe_matches(".ExE", ""));
+    }
+
+    #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
         assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
@@ -356,6 +377,7 @@ mod tests {
             })
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
+        assert_eq!(find_target(&list, "Notepad.ExE", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
     }
 }
