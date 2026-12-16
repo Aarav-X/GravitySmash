@@ -179,3 +179,143 @@ def test_prediction_must_carry_the_exact_view_digest(change, tmp_path):
     path.write_text(json.dumps(row), encoding="utf-8")
     with pytest.raises(ValueError, match="digest"):
         bench.load(path)
+
+
+def test_snapshot_compares_both_orientations_without_trusting_row_order(monkeypatch):
+    def higher(c):
+        if c["query"] == "Save button" and c["change"] == "base" and c["density"] == "sparse":
+            return {
+                "ref": next(n for n, item in c["table"].elements.items() if item.get("title") in ("Save", "Save As"))
+            }
+        return {"abstain": True}
+
+    monkeypatch.setattr(bench, "choose", higher)
+    old = bench.snapshot()
+    c = case()
+    monkeypatch.setattr(
+        bench, "choose", lambda task: {"ref": target_ref(task)} if task["change"] == "base" else higher(task)
+    )
+    new = bench.snapshot()
+    assert len(new["trials"]) == 200
+    new["trials"].reverse()
+    result = bench.compare(old, new)
+    assert result["summary"]["all"]["default"]["paired"] == len(result["trials"]) == 100
+    base = result["summary"]["base"]
+    assert base["default"]["fixed"] == 20 and base["mirror"]["fixed"] == 19
+    assert base["default"]["before"] == {"wrong_target": 1, "abstained": 19}
+    assert base["default"]["after"] == base["mirror"]["after"] == {"passed": 20}
+    assert base["position_sensitive"] == {"before": [c["id"]], "after": []}
+    first = result["trials"][0]
+    assert first["query"] == c["query"] and first["default"]["id"] == c["id"]
+    assert first["default"]["before"]["label"] == "Save As"
+    assert first["default"]["after"]["label"] == first["mirror"]["after"]["label"] == "Save"
+    assert bench.compare(new, old)["summary"]["base"]["default"]["regressed"] == 20
+
+
+def test_declining_to_guess_is_separate_from_explicit_clarification(monkeypatch):
+    monkeypatch.setattr(bench, "choose", lambda c: {"ref": 1})
+    old = bench.snapshot(ambiguous=True)
+    monkeypatch.setattr(bench, "choose", lambda c: {"abstain": True})
+    new = bench.snapshot(ambiguous=True)
+    result = bench.compare(old, new)
+    group = result["summary"]["all"]["default"]
+    assert group["before"] == {"false_pick": 20} and group["after"] == {"abstained": 20}
+    assert group["fixed"] == group["regressed"] == 0
+    assert group["responses"] == {"before": {"ref": 20}, "after": {"abstain": 20}}
+    assert result["summary"]["all"]["position_sensitive"] is None
+    new["trials"][0]["response"] = {"clarify": True}
+    with pytest.raises(ValueError):
+        bench.compare(old, new)
+
+
+def test_live_snapshot_only_scores_an_observed_tool_question(monkeypatch):
+    from freefall.live.agent import LiveAgent
+
+    async def missed(self, target):
+        return {"ok": True, "found": False}
+
+    async def asked(self, target):
+        return {"ok": False, "found": False, "clarify": True}
+
+    monkeypatch.setattr(LiveAgent, "tool_find", missed)
+    old = bench.snapshot(ambiguous=True, live_find=True)
+    monkeypatch.setattr(LiveAgent, "tool_find", asked)
+    new = bench.snapshot(ambiguous=True, live_find=True)
+    group = bench.compare(old, new)["summary"]["all"]["mirror"]
+    assert group["before"] == {"abstained": 20} and group["after"] == {"passed": 20} and group["fixed"] == 20
+    assert group["responses"]["after"] == {"clarify": 20}
+    with pytest.raises(ValueError):
+        bench.compare(bench.snapshot(ambiguous=True), new)
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "input", "geometry", "view", "set", "response", "id"])
+def test_incomplete_or_mismatched_observations_cannot_improve_a_comparison(damage):
+    old, new = bench.snapshot(), bench.snapshot()
+    first = new["trials"][0]
+    if damage == "missing":
+        new["trials"].pop()
+    elif damage == "duplicate":
+        new["trials"][-1] = first
+    elif damage == "input":
+        first["request_sha256"] = "0" * 64
+    elif damage == "geometry":
+        first["candidates_sha256"] = "0" * 64
+    elif damage == "view":
+        new["view"] = "pixels"
+    elif damage == "set":
+        new = bench.snapshot(ambiguous=True)
+    elif damage == "response":
+        first["response"] = {"ref": 999}
+    else:
+        last = new["trials"][-1]
+        first["id"], last["id"] = last["id"], first["id"]
+    with pytest.raises(ValueError):
+        bench.compare(old, new)
+
+
+def test_compare_cli_checks_both_files_and_rejects_single_orientation_flags(tmp_path, capsys):
+    path = tmp_path / "ax.json"
+    assert bench.main(["--snapshot", "--ambiguous", "--live-find"]) == 0
+    path.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert bench.main(["--compare", str(path), str(path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["source"] == "live_find" and report["ambiguous"]
+    assert report["summary"]["all"]["default"]["paired"] == 20
+    assert report["summary"]["all"]["mirror"]["fixed"] == 0
+    for args in (["--snapshot", "--mirror"], ["--live-find"], ["--compare", str(path), str(path), "--mirror"]):
+        with pytest.raises(SystemExit):
+            bench.main(args)
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        bench.main(["--compare", str(path), str(path)])
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"ok": False, "found": False, "error": "offline"},
+        {"ok": True, "found": False, "clarify": "true"},
+        {"ok": False, "found": False, "clarify": True, "ref": "t1"},
+    ],
+)
+def test_live_errors_and_inconsistent_tool_replies_are_not_answers(monkeypatch, reply):
+    from freefall.live.agent import LiveAgent
+
+    async def broken(self, target):
+        return reply
+
+    monkeypatch.setattr(LiveAgent, "tool_find", broken)
+    with pytest.raises(ValueError):
+        bench.snapshot(ambiguous=True, live_find=True)
+
+
+def test_raw_candidate_size_binds_a_snapshot_even_if_the_center_stays_put():
+    c = case()
+    before = bench._signature(c)
+    control = c["table"].elements[1]
+    control["x"] += 1
+    control["w"] -= 2
+    after = bench._signature(c)
+    assert before["request_sha256"] == after["request_sha256"]
+    assert before["candidates_sha256"] != after["candidates_sha256"]

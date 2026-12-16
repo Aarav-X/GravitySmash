@@ -21,6 +21,49 @@ hidden target. The last needs an explicit abstention. Each orientation has
 run exchanges their vertical positions. Look at the base slice separately
 from cases in which the resolver lacks the necessary information.
 
+## Compare two revisions on the same AX inputs
+
+Use one copy of this script and the same Python environment for both runs.
+Point `PYTHONPATH` at each trusted checkout's `src` directory. The first two
+commands record responses. The third regenerates the cases and scores both
+files. The comparison reads JSON only.
+
+```sh
+PYTHONPATH=../before/src python scripts/bench_grounding.py --snapshot > before.json
+PYTHONPATH=../after/src python scripts/bench_grounding.py --snapshot > after.json
+python scripts/bench_grounding.py --compare before.json after.json > comparison.json
+```
+
+Each snapshot includes both orientations, so omit `--mirror`. To measure
+clarification, add `--live-find --ambiguous` to **both** snapshot commands.
+The same comparison command works for either set. The two flags can also
+be used separately.
+
+- The default records `match_ax`. A missing point is an abstention.
+- `--live-find` runs the actual Live `find` tool against an in-memory AX
+  reply with choice and vision disabled. It reads the marker into memory
+  and never draws or acts on a desktop. Only an explicit `clarify: true`
+  with no marker or reference counts as a request for clarification.
+  This measures the tool reply. No model speaks to a user.
+- The scorer checks the request digest and a second digest covering the
+  complete ordered AX records, including widths and heights. It rejects
+  mixed observation modes, invalid replies, duplicate IDs, missing cases
+  and mismatched inputs before reporting any improvements. Keep the
+  revisions alongside the snapshots. The digests detect input drift and
+  accidental joins, and do not authenticate who produced a response.
+
+In `summary.base` and `summary.all`, read `default` and `mirror` separately.
+Each reports paired counts, the outcomes before and after, the actual
+responses (ref, abstain or clarify), and transitions into `passed` (fixed)
+or out of it (regressed). For example, declining to guess between two
+identical buttons still falls short of asking which one the user meant.
+
+`position_sensitive` lists default case IDs where the selected label or
+outcome changed on the flip. A change in reference number alone does not
+count. For identical names this field is null because exchanging them
+leaves the same visible controls. In `trials`, each query, density and
+change has both orientations with the two responses side by side.
+
 ## Evaluate other strategies offline
 
 ```sh
