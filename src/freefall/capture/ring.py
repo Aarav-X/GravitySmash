@@ -103,7 +103,10 @@ class FrameRing:
         clock) is judged by that instead: such a frame can reach the brain
         before the acknowledgement does, and one captured before the input
         never counts, however late it arrives."""
-        return await self.wait_for(lambda f: f.changed and shows_after(f, t, client_t), timeout)
+        # media.frame.meta can attach a capture time to a frame already in
+        # the ring. Keep polling when that timestamp can change the answer.
+        poll = 0.015 if client_t is not None else None
+        return await self.wait_for(lambda f: f.changed and shows_after(f, t, client_t), timeout, poll=poll)
 
 
 def shows_after(f: Frame, t: float, client_t: float | None) -> bool:

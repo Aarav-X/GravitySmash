@@ -22,6 +22,10 @@ def test_default_wait_wakes_on_push_without_a_poll_timer(monkeypatch):
         # A final scan at the reader's own deadline would mask a missed wakeup.
         assert await asyncio.wait_for(reader, 5) is frame
         assert await ring.wait_first(0) is frame
+        changed = Frame(b"", 1, 1, 2)
+        reader = asyncio.create_task(ring.wait_change_after(frame.t, 60))
+        asyncio.get_running_loop().call_soon(ring.push, changed)
+        assert await asyncio.wait_for(reader, 5) is changed
 
     monkeypatch.setattr(asyncio, "sleep", no_poll)
     asyncio.run(run())
@@ -91,5 +95,19 @@ def test_explicit_poll_rechecks_a_predicate_that_changes_without_a_push():
         ready = asyncio.Event()
         asyncio.get_running_loop().call_soon(ready.set)
         assert await ring.wait_for(lambda _: ready.is_set(), timeout=1, poll=0.001) is frame
+
+    asyncio.run(run())
+
+
+def test_capture_time_can_arrive_after_the_frame_and_ack():
+    async def run():
+        ring = FrameRing()
+        frame = ring.push(Frame(b"", 1, 1, 1))
+        reader = asyncio.create_task(ring.wait_change_after(2, 60, client_t=0.0))
+        await asyncio.sleep(0)
+        assert not reader.done()
+        # media.frame.meta follows the pixels. No other frame need arrive.
+        frame.meta["captured"] = 0.25
+        assert await asyncio.wait_for(reader, 1) is frame
 
     asyncio.run(run())
