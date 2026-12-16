@@ -1406,3 +1406,34 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_live_chatgpt_uses_planner_and_instant_tab_shortcut():
+    async def run():
+        s, _ = local_session()
+        s.cfg.provider = "chatgpt:default"
+        commands = asyncio.Queue()
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                commands.put_nowait(data["cmds"][0])
+
+        s.local, s.emit = False, emit
+        try:
+            await s.live_start()
+            assert "act" not in s.live.backend.tools
+            assert "task" in s.live.backend.tools
+            await s.live._tool(
+                LiveEvent(
+                    "tool_call", call_id="tab", name="task", args={"op": "delegate", "text": "switch to the next tab"}
+                )
+            )
+            cmd = await asyncio.wait_for(commands.get(), 3)
+            assert cmd["line"] == "press control+tab"
+            s.resolve(s.cmd_id, {"ok": True})
+            await asyncio.wait_for(s.job, 3)
+            assert s.describe(s.tasks.recent(1)[0])["state"] == "done"
+        finally:
+            await s.close()
+
+    asyncio.run(run())

@@ -257,8 +257,7 @@ public final class ClientSession {
 
     // MARK: - Lifecycle
 
-    public func start() {
-        KeyboardLayout.shared.warmUp()
+    func wireConnection() {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
@@ -266,9 +265,13 @@ public final class ClientSession {
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
+            self?.disconnect(why)
         }
+    }
+
+    public func start() {
+        KeyboardLayout.shared.warmUp()
+        wireConnection()
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
             let t = UserInputTap(clock: clock)
@@ -282,7 +285,7 @@ public final class ClientSession {
             }
             if !t.start() {
                 if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
+                    disconnect("Drive requires Input Monitoring")
                     return
                 }
                 events.log("input tap unavailable; user takeover detection is off")
@@ -302,6 +305,13 @@ public final class ClientSession {
             self.send(EventType.drawEvent, e)
         }
         installCrashRelease()
+    }
+
+    // The owner can release its last reference during the callback. Stop the
+    // input tap first, while its unretained callback context is still alive.
+    private func disconnect(_ reason: String) {
+        close()
+        events.disconnected(reason)
     }
 
     public func close() {
@@ -346,8 +356,7 @@ public final class ClientSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + createdTimeout) { [weak self] in
             guard let self, !self.brainVerified, !self.stopped else { return }
             self.events.log("no session.created in time; closing")
-            self.events.disconnected(Self.noAnswer)
-            self.close()
+            self.disconnect(Self.noAnswer)
         }
     }
 
@@ -363,8 +372,7 @@ public final class ClientSession {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
                 overlay?.model.showError("Another program answered as the brain")
-                events.disconnected(Self.unverifiedBrain)
-                close()
+                disconnect(Self.unverifiedBrain)
                 return false
             }
         }
@@ -380,22 +388,28 @@ public final class ClientSession {
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
 
-    /// A capturer for this session. A restart (Private mode retry) continues
+    /// A capturer for this session. A display switch or Private mode retry continues
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
-    func newCapturer() -> ScreenCapturer {
-        let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+    func newCapturer(displayID: UInt32? = nil) -> ScreenCapturer {
+        let c = ScreenCapturer(options: configCapture(displayID: displayID), clock: clock) { [weak self] f in
+            DispatchQueue.main.async {
+                guard let self, self.config.captureMode != .screen || self.capturer?.options.displayID == f.display.id else { return }
+                self.sendFrame(f)
+            }
         }
         c.seq = max(c.seq, lastFrameSeq)
         return c
     }
 
-    func startCapture() {
-        let c = newCapturer()
+    func startCapture(displayID: UInt32? = nil) {
+        let c = newCapturer(displayID: displayID)
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onHold = { [weak self] why, since in
-            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
+        c.onHold = { [weak self, weak c] why, since in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c else { return }
+                self.heldFrames(why, since: since)
+            }
         }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
@@ -468,12 +482,18 @@ public final class ClientSession {
         ]
     }
 
-    func configCapture() -> CaptureOptions {
+    func shouldSwitchDisplay(to id: UInt32) -> Bool {
+        guard config.captureMode == .screen, capturing, let capturer else { return false }
+        return capturer.options.displayID != id
+    }
+
+    func configCapture(displayID: UInt32? = nil) -> CaptureOptions {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
-        // Screen mode: the display the user is working on (the pointer's).
-        if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        if o.mode == .screen, let id = displayID ?? Displays.active(front: Apps.frontmost, pointer: Displays.pointer) {
+            o.displayID = id
+        }
         return o
     }
 
@@ -627,6 +647,9 @@ public final class ClientSession {
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
+        if latest?.display.id != f.display.id {
+            events.log("capture: sharing display \(f.display.id) (\(f.width)x\(f.height))")
+        }
         latest = f.mapping
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
@@ -730,6 +753,11 @@ public final class ClientSession {
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
+        if config.captureMode == .screen, capturing, front?.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           let id = Displays.active(front: front, pointer: p), shouldSwitchDisplay(to: id) {
+            capturer?.stop()
+            startCapture(displayID: id)
+        }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
@@ -851,12 +879,15 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                overlay?.model.transcript(t.text, fromAgent: t.role == "agent")
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true {
+                    voice.flush()
+                    if overlay?.model.bubble?.style == .liveReply { overlay?.model.bubble = nil }
+                }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -1129,7 +1160,9 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        let switchedDisplay = config.captureMode == .screen && capturing && mapping?.display.id != capturer?.options.displayID
+        if !readsItsFrame, let pt = command.point,
+           switchedDisplay || history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }

@@ -60,3 +60,34 @@ import FreefallCore
         #expect(session.capturing && errors.isEmpty)
     }
 }
+
+extension CaptureStartTests {
+    @Test func screenFollowsFrontWindowAcrossDisplaysWithoutMovingPointer() {
+        let main = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 2560, heightPt: 1440, scale: 1)
+        let left = DisplayGeometry(id: 2, x: -1512, y: 0, widthPt: 1512, heightPt: 982, scale: 2)
+        let pointer = CGPoint(x: 200, y: 300)
+        let browser = CGRect(x: -1400, y: 50, width: 1500, height: 800)
+        let screens = [main, left]
+        #expect(Displays.active(in: screens, window: nil, pointer: pointer) == 1)
+        #expect(Displays.active(in: screens, window: browser, pointer: pointer) == 2)
+        #expect(Displays.active(in: [main], window: browser, pointer: pointer) == 1)
+    }
+
+    @Test func onlyWholeScreenCaptureFollowsDisplayChanges() {
+        var config = SessionConfig()
+        let screen = ClientSession(config: config)
+        screen.capturer = screen.newCapturer(displayID: 1)
+        screen.capturing = true
+        #expect(!screen.shouldSwitchDisplay(to: 1))
+        #expect(screen.shouldSwitchDisplay(to: 2))
+        screen.lastFrameSeq = 91
+        let next = screen.newCapturer(displayID: 2)
+        #expect(next.options.displayID == 2 && next.seq == 91)
+        config.captureMode = .app
+        config.targetApp = "PrivateTestTarget"
+        let restricted = ClientSession(config: config)
+        restricted.capturer = restricted.newCapturer()
+        restricted.capturing = true
+        #expect(!restricted.shouldSwitchDisplay(to: 2))
+    }
+}

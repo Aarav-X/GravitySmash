@@ -37,6 +37,22 @@ struct CompanionRecoveryTests {
         return s
     }
 
+    @Test func switchingFromGuideToDriveReconnectsBeforePushToTalk() {
+        let state = onboardingState()
+        state.driveConsent = true
+        state.mode = .guide
+        let first = session(state)
+        state.status = .connected
+        state.ensureBrain = { _, _ in }  // leave the new connection in progress
+
+        state.mode = .drive
+        #expect(state.effectiveMode == .drive)
+        #expect(state.status == .connecting)
+        first.events.disconnected("Old session closed")
+        #expect(state.status == .connecting)
+        #expect(!state.live)
+    }
+
     @Test func aLostConnectionRetriesByItselfThenSaysItGaveUp() {
         let (state, starts, delays) = app()
         let s = session(state)
@@ -104,5 +120,27 @@ struct CompanionRecoveryTests {
         state.showAnswer("The invoice total is 120 EUR.")
         s.handle(try Envelope(type: EventType.error, ts: 0, data: JSONValue.from(ErrorEvent(code: "audio_empty", message: "No audio: hold the talk keys"))))
         #expect(state.answer == "The invoice total is 120 EUR." && !state.answerIsProblem)
+    }
+}
+
+extension CompanionRecoveryTests {
+    @Test func droppedSessionRetiresUnfinishedTasksAndIgnoresLateUpdates() {
+        let (state, _, _) = app()
+        let old = session(state)
+        old.events.connected(SessionCreated(session: "old"))
+        state.tasks = []
+        for phase in ["active", "queued", "done"] {
+            TaskBook.update(TaskUpdated(taskID: phase, state: phase, title: phase),
+                            session: "old", mode: "drive", in: &state.tasks)
+        }
+        #expect(state.current != nil)
+        old.events.disconnected("lost")
+        #expect(state.current == nil)
+        #expect(state.tasks.map(\.state) == ["done", "stopped", "stopped"])
+        let next = session(state)
+        next.events.connected(SessionCreated(session: "next"))
+        old.events.task(TaskUpdated(taskID: "active", state: "active", title: "late"))
+        #expect(state.current == nil)
+        #expect(state.tasks.count == 3)
     }
 }

@@ -9,6 +9,21 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    @MainActor @Test func disconnectCleansUpBeforeOwnerReleasesSession() {
+        var owner: ClientSession? = ClientSession(config: SessionConfig())
+        let connection = owner!.connection
+        owner!.wireConnection()
+        var notified = false
+        owner!.events.disconnected = { _ in
+            notified = true
+            #expect(owner?.stopped == true)
+            owner = nil
+        }
+        connection.onClose?("provider restart")
+        #expect(notified)
+        #expect(connection.onClose == nil)
+    }
+
     // MARK: Self-test session switches
 
     @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {
@@ -930,6 +945,37 @@ import Testing
         t += 1  // past the first half second
         m.answerConfirm(true, source: .click)
         #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
+    }
+
+    @MainActor @Test func liveReplySnapshotsNeverRetypeTheBeginning() throws {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        for (text, final) in [("Found", false), ("Found it.", false), ("Found it.", true)] {
+            let previous = overlay.model.bubble
+            session.handle(Envelope(type: EventType.liveTranscript, ts: 0,
+                                    data: ["role": "agent", "text": .string(text), "final": .bool(final)]))
+            let bubble = try #require(overlay.model.bubble)
+            if final { #expect(bubble == previous) }
+            #expect(bubble.text == text)
+            #expect(bubble.visible(at: bubble.start) == text.count)
+            #expect(bubble.expired(at: bubble.start + 10))
+        }
+    }
+
+    @MainActor @Test func liveInterruptionClearsOnlyTheAgentReply() throws {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        let interrupted = Envelope(type: EventType.liveActivity, ts: 0,
+                                   data: ["who": "agent", "active": false, "interrupted": true])
+        session.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "agent", "text": "Opening"]))
+        #expect(overlay.model.bubble != nil)
+        session.handle(interrupted)
+        #expect(overlay.model.bubble == nil)
+        session.handle(Envelope(type: EventType.liveTranscript, ts: 1, data: ["role": "user", "text": "Wait"]))
+        session.handle(interrupted)
+        let bubble = try #require(overlay.model.bubble)
+        #expect(bubble.text == "Wait")
+        #expect(bubble.expired(at: bubble.start + 10))
     }
 
     @Test func bubbleTypesOnThenFades() {

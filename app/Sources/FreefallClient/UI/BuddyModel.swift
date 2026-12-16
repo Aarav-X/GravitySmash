@@ -26,7 +26,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Bubble: Equatable {
-        public enum Style: Equatable { case transcript, say }
+        public enum Style: Equatable { case transcript, liveReply, say }
         public var text: String
         public var style: Style
         public var start: Double
@@ -36,17 +36,16 @@ public final class BuddyModel: ObservableObject {
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
-        public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
+        private var fadeStart: Double {
+            let typed = style == .say ? min(0.9, 0.022 * Double(text.count)) : 0
             let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+            return start + typed + 3 + 0.04 * words
+        }
+        public func expired(at time: Double) -> Bool {
+            time > fadeStart + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
-            guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
+            let fadeStart = self.fadeStart
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
@@ -156,7 +155,14 @@ public final class BuddyModel: ObservableObject {
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
-    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+    // Live sends the full text so far, including a final copy of the last update.
+    // The stream itself reveals the words. Only standalone replies need type-on.
+    public func transcript(_ text: String, fromAgent: Bool = false) {
+        let style: Bubble.Style = fromAgent ? .liveReply : .transcript
+        if bubble?.style == style, bubble?.text == text { return }
+        bubble = Bubble(text: text, style: style, start: Self.now)
+    }
+
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
