@@ -3,6 +3,7 @@ follow-up): a second live run refuses while another one holds the lock,
 however it was started."""
 
 import asyncio
+import errno
 import os
 import subprocess
 import sys
@@ -161,3 +162,57 @@ def test_the_cli_says_why_it_refused(monkeypatch, capsys):
     args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
     assert cli.cmd_run(args) == 2
     assert "Another Freefall agent is acting" in capsys.readouterr().err
+
+
+class FakeMsvcrt:
+    """The Windows lock calls, modelled: `locking` locks nbytes from the file
+    position and leaves the position after them, and unlocking a region that
+    is not locked is an error, as EACCES is on Windows. Everything else about
+    the branch is the real code."""
+
+    LK_NBLCK = 2
+    LK_UNLCK = 0
+
+    def __init__(self):
+        self.locked: set[int] = set()
+        self.calls: list[tuple[int, int]] = []  # (file position, mode)
+
+    def locking(self, fd: int, mode: int, nbytes: int) -> None:
+        pos = os.lseek(fd, 0, os.SEEK_CUR)
+        self.calls.append((pos, mode))
+        region = set(range(pos, pos + nbytes))
+        if mode == self.LK_UNLCK:
+            if not region <= self.locked:
+                raise OSError(errno.EACCES, "the region is not locked")
+            self.locked -= region
+            return
+        if region & self.locked:
+            raise OSError(errno.EACCES, "the region is already locked")
+        self.locked |= region
+        os.lseek(fd, pos + nbytes, os.SEEK_SET)  # the position follows the lock
+
+
+def test_windows_lock_is_taken_and_let_go_at_the_same_byte(monkeypatch):
+    # msvcrt.locking locks from the file position, so the unlock has to seek
+    # back to the byte the lock was taken at: the lock moved the position on,
+    # and a second run would find the first one's byte still locked.
+    fake = FakeMsvcrt()
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", fake)
+    for _ in range(3):
+        with acting.acting():
+            assert fake.locked == {0}
+    assert fake.locked == set()
+    assert {pos for pos, _ in fake.calls} == {0}, fake.calls
+    assert [mode for _, mode in fake.calls] == [fake.LK_NBLCK, fake.LK_UNLCK] * 3
+
+
+def test_windows_refuses_while_another_run_holds_it(monkeypatch):
+    fake = FakeMsvcrt()
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", fake)
+    with acting.acting():
+        with pytest.raises(AgentActing, match="Another Freefall agent is acting"):
+            with acting.acting():
+                pass
+    assert fake.locked == set()
