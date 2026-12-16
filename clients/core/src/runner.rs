@@ -235,6 +235,7 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut last_error = None;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -248,12 +249,14 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
+        match event {
+            Some(BrainEvent::Error(e)) if !e.message.trim().is_empty() => last_error = Some(e.message),
+            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "stopped" => return Err(last_error.unwrap_or_else(|| "task stopped".into())),
                 _ => {}
-            }
+            },
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -316,6 +319,41 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn a_stopped_task_reports_the_brains_error() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _) = fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("test");
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: FAKE_TARGET,
+            name: "Fixture".into(),
+        };
+        let mut c = Client::new(cfg, transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        c.capture_once().unwrap();
+        let error =
+            json!({"code": "instant", "message": "Guide mode never acts; switch to Background or Drive to run it"});
+        brain.send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &error)).unwrap();
+        let task = json!({"task_id": 1, "state": "stopped", "title": "open Downloads"});
+        brain
+            .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.1, 3, &task))
+            .unwrap();
+        let outcome = wait_for_task(&mut c, Duration::from_secs(2), || Duration::ZERO);
+        assert_eq!(
+            outcome,
+            Err("Guide mode never acts; switch to Background or Drive to run it".into())
+        );
     }
 
     #[test]

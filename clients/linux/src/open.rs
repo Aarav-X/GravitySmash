@@ -403,15 +403,15 @@ fn run_status(mut cmd: Command, label: &str) -> Result<(), String> {
 }
 
 fn xdg_open(target: &OsStr) -> Result<(), String> {
-    let mut cmd = Command::new("xdg-open");
-    cmd.arg(target);
-    match run_status(cmd, "xdg-open") {
-        Err(e) if e.contains("No such file") || e.contains("not found") => {
-            let mut gio = Command::new("gio");
-            gio.args(["open", &target.to_string_lossy()]);
-            run_status(gio, "gio open")
+    let mut gio = Command::new("gio");
+    gio.arg("open").arg(target);
+    match run_status(gio, "gio open") {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            let mut cmd = Command::new("xdg-open");
+            cmd.arg(target);
+            run_status(cmd, "xdg-open").map_err(|second| format!("{first}; {second}"))
         }
-        other => other,
     }
 }
 
