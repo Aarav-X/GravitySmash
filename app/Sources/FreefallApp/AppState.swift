@@ -310,7 +310,18 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off
+    @Published var status: ConnectionStatus = .off {
+        didSet {
+            if status != .connected {
+                taskQueue = nil
+                addingRequest = nil
+                queueError = nil
+            }
+        }
+    }
+    @Published var taskQueue: QueueUpdated?
+    @Published var queueError: String?
+    @Published private(set) var addingRequest: String?
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
@@ -702,6 +713,12 @@ final class AppState: ObservableObject {
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
+        if !quietSessions, demo != .running, url.absoluteString == Freefall.defaultBrainURL {
+            let key = defaults.string(forKey: "taskQueueKey")
+                ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            defaults.set(key, forKey: "taskQueueKey")
+            cfg.queueKey = key
+        }
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
@@ -781,11 +798,20 @@ final class AppState: ObservableObject {
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.queueUpdated = { [weak self, weak s] snapshot in
+            guard let self, let s, self.session === s, self.status == .connected else { return }
+            self.applyQueue(snapshot)
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
-        s.events.error = { [weak self] e in
+        s.events.error = { [weak self, weak s] e in
+            if e.code == "queue" {
+                guard let self, let s, self.session === s, self.status == .connected else { return }
+                self.addingRequest = nil
+                self.queueError = e.message
+            }
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -794,6 +820,24 @@ final class AppState: ObservableObject {
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
+    }
+
+    func enqueueDraft() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard status == .connected, disclosureAccepted, taskQueue != nil, addingRequest == nil,
+              let session, !text.isEmpty else { return }
+        queueError = nil
+        addingRequest = text
+        session.enqueue(text)
+    }
+
+    func applyQueue(_ snapshot: QueueUpdated) {
+        if let addingRequest, let last = snapshot.items.last, last.text == addingRequest,
+           taskQueue?.items.contains(where: { $0.id == last.id }) == false {
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == addingRequest { draft = "" }
+            self.addingRequest = nil
+        }
+        taskQueue = snapshot
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written

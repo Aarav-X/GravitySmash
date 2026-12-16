@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "task.queue"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -73,6 +73,7 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
+          "queue.add", "queue.pause", "queue.resume", "queue.cancel", "queue.reorder", "queue.updated",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
@@ -90,6 +91,11 @@
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
+        {"if": {"properties": {"type": {"const": "queue.add"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/QueueAdd"}}}},
+        {"if": {"properties": {"type": {"enum": ["queue.pause", "queue.resume"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/QueuePlayback"}}}},
+        {"if": {"properties": {"type": {"const": "queue.cancel"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/QueueCancel"}}}},
+        {"if": {"properties": {"type": {"const": "queue.reorder"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/QueueReorder"}}}},
+        {"if": {"properties": {"type": {"const": "queue.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/QueueUpdated"}}}},
         {"if": {"properties": {"type": {"const": "confirm.reply"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ConfirmReply"}}}},
         {"if": {"properties": {"type": {"const": "client.state"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/ClientState"}}}},
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
@@ -144,6 +150,7 @@
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
         "capabilities": {"type": "array", "items": {"type": "string"}},
+        "queue_key": {"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Private random installation key for task.queue on the local brain only."},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
@@ -263,6 +270,42 @@
         "released": {"type": "array", "items": {"type": "string"}}
       },
       "examples": [{"scope": "escape", "cmd_ids": ["0003"], "released": []}]
+    },
+    "QueueAdd": {
+      "x-events": ["queue.add"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false, "required": ["text"],
+      "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S"}},
+      "examples": [{"text": "Check my calendar"}]
+    },
+    "QueuePlayback": {
+      "x-events": ["queue.pause", "queue.resume"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false, "properties": {}, "examples": [{}]
+    },
+    "QueueCancel": {
+      "x-events": ["queue.cancel"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false, "required": ["id"],
+      "properties": {"id": {"type": "integer", "minimum": 1}}, "examples": [{"id": 3}]
+    },
+    "QueueReorder": {
+      "x-events": ["queue.reorder"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false, "required": ["ids"],
+      "properties": {"ids": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true, "maxItems": 32}},
+      "examples": [{"ids": [3, 1]}]
+    },
+    "QueueUpdated": {
+      "x-events": ["queue.updated"], "x-direction": "brain-to-client", "x-swift": "QueueUpdated",
+      "type": "object", "additionalProperties": false, "required": ["paused", "items"],
+      "properties": {
+        "paused": {"type": "boolean"},
+        "items": {"type": "array", "maxItems": 32, "items": {
+          "type": "object", "additionalProperties": false, "required": ["id", "text", "mode", "compatible"],
+          "properties": {
+            "id": {"type": "integer", "minimum": 1}, "text": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "mode": {"enum": ["dry-run", "background", "drive", "guide"]}, "compatible": {"type": "boolean"}
+          }
+        }}
+      },
+      "examples": [{"paused": true, "items": [{"id": 3, "text": "Check my calendar", "mode": "guide", "compatible": true}]}]
     },
     "TaskAction": {
       "x-events": ["task.activate", "task.dismiss", "task.finish"], "x-direction": "client-to-brain",

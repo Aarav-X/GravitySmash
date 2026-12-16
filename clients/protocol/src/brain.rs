@@ -7,6 +7,8 @@
 //! every example of the spec through [`ClientEvent::decode`] and checks each
 //! type's fields against the schema.
 
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -54,6 +56,8 @@ pub struct SessionCreate {
     pub target_app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +125,24 @@ pub enum TaskId {
 #[serde(deny_unknown_fields)]
 pub struct TaskAction {
     pub task_id: TaskId,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueueAdd {
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueueCancel {
+    pub id: NonZeroU64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueueReorder {
+    pub ids: Vec<NonZeroU64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -350,6 +372,11 @@ pub enum ClientEvent {
     TaskActivate(TaskAction),
     TaskDismiss(TaskAction),
     TaskFinish(TaskAction),
+    QueueAdd(QueueAdd),
+    QueuePause,
+    QueueResume,
+    QueueCancel(QueueCancel),
+    QueueReorder(QueueReorder),
     ConfirmReply(ConfirmReply),
     ClientState(ClientState),
     FrameMeta(FrameMeta),
@@ -388,6 +415,11 @@ impl ClientEvent {
             ev::TASK_ACTIVATE => ClientEvent::TaskActivate(d(kind, data)?),
             ev::TASK_DISMISS => ClientEvent::TaskDismiss(d(kind, data)?),
             ev::TASK_FINISH => ClientEvent::TaskFinish(d(kind, data)?),
+            ev::QUEUE_ADD => ClientEvent::QueueAdd(d(kind, data)?),
+            ev::QUEUE_PAUSE => d::<Empty>(kind, data).map(|_| ClientEvent::QueuePause)?,
+            ev::QUEUE_RESUME => d::<Empty>(kind, data).map(|_| ClientEvent::QueueResume)?,
+            ev::QUEUE_CANCEL => ClientEvent::QueueCancel(d(kind, data)?),
+            ev::QUEUE_REORDER => ClientEvent::QueueReorder(d(kind, data)?),
             ev::CONFIRM_REPLY => ClientEvent::ConfirmReply(d(kind, data)?),
             ev::CLIENT_STATE => ClientEvent::ClientState(d(kind, data)?),
             ev::FRAME_META => ClientEvent::FrameMeta(d(kind, data)?),
@@ -415,6 +447,11 @@ impl ClientEvent {
             ClientEvent::TaskActivate(_) => ev::TASK_ACTIVATE,
             ClientEvent::TaskDismiss(_) => ev::TASK_DISMISS,
             ClientEvent::TaskFinish(_) => ev::TASK_FINISH,
+            ClientEvent::QueueAdd(_) => ev::QUEUE_ADD,
+            ClientEvent::QueuePause => ev::QUEUE_PAUSE,
+            ClientEvent::QueueResume => ev::QUEUE_RESUME,
+            ClientEvent::QueueCancel(_) => ev::QUEUE_CANCEL,
+            ClientEvent::QueueReorder(_) => ev::QUEUE_REORDER,
             ClientEvent::ConfirmReply(_) => ev::CONFIRM_REPLY,
             ClientEvent::ClientState(_) => ev::CLIENT_STATE,
             ClientEvent::FrameMeta(_) => ev::FRAME_META,
@@ -448,6 +485,22 @@ impl Incoming {
 }
 
 // ------------------------------------------------------------------ brain -> client
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueueItem {
+    pub id: NonZeroU64,
+    pub text: String,
+    pub mode: Mode,
+    pub compatible: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueueUpdated {
+    pub paused: bool,
+    pub items: Vec<QueueItem>,
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

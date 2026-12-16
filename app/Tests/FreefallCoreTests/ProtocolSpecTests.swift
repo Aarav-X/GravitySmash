@@ -24,6 +24,7 @@ import Testing
     }
 
     static let decoders: [String: (Data) throws -> Void] = [
+        "QueueUpdated": { _ = try JSONDecoder().decode(QueueUpdated.self, from: $0) },
         "SessionCreate": { _ = try JSONDecoder().decode(SessionCreate.self, from: $0) },
         "DisplayInfo": { _ = try JSONDecoder().decode(DisplayInfo.self, from: $0) },
         "CommandResults": { _ = try JSONDecoder().decode(CommandResults.self, from: $0) },

@@ -169,6 +169,10 @@ fn client_payloads_round_trip_with_every_field() {
     check::<CommandResult>(&s, "CommandResult");
     check::<InputNack>(&s, "InputNack");
     check::<TaskAction>(&s, "TaskAction");
+    check::<QueueAdd>(&s, "QueueAdd");
+    check::<Empty>(&s, "QueuePlayback");
+    check::<QueueCancel>(&s, "QueueCancel");
+    check::<QueueReorder>(&s, "QueueReorder");
     check::<ConfirmReply>(&s, "ConfirmReply");
     check::<ClientState>(&s, "ClientState");
     check::<FrameMeta>(&s, "FrameMeta");
@@ -187,6 +191,7 @@ fn client_payloads_round_trip_with_every_field() {
 #[test]
 fn brain_payloads_round_trip_with_every_field() {
     let s = spec();
+    check::<QueueUpdated>(&s, "QueueUpdated");
     check::<SafetyEvent>(&s, "SafetyEvent");
     check::<ClockReport>(&s, "ClockReport");
     check::<InkDraw>(&s, "InkDraw");
@@ -205,6 +210,10 @@ fn unknown_fields_and_wrong_directions_are_refused() {
     assert!(ClientEvent::decode("say", json!({"text": "hi"})).is_err());
     assert!(ClientEvent::decode("no.such.event", json!({})).is_err());
     assert!(ClientEvent::decode("live.stop", json!({"x": 1})).is_err());
+    assert!(ClientEvent::decode("queue.resume", json!({"mode": "drive"})).is_err());
+    assert!(ClientEvent::decode("queue.cancel", json!({"id": 0})).is_err());
+    assert!(ClientEvent::decode("queue.reorder", json!({"ids": [true]})).is_err());
+    assert!(ClientEvent::decode("queue.updated", json!({"paused": true, "items": []})).is_err());
     let task = ClientEvent::decode("task.finish", json!({"task_id": "7"})).unwrap();
     assert_eq!(
         task,

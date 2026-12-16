@@ -244,6 +244,18 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
 
+**Queue a request.** With the Mac app connected to its default local brain,
+say or type “then check my calendar” or “after that, open Notes” during a
+task. You can also type a request and click **Queue**. When idle, click
+**Resume** to start the list. Select a waiting request to read its full text.
+Drag rows or use the arrows to change the order. The × removes a waiting
+request. **Pause** lets the current task finish. **Esc twice** stops it
+and pauses the queue.
+
+Freefall saves waiting requests locally, separately from history and Memory.
+After a restart, review the list and press **Resume**. If the session settings
+have changed, restore them or remove the incompatible request.
+
 **Four modes.** Pick one in the popover.
 
 <p align="center">

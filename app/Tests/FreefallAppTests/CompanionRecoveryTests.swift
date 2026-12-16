@@ -74,6 +74,39 @@ struct CompanionRecoveryTests {
         #expect(state.answerIsProblem && state.answer?.contains("connected to the brain again") == true)
     }
 
+    @Test func onlyTheConnectedSessionCanRestoreTheQueueOrReportAnError() throws {
+        let (state, _, _) = app()
+        state.ensureBrain = { _, _ in }
+        let old = session(state)
+        state.status = .connected
+        let restored = try JSONDecoder().decode(QueueUpdated.self, from: Data("""
+        {"paused":true,"items":[{"id":4,"text":"Second","mode":"dry-run","compatible":true}]}
+        """.utf8))
+        let error = ErrorEvent(code: "queue", message: "The queue changed before the requested item could be moved.")
+        old.events.queueUpdated(restored)
+        #expect(state.taskQueue == restored)
+
+        old.events.disconnected("The network connection was lost.")
+        let reconnecting = state.answer
+        old.events.queueUpdated(restored)
+        old.events.error(error)
+        #expect(state.taskQueue == nil && state.queueError == nil)
+        #expect(state.answer == reconnecting)
+
+        let back = session(state)
+        back.events.connected(SessionCreated(session: "s2"))
+        let online = state.answer
+        old.events.queueUpdated(restored)
+        old.events.error(error)
+        #expect(state.taskQueue == nil && state.queueError == nil)
+        #expect(state.answer == online)
+
+        back.events.queueUpdated(restored)
+        #expect(state.taskQueue == restored)
+        back.events.error(error)
+        #expect(state.queueError == error.message)
+    }
+
     @Test func aSessionRefusedBeforeItOpenedDoesNotLoop() {
         let (state, starts, _) = app()
         let s = session(state)

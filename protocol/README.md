@@ -22,6 +22,32 @@ validates against the schema; binary frames carry media with a 13-byte header
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
 
+## Waiting requests
+
+The macOS popover opts in at the default local endpoint with the
+`task.queue` capability and a private random installation identifier in
+`session.create.queue_key`. Keep it out of logs. The brain sends
+`queue.updated` after the handshake and on changes. Wait for the first
+snapshot before showing controls. Older peers can continue without the queue.
+Rust clients know the event names and do not opt in.
+
+Each snapshot replaces the waiting list. IDs are stable within this queue
+and independent of task history. Only the session holding the store's
+exclusive SQLite lock can use it. The brain saves pending text in the private
+`queues` directory under its data directory. Reopening always pauses pending
+work. Only the user can resume. An incompatible head stays paused until the
+original mode, capture scope, target, planner, decider and confirmation
+setting match, or the user moves or cancels it.
+
+- `queue.add` takes one `text` (up to 4096 characters, 32 waiting requests).
+  When idle, adding stages work for explicit resume. During a user task,
+  typed or transcribed requests starting with “then” or “after that” also queue.
+- `queue.pause` lets the current task finish. `queue.resume` starts the next
+  eligible request when idle. Both use an empty object. An escape NACK
+  stops the active task and pauses waiting requests.
+- `queue.cancel` removes one pending `id`. `queue.reorder` takes the complete
+  list of pending `ids`. A stale change gets an error and a fresh snapshot.
+
 ## Who checks it
 
 | Implementation | Test |

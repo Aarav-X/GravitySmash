@@ -3,6 +3,7 @@ import Foundation
 import FreefallCore
 
 public struct SessionConfig {
+    public var queueKey: String?
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
@@ -81,6 +82,7 @@ public struct SessionEvents {
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
     public var label: (LabelUpdated) -> Void = { _ in }
+    public var queueUpdated: (QueueUpdated) -> Void = { _ in }
     public var task: (TaskUpdated) -> Void = { _ in }
     public var clock: (ClockReport) -> Void = { _ in }
     public var say: (String) -> Void = { _ in }
@@ -219,6 +221,11 @@ public final class ClientSession {
         overlay?.drawing.store.clear(byUser: true)
     }
 
+    /// Never send the installation's queue identifier to a custom endpoint.
+    private var localQueueKey: String? {
+        config.brainURL.absoluteString == Freefall.defaultBrainURL ? config.queueKey : nil
+    }
+
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
@@ -226,6 +233,7 @@ public final class ClientSession {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
+        if localQueueKey != nil { c.append("task.queue") }
         return c
     }
 
@@ -295,8 +303,9 @@ public final class ClientSession {
 
     func opened() {
         let displays = Displays.all().map(Displays.info)
-        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
+        var create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+        create.queue_key = localQueueKey
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -422,6 +431,15 @@ public final class ClientSession {
     public func endAudio() {
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+    }
+
+    public func enqueue(_ text: String) { send(EventType.queueAdd, ["text": text]) }
+    public func cancelQueued(_ id: Int) { send(EventType.queueCancel, ["id": id]) }
+    public func reorderQueue(_ ids: [Int]) { send(EventType.queueReorder, ["ids": ids]) }
+    public func pauseQueue() { send(EventType.queuePause, [String: String]()) }
+    public func resumeQueue() {
+        resumeInput()
+        send(EventType.queueResume, [String: String]())
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -695,6 +713,11 @@ public final class ClientSession {
             if let i = try? env.payload(InkDraw.self) { ink(i) }
         case EventType.say:
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
+        case EventType.queueUpdated:
+            if localQueueKey != nil, let sessionID, env.session == sessionID,
+               let snapshot = try? env.payload(QueueUpdated.self) {
+                events.queueUpdated(snapshot)
+            }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }

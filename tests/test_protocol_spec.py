@@ -312,6 +312,99 @@ def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
     assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
 
 
+def test_queue_wire_controls_and_private_restart(tmp_path):
+    cfg = Config(provider="fake", decider="fake", data_dir=str(tmp_path))
+    create = dict(mode="dry-run", modes=["dry-run"], capabilities=["task.queue"], queue_key="a" * 32, app_notes=False)
+    assert not errors(envelope("session.create", create))
+
+    async def run():
+        sent = []
+        ws = FakeWS()
+        s = Session(cfg, ws)
+        await s.create(create)
+        assert s.brain().app_notes is None
+        assert ws.text[-1]["data"] == {"items": [], "paused": False}
+        for text in ("check mail", "check calendar", "check news"):
+            await client_says(s, "queue.add", sent, text=text)
+        assert ws.text[-1]["data"]["paused"] and s.job is None
+        await client_says(s, "queue.reorder", sent, ids=[3, 2, 1])
+        await client_says(s, "queue.cancel", sent, id=2)
+        await client_says(s, "queue.reorder", sent, ids=[3, 2, 1])  # stale drag
+        assert ws.text[-2]["data"]["code"] == "queue"
+        saved = ws.text[-1]["data"]
+        assert [i["id"] for i in saved["items"]] == [3, 1]
+        duplicate = Session(cfg, FakeWS())
+        with pytest.raises(ValueError, match="queue unavailable"):
+            await duplicate.create(create)
+        await duplicate.close()
+        await s.close()
+
+        other = Session(cfg, ws)
+        await other.create(dict(create, queue_key="b" * 32))
+        assert ws.text[-1]["data"]["items"] == []
+        await other.close()
+
+        changed = Session(cfg, ws)
+        await changed.create(dict(create, confirmations=False))
+        assert not ws.text[-1]["data"]["items"][0]["compatible"]
+        await client_says(changed, "queue.resume", sent)
+        assert changed.job is None and ws.text[-1]["data"]["paused"]
+        await changed.close()
+
+        restored = Session(cfg, ws)
+        await restored.create(create)
+        try:
+            assert restored.brain().app_notes is None
+            assert ws.text[-1]["data"] == saved and restored.job is None
+            restored.media(HEADER.pack(1, 0.5, 17) + jpeg())
+            await client_says(restored, "queue.resume", sent)
+            assert restored.tasks.active().title == "check news"
+            await client_says(restored, "queue.pause", sent)
+            assert restored.current and ws.text[-1]["data"]["paused"]
+            await client_says(restored, "computer.input.nack", sent, scope="escape", cmd_ids=[], released=[])
+            assert restored.job.cancelled() and ws.text[-1]["data"]["paused"]
+            assert [i["id"] for i in ws.text[-1]["data"]["items"]] == [1]
+            assert all(not errors(frame) for frame in ws.text)
+            assert all(create["queue_key"] not in json.dumps(frame) for frame in ws.text)
+        finally:
+            await restored.close()
+
+    asyncio.run(run())
+
+
+def test_queue_opt_in_and_malformed_controls(tmp_path):
+    async def run():
+        cfg = Config(data_dir=str(tmp_path))
+        ws = FakeWS()
+        s = Session(cfg, ws)
+        await s.create(dict(mode="dry-run", modes=[]))
+        assert all(f["type"] != "queue.updated" for f in ws.text)
+        with pytest.raises(ValueError, match="unavailable"):
+            await s.receive(json.dumps(envelope("queue.resume", {})))
+        await s.close()
+        assert not list(tmp_path.iterdir())
+        s = Session(cfg, ws)
+        await s.create(dict(mode="dry-run", modes=[], capabilities=["task.queue"], queue_key="c" * 32))
+        await client_says(s, "queue.add", [], text="keep")
+        before = ws.text[-1]["data"]
+        for kind, data in [
+            ("queue.cancel", {"id": True}),
+            ("queue.reorder", {"ids": [True]}),
+            ("queue.reorder", {"ids": [1, 1]}),
+            ("queue.add", {"text": " "}),
+            ("queue.add", {"text": "x" * 4097}),
+            ("queue.resume", {"mode": "drive"}),
+        ]:
+            msg = envelope(kind, data)
+            assert errors(msg)
+            await s.receive(json.dumps(msg))
+            assert ws.text[-2]["data"]["code"] == "queue"
+            assert ws.text[-1]["data"] == before and s.job is None
+        await s.close()
+
+    asyncio.run(run())
+
+
 # ------------------------------------------------------------------ Swift client (static)
 def swift_source() -> str:
     for rel in ("app/Sources/FreefallCore/Protocol.swift", "clients/macos/Sources/FreefallCore/Protocol.swift"):
