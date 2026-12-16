@@ -771,8 +771,8 @@ class ChatGPTProvider:
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
-        sent_lines = 0
-        text: list[str] = []
+        text: list[str] | None = []
+        timer: asyncio.TimerHandle | None = None
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
@@ -780,14 +780,20 @@ class ChatGPTProvider:
             turn = await client.request("turn/start", turn_params)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self.timing.mark_headers()
-            # A deadline per read, not asyncio.timeout(): that would span the
-            # yields below and could cancel the brain's own task.
-            deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self.turn_timeout_s
+            # Wake only this turn's queue. The task consuming our output may be doing its own work.
+            expired = object()
+            timer = loop.call_at(deadline, queue.put_nowait, expired)
+            received = 0
             while True:
-                left = deadline - asyncio.get_running_loop().time()
-                if left <= 0:
+                if received == 64:  # Give cancellation a chance during a burst of queued deltas.
+                    await asyncio.sleep(0)
+                    received = 0
+                msg = await queue.get()
+                if msg is expired or loop.time() >= deadline:
                     raise TimeoutError
-                msg = await asyncio.wait_for(queue.get(), left)
+                received += 1
                 if msg is None:
                     raise ProviderError(
                         "the Codex CLI stopped mid-turn"
@@ -811,9 +817,10 @@ class ChatGPTProvider:
                                 ],
                             },
                         )
+                        if lines:
+                            text = None  # Tool lines supersede all chat text for this turn.
                         for line in lines:
                             self.timing.mark_token()
-                            sent_lines += 1
                             yield line + "\n"
                         continue
                     await self._deny(client, msg)
@@ -827,7 +834,7 @@ class ChatGPTProvider:
                         raise ProviderError(
                             f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
-                elif method == "item/agentMessage/delta":
+                elif method == "item/agentMessage/delta" and text is not None:
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
@@ -838,19 +845,27 @@ class ChatGPTProvider:
                     raise ProviderError(f"Codex error: {str(err.get('message') or 'unknown')[:200]}")
                 elif method == "turn/completed":
                     finished = True
-                    t = params.get("turn") or {}
-                    if t.get("status") == "failed":
-                        err = t.get("error") or {}
-                        raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
+                    t = params.get("turn")
+                    status = t.get("status") if isinstance(t, dict) else None
+                    if status == "failed":
+                        err = t.get("error")
+                        message = err.get("message") if isinstance(err, dict) else None
+                        raise ProviderError(f"Codex turn failed: {str(message or 'unknown')[:200]}")
+                    if status == "interrupted":
+                        raise ProviderError("Codex turn was interrupted")
+                    if status != "completed":
+                        raise ProviderError("Codex turn did not complete")
                     break
-            if not sent_lines and "".join(text).strip():
+            if text and (fallback := "".join(text).strip()):
                 # The model wrote its lines as chat text: the parser and the
                 # safety gate decide what they are, as for any text provider.
                 self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
+                yield fallback + "\n"
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
+            if timer is not None:
+                timer.cancel()
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:
                 # Stopped (Esc twice, a new utterance, an error): stop Codex too.

@@ -530,6 +530,83 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
 
 
 @pytest.mark.parametrize(
+    "turn",
+    [{"status": "interrupted"}, {"status": "inProgress"}, {"status": "failed"}, {}, None, "invalid"],
+)
+def test_unfinished_codex_turn_does_not_release_chat_text(turn):
+    async def send_partial(t):
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='say "partial"'))
+        await t.from_codex.put(note("turn/completed", turn=turn))
+
+    async def consume(p):
+        with pytest.raises(ProviderError, match="Codex turn") as exc:
+            await anext(p.stream(MSGS))
+        assert "partial" not in str(exc.value)
+        assert p.timing.first_token_at is None
+
+    _, t = run_memory(send_partial, consume)
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
+@pytest.mark.parametrize("lines", [[], ['say "tool"']])
+def test_chat_text_is_only_a_fallback_when_no_tool_lines_were_sent(lines):
+    text = 'say "' + "hello " * 24 + 'world"'
+
+    async def turn(t):
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="  " + text[:5]))
+        call = note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": lines})
+        await t.from_codex.put({"id": 7, **call})
+        for char in text[5:] + "  ":
+            await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta=char))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        return [chunk async for chunk in p.stream(MSGS)]
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == (['say "tool"\n'] if lines else [text + "\n"])
+    assert sum(m.get("id") == 7 for m in t.sent) == 1
+
+
+def test_a_burst_of_queued_deltas_can_be_cancelled():
+    async def turn(t):
+        call = note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['say "first"']})
+        await t.from_codex.put({"id": 7, **call})
+        for _ in range(256):
+            await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="more"))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        stream = p.stream(MSGS)
+        assert await anext(stream) == 'say "first"\n'
+        task = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)  # Let the reader start draining the backlog.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    _, t = run_memory(turn, consume)
+    assert sum(m.get("method") == "turn/interrupt" for m in t.sent) == 1
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_codex_deadline_applies_to_queued_and_stalled_output(queued):
+    async def turn(t):
+        if queued:
+            await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='say "late"'))
+            await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        p.turn_timeout_s = 0
+        with pytest.raises(ProviderError, match="longer than"):
+            await asyncio.wait_for(anext(p.stream(MSGS)), timeout=2)
+        await asyncio.sleep(0)  # Let the asynchronous interrupt reach the memory transport.
+
+    _, t = run_memory(turn, consume)
+    assert sum(m.get("method") == "turn/interrupt" for m in t.sent) == 1
+
+
+@pytest.mark.parametrize(
     "item",
     [
         {"type": "commandExecution", "id": "c", "command": "ls"},
