@@ -5,9 +5,7 @@
   "identifier": "ai.freefall.app.desktop",
   "build": {
     "frontendDist": "../ui/dist",
-    "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm --prefix ../ui run build",
-    "beforeDevCommand": "npm --prefix ../ui run dev"
+    "devUrl": "http://localhost:5173"
   },
   "app": {
     "withGlobalTauri": false,
@@ -69,7 +67,58 @@
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "publisher": "Freefall",
+    "category": "Utility",
+    "shortDescription": "Open-source computer-use agent in your tray",
+    "longDescription": "Freefall sees your screen, plans each step and, with your consent, works in other apps. Tray app with an ask box, voice, overlay and per-app privacy. Unsigned build.",
+    "copyright": "MIT licence",
+    "license": "MIT",
+    "licenseFile": "../../../LICENSE",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libayatana-appindicator3-1"
+        ],
+        "recommends": [
+          "pipewire-bin | alsa-utils",
+          "speech-dispatcher",
+          "at-spi2-core"
+        ],
+        "section": "utils"
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libayatana-appindicator-gtk3"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": [
+          "en-US",
+          "nl-NL"
+        ]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
   }
 }

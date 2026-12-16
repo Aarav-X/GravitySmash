@@ -37,12 +37,24 @@ pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     [windows, appimage].into_iter().find(|p| p.is_file())
 }
 
-/// The Python to use: the dev override, else the bundled one.
-pub fn find_python(exe: &Path, get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+/// The brain's Python in the app's resource folder (Tauri bundles: MSI and
+/// NSIS put it next to the program, deb and rpm under `/usr/lib/<name>`, an
+/// AppImage inside its mount, a dmg in `Contents/Resources`): `brain/python`.
+pub fn resource_python(resource_dir: &Path) -> Option<PathBuf> {
+    let base = resource_dir.join("brain").join("python");
+    [base.join("python.exe"), base.join("bin").join("python3")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// The Python to use: the dev override, else the one in the app's resource
+/// folder, else one in the older install layouts.
+pub fn find_python(exe: &Path, resource_dir: Option<&Path>, get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     get(PYTHON_ENV)
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .filter(|p| p.is_file())
+        .or_else(|| resource_dir.and_then(resource_python))
         .or_else(|| bundled_python(exe))
 }
 
@@ -339,15 +351,21 @@ mod tests {
         let none = |_: &str| None;
         let msi = root.join("bin/freefall-app.exe");
         let apx = root.join("usr/bin/freefall-app");
-        assert_eq!(find_python(&msi, &none), None);
+        assert_eq!(find_python(&msi, None, &none), None);
         std::fs::write(win.join("python.exe"), b"").unwrap();
         std::fs::write(img.join("python3"), b"").unwrap();
-        assert_eq!(find_python(&msi, &none), Some(win.join("python.exe")));
-        assert_eq!(find_python(&apx, &none), Some(img.join("python3")));
+        assert_eq!(find_python(&msi, None, &none), Some(win.join("python.exe")));
+        assert_eq!(find_python(&apx, None, &none), Some(img.join("python3")));
+        // A Tauri bundle: the resource folder holds brain/python.
+        assert_eq!(resource_python(&root), Some(win.join("python.exe")));
+        assert_eq!(
+            find_python(Path::new("x"), Some(&root), &none),
+            Some(win.join("python.exe"))
+        );
         let over = |k: &str| (k == PYTHON_ENV).then(|| img.join("python3").to_string_lossy().into_owned());
-        assert_eq!(find_python(Path::new("x"), &over), Some(img.join("python3")));
+        assert_eq!(find_python(Path::new("x"), None, &over), Some(img.join("python3")));
         let missing = |k: &str| (k == PYTHON_ENV).then(|| "/no/such/python".to_string());
-        assert_eq!(find_python(Path::new("x"), &missing), None);
+        assert_eq!(find_python(Path::new("x"), None, &missing), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

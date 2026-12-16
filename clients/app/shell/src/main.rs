@@ -270,6 +270,13 @@ fn key_remove(app: State<'_, Arc<App>>, name: String) -> Result<(), String> {
     app.keys.remove(&name)
 }
 
+/// The app's resource folder (where a bundle puts `brain/`), set once at startup.
+static RESOURCE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn resource_dir() -> Option<std::path::PathBuf> {
+    RESOURCE_DIR.get().cloned()
+}
+
 fn ensure_brain(app: &App, start: bool) -> BrainStatus {
     let mut brain = app.brain.lock().unwrap();
     if !start {
@@ -278,7 +285,18 @@ fn ensure_brain(app: &App, start: bool) -> BrainStatus {
         return status;
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    let python = brain::find_python(&exe, &|k| std::env::var(k).ok());
+    let python = brain::find_python(&exe, resource_dir().as_deref(), &|k| std::env::var(k).ok());
+    // Where the brain comes from, for a bug report (a path, never a key).
+    eprintln!(
+        "brain: python {} (resource folder {})",
+        python
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "none".into()),
+        resource_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| "unknown".into())
+    );
     let keys = app.keys.clone();
     let settings = app.settings.get();
     if !settings.auto_start_brain && !app.fake {
@@ -379,6 +397,9 @@ fn main() {
             };
             // Settings and history live in the app's config folder; `--fake` keeps
             // everything in memory and touches no file and no credential store.
+            if let Ok(dir) = tauri_app.path().resource_dir() {
+                let _ = RESOURCE_DIR.set(dir);
+            }
             let config_dir = tauri_app.path().app_config_dir().ok();
             let (settings, history) = match (&config_dir, fake) {
                 (Some(dir), false) => (SettingsStore::open(dir), History::open(dir)),

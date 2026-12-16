@@ -191,7 +191,7 @@ pub fn register_talk(handle: &AppHandle, app: &Arc<App>) {
 
 fn cli(_app: &App) -> Result<BrainCli, String> {
     let exe = std::env::current_exe().unwrap_or_default();
-    brain::find_python(&exe, &|k| std::env::var(k).ok())
+    brain::find_python(&exe, crate::resource_dir().as_deref(), &|k| std::env::var(k).ok())
         .map(|p| BrainCli::new(&p))
         .ok_or_else(|| "no brain was found (set FREEFALL_BRAIN_PYTHON for a development brain)".to_string())
 }
