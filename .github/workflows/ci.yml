@@ -102,6 +102,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        id: python
         with:
           python-version: "3.12"
       - name: Rust toolchain (pinned)
@@ -111,29 +112,64 @@ jobs:
       - name: Clippy (warnings are errors) and every client test, end to end with the real brain
         if: runner.os != 'Windows'
         run: make ci-rust
+      # FREEFALL_PYTHON is set per step from setup-python's output: a variable
+      # exported inside one step's shell does not reach the next step.
+      # The Windows steps run in pwsh: Python is called only as
+      # `& $env:FREEFALL_PYTHON`, never through PATH. A failing native command
+      # does not stop a pwsh script, so $LASTEXITCODE is checked after each one.
       - name: Clippy and client tests (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FREEFALL_PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
-          python -m pip install --disable-pip-version-check -e ".[dev]"
-          FREEFALL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-          export FREEFALL_PYTHON
-          rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
-          rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml
+          if ([string]::IsNullOrWhiteSpace($env:FREEFALL_PYTHON)) { Write-Output '::error::FREEFALL_PYTHON is empty: setup-python gave no python-path'; exit 1 }
+          if (-not (Test-Path -LiteralPath $env:FREEFALL_PYTHON -PathType Leaf)) { Write-Output "::error::FREEFALL_PYTHON=$env:FREEFALL_PYTHON is not a file"; exit 1 }
+          & $env:FREEFALL_PYTHON -m pip install --disable-pip-version-check -e ".[dev]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & rustup run $env:RUST_TOOLCHAIN cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & rustup run $env:RUST_TOOLCHAIN cargo test --locked --manifest-path clients/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows end to end on the runner's desktop (fixture app, UI Automation, capture, hooks)
         if: runner.os == 'Windows'
+        shell: pwsh
         env:
           FREEFALL_WINDOWS_E2E: "1"
+          FREEFALL_PYTHON: ${{ steps.python.outputs.python-path }}
         # One process per test, as the client runs: win::init and win::backends
         # once per process (src/lib.rs). Building them a second time in one
         # process is not supported yet.
+        # The e2e tests are #[ignore]d so a plain `cargo test` reports them as
+        # ignored, not ok; --ignored runs them here. Each must report exactly
+        # one passed test and no "skipped:" line, or the step fails.
         run: |
-          e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
-          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
-          [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
-          for t in $tests; do
-            echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
-          done
+          if ([string]::IsNullOrWhiteSpace($env:FREEFALL_PYTHON)) { Write-Output '::error::FREEFALL_PYTHON is empty: setup-python gave no python-path'; exit 1 }
+          if (-not (Test-Path -LiteralPath $env:FREEFALL_PYTHON -PathType Leaf)) { Write-Output "::error::FREEFALL_PYTHON=$env:FREEFALL_PYTHON is not a file"; exit 1 }
+          & $env:FREEFALL_PYTHON -c "import freefall"
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::the brain is not installed in FREEFALL_PYTHON=$env:FREEFALL_PYTHON"; exit 1 }
+          Write-Output "FREEFALL_PYTHON=$env:FREEFALL_PYTHON"
+          $e2e = @('run', $env:RUST_TOOLCHAIN, 'cargo', 'test', '--locked', '--manifest-path', 'clients/Cargo.toml', '-p', 'freefall-windows', '--test', 'e2e_windows', '--', '--ignored')
+          $tests = @(& rustup @e2e --list --format terse | ForEach-Object { if ($_ -match '^(.+): test$') { $Matches[1] } })
+          if ($LASTEXITCODE -ne 0) { Write-Output '::error::listing the e2e tests failed'; exit 1 }
+          if ($tests.Count -eq 0) { Write-Output '::error::no e2e tests listed'; exit 1 }
+          $ran = 0
+          foreach ($t in $tests) {
+            Write-Output "== $t"
+            # One test, one process. Every stdout and stderr line (2>&1) is
+            # printed as it arrives and kept in $out as a string; pwsh 7.2+
+            # does not apply $ErrorActionPreference to a native command's stderr.
+            $out = @(& rustup @e2e --exact $t --test-threads=1 --nocapture 2>&1 | ForEach-Object { $line = "$_"; Write-Host $line; $line })
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { Write-Output "::error::$t failed (exit $code)"; exit 1 }
+            $skipped = @($out -match '^skipped:')
+            if ($skipped.Count -gt 0) { Write-Output "::error::$t skipped instead of running: $($skipped -join '; ')"; exit 1 }
+            $results = @($out -match '^test result: ')
+            if ($results.Count -ne 1 -or $results[0] -notmatch '^test result: ok\. 1 passed; 0 failed;') { Write-Output "::error::$t did not report exactly one passed test: $($results -join '; ')"; exit 1 }
+            Write-Output "== ${t}: executed and passed"
+            $ran++
+          }
+          Write-Output "Windows e2e: $ran test(s) executed, 0 skipped"
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.

@@ -82,8 +82,11 @@ make check-windows     # the real backends type-check for x86_64-pc-windows-msvc
 make test-clients      # plus the real brain: tests/brain_platform.rs checks ctrl is planned for this client
 ```
 
-`tests/e2e_windows.rs` runs on a real Windows desktop only (the
-`windows-latest` CI job sets `FREEFALL_WINDOWS_E2E=1`): it starts the brain
+`tests/e2e_windows.rs` runs on a real Windows desktop only. Its tests are
+`#[ignore]`d, so a plain `cargo test` lists them as ignored; the
+`windows-latest` CI job runs them with `-- --ignored`, `FREEFALL_WINDOWS_E2E=1`
+and `FREEFALL_PYTHON` (a Python with the brain installed), and fails if any
+of them skipped or a prerequisite is missing. It starts the brain
 with a scripted fake model and the fixture app (`src/bin/fixture.rs`: a Name
 field, a Password field holding a known secret, a button), binds to the
 fixture in Private mode, types into the field and presses the button through

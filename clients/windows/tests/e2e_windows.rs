@@ -5,9 +5,11 @@
 //! presses the button by element number, and the fixture reports the press.
 //! Also: a full-screen frame, and the hooks seeing Esc twice.
 //!
-//! These inject input and capture the screen, so they only run when
-//! FREEFALL_WINDOWS_E2E=1 (CI sets it) and FREEFALL_PYTHON points at a Python
-//! with the brain installed. Elsewhere they return at once.
+//! These inject input and capture the screen, so they are #[ignore]d: a plain
+//! `cargo test` lists them as ignored. Run them with `-- --ignored` and
+//! FREEFALL_WINDOWS_E2E=1 (CI does both); without that variable they print
+//! "skipped:" and return. With it, a missing prerequisite (FREEFALL_PYTHON, the
+//! brain, the fixture app) fails the test, naming what is missing.
 #![cfg(windows)]
 
 use std::cell::RefCell;
@@ -30,7 +32,7 @@ const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
     if std::env::var("FREEFALL_WINDOWS_E2E").as_deref() != Ok("1") {
-        eprintln!("skipped: set FREEFALL_WINDOWS_E2E=1 on a Windows desktop you can give to the test");
+        eprintln!("skipped: FREEFALL_WINDOWS_E2E is not 1; set it on a Windows desktop you can give to the test");
         return false;
     }
     true
@@ -64,16 +66,25 @@ fn lines(child: &mut Child) -> Receiver<String> {
 }
 
 /// The real brain with the scripted fake model, reading its replies from `script`.
-fn brain(script: &PathBuf) -> Option<(Proc, String)> {
-    let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
-        eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
-        return None;
+/// Only called once `enabled()`: a missing prerequisite fails the test.
+fn brain(script: &PathBuf) -> (Proc, String) {
+    let python = match std::env::var("FREEFALL_PYTHON") {
+        Ok(p) if !p.trim().is_empty() => p,
+        _ => panic!(
+            "e2e prerequisite missing: FREEFALL_PYTHON is not set; point it at a Python with the brain installed (pip install -e .)"
+        ),
     };
     let root = repo();
+    let fake_brain = root.join("clients").join("scripts").join("fake_brain.py");
+    assert!(
+        fake_brain.is_file(),
+        "e2e prerequisite missing: {} does not exist",
+        fake_brain.display()
+    );
     let data = root.join(".scratch").join("fake-brain-windows");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
-        .arg(root.join("clients").join("scripts").join("fake_brain.py"))
+    let mut child = Command::new(&python)
+        .arg(&fake_brain)
         .args(["--provider", "fake:scripted", "--data-dir"])
         .arg(&data)
         .current_dir(&root)
@@ -86,17 +97,19 @@ fn brain(script: &PathBuf) -> Option<(Proc, String)> {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .expect("start the fake brain");
+        .unwrap_or_else(|e| panic!("e2e prerequisite missing: cannot run FREEFALL_PYTHON={python:?}: {e}"));
     let rx = lines(&mut child);
-    let line = rx
-        .recv_timeout(Duration::from_secs(30))
-        .expect("fake brain printed no port");
+    let line = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|e| {
+        panic!(
+            "the fake brain printed no port ({e}); is the brain installed in FREEFALL_PYTHON={python:?}? See its stderr above"
+        )
+    });
     let port = line
         .trim()
         .strip_prefix("PORT ")
         .unwrap_or_else(|| panic!("fake brain said {line:?}"))
         .to_string();
-    Some((Proc(child), format!("ws://127.0.0.1:{port}/v1/session")))
+    (Proc(child), format!("ws://127.0.0.1:{port}/v1/session"))
 }
 
 struct Fixture {
@@ -106,13 +119,16 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-fixture"))
+    let exe = env!("CARGO_BIN_EXE_freefall-fixture");
+    let mut child = Command::new(exe)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("start the fixture");
+        .unwrap_or_else(|e| panic!("e2e prerequisite missing: cannot start the fixture app {exe}: {e}"));
     let out = lines(&mut child);
-    let ready = out.recv_timeout(Duration::from_secs(10)).expect("fixture not ready");
+    let ready = out
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|e| panic!("the fixture app {exe} never said ready ({e})"));
     let pid = ready
         .strip_prefix("ready pid=")
         .and_then(|p| p.parse().ok())
@@ -180,6 +196,7 @@ fn values(nodes: &[AxNode], out: &mut Vec<String>) {
 }
 
 #[test]
+#[ignore = "real Windows desktop: run with --ignored and FREEFALL_WINDOWS_E2E=1"]
 fn private_background_session_types_and_presses_through_ui_automation() {
     if !enabled() {
         return;
@@ -187,7 +204,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     let script = repo().join(".scratch").join("windows-e2e-script.txt");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
-    let Some((_brain, url)) = brain(&script) else { return };
+    let (_brain, url) = brain(&script);
     win::init().unwrap();
     let fx = fixture();
 
@@ -306,6 +323,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 }
 
 #[test]
+#[ignore = "real Windows desktop: run with --ignored and FREEFALL_WINDOWS_E2E=1"]
 fn full_screen_capture_sends_the_primary_display() {
     if !enabled() {
         return;
@@ -325,6 +343,7 @@ fn full_screen_capture_sends_the_primary_display() {
 }
 
 #[test]
+#[ignore = "real Windows desktop: run with --ignored and FREEFALL_WINDOWS_E2E=1"]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
         return;
@@ -370,6 +389,7 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
 /// Drive mode is not reachable from the binary yet (runner.rs refuses it);
 /// this drives the real input backend directly on the runner's desktop.
 #[test]
+#[ignore = "real Windows desktop: run with --ignored and FREEFALL_WINDOWS_E2E=1"]
 fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     if !enabled() {
         return;
