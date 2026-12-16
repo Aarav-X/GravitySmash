@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from freefall.providers.base import Delta
 from freefall.providers.fake import FakeProvider
 from scripts import bench_click as bench
 
@@ -82,6 +83,54 @@ def test_unchanged_layout_and_overlapping_targets_are_not_position_checks(cases)
     )
 
 
+@pytest.mark.parametrize("target", [0, bench.ABSENT, bench.AMBIGUOUS])
+@pytest.mark.parametrize("preview", [True, False])
+def test_conflicting_answers_on_the_same_image_fail_before_setup(tmp_path, cases, monkeypatch, capsys, target, preview):
+    one = cases[7]
+    two = dict(one, id="other", target=target)
+    path = tmp_path / "conflict.json"
+    path.write_text(json.dumps([one, two]))
+    monkeypatch.setattr(bench, "get_provider", lambda *a: pytest.fail("constructed provider"))
+    monkeypatch.setattr(bench, "load_config", lambda: pytest.fail("read settings"))
+    options = ["--plan"] if preview else ["--allow-models", "--max-requests", "2"]
+    with pytest.raises(SystemExit) as error:
+        bench.main(["--suite", str(path), "--provider", "ollama:example", *options])
+    assert error.value.code == 2
+    assert "C08 and other give conflicting answers" in capsys.readouterr().err
+
+
+def test_position_checks_compare_visible_answers_across_control_orders(tmp_path, cases):
+    # Reordering disjoint controls changes the indices but leaves the JPEG alone.
+    one = cases[7]
+    two = dict(one, id="other", family="other-family", controls=one["controls"][::-1])
+    assert bench.render(one).jpeg == bench.render(two).jpeg
+    path = tmp_path / "same-image.json"
+    path.write_text(json.dumps([one, two]))
+    with pytest.raises(ValueError, match="conflicting answers"):
+        bench.load_cases(path)
+    two["target"] = 0
+    another_task = dict(one, id="right", task="Click the right Settings button.", target=0)
+    path.write_text(json.dumps([one, two, another_task]))
+    assert not bench.position_groups(bench.load_cases(path))
+
+
+def test_preview_renders_only_possible_conflicts_once_per_layout(tmp_path, cases, monkeypatch, capsys):
+    translations = [dict(c, id=c["id"] + "-zh", task="点击 Search 按钮。") for c in cases[:2]]
+    path = tmp_path / "bilingual.json"
+    path.write_text(json.dumps(cases[:3] + translations + [dict(cases[0], id="duplicate")]))
+    rendered = []
+    render = bench.render
+
+    def counted(case):
+        rendered.append(case["id"])
+        return render(case)
+
+    monkeypatch.setattr(bench, "render", counted)
+    assert bench.main(["--suite", str(path), "--plan"]) == 0
+    assert json.loads(capsys.readouterr().out)["position_groups"] == 2
+    assert len(rendered) == 2 and "C03" not in rendered
+
+
 def test_two_hits_in_different_repeats_do_not_prove_the_button_was_tracked(cases):
     a = score(cases[0], "click 734 144")
     b = score(cases[1], "click 114 144")
@@ -143,6 +192,15 @@ def test_chunk_boundaries_and_clean_eof(cases, chunk, ending):
     r = score(cases[0], "move 2 3\nwait 1\nclick 668 120" + ending, chunk=chunk)
     assert r["status"] == "passed" and r["first_action"] == "click"
     assert 0 <= r["first_output_ms"] <= r["first_action_ms"] == r["first_click_ms"] == r["first_hit_ms"]
+
+
+def test_first_action_at_a_chunk_boundary_survives_later_correction(cases):
+    # The wait occupies exactly one chunk. The next chunk starts the first action.
+    miss = score(cases[0], "wait 1\nclick 2 2\nclick 734 144\n", chunk=7)
+    hit = score(cases[0], "wait 1\nclick 734 144\n", chunk=7)
+    assert miss["status"] == "miss" and not miss["first_correct"]
+    assert miss["point_px"] == [2, 2] and miss["first_click_ms"] <= miss["first_hit_ms"]
+    assert hit["status"] == "passed" and hit["point_px"] == [734, 144]
 
 
 @pytest.mark.parametrize(
@@ -276,8 +334,6 @@ def test_positioned_retries_are_counted_once(cases, seed):
 
 @pytest.mark.parametrize("offset,status", [(25, "incomplete"), (0, "diverged")])
 def test_lost_and_conflicting_chunks_do_not_flush(cases, offset, status):
-    from freefall.providers.base import Delta
-
     class Conflict(FakeProvider):
         async def stream(self, *args, **kwargs):
             yield Delta("click 734 144", 0)
@@ -285,3 +341,46 @@ def test_lost_and_conflicting_chunks_do_not_flush(cases, offset, status):
 
     r = asyncio.run(bench.measure(Conflict(), bench.render(cases[0]), cases[0], 1))
     assert r["status"] == status and r["first_hit_ms"] is None
+
+
+@pytest.mark.parametrize("ending", ["", "\n"])
+def test_truncated_restart_cannot_complete_a_click_or_unlock_latency(cases, ending):
+    class Truncated(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            yield Delta("click 734 144" + ending, 0)
+            yield Delta("click ", 0, 1)
+            yield Delta("click 734 144" + ending, 0)  # stale original
+            yield Delta("click ", 0, 1)
+            yield Delta("click ", 0, 1)
+
+    row = asyncio.run(bench.measure(Truncated(), bench.render(cases[0]), cases[0], 1))
+    assert row["status"] == "incomplete"
+    assert row["actions"] == int(bool(ending))
+    assert (row["first_hit_ms"] is not None) == bool(ending)
+    result = bench.summary([row, score(cases[1], "click 114 144")], bench.position_groups(cases))
+    assert result["first_hits"] == 1 and result["p50_ms"] is None
+
+
+def test_reordered_restart_that_catches_up_can_finish_without_newline(cases):
+    class Replayed(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            yield Delta("click 734 144", 0)
+            yield Delta("click ", 0, 1)
+            yield Delta("734 144", 6, 2)
+            yield Delta("click ", 0, 2)
+            yield Delta("click ", 0, 2)
+
+    row = asyncio.run(bench.measure(Replayed(), bench.render(cases[0]), cases[0], 1))
+    assert row["status"] == "passed" and row["actions"] == 1
+
+
+def test_new_action_after_a_full_replay_is_not_dropped(cases):
+    class Twice(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            line = "click 734 144\n"
+            yield Delta(line, 0)
+            yield Delta(line, 0, 1)
+            yield Delta(line, len(line), 1)
+
+    row = asyncio.run(bench.measure(Twice(), bench.render(cases[0]), cases[0], 1))
+    assert row["status"] == "miss" and row["actions"] == 2 and row["first_correct"]

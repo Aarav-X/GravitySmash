@@ -39,6 +39,10 @@ INSTRUCTION = (
 )
 
 
+class ConflictingAnswers(ValueError):
+    """Two case IDs disagree on the answer to the same visible request."""
+
+
 def load_cases(path: Path) -> list[dict]:
     cases = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(cases, list) or not cases:
@@ -69,7 +73,34 @@ def load_cases(path: Path) -> list[dict]:
                 0 <= x < right <= size[0] and 0 <= y < bottom <= size[1]
             ):
                 raise ValueError("invalid rectangle")
+    _check_answers(cases)
     return cases
+
+
+def _check_answers(cases):
+    """Identical planner inputs must agree on the box or abstention."""
+    candidates = defaultdict(list)
+    for case in cases:
+        target = case["target"]
+        answer = tuple(case["controls"][target][2:]) if type(target) is int else target
+        candidates[case["task"], tuple(case["size"])].append((case, answer))
+
+    # Only different answers to the same request can conflict. Reuse digests
+    # across translations, without retaining a suite's worth of images.
+    digests = {}
+    for variants in candidates.values():
+        if len({answer for _, answer in variants}) < 2:
+            continue
+        seen = {}
+        for case, answer in variants:
+            layout = tuple(case["size"]), tuple(map(tuple, case["controls"]))
+            if layout not in digests:
+                digests[layout] = hashlib.sha256(render(case).jpeg).digest()
+            prior, expected = seen.setdefault(digests[layout], (case["id"], answer))
+            if answer != expected:
+                raise ConflictingAnswers(
+                    f"{prior} and {case['id']} give conflicting answers for the same image and task"
+                )
 
 
 def render(case: dict) -> Frame:
@@ -124,6 +155,7 @@ async def measure(provider, frame: Frame, case: dict, timeout: float, *, repeat=
     if not provider.supports_images:
         return dict(result, status="unsupported")
     guard = StreamGuard()
+    replay = None
     parser = LineParser(width=frame.width, height=frame.height, space=space)
     units = "the 0-1000 grid" if space == NORM1000 else f"screenshot pixels ({frame.width}x{frame.height})"
     messages = [Message("system", INSTRUCTION.format(space=units)), Message("user", case["task"])]
@@ -166,15 +198,25 @@ async def measure(provider, frame: Frame, case: dict, timeout: float, *, repeat=
             async for chunk in stream:
                 if chunk.strip() and result["first_output_ms"] is None:
                     result["first_output_ms"] = ms()
+                attempt = guard.attempt
                 text = guard.feed(chunk)
                 if guard.diverged is not None:
                     close = getattr(stream, "aclose", None)
                     if close:
                         await close()
                     return dict(result, status="diverged")
+                # The main guard retains the longest prefix across retries.
+                # Track the new attempt alone until it confirms that prefix,
+                # using the same rules for gaps, stale chunks and duplicates.
+                if guard.attempt != attempt:
+                    replay = StreamGuard()
+                if replay is not None:
+                    replay.feed(chunk)
+                    if len(replay.text) >= len(guard.text):
+                        replay = None
                 for cmd in parser.feed(text):
                     record(cmd, ms())
-            if guard.missing:
+            if guard.missing or replay is not None:
                 return dict(result, status="incomplete")
             for cmd in parser.flush():
                 record(cmd, ms())
@@ -311,6 +353,8 @@ def main(argv=None):
             p.error("expected vendor:model or a documented fake control")
     try:
         cases = load_cases(SMOKE if args.suite == "smoke" else Path(args.suite))
+    except ConflictingAnswers as exc:
+        p.error(str(exc))
     except (OSError, ValueError, TypeError, KeyError):
         p.error("invalid or unreadable case file")
     count = sum(name not in CONTROLS for name in args.provider) * (len(cases) * args.runs + args.warmup)

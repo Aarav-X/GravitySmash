@@ -62,8 +62,10 @@ The JSON includes provider names. Inspect it before sharing.
   target with no earlier parser rejection. A later recovery has a
   `first_hit_ms` but cannot earn first-click credit. Extra actions or a
   broken stream can fail the trial after the first hit. The planner’s
-  StreamGuard handles positioned chunks. A gap or conflicting replay
-  reports incomplete or diverged without flushing a partial command.
+  StreamGuard handles positioned chunks. A gap or a retry that ends
+  before reproducing the earlier text reports `incomplete`. A conflicting
+  replay reports `diverged`. Both keep completed events for diagnosis and
+  discard any unfinished line. A complete reply can end without a newline.
 - Divide `first_hits`, `within_1s` and `within_2s` by `positives`, including
   misses, unsupported inputs and timeouts. Only a passed trial earns speed
   credit. A hit followed by a timeout is still visible in the raw events.
@@ -96,3 +98,12 @@ Use the zero-based control index as the target or one of the two abstention
 strings. Keep controls legible and distinct. Only task text and rendered
 pixels from the case reach the planner. The default Pillow font is intended
 for short Latin labels. Keep translated instructions in the task field.
+
+For the same instruction and JPEG, all cases must name the same target
+rectangle or the same abstention. This applies across case IDs and families.
+Reordering the controls and updating the target index to point to the same
+box is fine. Changing the answer alone cannot create a second position.
+Both `--plan` and a scored run reject conflicting answers before loading
+a provider. The check renders only layouts whose instruction and frame
+size have more than one possible answer, reusing image hashes across
+translations.
