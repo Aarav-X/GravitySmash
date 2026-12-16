@@ -84,12 +84,23 @@ let expectedLabels: [OnboardingStep: [String]] = [
     .permissions: ["Step 2 of 3: Permissions", "Let Freefall see, hear and act", "Accessibility: ", "Screen Recording: ",
                    "Microphone: ", "Back", "Continue"],
     .voice: ["Step 3 of 3: Voice", "Talk to it", "to talk, in any app", "Speech to text", "Download Parakeet v3",
+             "Download Cohere Transcribe 2 Nano", "Download Cohere Transcribe 2",
              "Cloud speech to text", "Also speak replies", "Reply voice: On this Mac", "Reply voice: OpenAI",
              "Play a test reply", "Skip", "Continue"],
     .practice: ["Practice, optional", "Try it safely", "Show me", "Practice: ", "on your screen", "Mode: Background",
                 "Mode: Guide", "Press Escape twice to stop everything", "asks first", "to open Freefall from any app",
                 "Open Freefall at login", "Remember my recent tasks", "Back", "Done"],
 ]
+
+@MainActor
+@Test func voiceOverDistinguishesTheTwoCohereDownloads() async {
+    let entries = await spoken(.voice, onboardingState())
+    for (name, size) in [("Cohere Transcribe 2 Nano", "482 MB"), ("Cohere Transcribe 2", "3.46 GB")] {
+        let button = entries.first { $0.control && $0.label == "Download \(name)" }
+        #expect(button?.hint?.contains(size) == true)
+        #expect(button?.hint?.contains("Arabic") == true)
+    }
+}
 
 @MainActor
 @Test func everyOnboardingScreenGivesVoiceOverLabelsAndHints() async {

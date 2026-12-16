@@ -31,11 +31,19 @@ public struct SpeechInstall: Equatable, Sendable {
         states[s.id] = s.state
     }
 
+    /// An older brain may successfully list only the original four models.
+    /// Stop waiting for entries it doesn't know how to install.
+    public mutating func finishStatus() {
+        for model in LocalSpeechModel.all where state(model.id) == .checking {
+            states[model.id] = .unavailable
+        }
+    }
+
     /// The user picked a model to download. Refused while another one is
     /// downloading, for an unknown model, or for one already here.
     @discardableResult
     public mutating func begin(_ id: String) -> Bool {
-        guard working == nil, LocalSpeechModel.named(id) != nil, states[id] != .ready else { return false }
+        guard working == nil, LocalSpeechModel.named(id) != nil, states[id] != .ready, states[id] != .unavailable else { return false }
         working = id
         states[id] = .downloading(0)
         return true

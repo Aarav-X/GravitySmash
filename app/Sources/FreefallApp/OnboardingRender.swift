@@ -72,9 +72,9 @@ enum OnboardingRender {
         Shot(name: "2-permissions-all", step: .permissions, grants: [true, true, true]),
         Shot(name: "3-voice", step: .voice),
         Shot(name: "3-voice-downloading", step: .voice,
-             speech: speech(ready: ["whisper:small"], downloading: LocalSpeechModel.defaultID, progress: 0.68)),
-        Shot(name: "3-voice-ready", step: .voice, speech: speech(ready: [LocalSpeechModel.defaultID])) { s in
-            s.speechModel = LocalSpeechModel.defaultID
+             speech: speech(ready: ["whisper:small"], downloading: "cohere:transcribe-2", progress: 0.68)),
+        Shot(name: "3-voice-ready", step: .voice, speech: speech(ready: ["cohere:transcribe-2-nano"])) { s in
+            s.speechModel = "cohere:transcribe-2-nano"
             s.voiceOn = true
         },
         Shot(name: "4-practice", step: .practice),

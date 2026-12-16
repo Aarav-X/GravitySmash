@@ -34,7 +34,9 @@ final class SpeechModels: ObservableObject {
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
             if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
-        } end: { _ in }
+        } end: { [weak self] ok in
+            if ok { self?.flow.finishStatus() }
+        }
     }
 
     /// Downloads one model (only when the user picked it); `done` gets it once ready.
@@ -120,22 +122,41 @@ struct SpeechRecognitionSection: View {
 
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
-            Picker("Understand speech with", selection: $state.speechModel) {
+            Picker("Transcribe with", selection: $state.speechSource) {
                 Text("Cloud").tag("")
+                Text("Whisper server on this Mac").tag(BrainLaunch.Voice.localSTT)
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
-                    Text($0.name + " (on this Mac)").tag($0.id)
+                    Text($0.name).tag($0.id)
                 }
             }
+            .disabled(models.working != nil)
+            Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
+                state.voiceLanguage = code
+                state.brainSettingsChanged()
+            })) {
+                ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
+            }
+            .help("The language you speak helps your agent read the transcript. Applies to the brain Freefall starts.")
+            if let warning = LocalSpeechModel.named(state.speechModel)?.languageWarning(state.voiceLanguage) {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
+            }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
+            if state.speechSource == BrainLaunch.Voice.localSTT {
+                Text("Requires a Whisper server at \(BrainLaunch.Voice.localURL). See “Voice that stays on your Mac” in the README for setup.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
         }
         .onAppear { models.refresh() }
-        Section(header: FormHeader("Models on this Mac")) {
+        Section(header: FormHeader("On-device models")) {
             if models.available {
                 if models.needsRuntime {
                     Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
                 ForEach(LocalSpeechModel.all) { row($0) }
+                Text("Freefall selects the model after verifying the download from Hugging Face. No API key needed.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             } else {
                 Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -144,38 +165,63 @@ struct SpeechRecognitionSection: View {
     }
 
     func row(_ m: LocalSpeechModel) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let status = models.state(m.id)
+        let inUse = state.speechModel == m.id
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Text(m.name)
-                Text(m.size).font(T.caption).foregroundStyle(P.ink3)
-                Spacer()
-                switch models.state(m.id) {
-                case .checking, .unavailable: ProgressView().controlSize(.small)
-                case .missing, .failed:
-                    Button("Download") { models.install(m.id) { state.speechModel = m.id } }
-                        .disabled(models.working != nil || models.needsRuntime)
-                case .downloading(let p):
-                    ProgressView(value: p).frame(width: 110)
-                    Text("\(Int(p * 100)) %").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
-                    Button("Cancel") { models.cancel() }
-                case .ready:
-                    if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
-                    Button("Remove") {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(m.name).font(T.body.weight(.semibold))
+                        Text(m.size).font(T.callout.monospacedDigit()).foregroundStyle(P.ink2).fixedSize()
                     }
-                    .disabled(models.working != nil)
+                    if case .downloading(let p) = status {
+                        HStack(spacing: 8) {
+                            ProgressView(value: p).frame(maxWidth: 170)
+                                .accessibilityLabel("Downloading \(m.name)")
+                            Text("\(Int(p * 100))%").font(T.mono).foregroundStyle(P.ink2)
+                        }
+                    } else {
+                        Text(m.note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .help(m.detail ?? m.note)
+                Spacer(minLength: 0)
+                switch status {
+                case .checking: ProgressView().controlSize(.small)
+                case .unavailable:
+                    Text("Unavailable").font(T.callout).foregroundStyle(P.ink2)
+                        .help("Update the Freefall brain to use this model.")
+                case .missing, .failed:
+                    Button(status == .missing ? "Download" : "Try again") { models.install(m.id) { state.speechModel = m.id } }
+                        .accessibilityLabel("Download \(m.name)")
+                        .accessibilityHint("Downloads \(m.size) and selects this model. \(m.detail ?? "")")
+                        .disabled(models.working != nil || models.needsRuntime)
+                case .downloading:
+                    Button("Cancel") { models.cancel() }.accessibilityLabel("Cancel \(m.name) download")
+                case .ready:
+                    if inUse {
+                        Label("In use", systemImage: "checkmark.circle.fill")
+                            .font(T.callout.weight(.semibold)).foregroundStyle(OB.ok).fixedSize()
+                            .accessibilityLabel("\(m.name) in use")
+                    } else {
+                        Button("Use") { state.speechModel = m.id }
+                            .accessibilityLabel("Use \(m.name)")
+                            .disabled(models.working != nil)
+                    }
+                    Button { models.remove(m.id) } label: {
+                        Label("Remove \(m.name)", systemImage: "trash").labelStyle(.iconOnly)
+                    }
+                    .help(inUse ? "Choose another speech option before removing this model." : "Remove \(m.name)")
+                    .disabled(inUse || models.working != nil)
                 }
             }
-            Text(m.note).font(T.callout).foregroundStyle(P.ink2)
-            if case .failed(let why) = models.state(m.id) { Text(why).font(T.callout).foregroundStyle(.red) }
+            if case .failed(let why) = status { Text(why).font(T.callout).foregroundStyle(.red) }
             if let why = models.removalErrors[m.id] { Text(why).font(T.callout).foregroundStyle(.red) }
         }
     }
 
     var note: String {
-        state.speechModel.isEmpty
-            ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
-            : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
+        state.localSpeechNote ?? "Your audio goes to your speech provider. Choose an on-device model below to keep audio on this Mac."
     }
 }

@@ -11,15 +11,15 @@ import SwiftUI
 /// or the user types instead.
 extension OnboardingView {
     @ViewBuilder var voiceStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Text("Hold").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
                 if state.companion.talk == .defaultTalk {
-                    OBKeycap(text: "⌃ control")
+                    OBKeycap(text: "⌃ control", small: true)
                     Text("+").font(.title3).foregroundStyle(OB.ink2)
-                    OBKeycap(text: "space")
+                    OBKeycap(text: "space", small: true)
                 } else {
-                    OBKeycap(text: state.companion.talk.display)
+                    OBKeycap(text: state.companion.talk.display, small: true)
                 }
                 Text("to talk, in any app.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
             }
@@ -28,7 +28,7 @@ extension OnboardingView {
 
             speechModelList
 
-            OBSwitch(title: "Also speak replies", detail: "Off by default. Answers are always written on screen; this reads them out loud too.",
+            OBSwitch(title: "Also speak replies",
                      isOn: $state.voiceOn, hint: "Turns spoken replies on or off. Answers stay written on screen either way.")
             if state.voiceOn {
                 HStack(spacing: 12) {
@@ -42,15 +42,15 @@ extension OnboardingView {
                     }
                     .buttonStyle(OBSecondaryButton())
                     .obControl("Play a test reply", hint: "Speaks one sample line in the chosen voice. No microphone needed.")
+                    Text(voiceNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
-                Text(voiceNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
         .onAppear { if !isStatic { speech.refresh() } }
     }
 
     var voiceNote: String {
-        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
+        if state.voiceEngine == .system { return "Uses your Mac’s system voice." }
         return state.keyIsSaved("OPENAI_API_KEY")
             ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
     }
@@ -70,22 +70,21 @@ extension OnboardingView {
             }
             VStack(spacing: 0) {
                 ForEach(Array(LocalSpeechModel.all.enumerated()), id: \.element.id) { i, m in
-                    if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14) }
+                    if i > 0 { Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 46) }
                     speechRow(m)
                 }
-                Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 14)
-                cloudRow
+                Rectangle().fill(OB.line).frame(height: 1).padding(.leading, 46)
+                fallbackRow
             }
-            .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
+            .background(OB.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
             Text(speechNote).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     var speechNote: String {
-        state.speechModel.isEmpty
-            ? "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice."
-            : "Your voice stays on this Mac. The text of what you say still goes to your model."
+        state.localSpeechNote ?? "Downloading a model selects it. You can also choose one later in Settings > Voice."
     }
 
     func speechRow(_ m: LocalSpeechModel) -> some View {
@@ -99,7 +98,11 @@ extension OnboardingView {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(m.name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                    Text(m.isDefault ? "Recommended · \(m.size)" : m.size).font(.callout).foregroundStyle(OB.ink2)
+                    if m.isDefault {
+                        Text("Recommended").font(.system(.caption, weight: .semibold)).foregroundStyle(OB.accentText)
+                            .padding(.horizontal, 7).padding(.vertical, 1)
+                            .background(Capsule().fill(OB.cardOn))
+                    }
                 }
                 if case .downloading(let p) = s {
                     HStack(spacing: 8) {
@@ -109,36 +112,47 @@ extension OnboardingView {
                 } else if case .failed(let why) = s {
                     Text(why).font(.callout).foregroundStyle(OB.ink).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(m.note).font(.callout).foregroundStyle(OB.ink2).lineLimit(1)
+                    Text(m.note).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .combine)
+            .help(m.detail ?? m.note)
             Spacer(minLength: 8)
-            speechAction(m, s, inUse: inUse)
+            Text(m.size).font(.callout.monospacedDigit()).foregroundStyle(OB.ink2).fixedSize()
+            speechAction(m, s, inUse: inUse).frame(minWidth: 96, alignment: .trailing)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .background(inUse ? OB.cardOn : Color.clear)
         .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder func speechAction(_ m: LocalSpeechModel, _ s: SpeechModelState, inUse: Bool) -> some View {
         switch s {
-        case .checking, .unavailable:
+        case .checking:
             if speech.available && !speech.needsRuntime && !isStatic { ProgressView().controlSize(.small) }
+        case .unavailable:
+            if speech.available {
+                Text("Unavailable").font(.callout).foregroundStyle(OB.ink2)
+                    .help("Update the Freefall brain to use this model.")
+            }
         case .missing, .failed:
             Button(s == .missing ? "Download" : "Try again") { download(m) }
                 .buttonStyle(OBSecondaryButton())
                 .disabled(speech.working != nil || speech.needsRuntime || !speech.available)
-                .obControl("Download \(m.name)", hint: "Downloads \(m.size) once from Hugging Face, checks every file, then keeps your voice on this Mac")
+                .obControl("Download \(m.name)", hint: "Downloads \(m.size) from Hugging Face, checks every file and selects this model. \(m.detail ?? "")")
         case .downloading:
             Button("Cancel") { speech.cancel() }
                 .buttonStyle(OBSecondaryButton())
                 .obControl("Cancel download", hint: "Stops the \(m.name) download. Nothing half-downloaded is kept.")
         case .ready:
             if inUse {
-                OBStatusTag(on: true, onText: "In use").obLabel("\(m.name): in use")
+                OBStatusTag(on: true, onText: "In use")
+                    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isStaticText)
+                    .obLabel("\(m.name): in use")
             } else {
                 Button("Use") { state.speechModel = m.id }
                     .buttonStyle(OBSecondaryButton())
+                    .disabled(speech.working != nil)
                     .obControl("Use \(m.name)", hint: "Already on this Mac. Turns your speech into text here.")
             }
         }
@@ -148,28 +162,34 @@ extension OnboardingView {
         speech.install(m.id) { [state] in state.speechModel = m.id }
     }
 
-    var cloudRow: some View {
+    var fallbackRow: some View {
         let on = state.speechModel.isEmpty
+        let server = state.voiceLocal
+        let name = server ? "Whisper server" : "Cloud"
         return HStack(spacing: 12) {
-            Image(systemName: on ? "checkmark.circle.fill" : "cloud")
+            Image(systemName: on ? "checkmark.circle.fill" : (server ? "desktopcomputer" : "cloud"))
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text(name).font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text(server ? "Use the Whisper server you set up on this Mac." : "No download. Your audio goes to your speech provider.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
+                OBStatusTag(on: true, onText: "In use")
+                    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isStaticText)
+                    .obLabel("\(name) speech to text: in use")
             } else {
                 Button("Use") { state.speechModel = "" }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                    .disabled(speech.working != nil)
+                    .obControl("Use \(name) speech to text", hint: server ? "Uses your local server." : "Sends audio to your speech provider.")
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .background(on ? OB.cardOn : Color.clear)
     }
 }
 
