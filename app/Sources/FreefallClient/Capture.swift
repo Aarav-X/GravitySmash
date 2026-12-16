@@ -142,6 +142,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
             displayID = d.displayID
         }
+        // The same rule `followDisplayTick` uses, so a capture never starts on
+        // one display and moves straight to another.
+        if let app = targetApp,
+           let home = CaptureSource.homeDisplay(windows: Self.windowBounds(pid: app.processID), displays: Displays.all()) {
+            displayID = home
+        }
         guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
             throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
         }
@@ -455,10 +461,39 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Called once, on the capture queue, when the bound app is now used on
+    /// another display. A stream is tied to one display, so this capturer has
+    /// stopped and the session starts a new one for the same process.
+    public var onDisplayMoved: ((ProcessIdentity) -> Void)?
+    var lastDisplayCheck: Double = 0
+    var movedTo: UInt32?
+    /// Where the bound app is used now. Replaceable in tests.
+    lazy var homeDisplay: (pid_t) -> UInt32? = { pid in
+        CaptureSource.homeDisplay(windows: Self.windowBounds(pid: pid), displays: Displays.all())
+    }
+
+    /// Follow the target app to another display. Runs on the capture queue, at
+    /// most once a second; two checks in a row must agree, so a window still
+    /// being dragged does not restart the capture.
+    func followDisplayTick() {
+        guard !stopped, onDisplayMoved != nil, options.guardsFrames, let id = bound,
+              clock.now() - lastDisplayCheck >= 1 else { return }
+        lastDisplayCheck = clock.now()
+        guard let home = homeDisplay(id.pid), home != fullDisplay.id else { movedTo = nil; return }
+        guard movedTo == home else { movedTo = home; return }
+        guard boundAlive(id) else { return }
+        onLog?("target app moved from display \(fullDisplay.id) to \(home); restarting capture there")
+        stop()
+        onDisplayMoved?(id)
+    }
+
     func startWatchdog() {
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + options.heartbeat, repeating: max(0.1, options.heartbeat / 2))
-        t.setEventHandler { [weak self] in self?.quietTick() }
+        t.setEventHandler { [weak self] in
+            self?.followDisplayTick()
+            self?.quietTick()
+        }
         t.resume()
         watchdog = t
     }

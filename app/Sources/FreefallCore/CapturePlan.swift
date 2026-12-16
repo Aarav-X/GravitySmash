@@ -84,6 +84,18 @@ public enum CaptureSource: String, Equatable, Sendable {
         return DisplayGeometry(id: d.id, x: cx0, y: cy0, widthPt: cx1 - cx0, heightPt: cy1 - cy0, scale: d.scale)
     }
 
+    /// The display the target app is being used on: the one holding the centre
+    /// of its frontmost window (`windows` is front to back). Windows under 100
+    /// points a side (capture indicators, popups) do not count. Nil when no
+    /// such window is on any display.
+    public static func homeDisplay(windows: [(x: Double, y: Double, w: Double, h: Double)],
+                                   displays: [DisplayGeometry]) -> UInt32? {
+        for r in windows where r.w >= 100 && r.h >= 100 {
+            if let d = displays.first(where: { $0.contains(r.x + r.w / 2, r.y + r.h / 2) }) { return d.id }
+        }
+        return nil
+    }
+
     /// Frame-pixel rectangles [x, y, w, h] of the target's windows (Quartz
     /// global points), clipped to the frame. Everything outside them is
     /// blacked out before a frame leaves the client, whatever the capture

@@ -80,6 +80,23 @@ import Testing
         #expect(!ProcessIdentity.stillBound(bound, current: reused))
     }
 
+    @Test func homeDisplayIsWhereTheFrontWindowIs() {
+        let left = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1920, heightPt: 1080, scale: 2)
+        let right = DisplayGeometry(id: 2, x: 1920, y: 0, widthPt: 1920, heightPt: 1080, scale: 1)
+        let a = (x: 100.0, y: 100.0, w: 800.0, h: 600.0), b = (x: 2100.0, y: 100.0, w: 800.0, h: 600.0)
+        let tiny = (x: 2097.0, y: 78.0, w: 66.0, h: 20.0)  // the window sharing indicator
+        func home(_ w: [(x: Double, y: Double, w: Double, h: Double)]) -> UInt32? {
+            CaptureSource.homeDisplay(windows: w, displays: [left, right])
+        }
+        #expect(home([a, b]) == 1)
+        #expect(home([b, a]) == 2)
+        #expect(home([tiny, a]) == 1)
+        // Across the edge: the display with its centre.
+        #expect(home([(x: 1700, y: 100, w: 800, h: 600)]) == 2)
+        #expect(home([]) == nil && home([tiny]) == nil)
+        #expect(home([(x: 9000, y: 9000, w: 800, h: 600)]) == nil)
+    }
+
     @Test func cropRegionIsTheMaskedWindowsPlusPadding() {
         let d = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2)
         // FixtureApp's window: the 872x576 crop seen live.
