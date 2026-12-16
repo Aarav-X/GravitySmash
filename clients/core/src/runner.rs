@@ -29,6 +29,17 @@ pub struct Args {
     pub seconds: u64,
 }
 
+const CLIENT_FLAGS: &[&str] = &[
+    "--brain",
+    "--text",
+    "--mode",
+    "--private",
+    "--seconds",
+    "--fake",
+    "--help",
+    "-h",
+];
+
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
@@ -40,7 +51,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        // A missing value must never consume --fake and select the real desktop.
+        let mut value = || {
+            it.next()
+                .filter(|v| !CLIENT_FLAGS.contains(&v.as_str()))
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
@@ -373,6 +390,33 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn missing_values_cannot_swallow_client_flags() {
+        for option in ["--text", "--private", "--brain", "--mode", "--seconds"] {
+            for flag in [
+                "--fake",
+                "--private",
+                "--mode",
+                "--text",
+                "--brain",
+                "--seconds",
+                "--help",
+                "-h",
+            ] {
+                assert_eq!(parse_args(&s(&[option, flag])), Err(format!("{option} needs a value")));
+            }
+        }
+    }
+
+    #[test]
+    fn flags_inside_request_text_are_literal() {
+        for text in ["-1", "--example", "explain --fake"] {
+            let args = parse_args(&s(&["--text", text, "--fake"])).unwrap();
+            assert!(args.fake);
+            assert_eq!(args.text.as_deref(), Some(text));
+        }
     }
 
     #[test]
