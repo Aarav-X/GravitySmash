@@ -38,7 +38,9 @@ def session(monkeypatch):
             for cmd in event["data"]["cmds"]:
                 s.resolve(cmd["cmd_id"], {"ok": True})
 
-    s = Session(Config(provider=ARK_SEED, decider="fake", max_turns=1), ws=SimpleNamespace(send=send))
+    # A standalone brain authorizes Live and its planner independently.
+    cfg = Config(provider=ARK_SEED, live_provider=ARK_SEED, decider="fake", max_turns=1)
+    s = Session(cfg, ws=SimpleNamespace(send=send))
     s.events = []
     s.media(frame())
     return s
@@ -67,10 +69,15 @@ def test_voice_requires_an_explicit_matching_seed_route(session, monkeypatch, ca
     if case == "other_planner":
         s.cfg.provider = "openai:other"
     if case == "other_model":
-        spec = s.cfg.provider = "ark:ep-other"
+        spec = s.cfg.provider = s.cfg.live_provider = "ark:ep-other"
     if case.startswith("local"):
         s.cfg.stt = "whisper-local" if case == "local" else "parakeet:v3"
-    with pytest.raises(ValueError if case.startswith("local") else LiveStartError):
+    reason = "same Seed 2.2 Turbo model"
+    if case == "missing":
+        reason = "ARK_API_KEY"
+    if case.startswith("local"):
+        reason = "voice stays on this Mac"
+    with pytest.raises(ValueError if case.startswith("local") else LiveStartError, match=reason):
         asyncio.run(s.live_start(spec))
     assert not s.live and events(s, "live.state")[-1]["on"] is False
 
@@ -418,12 +425,14 @@ def test_live_start_retry_and_stop_over_the_v1_wire(monkeypatch):
         monkeypatch.delenv("FREEFALL_ARK_BASE_URL", raising=False)
         async with client() as (ws, s):
             s.cfg.provider = ARK_SEED
+            s.cfg.live_provider = ARK_SEED
             s.cfg.stt = ARK_SEED
             await send(ws, "live.start", provider=ARK_SEED)
             assert "ARK_API_KEY" in (await until(ws, "live.state", on=False))["error"]
             monkeypatch.setenv("ARK_API_KEY", "test")
-            await send(ws, "live.start", provider=ARK_SEED)
+            await send(ws, "live.start")  # use the authorized Live default from the brain
             state = await until(ws, "live.state", on=True)
+            assert state["provider"] == ARK_SEED
             assert state["audio_rate"] == 24_000 and state.get("fps") is None
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(lambda _: reply('{"transcript":"停止","addressed":true}'))

@@ -203,7 +203,14 @@ The brain detects speech locally and sends each complete clip to Ark for transcr
 
 New speech interrupts unfinished work from the previous voice request. Already posted actions cannot be undone. A clip that hits 30 seconds is discarded through the next pause. Press Esc twice to stop and close Live. Changing the mode or shared app ends Doubao Live. Turn it back on when ready.
 
-For a brain you start yourself, use `ark:doubao-seed-2-2-turbo-261215` for both the planner and the Live provider. For a v1 client that sends microphone audio, set the provider in `live.start` or `live_provider` in the brain's config. The realtime tool benchmark does not measure clip-based voice.
+For a brain you start yourself, set both choices in your own `~/.config/freefall/config.toml` and restart the brain. A planner choice alone does not authorize a separate client's Live model.
+
+```toml
+provider = "ark:doubao-seed-2-2-turbo-261215"
+live_provider = "ark:doubao-seed-2-2-turbo-261215"
+```
+
+A v1 microphone client can then omit the provider from `live.start` to use that Live default. The realtime tool benchmark does not measure clip-based voice.
 
 ## The macOS app
 
