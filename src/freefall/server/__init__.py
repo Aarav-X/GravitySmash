@@ -70,6 +70,21 @@ def _valid_nonce(nonce) -> bool:
     return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
 
 
+# Task ids stay numeric and fit a JSON safe integer, but each brain process
+# starts in its own block: a random 35-bit prefix times the block size. A
+# reconnect keeps counting from the same Hub, while an id from before a brain
+# restart never names a newer task (public #1159). Hubs in one process get
+# successive blocks so their ids cannot collide either.
+_TASK_ID_BLOCK = 100_000
+_TASK_ID_PREFIX_BITS = 35  # max id ~3.4e15, below 2**53
+_PROCESS_TASK_BASE = secrets.randbelow(1 << _TASK_ID_PREFIX_BITS) * _TASK_ID_BLOCK
+_HUB_TASK_BLOCKS = itertools.count()
+
+
+def _task_id_start() -> int:
+    return _PROCESS_TASK_BASE + next(_HUB_TASK_BLOCKS) * _TASK_ID_BLOCK
+
+
 class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
@@ -82,8 +97,10 @@ class Hub:
         self._owner_token = owner_token
         # Task ids for every session of this brain: a reconnect starts a new
         # session but never reuses an id, so an MCP client polling an id from
-        # before it gets "unknown task", not a newer task (public #1039).
-        self.task_ids = functools.partial(next, itertools.count(1))
+        # before it gets "unknown task", not a newer task (public #1039). The
+        # starting block is per process, so a task id from before a brain
+        # restart cannot name a task of the new process either (public #1159).
+        self.task_ids = functools.partial(next, itertools.count(_task_id_start()))
         self._nonces = set()  # owner nonces already used: a proof is good once
 
     @property
