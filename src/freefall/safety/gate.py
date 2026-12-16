@@ -251,7 +251,7 @@ _DEFENDER_OFF = (
 WINDOWS_DENY_TEXT = re.compile(
     rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START})\s*+"""
     r"""
-        @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
+        @?(?:(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/]))?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
