@@ -1,4 +1,3 @@
-"""`serve` listens on loopback only unless --allow-remote is given."""
 
 import pytest
 
