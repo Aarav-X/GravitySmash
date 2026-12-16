@@ -76,12 +76,34 @@ public struct AXNode: CustomStringConvertible {
 
     /// Frame in Quartz global points (top-left origin).
     public var frame: CGRect? {
-        guard let p = attr(kAXPositionAttribute), let s = attr(kAXSizeAttribute) else { return nil }
+        Self.readFrame(copyMultiple: { names in
+            var values: CFArray?
+            let err = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
+            return err == .success ? values as? [CFTypeRef] : nil
+        }, copySingle: attr)
+    }
+
+    /// One read instead of two IPC round trips on the tree walk and stale
+    /// check paths. No cache: every frame re-reads the target. Older AX
+    /// providers that cannot answer the batch keep the single-read path.
+    /// The closures let tests exercise failures without reading the desktop.
+    static func readFrame(copyMultiple: ([String]) -> [CFTypeRef]?, copySingle: (String) -> CFTypeRef?) -> CGRect? {
+        let names = [kAXPositionAttribute, kAXSizeAttribute]
+        let values: [CFTypeRef]
+        if let batch = copyMultiple(names), batch.count == names.count {
+            values = batch
+        } else {
+            guard let p = copySingle(names[0]), let s = copySingle(names[1]) else { return nil }
+            values = [p, s]
+        }
+        let p = values[0], s = values[1]
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
-        AXValueGetValue(p as! AXValue, .cgPoint, &point)
-        AXValueGetValue(s as! AXValue, .cgSize, &size)
+        // A batch may succeed but contain AXError or CFNull slots. Reject
+        // those in place; never shift an attribute into its neighbour's slot.
+        guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID(),
+              AXValueGetValue(p as! AXValue, .cgPoint, &point),
+              AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
         return CGRect(origin: point, size: size)
     }
 
