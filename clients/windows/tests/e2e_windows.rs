@@ -326,6 +326,26 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+/// Opening capture on a second thread must not fault: each thread has its own
+/// apartment, and the WinRT statics must be activated per call, not through a
+/// process-wide cache that holds a pointer one apartment owns. (Regression:
+/// `GraphicsCaptureSession::IsSupported()` crashed with c0000005 on the second
+/// thread on Windows 11 26200.)
+#[test]
+fn capture_opens_on_a_second_thread() {
+    if !enabled() {
+        return;
+    }
+    let open = || {
+        std::thread::spawn(|| {
+            win::init().unwrap();
+            win::backends(None, false).map(|_| ()).unwrap();
+        })
+    };
+    open().join().unwrap();
+    open().join().unwrap();
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
