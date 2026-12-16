@@ -13,10 +13,15 @@ import math
 import os
 import statistics
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from freefall.bench_live import RunResult
+
+if __package__:
+    from .bench_click_timing import click_timing, speed_click_timing
+else:
+    from bench_click_timing import click_timing, speed_click_timing
 
 TIMES = ("action_ms", "feedback_ms", "pointer_ms", "answer_ms", "done_ms", "endpoint_ms")
 SPEED_FIELDS = set(TIMES) | {
@@ -63,14 +68,15 @@ def summary(data, fixture_ids=False):
     samples = []
     failures = []
     seen = set()
+    withheld = 0
 
-    def add(key, passed, ms, tag=None):
+    def add(key, passed, ms, tag=None, *, timed=True):
         require(key not in seen and type(passed) is bool)
         seen.add(key)
         counts["passed" if passed else "failed"] += 1
         if ms is not None:
             require(type(ms) in (float, int) and math.isfinite(ms) and abs(ms) < 1e9)
-            if passed:
+            if passed and timed:
                 samples.append(ms)
         if tag and fixture_ids and not passed:
             failures.append(tag)
@@ -86,6 +92,8 @@ def summary(data, fixture_ids=False):
             require(isinstance(runs, list) and len(runs) == planned)
             if not endpoint:
                 require(case in SCENARIOS)
+            timed = endpoint or case != "click" or speed_click_timing(runs) is None
+            withheld += int(not timed)
             for index, row in enumerate(runs, 1):
                 if endpoint:
                     require(set(row) == {"cut_off", "no_end", "endpoint_ms"})
@@ -94,7 +102,7 @@ def summary(data, fixture_ids=False):
                     add((case, index), not row["cut_off"] and not row["no_end"], row[clock])
                 else:
                     require(set(row) <= SPEED_FIELDS and type(row["run"]) is int and 1 <= row["run"] <= planned)
-                    add((case, row["run"]), row["ok"], row.get(clock), [case, row["run"]])
+                    add((case, row["run"]), row["ok"], row.get(clock), [case, row["run"]], timed=timed)
     elif "runs" in data and "summary" in data and "trials" not in data:
         require(not fixture_ids and set(data) == {"summary", "runs"})
         kind, clock = "live", "end_to_verified_ms"
@@ -113,7 +121,7 @@ def summary(data, fixture_ids=False):
             set(data)
             <= {"schema", "suite_sha256", "prompt_sha256", "runs", "seed", "warmup", "timeout_s", "summary", "trials"}
         )
-        totals = Counter()
+        groups = defaultdict(list)
         for r in data["trials"]:
             require(r["status"] in STATUSES)
             require(
@@ -141,9 +149,14 @@ def summary(data, fixture_ids=False):
                     "center_error_px",
                 }
             )
-            totals[r["provider"]] += 1
-            add((r["provider"], r["case_id"], r["repeat"]), r["status"] == "passed", r.get(clock))
-        require(dict(totals) == {k: v["trials"] for k, v in data["summary"].items()})
+            groups[r["provider"]].append(r)
+        require({k: len(rows) for k, rows in groups.items()} == {k: v["trials"] for k, v in data["summary"].items()})
+        for provider, trials in groups.items():
+            eligible = click_timing(data, provider, trials) is None
+            withheld += int(not eligible)
+            for r in trials:
+                timed = eligible and r.get("intent", "click") == "click" and r.get("first_correct", True) is True
+                add((provider, r["case_id"], r["repeat"]), r["status"] == "passed", r.get(clock), timed=timed)
     else:
         raise ValueError("unknown report")
     require(seen)
@@ -157,6 +170,8 @@ def summary(data, fixture_ids=False):
         timed_successes=len(samples),
         median_ms=round(statistics.median(samples), 3) if samples else None,
     )
+    if withheld:
+        clean["timing_withheld_groups"] = withheld
     if fixture_ids:
         require(data["args"].get("planner", "fake") in ("fake", "codex-stub"))
         seed = data["args"]["seed"]

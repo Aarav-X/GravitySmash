@@ -45,6 +45,23 @@ summary digest used for matching.
 - For speed, success uses the fixture result. For endpoint-only runs it
   means a detected end without an early cut. Live uses the verified outcome.
   Click uses the final trial verdict. A missing clock is not zero.
+- Click-v1 timing is checked separately for each provider. A provider
+  without a passed position check contributes no times. All its trials
+  still count toward success and failure totals. Invalid or inconsistent
+  checks stop the export. For older files without either position field,
+  the built-in fixed control and a single point repeated across distinct
+  positive frames with a miss still get no timing. The check covers
+  pixels and model coordinates in the same space. One `norm1000`
+  point can map to several pixels as frame size changes. Remaining
+  legacy times are descriptive only.
+- In a speed file, click action times require at least two planned runs,
+  each successful with an action clock. If any click run records
+  `acted`, each must contain exactly one left click and the series must
+  cover both Search button placements. Movement within a single button
+  is insufficient. If the field is absent throughout, legacy clocks
+  remain descriptive only and cannot verify movement. Other scenarios
+  are unaffected. `timing_withheld_groups` counts affected providers or
+  scenarios without naming them or including any recorded action.
 - Only `--fixture-ids` adds the seed and failed scenario/run pairs. It is
   limited to the known speed fixtures. Do not use this option with private
   data. A seed alone does not reconstruct hardware, versions or run order.
