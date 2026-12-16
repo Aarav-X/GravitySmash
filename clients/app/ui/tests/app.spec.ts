@@ -3,30 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../src/App.vue'
 import type { Api } from '../src/api'
 import { lang, setLang } from '../src/i18n'
-import type { Boot, BrainStatus, TaskInfo } from '../src/types'
+import type { BrainStatus, TaskInfo } from '../src/types'
+import { mockApi, view } from './fixtures'
 
 function fakeApi(over: Partial<Api> = {}) {
-  let onTask: (t: TaskInfo) => void = () => {}
-  let onBrain: (s: BrainStatus) => void = () => {}
-  const boot: Boot = {
-    lang: 'en', fake: true, backend: 'fake', modes: ['dry-run', 'background', 'guide', 'drive'], gated: ['drive'],
-    brain: { state: 'connected' },
-  }
-  const api = {
-    boot: vi.fn(async () => boot),
-    ask: vi.fn(async () => 1),
-    stopTask: vi.fn(async () => true),
-    listTasks: vi.fn(async () => [] as TaskInfo[]),
-    brainStatus: vi.fn(async () => ({ state: 'started' }) as BrainStatus),
-    keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: false })),
-    keySet: vi.fn(async () => {}),
-    keyRemove: vi.fn(async () => {}),
-    listApps: vi.fn(async () => [{ name: 'firefox', pid: 11 }, { name: 'gedit', pid: 12 }]),
-    onTask: vi.fn(async (f) => { onTask = f; return () => {} }),
-    onBrain: vi.fn(async (f) => { onBrain = f; return () => {} }),
-    ...over,
-  } as unknown as Api
-  return { api, emitTask: (t: TaskInfo) => onTask(t), emitBrain: (s: BrainStatus) => onBrain(s), boot }
+  const { api, handlers } = mockApi(over as Record<string, unknown>)
+  const boot = { lang: 'en' } as { lang: string }
+  if ('boot' in over === false) (api.boot as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
+    lang: boot.lang, fake: true, backend: 'fake', modes: ['dry-run', 'background', 'guide', 'drive'], gated: ['drive'], brain: { state: 'connected' },
+  }))
+  return { api, emitTask: (t: TaskInfo) => handlers.task!(t as never), emitBrain: (s: BrainStatus) => handlers.brain!(s as never), boot }
 }
 
 beforeEach(() => setLang('en'))
@@ -92,20 +78,23 @@ describe('App', () => {
   })
 
   it('never shows a stored key: only whether it is set', async () => {
-    const { api } = fakeApi({ keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: true })) } as Partial<Api>)
+    const { api } = fakeApi({
+      keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: true })),
+      settingsGet: vi.fn(async () => view({}, { provider: 'openai' })),
+    } as Partial<Api>)
     const w = mount(App, { props: { api } })
     await flushPromises()
-    await w.findAll('header button')[0]!.trigger('click')
+    await w.get('[data-nav="settings"]').trigger('click')
     await flushPromises()
     expect(w.text()).toContain('Saved in the system credential store')
     expect(w.find('input[type="password"]').exists()).toBe(false)
   })
 
   it('clears a typed key after saving it', async () => {
-    const { api } = fakeApi()
+    const { api } = fakeApi({ settingsGet: vi.fn(async () => view({}, { provider: 'openai' })) } as Partial<Api>)
     const w = mount(App, { props: { api } })
     await flushPromises()
-    await w.findAll('header button')[0]!.trigger('click')
+    await w.get('[data-nav="settings"]').trigger('click')
     await flushPromises()
     const input = w.get('input[type="password"]')
     await input.setValue('<TEST_KEY>')

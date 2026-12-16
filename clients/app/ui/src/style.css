@@ -61,3 +61,32 @@ body:has(.overlay) { background: transparent; }
 .picker { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .picker select { flex: 1; min-width: 0; padding: 4px; }
 .picker p { flex-basis: 100%; margin: 0; font-size: 11px; }
+
+/* Phases 3 and 4 */
+.app { overflow-y: auto; }
+nav { display: flex; gap: 4px; }
+nav button.on { outline: 2px solid Highlight; }
+.talk { display: flex; flex-direction: column; gap: 4px; }
+.talkbtn { padding: 10px; font-weight: 600; touch-action: none; user-select: none; }
+.talkbtn.held { outline: 3px solid #ef4444; }
+.settings, .history, .share, .onboarding { display: flex; flex-direction: column; gap: 6px; }
+.settings h2, .share h2, .history h2, .onboarding h2 { margin-top: 10px; }
+.settings h3, .settings h4, .history h3 { margin: 8px 0 2px; font-size: 13px; }
+.settings label.check { display: flex; gap: 6px; align-items: center; }
+.row2 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.row2 input[type='text'] { flex: 1; min-width: 80px; }
+.radios { display: flex; flex-direction: column; gap: 2px; }
+.models, .notes, .perms { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.models li, .notes li, .perms li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.perm-missing strong { color: #b00020; }
+.perm-ok strong { color: #1a7f37; }
+.pills { display: flex; gap: 4px; flex-wrap: wrap; list-style: none; padding: 0; margin: 0; font-size: 11px; }
+.pills li { padding: 2px 8px; border: 1px solid GrayText; border-radius: 999px; color: GrayText; }
+.pills li.on { color: CanvasText; border-color: Highlight; }
+.providers { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.nav { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; }
+.history .row { width: 100%; display: flex; justify-content: space-between; text-align: left; gap: 8px; }
+.history .row.on { outline: 2px solid Highlight; }
+.history ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.history pre { max-height: 160px; overflow: auto; font-size: 11px; white-space: pre-wrap; }
+.danger { color: #b00020; }
