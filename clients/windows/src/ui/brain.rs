@@ -368,9 +368,19 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     out
 }
 
-/// A WebSocket address the app may connect to: ws:// or wss:// with a host
-/// and a valid port, no fragment.
+/// What Settings says about a brain address it does not accept.
+pub const BRAIN_URL_RULE: &str =
+    "Enter a ws:// address on this PC (127.0.0.1, localhost or [::1]) in Settings > Brain.";
+
+/// A WebSocket address the app may connect to: ws:// on this PC (127.0.0.1,
+/// localhost or [::1]) with a valid port, no user info, no fragment. The
+/// client has no TLS stack and the transport refuses any other host, so a
+/// remote address would send screenshots unencrypted: Settings refuses it.
 pub fn valid_brain_url(value: &str) -> bool {
+    valid_ws_url(value) && local_endpoint_of(value).is_some()
+}
+
+fn valid_ws_url(value: &str) -> bool {
     let v = value.trim();
     if v.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
@@ -378,7 +388,7 @@ pub fn valid_brain_url(value: &str) -> bool {
     let Some((scheme, rest)) = v.split_once("://") else {
         return false;
     };
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "ws" | "wss") || v.contains('#') {
+    if !scheme.eq_ignore_ascii_case("ws") || v.contains('#') {
         return false;
     }
     let authority = rest.split(['/', '?']).next().unwrap_or("");
@@ -409,9 +419,13 @@ fn split_host_port(authority: &str) -> Option<(&str, Option<&str>)> {
 /// Host and port when the brain URL points at this PC (the only case the
 /// app starts a brain).
 pub fn local_endpoint(url: &str) -> Option<(String, u16)> {
-    if !valid_brain_url(url) {
+    if !valid_ws_url(url) {
         return None;
     }
+    local_endpoint_of(url)
+}
+
+fn local_endpoint_of(url: &str) -> Option<(String, u16)> {
     let rest = url.trim().split_once("://")?.1;
     let (host, port) = split_host_port(rest.split(['/', '?']).next()?)?;
     let host = host.to_ascii_lowercase();
@@ -425,6 +439,29 @@ pub fn local_endpoint(url: &str) -> Option<(String, u16)> {
     };
     Some((host, port.and_then(|p| p.parse().ok()).unwrap_or(8765)))
 }
+
+/// The address of the brain the app started, with the literal host it
+/// bound (127.0.0.1, not "localhost"), so the name cannot resolve to another
+/// listener, such as one on [::1], that would relay the owner proof.
+pub fn own_brain_url(url: &str) -> Option<String> {
+    let (host, port) = local_endpoint(url)?;
+    let rest = url.trim().split_once("://")?.1;
+    let tail = &rest[rest.find(['/', '?']).unwrap_or(rest.len())..];
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    Some(format!("ws://{host}:{port}{tail}"))
+}
+
+/// What the app says when another program holds the port of the brain it
+/// would start. That program gets no session (as on the Mac).
+pub fn foreign_listener_note(port: u16) -> String {
+    format!(
+        "Another program is using port {port}, so Freefall did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+    )
+}
+
+/// What the app says when auto-start is on but the brain it started is not
+/// there to prove itself; it opens no session then.
+pub const OWN_BRAIN_MISSING: &str = "The brain Freefall started is not running, so Freefall did not connect. Retry, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain.";
 
 /// `serve` arguments for the brain the app starts.
 pub fn serve_arguments(host: &str, port: u16, provider_spec: &str) -> Vec<String> {
@@ -560,11 +597,26 @@ mod tests {
     #[test]
     fn brain_urls() {
         assert!(valid_brain_url("ws://127.0.0.1:8765/ws"));
-        assert!(valid_brain_url("wss://brain.example.com/ws"));
+        // Only this PC: no TLS here, and the transport refuses other hosts.
+        assert!(!valid_brain_url("wss://brain.example.com/ws"));
+        assert!(!valid_brain_url("ws://brain.lan:8765/ws"));
+        assert!(!valid_brain_url("ws://192.168.1.5:8765/ws"));
+        assert!(!valid_brain_url("wss://127.0.0.1:8765/ws"));
+        assert!(valid_brain_url("ws://localhost:8765/v1/session"));
+        assert!(valid_brain_url("ws://[::1]:8765/v1/session"));
+        assert_eq!(
+            own_brain_url("ws://localhost:9000/v1/session").as_deref(),
+            Some("ws://127.0.0.1:9000/v1/session")
+        );
+        assert_eq!(
+            own_brain_url("ws://[::1]/v1/session").as_deref(),
+            Some("ws://[::1]:8765/v1/session")
+        );
+        assert_eq!(own_brain_url("ws://brain.lan:8765/ws"), None);
         assert!(!valid_brain_url("http://127.0.0.1:8765"));
         assert!(!valid_brain_url("ws://:8765"));
-        assert!(!valid_brain_url("ws://u:p@host/ws"));
-        assert!(!valid_brain_url("ws://host:99999/ws"));
+        assert!(!valid_brain_url("ws://u:p@127.0.0.1/ws"));
+        assert!(!valid_brain_url("ws://127.0.0.1:99999/ws"));
         assert!(!valid_brain_url("ws://[::1/ws"));
         assert!(!valid_brain_url("ws://[::1]extra/ws"));
         assert!(!valid_brain_url("ws://127.0.0.1:8765/ws bad"));

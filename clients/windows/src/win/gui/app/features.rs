@@ -203,7 +203,9 @@ impl App {
         } else {
             0
         };
-        let brain_url = self.settings.brain.clone();
+        // The brain this app started (its address and owner token), or one the
+        // user runs with auto-start off; never another program on its port.
+        let connection = self.brain_connection(false);
         let drive_consent = self.settings.drive_consent;
         let confirmations = Some(self.settings.confirm_risky);
         let drawing_on = self.settings.drawing_on;
@@ -232,6 +234,13 @@ impl App {
                         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
                     }
                 };
+                let (brain_url, owner_token) = match connection {
+                    Ok(c) => c,
+                    Err(note) => {
+                        emit(SessionEvent::Unreachable { note });
+                        return;
+                    }
+                };
                 if let Some((host, port)) = wait {
                     let until = std::time::Instant::now() + App::BRAIN_WAIT;
                     while std::time::Instant::now() < until && !super::listening(&host, port) {
@@ -249,7 +258,8 @@ impl App {
                     pointer_rule,
                     stop,
                 ) {
-                    Ok((cfg, backends, monitor)) => {
+                    Ok((mut cfg, backends, monitor)) => {
+                        cfg.owner_token = owner_token;
                         let voice_cb = Box::new(move |_ts: f64, _seq: u32, pcm: &[u8]| {
                             player.play(pcm.to_vec());
                         });

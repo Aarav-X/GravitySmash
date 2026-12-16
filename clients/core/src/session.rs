@@ -15,6 +15,7 @@ use crate::backend::{AxAction, Backends};
 use crate::draw::{self, DrawSpec};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::owner::{self, OwnerRole};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
@@ -37,6 +38,11 @@ pub struct ClientConfig {
     pub extra_capabilities: Vec<String>,
     /// Pointer takeover tolerance for Drive and Dry-run (Background keeps Standard).
     pub pointer_rule: PointerRule,
+    /// The owner token of the brain this app started (core/src/owner.rs):
+    /// proved, never sent, in session.create, and the brain must prove it
+    /// back in session.created before anything else leaves the client.
+    /// None for a brain the user started: its own settings decide.
+    pub owner_token: Option<String>,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
@@ -54,6 +60,7 @@ impl ClientConfig {
             app_notes: None,
             extra_capabilities: Vec::new(),
             pointer_rule: PointerRule::Standard,
+            owner_token: None,
             platform: platform_of(client_name).map(str::to_string),
         }
     }
@@ -81,6 +88,12 @@ pub enum DrawAction {
 
 /// Handles `Line::Draw` and `Line::ClearInk` for the overlay.
 pub type DrawHandler = Box<dyn FnMut(DrawAction) -> Result<(), String>>;
+
+/// Another program answered on the brain's port without the owner proof.
+pub const UNVERIFIED_BRAIN: &str = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it.";
+/// The brain closed the socket before session.created (a brain started
+/// with an owner token refuses any session without the proof).
+pub const BRAIN_REFUSED: &str = "The brain closed the connection before the session started.";
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -219,13 +232,43 @@ impl<T: Transport> Client<T> {
             confirmations: self.cfg.confirmations,
             platform: self.cfg.platform.clone(),
             app_notes: self.cfg.app_notes,
+            owner_nonce: None,
+            owner_proof: None,
         };
+        let mut create = create;
+        let mut expected = None;
+        if let Some(token) = self.cfg.owner_token.clone() {
+            // Prove the token without sending it, and ask the brain to prove it too.
+            let nonce = owner::random_hex()?;
+            create.owner_proof = Some(owner::proof(&token, OwnerRole::App, &nonce));
+            expected = Some(owner::proof(&token, OwnerRole::Brain, &nonce));
+            create.owner_nonce = Some(nonce);
+        }
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
-                return Ok(c);
+        // Until session.created (and, for the app's own brain, its proof)
+        // nothing the brain sends runs: no command, AX query or confirmation.
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            let text = match self.t.recv(left)? {
+                None | Some(Incoming::Binary(_)) => continue,
+                Some(Incoming::Closed) => return Err(BRAIN_REFUSED.into()),
+                Some(Incoming::Text(t)) => t,
+            };
+            let Ok(BrainEvent::SessionCreated(c)) = BrainEvent::parse(&text) else {
+                continue;
+            };
+            if let Some(want) = &expected
+                && !c
+                    .owner_proof
+                    .as_deref()
+                    .is_some_and(|got| owner::proofs_match(got, want))
+            {
+                self.log
+                    .push("brain did not prove it is the one this app started; closing".into());
+                return Err(UNVERIFIED_BRAIN.into());
             }
+            self.handle(&BrainEvent::SessionCreated(c.clone()))?;
+            return Ok(c);
         }
         Err("no session.created from the brain".into())
     }

@@ -100,6 +100,8 @@ fn client_payloads_fit_the_spec() {
             confirmations: Some(true),
             platform: Some("windows".into()),
             app_notes: Some(true),
+            owner_nonce: Some("n".repeat(64)),
+            owner_proof: Some("0".repeat(64)),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]

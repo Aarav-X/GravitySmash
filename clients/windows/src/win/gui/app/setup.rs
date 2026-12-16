@@ -253,6 +253,16 @@ impl App {
         };
         let spec = brain::spec(&self.settings.provider, &self.settings.model);
         let keys = self.brain_keys();
+        // A fresh owner token per start: the brain serves only the session
+        // that proves it, and proves it back (core/src/owner.rs).
+        let token = match freefall_client_core::owner::random_hex() {
+            Ok(t) => t,
+            Err(e) => {
+                self.brain_failed = true;
+                self.model.brain_note = Some(format!("The brain did not start: {e}"));
+                return false;
+            }
+        };
         let _ = std::fs::create_dir_all(system::data_dir());
         let log = std::fs::File::create(Self::log_path()).ok();
         let err = log.as_ref().and_then(|f| f.try_clone().ok());
@@ -267,6 +277,7 @@ impl App {
                 (!self.settings.voice_language.is_empty()).then_some(self.settings.voice_language.as_str()),
             ))
             .envs(brain::child_environment(&keys))
+            .env(freefall_client_core::owner::OWNER_TOKEN_ENV, &token)
             .creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */)
             // The brain quits when this pipe closes: with the app, even after a crash.
             .stdin(Stdio::piped())
@@ -286,6 +297,8 @@ impl App {
                 self.brain_bundled = bundled;
                 self.brain_port = port;
                 self.brain_secrets = keys.into_iter().map(|(_, v)| v).filter(|v| !v.is_empty()).collect();
+                self.brain_secrets.push(token.clone());
+                self.brain_token = Some(token);
                 true
             }
             Err(e) => {
@@ -305,6 +318,33 @@ impl App {
         self.brain_started = None;
         self.brain_fingerprint = None;
         self.brain_secrets.clear();
+        self.brain_token = None;
+    }
+
+    /// Where a session goes and with which owner token. The brain the app
+    /// started: its literal address and its token, and it must prove the
+    /// token back. With "Start the brain automatically" on, no other program
+    /// on that port gets a session (as on the Mac); a brain the user runs on
+    /// purpose works with it off. `checking`: a connection check, which may
+    /// go on to start the brain when nothing answers.
+    pub(super) fn brain_connection(&self, checking: bool) -> Result<(String, Option<String>), String> {
+        if self.brain.is_some()
+            && let Some(token) = &self.brain_token
+            && let Some(url) = brain::own_brain_url(&self.settings.brain)
+        {
+            return Ok((url, Some(token.clone())));
+        }
+        if self.settings.start_brain
+            && let Some((host, port)) = brain::local_endpoint(&self.settings.brain)
+        {
+            if super::listening(&host, port) {
+                return Err(brain::foreign_listener_note(port));
+            }
+            if !checking {
+                return Err(brain::OWN_BRAIN_MISSING.into());
+            }
+        }
+        Ok((self.settings.brain.clone(), None))
     }
 
     /// Called now and then: did the brain the app started stop? Then say
@@ -319,6 +359,7 @@ impl App {
         self.brain = None;
         self.brain_started = None;
         self.brain_fingerprint = None;
+        self.brain_token = None;
         self.brain_failed = true;
         let tail = read_tail(&Self::log_path(), 4096);
         let why = brain::explain(&tail, self.brain_port, self.brain_bundled);

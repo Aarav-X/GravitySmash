@@ -193,6 +193,9 @@ struct App {
     brain_port: u16,
     /// Key values of that brain, kept out of anything shown.
     brain_secrets: Vec<String>,
+    /// The owner token of the brain the app started (in its environment
+    /// only): proved, never sent, in session.create (core/src/owner.rs).
+    brain_token: Option<String>,
     /// The brain the app started stopped: not again until a retry or a change.
     brain_failed: bool,
     /// Why it stopped, in one sentence (kept over later connection checks).
@@ -451,6 +454,7 @@ unsafe fn setup() -> Result<(), String> {
             brain_bundled: false,
             brain_port: 8765,
             brain_secrets: Vec::new(),
+            brain_token: None,
             brain_failed: false,
             brain_why: None,
             checks_tx,
@@ -1005,21 +1009,28 @@ impl App {
     fn check_brain(&mut self) {
         if !crate::ui::brain::valid_brain_url(&self.settings.brain) {
             self.model.status = Status::Unreachable;
-            self.model.brain_note = Some("Enter a valid ws:// or wss:// address in Settings > Brain.".into());
+            self.model.brain_note = Some(crate::ui::brain::BRAIN_URL_RULE.into());
             self.relayout_pages();
             return;
         }
+        let (brain, token) = match self.brain_connection(true) {
+            Ok(c) => c,
+            Err(why) => {
+                self.model.status = Status::Unreachable;
+                self.model.brain_note = Some(why);
+                self.relayout_pages();
+                self.relayout();
+                return;
+            }
+        };
         self.model.apply(SessionEvent::Connecting, self.now(), unix_now());
         let tx = self.sender.clone();
         let hwnd = self.popover.0 as isize;
-        let brain = self.settings.brain.clone();
         std::thread::spawn(move || {
             let (backends, _) = freefall_client_core::fakes::backends(None);
-            let e = worker::check(
-                ClientConfig::new(crate::CLIENT_NAME),
-                || WsTransport::connect(&brain, Duration::from_secs(3)),
-                backends,
-            );
+            let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
+            cfg.owner_token = token;
+            let e = worker::check(cfg, || WsTransport::connect(&brain, Duration::from_secs(3)), backends);
             let _ = tx.send(e);
             // SAFETY: as in start_task.
             unsafe {
@@ -1128,15 +1139,16 @@ impl App {
     fn recheck_later(&self) {
         let hwnd = self.popover.0 as isize;
         let tx = self.sender.clone();
-        let brain = self.settings.brain.clone();
+        // Only while the brain the app started loads: always ours, with its token.
+        let brain =
+            crate::ui::brain::own_brain_url(&self.settings.brain).unwrap_or_else(|| self.settings.brain.clone());
+        let token = self.brain_token.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(2));
             let (backends, _) = freefall_client_core::fakes::backends(None);
-            let e = worker::check(
-                ClientConfig::new(crate::CLIENT_NAME),
-                || WsTransport::connect(&brain, Duration::from_secs(3)),
-                backends,
-            );
+            let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
+            cfg.owner_token = token;
+            let e = worker::check(cfg, || WsTransport::connect(&brain, Duration::from_secs(3)), backends);
             let _ = tx.send(e);
             // SAFETY: as in start_task.
             unsafe {

@@ -201,6 +201,13 @@ pub struct SessionCreate {
     pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
+    /// The app that started the brain proves its owner token with a fresh
+    /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce)
+    /// (core/src/owner.rs); the token itself never crosses the socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -336,6 +343,10 @@ pub struct SessionCreated {
     pub routines: Option<bool>,
     #[serde(default)]
     pub voice_local: Option<bool>,
+    /// Only to the session that proved the owner token: the brain's half,
+    /// HMAC-SHA256(token, "freefall owner brain\n" + nonce).
+    #[serde(default)]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

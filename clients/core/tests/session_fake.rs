@@ -899,3 +899,49 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn nothing_the_brain_sends_before_session_created_runs() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, handles) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c1", "line": "type \"x\"", "seq": 1}]}),
+    );
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(brain.idle(), "no results for commands sent before session.created");
+    assert!(handles.posted.borrow().is_empty());
+}
+
+#[test]
+fn the_owner_token_is_proved_and_never_sent() {
+    use freefall_client_core::owner::{OwnerRole, proof};
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _) = fakes::backends(None);
+    let token = "t".repeat(64);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.owner_token = Some(token.clone());
+    let mut brain = Brain(brain_end);
+    // A listener on the port that answers without the brain's proof.
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2", "owner_proof": "0".repeat(64)}),
+    );
+    let mut c = Client::new(cfg, client_end, backends);
+    assert!(c.start(Duration::from_secs(1)).is_err());
+    let create = brain.expect("session.create");
+    assert!(
+        !create.to_string().contains(&token),
+        "the token itself never crosses the socket"
+    );
+    let nonce = create["owner_nonce"].as_str().unwrap().to_string();
+    assert_eq!(create["owner_proof"], json!(proof(&token, OwnerRole::App, &nonce)));
+    assert!(brain.idle(), "nothing else goes to an unverified brain");
+}
