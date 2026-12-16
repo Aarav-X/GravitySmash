@@ -13,7 +13,7 @@ import pytest
 
 from freefall import config
 from freefall.cli import build_parser
-from freefall.config import Config, ConfigError, load_config
+from freefall.config import INTERNAL_FIELDS, Config, ConfigError, load_config
 
 # The settings whose generated sample would fall outside their own range or
 # whose type needs a shape: (environment value, TOML value, expected field).
@@ -62,7 +62,10 @@ def toml_literal(value):
     return str(value)
 
 
-SETTINGS = [f for f in fields(Config()) if f.name not in TABLES]
+# Every setting a person can set. INTERNAL_FIELDS is the repo's own list of
+# fields the loader writes (which settings were named, which local keepers
+# apply): they are answers, not settings, so they take no env var or key.
+SETTINGS = [f for f in fields(Config()) if f.name not in TABLES and f.name not in INTERNAL_FIELDS]
 
 
 def empty_config(tmp_path):
