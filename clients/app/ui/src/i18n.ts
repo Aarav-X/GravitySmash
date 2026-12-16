@@ -24,3 +24,8 @@ export function setLang(l: Lang): void {
   lang.value = l
   if (typeof document !== 'undefined') document.documentElement.lang = l
 }
+
+/** `{s}`-style placeholders. */
+export function format(key: string, vars: Record<string, string | number>): string {
+  return t(key).replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
+}

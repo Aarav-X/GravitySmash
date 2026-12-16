@@ -5,6 +5,7 @@ import AskBox from './components/AskBox.vue'
 import BrainLine from './components/BrainLine.vue'
 import KeysPanel from './components/KeysPanel.vue'
 import ModeSwitch from './components/ModeSwitch.vue'
+import ScopePicker from './components/ScopePicker.vue'
 import TaskList from './components/TaskList.vue'
 import { langFromLocale, setLang, t } from './i18n'
 import type { BrainStatus, ModeName, TaskInfo } from './types'
@@ -19,6 +20,8 @@ const tasks = ref<TaskInfo[]>([])
 const brain = ref<BrainStatus>({ state: 'checking' })
 const error = ref<{ key: string; detail: string | null } | null>(null)
 const showKeys = ref(false)
+const scope = ref<'screen' | 'app'>('screen')
+const appName = ref('')
 const unlisten: Array<() => void> = []
 
 function upsert(task: TaskInfo) {
@@ -29,8 +32,13 @@ function upsert(task: TaskInfo) {
 
 async function ask(text: string) {
   error.value = null
+  // Background mode acts inside one app: the app must be chosen first.
+  if (mode.value === 'background' && !(scope.value === 'app' && appName.value)) {
+    error.value = { key: 'error.pick_app', detail: null }
+    return
+  }
   try {
-    await props.api.ask(text, mode.value)
+    await props.api.ask(text, mode.value, scope.value === 'app' && appName.value ? appName.value : null)
   } catch (e) {
     const err = asAppError(e)
     error.value = { key: 'error.' + err.code, detail: err.detail }
@@ -66,6 +74,7 @@ onBeforeUnmount(() => unlisten.forEach((f) => f()))
       {{ t(error.key) }}<template v-if="error.detail"> <small>{{ error.detail }}</small></template>
     </p>
     <ModeSwitch v-model="mode" :modes="modes" :gated="gated" />
+    <ScopePicker v-model:scope="scope" v-model:app="appName" :api="props.api" />
     <KeysPanel v-if="showKeys" :api="props.api" />
     <TaskList :tasks="tasks" @stop="(id) => props.api.stopTask(id)" />
     <BrainLine :status="brain" @retry="retry" />

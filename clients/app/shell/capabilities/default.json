@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The popover window: its own commands and event listening. No fs, shell, http, opener or window control from the webview.",
-  "windows": ["popover"],
+  "windows": [
+    "popover"
+  ],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
@@ -13,6 +15,7 @@
     "allow-brain-status",
     "allow-key-status",
     "allow-key-set",
-    "allow-key-remove"
+    "allow-key-remove",
+    "allow-list-apps"
   ]
 }

@@ -10,6 +10,9 @@ fn main() {
         "key_status",
         "key_set",
         "key_remove",
+        "list_apps",
+        "confirm_answer",
+        "overlay_model",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app)).expect("tauri build");
 }

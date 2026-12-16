@@ -24,6 +24,37 @@
         "skipTaskbar": true,
         "alwaysOnTop": true,
         "focus": true
+      },
+      {
+        "label": "overlay",
+        "title": "Freefall overlay",
+        "url": "overlay.html",
+        "width": 1280,
+        "height": 800,
+        "x": 0,
+        "y": 0,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "visible": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focus": false,
+        "focusable": false
+      },
+      {
+        "label": "pill",
+        "title": "Freefall confirm",
+        "url": "pill.html",
+        "width": 460,
+        "height": 150,
+        "resizable": false,
+        "decorations": false,
+        "visible": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focus": true
       }
     ],
     "security": {
@@ -35,6 +66,10 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ]
   }
 }

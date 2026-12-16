@@ -21,6 +21,7 @@ function fakeApi(over: Partial<Api> = {}) {
     keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: false })),
     keySet: vi.fn(async () => {}),
     keyRemove: vi.fn(async () => {}),
+    listApps: vi.fn(async () => [{ name: 'firefox', pid: 11 }, { name: 'gedit', pid: 12 }]),
     onTask: vi.fn(async (f) => { onTask = f; return () => {} }),
     onBrain: vi.fn(async (f) => { onBrain = f; return () => {} }),
     ...over,
@@ -38,7 +39,7 @@ describe('App', () => {
     await w.get('[data-mode="guide"]').trigger('click')
     await w.get('input[type="text"]').setValue('open settings')
     await w.get('form').trigger('submit')
-    expect(api.ask).toHaveBeenCalledWith('open settings', 'guide')
+    expect(api.ask).toHaveBeenCalledWith('open settings', 'guide', null)
   })
 
   it('shows task updates from the backend and Stop calls stop_task', async () => {
@@ -112,5 +113,48 @@ describe('App', () => {
     await flushPromises()
     expect(api.keySet).toHaveBeenCalledWith('OPENAI_API_KEY', '<TEST_KEY>')
     expect((w.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('Private mode: picks one app and sends it with the request', async () => {
+    const { api } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.get('input[value="app"]').setValue(true)
+    await flushPromises()
+    expect(api.listApps).toHaveBeenCalled()
+    await w.get('select').setValue('gedit')
+    await w.get('input[type="text"]').setValue('type hello')
+    await w.get('form').trigger('submit')
+    expect(api.ask).toHaveBeenCalledWith('type hello', 'dry-run', 'gedit')
+  })
+
+  it('Whole screen sends no app', async () => {
+    const { api } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.get('input[type="text"]').setValue('hi')
+    await w.get('form').trigger('submit')
+    expect(api.ask).toHaveBeenCalledWith('hi', 'dry-run', null)
+  })
+
+  it('Background mode needs an app first and says so, without asking the backend', async () => {
+    const { api } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.get('[data-mode="background"]').trigger('click')
+    await w.get('input[type="text"]').setValue('hi')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.ask).not.toHaveBeenCalled()
+    expect(w.get('[role="alert"]').text()).toContain('Background mode needs one app')
+  })
+
+  it('shows the reason when the app list is not available', async () => {
+    const { api } = fakeApi({ listApps: vi.fn(async () => { throw { code: 'backend', detail: 'needs X11' } }) } as Partial<Api>)
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.get('input[value="app"]').setValue(true)
+    await flushPromises()
+    expect(w.text()).toContain('needs X11')
   })
 })
