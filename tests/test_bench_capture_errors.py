@@ -16,7 +16,7 @@ from freefall.types import DisplayGeometry
 def bench(monkeypatch):
     grab = Mock(return_value=Image.new("RGB", (64, 48)))
     encode = Mock(wraps=gate.encode_jpeg)
-    ping = AsyncMock(return_value="ok")
+    ping = AsyncMock(return_value=(True, "ok"))
     monkeypatch.setattr(cli, "load_config", lambda *_: cli.Config())
     monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 64, 48))
     monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="mss", grab=grab))
