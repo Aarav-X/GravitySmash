@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from io import BytesIO
 
 import pytest
@@ -13,6 +13,7 @@ from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.server.session import HEADER, Session
 from freefall.tasks.queue import RequestQueue, follow_up
+from test_routines import app, send_plan
 
 
 def event(kind, **data):
@@ -158,6 +159,33 @@ def test_instant_then_planner(monkeypatch):
             assert [t.title for t in s.tasks.list("done")] == ["scroll down", "check calendar"]
 
     asyncio.run(run())
+
+
+def test_queued_routine_asks_again_and_denial_pauses_the_queue(monkeypatch, tmp_path):
+    async def run(store):
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            s = client.session
+            s.queue = RequestQueue(store)
+            await client.register(send_plan())
+            client.approve = None
+            await client.receive("input.text.append", text="run weekly report")
+            first = s.job
+            await asyncio.wait_for(client.blocked.wait(), 2)
+            await client.receive("input.text.append", text="then run weekly report")
+            await client.receive("input.text.append", text="then check calendar")
+            # Approve only the first run. The queued replay must ask for itself.
+            client.approve = False
+            confirm = client.data("confirm.request")[0]
+            await client.receive("confirm.reply", confirm_id=confirm["confirm_id"], approved=True)
+            await first
+            await s.job
+            assert len(client.data("confirm.request")) == 2
+            assert client.lines == ["press #3"]
+            assert s.stopped == {2} and s.queue.paused
+            assert [r.text for r in s.queue.pending()] == ["check calendar"]
+
+    with closing(sqlite3.connect(":memory:")) as store:
+        asyncio.run(run(store))
 
 
 def test_guard_blocks_handoff(monkeypatch):
