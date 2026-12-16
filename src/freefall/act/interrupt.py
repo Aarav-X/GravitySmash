@@ -36,6 +36,10 @@ class UserInputMonitor:
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        # One start and one stop at a time, and a stop that lands before the tap
+        # thread has a run loop: it then never runs one (see _run_quartz).
+        self._lifecycle = threading.Lock()
+        self._stopping = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
@@ -119,13 +123,32 @@ class UserInputMonitor:
             return
         holder["tap"] = tap
         src = Q.CFMachPortCreateRunLoopSource(None, tap, 0)
-        self._loop = Q.CFRunLoopGetCurrent()
-        Q.CFRunLoopAddSource(self._loop, src, Q.kCFRunLoopCommonModes)
-        Q.CGEventTapEnable(tap, True)
+        loop = Q.CFRunLoopGetCurrent()
+        Q.CFRunLoopAddSource(loop, src, Q.kCFRunLoopCommonModes)
+        with self._lifecycle:
+            if self._stopping.is_set():
+                # stop() ran while the tap was being made: running a loop now
+                # would listen for the life of the process, since nobody is
+                # left to stop it.
+                self._ready.set()
+                return
+            self._loop = loop
+            Q.CGEventTapEnable(tap, True)
         self._ready.set()
         Q.CFRunLoopRun()
+        with self._lifecycle:
+            if self._loop is loop:
+                self._loop = None
 
     def start(self) -> "UserInputMonitor":
+        # One tap at a time: a second start() replaces the first instead of
+        # leaving it listening, and it reports its own startup result.
+        if self._thread is not None and self._thread.is_alive():
+            self.stop()
+        self.error = None
+        self._ready.clear()
+        self._stopping.clear()
+        self._loop = None
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
         self._thread.start()
         if not self._ready.wait(2.0):
@@ -138,8 +161,17 @@ class UserInputMonitor:
 
             stop_hook(self)
             return
-        if self._loop is not None:
+        # Like stop_hook on Windows: stop the loop, then wait for the thread and
+        # clear it, so no tap outlives the run that started it and a later
+        # start() cannot leave two of them listening. A tap thread still making
+        # the tap has no loop yet; _stopping tells it not to run one.
+        self._stopping.set()
+        with self._lifecycle:
+            loop, self._loop = self._loop, None
+        if loop is not None:
             import Quartz as Q
 
-            Q.CFRunLoopStop(self._loop)
-            self._loop = None
+            Q.CFRunLoopStop(loop)
+        thread, self._thread = self._thread, None
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
