@@ -129,6 +129,33 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
+/// Password fields are drawn black this far past their bounds, so a caret,
+/// a focus ring or a "show password" glyph at the edge stays hidden too.
+pub const SECRET_PAD: f64 = 4.0;
+
+/// Paint `secrets` (global pixels) black in `img`, whose top-left pixel is at
+/// global `origin`. Done before the frame is encoded, so a password field
+/// never leaves the PC (as the Mac app's SecureFieldMask).
+pub fn black_out(img: &mut Bgra, origin: [f64; 2], secrets: &[[f64; 4]]) {
+    for r in secrets {
+        let local = [
+            r[0] - origin[0] - SECRET_PAD,
+            r[1] - origin[1] - SECRET_PAD,
+            r[2] + 2.0 * SECRET_PAD,
+            r[3] + 2.0 * SECRET_PAD,
+        ];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px[..3].fill(0);
+            }
+        }
+    }
+}
+
 /// Scale down to at most `max_width` wide (box filter), keeping the aspect.
 pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     if src.width <= max_width {
@@ -441,5 +468,29 @@ mod tests {
         assert!(capture_unavailable(Some(7), Ok(false)).unwrap().contains("1903"));
         let why = capture_unavailable(Some(7), Err("0x80070424".into())).unwrap();
         assert!(why.contains("0x80070424") && !why.contains("1903"), "{why}");
+    }
+
+    #[test]
+    fn password_fields_are_blacked_out_with_a_margin() {
+        let mut img = Bgra {
+            width: 40,
+            height: 20,
+            data: vec![255; 40 * 20 * 4],
+        };
+        // A field at global (110, 105), 10x4; the image starts at (100, 100).
+        black_out(&mut img, [100.0, 100.0], &[[110.0, 105.0, 10.0, 4.0]]);
+        let px = |img: &Bgra, x: u32, y: u32| img.data[((y * 40 + x) * 4) as usize];
+        assert_eq!(px(&img, 10, 5), 0); // inside
+        assert_eq!(px(&img, 6, 1), 0); // inside the margin
+        assert_eq!(px(&img, 5, 1), 255); // outside it
+        assert_eq!(px(&img, 24, 13), 255);
+        assert_eq!(px(&img, 23, 12), 0);
+        // Off the image: nothing breaks, nothing changes.
+        black_out(
+            &mut img,
+            [100.0, 100.0],
+            &[[500.0, 500.0, 10.0, 10.0], [f64::NAN, 0.0, 1.0, 1.0]],
+        );
+        assert_eq!(px(&img, 30, 2), 255);
     }
 }
