@@ -354,16 +354,6 @@ import Testing
         #expect(logged.contains("cmd c1: Blocked by Slack"))
     }
 
-    @Test func keychainInsertOnlyWhenMissing() {
-        var inserts = 0
-        func insert() -> OSStatus { inserts += 1; return errSecSuccess }
-        #expect(!KeychainWrite.save(update: { errSecAuthFailed }, insert: insert))
-        #expect(KeychainWrite.save(update: { errSecSuccess }, insert: insert))
-        #expect(inserts == 0)
-        #expect(KeychainWrite.save(update: { errSecItemNotFound }, insert: insert))
-        #expect(inserts == 1)
-    }
-
     @MainActor @Test func stopCancelsWaitAndQueue() async throws {
         let s = ClientSession(config: SessionConfig())
         var results = [String]()

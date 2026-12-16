@@ -8,7 +8,7 @@ public enum BrainLaunch {
     public struct Provider: Equatable, Sendable {
         public let name: String  // shown in the UI and stored in UserDefaults
         public let vendor: String  // brain spec prefix
-        public let keyAccount: String?  // Keychain account = env var name
+        public let keyAccount: String?  // key file account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
@@ -40,6 +40,8 @@ public enum BrainLaunch {
     }
 
     public static let providers: [Provider] = [
+        Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
+                 defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "google/gemini-3.1-flash-lite", keyHint: "One key for many models: openrouter.ai/keys"),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
@@ -48,8 +50,6 @@ public enum BrainLaunch {
                  defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
         Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
-        Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
-                 defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -58,14 +58,14 @@ public enum BrainLaunch {
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
+    /// Every key account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
     /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
+    /// in the local key file.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
@@ -79,7 +79,7 @@ public enum BrainLaunch {
     }
 
     /// Environment for the brain the app starts: the app's own environment,
-    /// plus the Keychain keys (child process only; never arguments, files or
+    /// plus the local key file keys (child process only; never arguments, files or
     /// the WebSocket), plus the key names (never values) so the brain can say
     /// where its key came from, plus the exit-with-app switch: the brain quits
     /// when the app closes its stdin, so a crashed app never leaves a brain

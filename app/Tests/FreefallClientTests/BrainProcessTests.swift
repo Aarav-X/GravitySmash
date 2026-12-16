@@ -112,7 +112,7 @@ import Testing
         var asked = false
         #expect(ensure(b, port: port, spec: "openrouter:x/y", keys: { asked = true; return ["OPENROUTER_API_KEY": Self.syntheticKey] })
             == .alreadyRunning)
-        #expect(!asked, "the Keychain must not even be read for a brain we did not start")
+        #expect(!asked, "the key file must not even be read for a brain we did not start")
         #expect(!b.running && b.process == nil)
         // A remote brain: same.
         #expect(ensure(b, url: "wss://brain.example.com/v1/session", spec: "openrouter:x/y",
@@ -134,19 +134,19 @@ import Testing
         #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func keychainKeyReachesTheChildOnly() throws {
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func keyFileKeyReachesTheChildOnly() throws {
         let b = repoBrain("key")
         let port = freePort()
-        // The injected reader stands in for the Keychain.
+        // The injected reader stands in for the local key file.
         let reader: (String) -> String? = { $0 == "OPENROUTER_API_KEY" ? Self.syntheticKey : nil }
         let accounts = BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: LiveProviders.appDefault)
         let out = ensure(b, port: port, spec: "openrouter:google/gemini-3.1-flash-lite",
-                         keys: { KeychainStore.keys(for: accounts, read: reader) })
+                         keys: { KeyStore.keys(for: accounts, read: reader) })
         #expect(out == .started, "log: \(b.logTail())")
         let pid = try #require(b.process?.processIdentifier)
         // The brain found the key in its environment and says so by name.
         let log = b.logTail()
-        #expect(log.contains("uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"), "log: \(log)")
+        #expect(log.contains("uses OPENROUTER_API_KEY, from Freefall.app (local key file)"), "log: \(log)")
         // Never in the log, never in ps-visible arguments.
         #expect(!log.contains(Self.syntheticKey))
         let argv = arguments(of: pid)
@@ -213,26 +213,29 @@ import Testing
     }
 }
 
-/// Real Keychain round trip on a throwaway service. Opt in with
-/// FREEFALL_KEYCHAIN_TESTS=1 (it writes to the login Keychain, then deletes).
-@Suite(.serialized) struct KeychainStoreTests {
-    static var enabled: Bool { ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_TESTS"] == "1" }
+/// Real key-file round trip at a throwaway path. Opt in with
+/// FREEFALL_KEY_STORE_TESTS=1 (it writes a temporary file, then deletes it).
+@Suite(.serialized) struct KeyStoreTests {
+    static var enabled: Bool { ProcessInfo.processInfo.environment["FREEFALL_KEY_STORE_TESTS"] == "1" }
 
-    @Test(.enabled(if: KeychainStoreTests.enabled)) func roundTripOnATestService() {
-        let saved = KeychainStore.service
-        KeychainStore.service = "ai.freefall.test.\(UUID().uuidString)"
-        defer { KeychainStore.service = saved }
+    @Test(.enabled(if: KeyStoreTests.enabled)) func roundTripOnATestService() {
+        let saved = KeyStore.filePath
+        KeyStore.filePath = NSTemporaryDirectory() + "ai.freefall.test.\(UUID().uuidString).json"
+        defer {
+            try? FileManager.default.removeItem(atPath: KeyStore.filePath)
+            KeyStore.filePath = saved
+        }
         let account = "OPENROUTER_API_KEY"
-        #expect(!KeychainStore.has(account: account))
-        #expect(KeychainStore.save("sk-or-v1-synthetic-roundtrip", account: account))
-        #expect(KeychainStore.has(account: account))
-        #expect(KeychainStore.keys(for: [account, "OPENAI_API_KEY"]) == [account: "sk-or-v1-synthetic-roundtrip"])
-        #expect(KeychainStore.delete(account: account))
-        #expect(!KeychainStore.has(account: account))
+        #expect(!KeyStore.has(account: account))
+        #expect(KeyStore.save("sk-or-v1-synthetic-roundtrip", account: account))
+        #expect(KeyStore.has(account: account))
+        #expect(KeyStore.keys(for: [account, "OPENAI_API_KEY"]) == [account: "sk-or-v1-synthetic-roundtrip"])
+        #expect(KeyStore.delete(account: account))
+        #expect(!KeyStore.has(account: account))
     }
 
     @Test func keysSkipsMissingAndEmpty() {
         let read: (String) -> String? = { ["A": "x", "B": ""][$0] }
-        #expect(KeychainStore.keys(for: ["A", "B", "C"], read: read) == ["A": "x"])
+        #expect(KeyStore.keys(for: ["A", "B", "C"], read: read) == ["A": "x"])
     }
 }

@@ -122,7 +122,7 @@ struct HistoryView: View {
         return s
     }
 
-    static let clockNames = ["See", "Send", "Think", "Act", "App", "Check"]
+    static let clockNames = ["See", "Send", "Think", "Act", "App", "Check"].map { String(localized: String.LocalizationValue($0)) }
     static let clockColors: [Color] = [P.ink3, P.ink3.opacity(0.5), P.canopy, P.canopyHi.opacity(0.6), P.sky, P.sky.opacity(0.45)]
 
     var legend: some View {

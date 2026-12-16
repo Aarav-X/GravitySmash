@@ -1,0 +1,6 @@
+/* Freefall permission prompts in Simplified Chinese */
+"CFBundleDisplayName" = "Freefall";
+"NSScreenCaptureUsageDescription" = "Freefall 需要查看你的屏幕，以便了解你询问的内容并核对它的操作结果。";
+"NSMicrophoneUsageDescription" = "按住说话键时，Freefall 会聆听你的语音，方便你用语音下达指令。";
+"NSAppleEventsUsageDescription" = "当你要求 Freefall 控制 Mac 上的应用时，它会使用 Apple 事件。";
+"NSAccessibilityUsageDescription" = "Freefall 需要辅助功能权限来替你点击按钮、输入文字，并且在你触碰鼠标或键盘时立即停止。";

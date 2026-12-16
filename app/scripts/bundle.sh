@@ -65,6 +65,10 @@ make_app() {
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi
+  # Localized resources (e.g. zh-Hans.lproj/Localizable.strings, InfoPlist.strings).
+  for lproj in Resources/*.lproj; do
+    [ -d "$lproj" ] && cp -R "$lproj" "$app/Contents/Resources/"
+  done
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
     sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"

@@ -14,7 +14,7 @@ import SwiftUI
 /// waiting first-run dry run starts: the app starts its own brain (the bundled
 /// one in a DMG build) on a free loopback port and waits for the scripted plan
 /// to finish. Settings live in a
-/// throwaway defaults suite, history is off, no Keychain item is read, and the
+/// throwaway defaults suite, history is off, no key file is read, and the
 /// session runs without screen capture or the input tap (it sends plain gray
 /// frames, which the scripted Demo model never looks at), so no permission is
 /// asked, nothing on screen is recorded, and nothing is clicked or typed

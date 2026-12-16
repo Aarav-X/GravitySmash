@@ -38,7 +38,7 @@ import Testing
 
 @MainActor
 func onboardingState() -> AppState {
-    KeychainStore.service = "ai.freefall.onboarding-tests"  // never the real keys
+    KeyStore.filePath = NSTemporaryDirectory() + "ai.freefall.onboarding-tests.\(UUID().uuidString).json"  // never the real keys
     let suite = "ai.freefall.app.onboarding-tests"
     let store = UserDefaults(suiteName: suite)!  // never the real settings
     store.removePersistentDomain(forName: suite)

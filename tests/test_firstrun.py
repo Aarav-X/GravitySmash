@@ -137,7 +137,7 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
     notes = serve_notes(Config(provider="openrouter:x/y", decider="local"))
-    assert notes == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (Keychain)"]
+    assert notes == ["model openrouter:x/y uses OPENROUTER_API_KEY, from Freefall.app (local key file)"]
     assert not any("sk-or" in n for n in notes)
     monkeypatch.delenv("FREEFALL_APP_KEYS")
     assert serve_notes(Config(provider="openrouter:x/y", decider="local"))[0].endswith("from this environment")
@@ -153,46 +153,49 @@ def test_serve_without_key_says_who_should_supply_it(monkeypatch):
 
 
 class _Run:
-    def __init__(self, provider, has_key):
-        self.provider, self.has_key, self.calls = provider, has_key, []
+    def __init__(self, provider):
+        self.provider, self.calls = provider, []
 
     def __call__(self, argv):
         from types import SimpleNamespace
 
         self.calls.append(argv)
-        if argv[0].endswith("defaults"):
-            return SimpleNamespace(returncode=0 if self.provider else 1, stdout=(self.provider or "") + "\n")
-        return SimpleNamespace(returncode=0 if self.has_key else 44, stdout="")
+        return SimpleNamespace(returncode=0 if self.provider else 1, stdout=(self.provider or "") + "\n")
 
 
-def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
+def test_doctor_names_the_selected_model_and_its_key(monkeypatch, tmp_path):
     _clear_keys(monkeypatch)
-    monkeypatch.setenv("FREEFALL_KEYCHAIN_SERVICE", "ai.freefall.test")
-    run = _Run("OpenRouter", True)
+    key_file = tmp_path / "app-keys.json"
+    monkeypatch.setenv("FREEFALL_KEY_STORE_PATH", str(key_file))
+    key_file.write_text(json.dumps({"OPENROUTER_API_KEY": FAKE_OR_KEY}), encoding="utf-8")
+    run = _Run("OpenRouter")
     app = app_selection(run)
     assert app == ("OpenRouter", True)
-    keychain_call = run.calls[1]
-    assert keychain_call[:2] == ["/usr/bin/security", "find-generic-password"]
-    assert "-w" not in keychain_call and "-g" not in keychain_call  # never reads the secret
-    assert keychain_call[keychain_call.index("-s") + 1] == "ai.freefall.test"
+    assert [c[:2] for c in run.calls] == [["/usr/bin/defaults", "read"]]  # never runs `security` for a key
     lines = selected_key_report(Config(provider="openrouter:x/y"), *app)
     assert lines[0] == (
         "Selected model: openrouter:x/y. FAIL: its key OPENROUTER_API_KEY is NOT set in this terminal, "
         "so every request to a brain started here fails."
     )
-    assert "saved in the Keychain" in lines[1] and "only to the brain the app starts" in lines[1]
+    assert "saved in Freefall's local key file" in lines[1] and "only to the brain the app starts" in lines[1]
 
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
-    lines = selected_key_report(Config(provider="openrouter:x/y"), *app_selection(_Run("OpenRouter", False)))
+    key_file.write_text("{}", encoding="utf-8")
+    lines = selected_key_report(Config(provider="openrouter:x/y"), *app_selection(_Run("OpenRouter")))
     assert "available here (from $OPENROUTER_API_KEY)" in lines[0]
     assert "no OPENROUTER_API_KEY is saved in the app" in lines[1]
     assert not any("sk-or" in line for line in lines)
 
-    assert selected_key_report(Config(provider="fake:demo"), *app_selection(_Run("Demo", True))) == [
+    key_file.write_text("not json", encoding="utf-8")
+    assert app_selection(_Run("OpenRouter")) == ("OpenRouter", None)
+    lines = selected_key_report(Config(provider="openrouter:x/y"), "OpenRouter", None)
+    assert "could not read the local key file for OPENROUTER_API_KEY" in lines[1]
+
+    assert selected_key_report(Config(provider="fake:demo"), *app_selection(_Run("Demo"))) == [
         "Selected model: fake:demo (needs no key)",
         "Freefall.app uses Demo, which needs no key.",
     ]
-    assert app_selection(_Run(None, True)) == (None, None)  # app never opened
+    assert app_selection(_Run(None)) == (None, None)  # app never opened
 
 
 def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):

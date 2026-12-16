@@ -5,7 +5,7 @@ import FreefallCore
 /// Starts the local brain when nothing listens on the brain port, and stops it
 /// when the app quits. Keys come in as environment variables for the child
 /// only (never arguments, files, logs or the WebSocket), and are read from the
-/// Keychain only when this class starts or checks its own brain: a brain
+/// key file only when this class starts or checks its own brain: a brain
 /// someone else runs never gets them. Output goes to
 /// ~/Library/Logs/Freefall/brain.log. The child exits when the app goes away
 /// (its stdin closes), so a crash never leaves a brain with stale keys behind.
@@ -81,7 +81,7 @@ public final class BrainProcess {
 
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
-    /// the spec or a key changed. `keys` (the Keychain read) is called only for
+    /// the spec or a key changed. `keys` (the key file read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
     /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
     public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
