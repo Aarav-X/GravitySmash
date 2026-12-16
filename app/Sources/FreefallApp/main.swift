@@ -97,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.show("disclosure")
         }
 
+        // macOS's own permission alerts open System Settings too: the drag card follows them.
+        PermissionWatcher.shared.install()
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         registerShortcuts()

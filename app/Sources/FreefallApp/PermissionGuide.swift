@@ -4,29 +4,24 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// A privacy setting Freefall needs, named by its System Settings pane.
-enum PermissionKind: String, CaseIterable {
-    case microphone = "Privacy_Microphone"
-    case screen = "Privacy_ScreenCapture"
-    case accessibility = "Privacy_Accessibility"
-
-    /// Screen Recording and Accessibility take an app dropped on their list and add it
-    /// switched on. The Microphone list takes no drops; there the card points at the switch.
-    var takesDrop: Bool { self != .microphone }
-
+/// What the app knows about each privacy setting (the list and its order live in
+/// FreefallCore's PermissionKind).
+extension PermissionKind {
     var granted: Bool {
         switch self {
         case .microphone: return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case .screen: return CGPreflightScreenCaptureAccess()
         case .accessibility: return AXIsProcessTrusted()
+        case .inputMonitoring: return CGPreflightListenEventAccess()
         }
     }
 
     var why: String {
         switch self {
         case .microphone: return "So Freefall hears what you ask it"
-        case .screen: return "So Freefall sees where to click"
+        case .screen: return "So Freefall can see your screen"
         case .accessibility: return "So Freefall can click and type for you"
+        case .inputMonitoring: return "Freefall reopens once it is on"
         }
     }
 
@@ -35,13 +30,14 @@ enum PermissionKind: String, CaseIterable {
         case .microphone: return "Freefall can hear you"
         case .screen: return "Freefall can see your screen"
         case .accessibility: return "Freefall can use your apps"
+        case .inputMonitoring: return "Freefall can hear the talk keys"
         }
     }
 
     /// What is left after a drop, while macOS has not reported the grant yet.
     var afterDrop: String {
         switch self {
-        case .screen: return "If macOS asks, choose Quit & Reopen"
+        case .screen, .inputMonitoring: return "If macOS asks, choose Quit & Reopen"
         case .accessibility, .microphone: return "If its switch is off, switch it on"
         }
     }
@@ -56,6 +52,8 @@ enum PermissionKind: String, CaseIterable {
             if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         case .accessibility:
             if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
+        case .inputMonitoring:
+            if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
         }
     }
 }
@@ -108,7 +106,7 @@ final class PermissionGuide {
         lastLook = .distantPast
         askedSystem = false
         grantedAt = model.phase == .granted ? started : nil
-        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(kind.rawValue)") {
+        if let u = URL(string: kind.settingsURL) {
             NSWorkspace.shared.open(u)
         }
         makePanels()
@@ -118,6 +116,9 @@ final class PermissionGuide {
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
+
+    /// A card is up (or waiting for the Settings window to show it).
+    var isActive: Bool { timer != nil }
 
     func stop() {
         timer?.invalidate()
@@ -247,6 +248,80 @@ final class PermissionGuide {
         guard let q = PermissionGuideLayout.settingsWindow(in: windows, pid: app.processIdentifier),
               let main = NSScreen.screens.first else { return nil }
         return PermissionGuideLayout.appKitRect(fromQuartz: q, mainScreenHeight: main.frame.height)
+    }
+}
+
+/// macOS asks for a permission by itself (the keystroke tap, Screen Recording, Accessibility),
+/// and its alert's Open System Settings button goes straight to the list. Whenever System
+/// Settings comes forward while Freefall still misses a permission and no card is up, the
+/// card for it appears, as if Freefall's own button had been clicked (`PermissionWatch.card`).
+final class PermissionWatcher {
+    static let shared = PermissionWatcher()
+    private var observer: NSObjectProtocol?
+    private var look: Timer?
+
+    func install() {
+        guard observer == nil else { return }
+        observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] n in
+            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard app?.bundleIdentifier == PermissionGuide.settingsBundle else { return }
+            self?.settingsCameForward()
+        }
+    }
+
+    /// Settings opens on its last page and then moves to the one asked for, so the title
+    /// is read a few times over two seconds, while Settings stays in front.
+    private func settingsCameForward() {
+        look?.invalidate()
+        guard !PermissionGuide.shared.isActive, PermissionKind.allCases.contains(where: { !$0.granted }) else { return }
+        let until = Date().addingTimeInterval(2)
+        let t = Timer(timeInterval: 0.3, repeats: true) { t in
+            guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == PermissionGuide.settingsBundle,
+                  !PermissionGuide.shared.isActive, Date() <= until else { t.invalidate(); return }
+            // Freefall reads the title with Accessibility or Screen Recording; with neither,
+            // the first missing permission is guided and Settings is taken to its page.
+            let readable = AXIsProcessTrusted() || CGPreflightScreenCaptureAccess()
+            let title = Self.paneTitle()
+            if readable && title == nil { return }  // the window is still coming up
+            if let kind = PermissionWatch.card(granted: { $0.granted }, paneTitle: readable ? title : nil, showing: false) {
+                t.invalidate()
+                PermissionsModel.open(kind.rawValue)
+            } else if !readable {
+                t.invalidate()
+            }
+            // Readable but not Freefall's page: Settings may still be moving to the one
+            // macOS asked for, so look again until the time is up.
+        }
+        RunLoop.main.add(t, forMode: .common)
+        look = t
+    }
+
+    /// The Settings window's title: through Accessibility, or the window list with
+    /// Screen Recording. Nil when Freefall has neither.
+    static func paneTitle() -> String? {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: PermissionGuide.settingsBundle).first
+        else { return nil }
+        let pid = app.processIdentifier
+        if AXIsProcessTrusted() {
+            let ax = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(ax, 0.25)
+            let node = AXNode(ax)
+            if let w = node.attr(kAXFocusedWindowAttribute) ?? node.attr(kAXMainWindowAttribute),
+               CFGetTypeID(w) == AXUIElementGetTypeID() {
+                let title = AXNode(w as! AXUIElement).title
+                if !title.isEmpty { return title }
+            }
+        }
+        if CGPreflightScreenCaptureAccess(),
+           let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            let named = info.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }
+                .compactMap { $0[kCGWindowName as String] as? String }
+                .filter { !$0.isEmpty }
+            if let first = named.first { return first }
+        }
+        return nil
     }
 }
 

@@ -1151,6 +1151,8 @@ enum HistoryStore {
 final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
+    /// Input Monitoring: the keystroke tap that hears the talk keys in any app.
+    @Published var inputMonitoring = CGPreflightListenEventAccess()
     // Microphone state lives in MicrophonePermission (FreefallClient/Audio.swift).
     private var timer: Timer?
 
@@ -1166,11 +1168,11 @@ final class PermissionsModel: ObservableObject {
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
+        inputMonitoring = CGPreflightListenEventAccess()
     }
-    /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
+    /// Accessibility, Screen Recording, Microphone and Input Monitoring are all allowed (no prompt).
     static var allGranted: Bool {
-        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        PermissionKind.allCases.allSatisfy(\.granted)
     }
     static func open(_ pane: String) {
         // The microphone is asked for once, in macOS's own dialog; its list matters only after a No.
