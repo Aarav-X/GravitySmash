@@ -63,14 +63,21 @@ menu-bar popover:
 - **Disclosure.** Before the first frame goes to a provider, the app says
   what is sent and to whom, and asks once per provider.
 
-Freefall's own windows are excluded from screen capture
-(`WDA_EXCLUDEFROMCAPTURE`), so the model never sees them. Frames are sent
-only while a task runs. The app shares the full screen; Private mode is
-in `freefall-windows --private APP` only for now.
+- **Which app.** "Private mode" names one app (as `--private`): only its
+  windows are captured and read. Without one, Background works in the app
+  that was in front when you asked (clicked the icon or held the talk keys),
+  sharing and reading only that app; Dry-run and Guide share the full screen.
+- **Spoken replies.** Off by default; when on, replies are spoken with the
+  Windows voice on this computer (no network). The talk keys or Stop
+  silence it.
+- **Guide ink.** `circle`, `arrow`, `highlight` and `clear` are drawn on a
+  click-through layer over all monitors, until `clear`, the next ask or Stop.
+- **Install.** The MSI puts `freefall-app.exe` next to `freefall-windows.exe`
+  in `bin\` and adds a Freefall shortcut to the Start menu.
 
-Not done yet: Private mode in the app, spoken replies, drawing in Guide
-mode, a Freefall icon (the window uses the system's application icon) and
-the app in the MSI.
+Freefall's own windows (the window, the confirmation, the companion and the
+ink) are excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so the
+model never sees them. Frames are sent only while a task runs.
 
 ## What each part does
 
