@@ -224,6 +224,7 @@ fn xvfb_end_to_end() {
             mic: false,
             mic_target: None,
             talk_seconds: 5,
+            resident: false,
             fake: false,
             seconds: 20,
         };

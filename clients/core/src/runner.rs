@@ -28,6 +28,7 @@ pub struct Args {
     pub mic: bool,
     pub mic_target: Option<String>,
     pub talk_seconds: u64,
+    pub resident: bool,
     pub mode: Mode,
     pub private: Option<String>,
     pub fake: bool,
@@ -41,6 +42,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         mic: false,
         mic_target: None,
         talk_seconds: 5,
+        resident: false,
         mode: Mode::DryRun,
         private: None,
         fake: false,
@@ -53,6 +55,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
             "--mic" => a.mic = true,
+            "--resident" => a.resident = true,
             "--mic-target" => a.mic_target = Some(value()?),
             "--talk-seconds" => a.talk_seconds = value()?.parse().map_err(|_| "talk-seconds must be a number")?,
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
@@ -80,13 +83,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.mic && a.text.is_some() {
         return Err("--mic and --text are two ways to ask; pick one".into());
     }
-    if a.mic && a.talk_seconds == 0 {
+    if a.resident && !a.mic {
+        return Err("--resident is hold-to-talk; it needs --mic".into());
+    }
+    if a.mic && !a.resident && a.talk_seconds == 0 {
         return Err("--talk-seconds must be at least 1".into());
     }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --mic [--talk-seconds N]] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --mic [--talk-seconds N | --resident]] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -227,7 +233,11 @@ pub fn run_with_output(
         match audio.as_mut() {
             None => Err("--mic needs an audio backend, and this build has none".into()),
             Some(source) => {
-                output(format!("listening: speak now ({}s of talk time)", a.talk_seconds));
+                if a.resident {
+                    output("listening: speak now (release to send)".into());
+                } else {
+                    output(format!("listening: speak now ({}s of talk time)", a.talk_seconds));
+                }
                 talk(&mut c, source.as_mut()).and_then(|_| {
                     let start = Instant::now();
                     wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
