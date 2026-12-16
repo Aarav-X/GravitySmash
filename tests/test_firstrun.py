@@ -4,13 +4,12 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
-from types import SimpleNamespace
 
 from PIL import Image
 
 import pytest
 
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.cli import (
     app_selection,
@@ -98,6 +97,27 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
 
 
+@pytest.mark.parametrize("env", ["OPENAI_API_KEY", "TEST_OPENAI_KEY", None])
+def test_openai_responses_key(monkeypatch, env):
+    _clear_keys(monkeypatch)
+    provider = "openai-responses:test"
+    cfg = Config(provider=provider, decider=f"structured:{provider}")
+    if env == "TEST_OPENAI_KEY":
+        cfg.set_key_env("openai", env)
+    if env:
+        monkeypatch.setenv(env, "synthetic-key")
+
+    report = "\n".join(selected_key_report(cfg, None, None))
+    notes = "\n".join(serve_notes(cfg))
+    assert "synthetic-key" not in report + notes
+    if env:
+        assert cfg.decider == f"structured:{provider}"
+        assert f"${env}" in report and f"uses {env}" in notes
+    else:
+        assert cfg.decider == "local"
+        assert "NOT set" in report and "needs OPENAI_API_KEY" in notes
+
+
 def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
@@ -124,30 +144,84 @@ def test_serve_says_where_the_key_came_from(monkeypatch):
 
 
 def test_serve_without_key_says_who_should_supply_it(monkeypatch):
-    monkeypatch.setattr("freefall.cli.sys", SimpleNamespace(platform="darwin"))
     _clear_keys(monkeypatch)
     monkeypatch.setenv("FREEFALL_APP_KEYS", "")  # started by the app, nothing saved
     assert "not saved in Freefall.app" in serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
     monkeypatch.delenv("FREEFALL_APP_KEYS")  # started by hand
+    monkeypatch.setattr("sys.platform", "darwin")  # Windows has its own wording, below
     note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
     assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
 
 
-def test_windows_serve_without_key_points_to_powershell(monkeypatch):
-    monkeypatch.setattr("freefall.cli.sys", SimpleNamespace(platform="win32"))
+# A brain started by hand on Windows with no planner key: cmd and PowerShell
+# both reject `export`, so the note names the command that works there.
+def _hand_started(monkeypatch, platform):
     _clear_keys(monkeypatch)
-    monkeypatch.delenv("FREEFALL_APP_KEYS", raising=False)
-    cfg = Config(provider="openrouter:x/y", decider="local")
-    (note,) = serve_notes(cfg)
-    assert "$env:OPENROUTER_API_KEY" in note and "PowerShell" in note
-    assert "restart freefall serve" in note
-    assert "export " not in note and "Freefall.app" not in note
+    for name in ("DASHSCOPE_API_KEY", "MY_MODEL_KEY", "FREEFALL_APP_KEYS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("sys.platform", platform)
 
-    monkeypatch.delenv("MY_MODEL_KEY", raising=False)
+
+def test_windows_serve_without_key_points_to_powershell(monkeypatch):
+    _hand_started(monkeypatch, "win32")
+    cfg = Config(provider="openrouter:x/y", decider="openai:gpt-6-luna")
+    notes = serve_notes(cfg)
+    # The other notes and adjustments are the same as everywhere else.
+    assert cfg.decider == "local" and len(notes) == 2 and "offline 'local' checker" in notes[0]
+    assert notes[1] == (
+        "model openrouter:x/y needs OPENROUTER_API_KEY, which is not set: tasks will fail until you set it in "
+        "PowerShell with $env:OPENROUTER_API_KEY = '...' and start this brain again from that same window, "
+        "or pick another model"
+    )
+
+
+def test_windows_serve_names_a_custom_key_env(monkeypatch):
+    _hand_started(monkeypatch, "win32")
+    cfg = Config(provider="openrouter:x/y", decider="local")
     cfg.set_key_env("openrouter", "MY_MODEL_KEY")
-    assert "$env:MY_MODEL_KEY" in serve_notes(cfg)[0]
+    (note,) = serve_notes(cfg)
+    assert note.startswith("model openrouter:x/y needs MY_MODEL_KEY, which is not set")
+    assert "$env:MY_MODEL_KEY = '...'" in note and "OPENROUTER_API_KEY" not in note
     monkeypatch.setenv("MY_MODEL_KEY", FAKE_OR_KEY)
     assert serve_notes(cfg) == ["model openrouter:x/y uses MY_MODEL_KEY, from this environment"]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_serve_without_key_keeps_export_off_windows(monkeypatch, platform):
+    _hand_started(monkeypatch, platform)
+    assert serve_notes(Config(provider="openrouter:x/y", decider="local")) == [
+        "model openrouter:x/y needs OPENROUTER_API_KEY, which is not set: tasks will fail until you export "
+        "OPENROUTER_API_KEY=... before starting this brain, or pick another model. Keys saved in "
+        "Freefall.app reach only the brain the app starts"
+    ]
+
+
+@pytest.mark.parametrize("supplied", ["", "OPENAI_API_KEY"])
+def test_app_started_brain_on_windows_keeps_the_settings_wording(monkeypatch, supplied):
+    _hand_started(monkeypatch, "win32")
+    monkeypatch.setenv("FREEFALL_APP_KEYS", supplied)  # set at all = the app started this brain
+    assert serve_notes(Config(provider="openrouter:x/y", decider="local")) == [
+        "model openrouter:x/y needs OPENROUTER_API_KEY, which is not saved in Freefall.app: tasks will fail "
+        "until you paste it in Settings > Models or pick another model"
+    ]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+@pytest.mark.parametrize("provider", ["fake:demo", "ollama:llama3", "local"])
+def test_keyless_models_get_no_key_instruction_on_any_platform(monkeypatch, platform, provider):
+    _hand_started(monkeypatch, platform)
+    notes = "\n".join(serve_notes(Config(provider=provider, decider="local", stt="fake")))
+    assert "$env:" not in notes and "export" not in notes and "needs" not in notes
+
+
+def test_windows_note_never_invents_a_variable_it_does_not_read(monkeypatch):
+    # A key vendor with no configured variable name: "$env:a groq key" would
+    # be one more command PowerShell rejects.
+    _hand_started(monkeypatch, "win32")
+    note = serve_notes(Config(provider="groq:some-model", decider="local"))[0]
+    assert note.startswith("model groq:some-model needs a groq key, which is not set")
+    assert "$env:" not in note and "export" not in note
+    assert "PowerShell" in note and "start this brain again from that same window" in note
 
 
 class _Run:
@@ -155,6 +229,8 @@ class _Run:
         self.provider, self.has_key, self.calls = provider, has_key, []
 
     def __call__(self, argv):
+        from types import SimpleNamespace
+
         self.calls.append(argv)
         if argv[0].endswith("defaults"):
             return SimpleNamespace(returncode=0 if self.provider else 1, stdout=(self.provider or "") + "\n")
@@ -172,7 +248,10 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
     assert "-w" not in keychain_call and "-g" not in keychain_call  # never reads the secret
     assert keychain_call[keychain_call.index("-s") + 1] == "ai.freefall.test"
     lines = selected_key_report(Config(provider="openrouter:x/y"), *app)
-    assert lines[0] == "Selected model: openrouter:x/y. Its key OPENROUTER_API_KEY is NOT set in this terminal."
+    assert lines[0] == (
+        "Selected model: openrouter:x/y. FAIL: its key OPENROUTER_API_KEY is NOT set in this terminal, "
+        "so every request to a brain started here fails."
+    )
     assert "saved in the Keychain" in lines[1] and "only to the brain the app starts" in lines[1]
 
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
@@ -273,10 +352,17 @@ def test_demo_runs_end_to_end_in_dry_run():
 
 @asynccontextmanager
 async def _session(cfg, mode):
-    hub = Hub(cfg)
+    hub = Hub(cfg, owner_token=APP_OWNER_TOKEN)  # the app that started the brain
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            await _send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True)
+            await _send(
+                ws,
+                "session.create",
+                mode=mode,
+                modes=["dry-run", "background", "drive"],
+                drive_consent=True,
+                **owner_fields(),
+            )
             await ws.send(_frame())
             async with asyncio.timeout(5):
                 while not hub.sessions:
@@ -350,8 +436,12 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     def no_tty(prompt=""):
         raise EOFError
 
+    def fail_run(*args, **kwargs):
+        raise AssertionError("_run_async should not be reached without a terminal")
+
     monkeypatch.setattr("builtins.input", no_tty)
-    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", "--no-tap"]) == 2
+    monkeypatch.setattr("freefall.cli._run_async", fail_run)
+    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi"]) == 2
     assert "no terminal" in capsys.readouterr().out
 
 
