@@ -475,6 +475,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
 
+On Windows, the Python CLI uses `mss` to capture the entire selected display. Run `freefall doctor` with the same capture options or config file you plan to use. It flags the macOS-only `sck` backend and app exclusions (`--exclude-app` or `exclude_bundle_ids`) without taking a screenshot.
+
 ## Roadmap
 
 - Signed and notarized app downloads, so you do not need to build the app yourself.

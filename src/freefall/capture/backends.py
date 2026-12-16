@@ -133,13 +133,20 @@ class MSSBackend:
         return downscale(img, max_edge)
 
 
+def windows_capture_issue(prefer: str, exclude_bundle_ids: list[str] | None) -> str | None:
+    """Check settings without starting capture, so doctor can report the same problem."""
+    if exclude_bundle_ids:
+        return "--exclude-app and exclude_bundle_ids require macOS. Windows captures the entire selected display."
+    if prefer in ("sck", "screencapturekit"):
+        return "sck is macOS-only. Use --capture-backend mss on Windows."
+    return None
+
+
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
     if sys.platform == "win32":
-        if exclude_bundle_ids:
-            raise CaptureError("--exclude-app requires macOS. Windows captures the entire selected display.")
-        if prefer in ("sck", "screencapturekit"):
-            raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
+        if issue := windows_capture_issue(prefer, exclude_bundle_ids):
+            raise CaptureError(issue)
         if prefer == "auto":
             prefer = "mss"
     if prefer in ("auto", "sck", "screencapturekit"):
