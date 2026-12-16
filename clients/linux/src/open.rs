@@ -325,6 +325,48 @@ fn env_paths(name: &str, fallback: &str) -> Vec<PathBuf> {
     }
 }
 
+fn folder_in(parent: &Path, wanted: &str) -> Option<PathBuf> {
+    let mut ci = None;
+    let mut paths: Vec<PathBuf> = fs::read_dir(parent).ok()?.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+            continue;
+        };
+        if name.starts_with('.') && !wanted.starts_with('.') {
+            continue;
+        }
+        if name == wanted {
+            return Some(path);
+        }
+        if ci.is_none() && name.to_ascii_lowercase() == wanted.to_ascii_lowercase() {
+            ci = Some(path);
+        }
+    }
+    ci
+}
+
+fn find_folder(name: &str, home: &Path, config_home: &Path) -> Option<PathBuf> {
+    if let Some(found) = folder_in(home, name) {
+        return Some(found);
+    }
+    let mut roots = vec![home.join("Desktop"), home.join("Documents"), home.join("Downloads")];
+    for (key, path) in user_dirs(home, config_home) {
+        if matches!(
+            key.as_str(),
+            "XDG_DESKTOP_DIR" | "XDG_DOCUMENTS_DIR" | "XDG_DOWNLOAD_DIR"
+        ) {
+            roots.push(path);
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots.into_iter().find_map(|root| folder_in(&root, name))
+}
+
 pub fn resolve_in(
     target: &str,
     home: &Path,
@@ -355,6 +397,10 @@ pub fn resolve_in(
         if path.exists() {
             return Ok(Resolved::Path(path));
         }
+        let relative = home.join(name);
+        if relative.exists() {
+            return Ok(Resolved::Path(relative));
+        }
         return Err(NOT_FOUND.into());
     }
     let low = name.to_ascii_lowercase();
@@ -381,6 +427,9 @@ pub fn resolve_in(
     }
     if let Some(found) = find_desktop(name, data_home, data_dirs) {
         return Ok(found);
+    }
+    if let Some(found) = find_folder(folder_name, home, config_home) {
+        return Ok(Resolved::Path(found));
     }
     Err(NOT_FOUND.into())
 }
@@ -518,6 +567,8 @@ mod tests {
         let data_home = home.join(".local/share");
         let data = root.join("share");
         fs::create_dir_all(home.join("Downloads")).unwrap();
+        fs::create_dir_all(home.join("coding/freefall")).unwrap();
+        fs::create_dir_all(home.join("Documents/Reports")).unwrap();
         fs::create_dir_all(config.join("freefall")).unwrap();
         fs::create_dir_all(data_home.join("applications")).unwrap();
         fs::create_dir_all(data.join("applications")).unwrap();
@@ -563,6 +614,22 @@ mod tests {
         );
         let found = resolve_in("Files", &home, &config, &data_home, std::slice::from_ref(&data)).unwrap();
         assert!(matches!(found, Resolved::Desktop { id, .. } if id == "org.gnome.Nautilus.desktop"));
+        assert_eq!(
+            resolve_in("coding", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding")))
+        );
+        assert_eq!(
+            resolve_in("Coding folder", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding")))
+        );
+        assert_eq!(
+            resolve_in("reports", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("Documents/Reports")))
+        );
+        assert_eq!(
+            resolve_in("coding/freefall", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding/freefall")))
+        );
         assert_eq!(
             resolve_in("Missing", &home, &config, &data_home, &[data]),
             Err(NOT_FOUND.into())

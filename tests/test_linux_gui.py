@@ -105,6 +105,20 @@ def test_continuous_session_listens_again_after_finishing():
     )
 
 
+def test_failed_session_keeps_continuous_voice_listening():
+    run_gui(
+        """
+        window = DummyWindow()
+        assert window._on_session_done(1) is False
+        assert window.phase == "idle"
+        assert window.continuous is True
+        assert scheduled and scheduled[-1][0] == 500
+        assert scheduled[-1][1]() is False
+        assert window.started == 1
+        """
+    )
+
+
 def test_global_stop_ends_continuous_voice():
     run_gui(
         """
