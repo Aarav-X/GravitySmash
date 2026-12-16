@@ -15,6 +15,7 @@ help:
 	@echo "make dmg         dist/Freefall.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
+	@echo "make bench-runtime  offline task and Live CPU/allocation probes (scripts/bench_runtime.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
@@ -280,6 +281,10 @@ ci-conflicts:
 .PHONY: bench-speed
 bench-speed: venv
 	$(PY) scripts/bench_speed.py $(ARGS)
+
+.PHONY: bench-runtime
+bench-runtime: venv
+	@$(PY) scripts/bench_runtime.py
 
 # BENCHMARKS.md, rendered from the raw runs in benchmarks/ (never edit it by hand).
 .PHONY: bench-report

@@ -1,0 +1,135 @@
+Freefall 0.2.0 | 运行时优化对照报告 | 2026-12-16
+
+分支：perf/freefall-runtime
+基线：818960335a6a40b18035f57f6173a510d3bdac7c（main）
+候选：43f6a3e（六个实现提交，后续提交仅包含基准、数据和本报告）
+环境：Apple M2 Max，32 GiB，Darwin 25.6.0 arm64，Python 3.12.14，Swift 6.2，Cargo 1.98.0。
+数据：同目录 2026-12-16.json。含微基准统计、Release 每轮和离线场景逐次结果。
+
+一、结论
+
+长会话的一条任务更新和重复画面的 Live 处理超过了 100 倍。完整的应用自检没有。
+三端主源码未减半，净增加 272 行。可机械识别的连续重复行少了 47 行。
+本轮没有移除内置模型、平台、模式或安全检查；离线验收通过，不代表所有真实环境均已验证。
+建议保留这些针对性改动，先定位真实空闲与活动时的主要成本，再决定是否继续迁移运行时。
+
+二、应用与用户能感受到的速度
+
+macOS Release：同机交替运行两个版本的 --self-test，顺序 AB、BA、AB、BA、AB。
+分开设置测试 HOME、CFFIXED_USER_HOME 和源码路径，使用同一 Python 环境。两版各 5/5 成功。
+测试经过引导页、披露确认、启动本地 Brain 和模拟任务，使用灰帧、fake:demo，不注入真实输入。
+以下为 /usr/bin/time -l 对自检命令的统计中位数，不是长驻运行的整棵进程树同时采样。
+
+                                原版           优化版          变化
+自检墙钟时间                    3.46 s         3.27 s         -5.49%
+CPU 时间（user + sys）          1.53 s         1.54 s         +0.65%
+峰值 RSS                        269418496 B    270270464 B    +0.32%
+峰值 memory footprint           71451488 B     73335672 B     +2.64%
+
+样本小，部分测试在其他构建或测试运行期间进行，差异可能来自噪声。无证据显示全应用 CPU、
+内存显著下降。自检不启用真实持续捕获、模型及历史落盘，也不能替代常驻场景。
+
+语音结束至首次动作确认（answer 为首次文字回答），毫秒，p50 / p95：
+                        原版              优化版
+搜索 search             2189 / 2232       2170 / 2225
+回答 answer             2213 / 2271       2211 / 2268
+滚动 scroll              878 /  900        881 /  901
+查找 find               2023 / 2122       2017 / 2122
+点击 click              2501 / 2650       2498 / 2648
+
+两个版本各 25/25 成功。每项 5 轮，仅作冒烟对照，p95 不是稳定的尾延迟估计。bench_speed.py
+默认注入 300 ms 识别、1200 ms 模型首 token、400 ms 决策等等待，seed=1；不是外部模型性能。
+另用 9 组语音样本各回放 30 次，270 次端点结果与原有 step4 数据逐条一致。
+
+三、局部测量
+
+1. WebSocket 会话发布：只给一个已完成任务新增一条备注，保留所有历史任务。内存 SQLite、
+   真实 Session.publish_tasks、内存收集器。每组预热 11 次，测量 101 次。每次断言只发送目标
+   任务和正确的备注。计时不包含建库、写备注、网络或 UI。峰值分配另测一次。
+
+   任务数         原版 p50 / p95 (微秒)       优化版 p50 / p95 (微秒)      p50 加速
+       10           17.334 /   18.667           11.375 / 12.166             1.52 倍
+      100           69.458 /   73.916           11.625 / 12.042             5.97 倍
+     1000          600.834 /  656.459           11.125 / 11.500            54.01 倍
+    10000         6129.125 / 9010.084           11.250 / 11.667           544.81 倍
+
+   10000 条下 CPU 时间中位数从 6129 降到 11 微秒；该次发布的 Python 临时峰值分配从
+   2228832 B 降至 4237 B。保留全量任务查询；首次全量发布仍要处理全部任务，未计入加速比。
+   切换任务两端、来源变化、停止、备注和例程均触发更新；取消或失败后补发未完成项。
+
+2. Live：以 1280×720 合成 JPEG 驱动真实帧循环，关闭模拟节拍，排除截屏、网络和模型。
+   每轮 100 帧，预热 1 轮后 5 轮 CPU 时间中位数。相同 JPEG 复用同一 bytes 对象，符合
+   Session.media 的心跳路径。全变场景交替使用黑白帧，检验未靠少发变化帧获得提速。
+
+   静止：227.534 ms → 1.577 ms，约 144.28 倍，两版均发送 1 帧。
+   全变：227.917 ms → 156.387 ms，约 1.46 倍，两版均发送 100 帧。
+   转录：10000 次合成事件后，tracemalloc 保留量 2975152 B → 76128 B，减少 97.44%。
+   tracemalloc 看不到全部原生分配，不是 RSS。只有明确的 bench_live 保留完整跟踪记录。
+
+3. Swift 隔离实验与回归：
+   以两个版本的 BrainConnection 原类构建 1000 个未 resume 的 WebSocket 任务，重复关闭，
+   2 秒后弱引用仍存活：1000 → 0。此项验证对象所有权，不是 1000 次真实联网重连。
+   200 条历史，64 次连续时钟更新：64 次写入 → 1 次，2514295 B → 39286 B；Debug 测试
+   中同步路径约 98.14 ms，优化版含强制 flush 约 2.12 ms。最终 JSON 解码一致。未计正常
+   合并窗口的等待时间。任务更新提前调度，清空和正常退出有同步屏障。
+   合成 1 分钟计时器调度：原定 3600 次；优化后跟随静止鼠标 1800、只呼吸 900、隐藏无事 0。
+   活跃动画和确认仍为 60 Hz。调度次数不是能耗或 CPU 实测值。
+
+四、代码精简与兼容性
+
+按 git 跟踪的 src/freefall/*.py、app/Sources 下 Swift、clients 下 src Rust 递归统计。
+排除 FixtureApp、Windows fixture 和 Rust 文件末尾 cfg(test) 测试模块，保留源码目录内的
+模拟适配器、注释与空行。前后均为 232 个文件。
+                     原版       优化版       净变化
+Python              23310       23363          +53
+Swift               20090       20336         +246
+Rust                10622       10595          -27
+合计                54022       54294         +272（+0.50%）
+
+按同语言连续 10 行原文窗口比对，去空白行、整行注释和首尾空格，只计首次以后命中的行，
+重叠部分去重：78 → 31（-60.26%）。这是文本重复指标，不等于全部冗余代码，更不等于删掉
+了 60% 的产品。新增行主要用于生命周期、异步持久化、调度和取消正确性。
+
+实现提交（可独立审阅）：
+71124d7  任务增量发布、内存索引、重试与并发更新。
+78ab074  Live 有界诊断；按成功发送的画面做比较，保留失败重试与新鲜心跳。
+e6f1b8f  统一兼容协议的流式响应处理，内置 Provider/Decider 直接使用声明的 create 工厂。
+6030230  WebSocket 显式失效与旧回调隔离；自适应浮层；合并键盘布局缓存读取。
+2dcbc3d  历史串行异步写入、原子替换、限制文件权限、退出刷新。
+43f6a3e  Rust 复用已发的辅助功能表，减少整表复制；合并平台公共启动和 Linux 后端组装。
+
+需要知道的边界：
+旧的非内置适配器如果只提供类、不提供 create，需要增加工厂。内置 12 个 Provider 模块、
+6 个 Decider 模块的 31 个别名已覆盖。Live 引用最多保留 512 个，过期后需重新定位，编号不复用。
+隐藏结束后的首次指针移动检测在跟随静止时可能等待约 33 ms。时钟合并窗口 250 ms，强制终止
+仍可能遗失尚未落盘的更新；正常退出会刷新。未删除隐私遮罩、用户接管、确认或客户端安全闸。
+
+五、验证和复现
+
+Python：基线 2781 通过、35 跳过；候选 2799 通过、35 跳过；候选行覆盖率 88.02%（门槛 80.11%）。
+Swift：基线 450 通过；候选 474 通过；Release 构建成功，保留既有 Sendable 和 onChange 警告。
+Rust：149 通过，含协议、模拟后端和安全规则一致性；macOS 主机与 Linux 目标 Clippy、格式检查通过。
+Ruff 检查和格式、Swift 静态检查、冲突与泄露扫描、git diff --check 通过。
+首轮原版因临时目录缺失和系统 SOCKS 环境失败；补齐目录，仅测试进程取消 ALL_PROXY/all_proxy 后
+两版重跑。Swift 中间遇到取消状态异步断言与初始化参数不匹配，修正后整套重跑通过。
+
+在仓库根目录执行（沿用相同虚拟环境，基线目录应全新）：
+  uv venv --python 3.12 .venv
+  uv pip install --python .venv/bin/python -e '.[dev]'
+  mkdir -p .scratch/coverage .scratch/ab-base
+  git archive 8189603 | tar -xf - -C .scratch/ab-base
+  PYTHONPATH="$PWD/.scratch/ab-base/src" .venv/bin/python scripts/bench_runtime.py
+  PYTHONPATH="$PWD/src" .venv/bin/python scripts/bench_runtime.py
+  .venv/bin/python scripts/bench_speed.py --runs 5 --seed 1 --label candidate
+  .venv/bin/python scripts/bench_speed.py --replay --runs 30 --seed 1
+  env -u ALL_PROXY -u all_proxy .venv/bin/python -m coverage run -m pytest -p no:cacheprovider --basetemp .scratch/test-final
+  .venv/bin/python -m coverage report --format=total --fail-under=80.11
+  app/scripts/test.sh --jobs 4
+  swift build -c release --package-path app --product FreefallApp
+  FREEFALL_PYTHON="$PWD/.venv/bin/python" cargo test --locked --manifest-path clients/Cargo.toml --workspace
+  cargo check --locked --manifest-path clients/Cargo.toml --target x86_64-unknown-linux-gnu -p freefall-linux -p freefall-client-core --tests
+
+本轮不等同完整 make ci：未跑全部供应链审计、Windows 原生构建与桌面实机、Linux 真桌面、
+真实模型/麦克风/屏幕操作、30 分钟驻留及 8 小时稳定性测试。未发布、未合并到 main。
+下一步：固定屏幕和模型配置，分开测空闲、Live、本地语音及活动期的 App、Brain、子进程，
+再评估本地模型卸载、采集端编码复用和 Rust 迁移。没有证据前不降低安全阈值或裁掉客户端。
