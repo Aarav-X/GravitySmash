@@ -18,6 +18,20 @@ OLLAMA_PORT = 11434
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
+# Ollama runs its Qwen tool-call parser over every reply, even when Freefall
+# sends no tools (ollama/ollama#16383, #14834). A line that looks like Qwen's
+# `<tool_call>` XML makes the parser fail and Ollama ends the stream with an
+# error event instead of the text. The brain plans that turn once more
+# (issue #1060); these are the phrases that mark that one error.
+OLLAMA_PARSE_MARKERS = ("xml syntax error", "tool call parsing failed")
+# Shown once, on the retried plan, so the model answers in command lines.
+OLLAMA_PARSE_RETRY_NOTE = "Reply with plain command lines only."
+
+
+def is_ollama_parse_error(message: str) -> bool:
+    """Ollama's Qwen tool-call parser rejected the reply (issue #1060)."""
+    text = message.lower()
+    return any(marker in text for marker in OLLAMA_PARSE_MARKERS)
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:

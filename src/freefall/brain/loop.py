@@ -42,7 +42,8 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, ProviderError
+from ..providers.openai_compatible import OLLAMA_PARSE_RETRY_NOTE, is_ollama, is_ollama_parse_error
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.acting import acting
@@ -1684,8 +1685,30 @@ class Brain:
                 # The dispatcher re-raises its own failures here too; only the
                 # stream's are the model's.
                 failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
-                self._model_failed = not failed
                 detail = error_text(exc, limit=500)
+                # Ollama's Qwen tool-call parser can reject a reply Freefall
+                # never asked to be a tool call (issue #1060). Nothing in this
+                # turn ran, so the same plan is asked for once more, with a
+                # note to answer in command lines. A second failure, any other
+                # error, and a turn that already queued a command stop as usual.
+                if (
+                    not failed
+                    and n_cmds == 0
+                    and isinstance(exc, ProviderError)
+                    and is_ollama_parse_error(detail)
+                    and is_ollama(getattr(self.provider, "vendor", ""), getattr(self.provider, "base_url", ""))
+                    and not getattr(self, "_ollama_parse_retried", False)
+                ):
+                    self._ollama_parse_retried = True
+                    self.feedback.append(OLLAMA_PARSE_RETRY_NOTE)
+                    self.print("ollama parse error before any command; planning this turn once more")
+                    self._log("provider_retry", error=detail, why="ollama tool-call parse")
+                    children = [disp_task, *assessments, *watchers]
+                    for child in children:
+                        child.cancel()
+                    await asyncio.gather(*children, return_exceptions=True)
+                    return await self._turn(turn)
+                self._model_failed = not failed
                 self.print(f"provider error: {detail[:300]}")
                 self._log("provider_error", error=detail)
             children = [disp_task, *assessments, *watchers]
