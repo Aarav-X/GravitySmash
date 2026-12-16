@@ -115,6 +115,26 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_ollama_uses_ollama_api_key_when_set(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))
+    # Unrelated OPENAI_COMPATIBLE_API_KEY does not leak to ollama; keyless local Ollama stays keyless.
+    cfg = cfg_with(monkeypatch, OLLAMA_API_KEY="", OPENAI_COMPATIBLE_API_KEY="other-gateway")
+    collect(get_provider("ollama:llava", cfg), images=())
+    assert "authorization" not in seen[0].headers
+
+    token = "-".join(["synthetic", "ollama", "token"])
+    cfg_auth = cfg_with(monkeypatch, OLLAMA_API_KEY=token, OPENAI_COMPATIBLE_API_KEY="other-gateway")
+    collect(get_provider("ollama:llava", cfg_auth), images=())
+    assert seen[1].headers["authorization"] == f"Bearer {token}"
+
+    # An explicit per-vendor override still wins over OLLAMA_API_KEY.
+    override = "-".join(["synthetic", "custom", "ollama"])
+    monkeypatch.setenv("CUSTOM_OLLAMA_KEY", override)
+    cfg_auth.set_key_env("ollama", "CUSTOM_OLLAMA_KEY")
+    collect(get_provider("ollama:llava", cfg_auth), images=())
+    assert seen[2].headers["authorization"] == f"Bearer {override}"
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(
