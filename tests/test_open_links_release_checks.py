@@ -92,10 +92,13 @@ def frame():
 
 
 @pytest.mark.parametrize("line", ["press cmd+shift+d", "press cmd+return"])
-def test_sending_the_draft_still_asks(line):
+def test_sending_the_draft_still_asks(monkeypatch, line):
     # A mail draft opened by `open "mailto:..."` is sent with Mail's
     # Cmd+Shift+D or Cmd+Return: the gate asks for both, whatever the score.
-    gate = SafetyGate()
+    import brain_host
+
+    brain_host.as_brain_host(monkeypatch, "macos")
+    gate = SafetyGate(platform="macos")
     verdict = asyncio.run(gate.check(parse_line(line), frame(), "Task: email Sam the notes"))
     assert verdict.action == "confirm", verdict
     assert "send" in verdict.reason
