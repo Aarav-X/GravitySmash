@@ -151,7 +151,7 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
-    lazy var voice = VoicePlayer()
+    let voice = VoicePlayer()
     /// True while TTS output is playing (or within its echo tail), used to gate
     /// live mic audio so speaker output cannot loop back into the model.
     public var isSpeaking: Bool { voice.isEchoGuardActive }
@@ -291,6 +291,7 @@ public final class ClientSession {
         capturing = true  // no more retries
         capturer?.stop()
         tap?.stop()
+        voice.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
         connection.close()

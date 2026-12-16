@@ -145,8 +145,8 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
+    var engine: AVAudioEngine?
+    var node: AVAudioPlayerNode?
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
     public var onLevel: ((Double) -> Void)?
@@ -165,7 +165,7 @@ public final class VoicePlayer {
     }
 
     /// True while TTS audio is actively playing or within `echoTailSeconds` of
-    /// playback finishing.
+    /// playback finishing. Safe to read from audio capture threads.
     public var isEchoGuardActive: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -195,17 +195,24 @@ public final class VoicePlayer {
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
         if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
+            let eng = engine ?? AVAudioEngine()
+            let player = node ?? AVAudioPlayerNode()
+            if engine == nil {
+                eng.attach(player)
+                eng.connect(player, to: eng.mainMixerNode, format: format)
+                engine = eng
+                node = player
+            }
+            do { try eng.start() } catch { return }
+            player.play()
             started = true
         }
+        guard let player = node else { return }
         stateLock.lock()
         pendingBuffers += 1
         let gen = generation
         stateLock.unlock()
-        node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             self.stateLock.lock()
             if self.generation == gen {
@@ -226,9 +233,9 @@ public final class VoicePlayer {
         pendingBuffers = 0
         if hadAudio { lastPlaybackEnd = clock() }
         stateLock.unlock()
-        guard started else { return }
-        node.stop()
-        node.play()
+        guard started, let player = node else { return }
+        player.stop()
+        player.play()
     }
 
     public func stop() {
@@ -237,9 +244,10 @@ public final class VoicePlayer {
         pendingBuffers = 0
         lastPlaybackEnd = -.infinity
         stateLock.unlock()
-        guard started else { return }
-        node.stop()
-        engine.stop()
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
         started = false
     }
 }
