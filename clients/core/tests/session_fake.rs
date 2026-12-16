@@ -927,7 +927,10 @@ fn an_asked_confirmation_goes_to_the_person_and_their_answer_to_the_brain() {
     for (id, approved) in [("k1", true), ("k2", false)] {
         request(&mut brain, id);
         c.pump(T).unwrap();
-        assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": id, "approved": approved}));
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": id, "approved": approved})
+        );
     }
     assert_eq!(asked.borrow().len(), 2);
     assert_eq!(asked.borrow()[0], ("press return (send)".to_string(), 30.0));
@@ -982,7 +985,11 @@ fn the_observer_sees_each_command_before_it_runs() {
     let seen = seen.borrow();
     assert_eq!(seen.len(), 3);
     assert_eq!(seen[0].0, "click 10 20");
-    assert_eq!(seen[0].1, Some([10.5, 20.5]), "the pixel centre, mapped like the click itself");
+    assert_eq!(
+        seen[0].1,
+        Some([10.5, 20.5]),
+        "the pixel centre, mapped like the click itself"
+    );
     assert_eq!(seen[1], ("press return".to_string(), None), "a key has no point");
     assert_eq!(seen[2].1, None, "no mapping for an unknown frame: no point");
 }
