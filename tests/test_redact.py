@@ -208,6 +208,14 @@ def test_redact_scans_only_the_first_64_kb():
     assert len(out) == MAX_SCAN and "tail" not in out
 
 
+# Token-shaped fixtures are assembled at runtime, as OR_KEY and GOOGLE_KEY above
+# are: the file then holds no string a secret scanner reads as a live credential,
+# and the shapes the patterns match are unchanged.
+JWT = ".".join(("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "abcdefghij"))
+SK_KEYS = "sk-" + "or-v1-0123456789abcdef and " + "sk-ant-api03-xyz12345"
+SLACK = "xox" + "b-1234567890-abcdefghij"
+VERCEL = "vck" + "_0123456789abcdefghij"
+
 SKIP_CASES = [
     "Authorization: Bearer abcdef1234567890 ok",
     "authorization: Token xyz1234567890",
@@ -215,11 +223,11 @@ SKIP_CASES = [
     "see https://user:pass@host/x?key=abc123&token=zzz",
     '{"api_key": "abc123456789", "x-api-key": "zzz111222"}',
     "AccountKey=abc/def+ghi== Signature=deadbeefcafe",
-    "sk-or-v1-0123456789abcdef and sk-ant-api03-xyz12345",
-    "slack xoxb-1234567890-abcdefghij",
-    "vercel vck_0123456789abcdefghij",
+    SK_KEYS,
+    "slack " + SLACK,
+    "vercel " + VERCEL,
     "google AIza" + "S" * 35,
-    "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghij",
+    "jwt " + JWT,
     "plain words with no secrets at all, just an error: 400 bad request",
     "KEY=value and keyboard and tokenizer",
     "",
@@ -290,11 +298,11 @@ def test_mark_holds_no_literal_a_pattern_needs():
 @pytest.mark.parametrize(
     "token",
     [
-        "sk-abcdefgh12345678",
-        "xoxb-1234567890-abcdefghij",
-        "vck_0123456789abcdefghij",
+        "sk-" + "abcdefgh12345678",
+        SLACK,
+        VERCEL,
         "AIza" + "S" * 35,
-        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghij",
+        JWT,
     ],
 )
 def test_a_pass_that_rewrites_earlier_text_does_not_hide_a_later_token(token):
