@@ -80,7 +80,7 @@ def test_different_text_after_two_attempts_is_still_a_new_action():
     [([100, 120, 140], "max_turns", 3), ([100, 100, 120, 120, 120], "stuck", 4)],
 )
 def test_mouse_strokes_repeat_only_at_the_same_start_point(starts, status, strokes):
-    # Thin strokes can stay below the screen change threshold. All end at the same point.
+    # Thin strokes can leave the screen change counter unchanged. All end at the same point.
     scripts = [f"move {x} 100\nhold mouse left\nmove 150 105\nmove 160 100\nrelease mouse\n" for x in starts]
     brain, _, backend, _ = _live(scripts, max_turns=len(starts))
     result = asyncio.run(brain.run("draw curves on the canvas"))

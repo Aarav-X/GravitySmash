@@ -259,6 +259,11 @@ class LiveAgent:
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
+        # Answers to finished calls by id (the newest 64): a call the
+        # server delivers again, after a reconnect, gets its answer again
+        # and never runs a second time.
+        self._answered: dict[str, dict] = {}
+        self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
@@ -333,7 +338,10 @@ class LiveAgent:
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
-                if f is not None and prev is not None and idle > self.keepalive_s:
+                # While the client holds frames the newest one may be stale:
+                # never resend it as if it were the screen now.
+                held = getattr(self.s, "frames_held", None) is not None
+                if f is not None and prev is not None and idle > self.keepalive_s and not held:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
@@ -387,6 +395,14 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
+            if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
+                # The same call again (a reconnect that resends it): never a
+                # second click. A running call answers when it finishes.
+                self.repeated_calls += 1
+                self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
+                if ev.call_id in self._answered:
+                    await self._reply(ev, self._answered[ev.call_id])
+                return
             t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
@@ -396,6 +412,8 @@ class LiveAgent:
                 self.tasks.discard(task)
                 if cid:
                     self._cancelled_calls.discard(cid)
+                    # Cancelled before it answered: still never run again.
+                    self._answered.setdefault(cid, {"ok": False, "error": "cancelled"})
                     if self._tool_tasks.get(cid) is task:
                         self._tool_tasks.pop(cid, None)
 
@@ -474,6 +492,10 @@ class LiveAgent:
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
+        if ev.call_id:
+            self._answered[ev.call_id] = result
+            while len(self._answered) > 64:
+                self._answered.pop(next(iter(self._answered)))
         try:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
@@ -609,7 +631,8 @@ class LiveAgent:
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
-        answers = await asyncio.wait_for(self.decider.decide([q], images=[frame]), 8)
+        async with asyncio.timeout(8):
+            answers = await self.decider.decide([q], images=[frame])
         self.metrics.decisions += 1
         p = answers[0].probability if answers else None
         if p is None:

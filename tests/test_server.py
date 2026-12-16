@@ -10,7 +10,7 @@ from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from brain_host import as_brain_host
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -50,7 +50,16 @@ async def until(ws, kind, **fields):
 
 @asynccontextmanager
 async def client(mode="dry-run", **create):
-    hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+    """A session from the app that started the brain (it proves the owner
+    token); owner_token=None: any client of a brain started by hand (no
+    owner token), which serves every local client."""
+    token = create.pop("owner_token", APP_OWNER_TOKEN)
+    hub = Hub(
+        Config(provider="fake", decider="fake", stt="fake:search"),
+        owner_token=None if token is None else APP_OWNER_TOKEN,
+    )
+    if token is not None:
+        create.update(owner_fields(token))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
@@ -135,7 +144,7 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
         async with client("background") as (ws, s):
             # Holding keys is not irreversible: no prompt (a prompt would
             # stall here until the 3 s timeout).
-            lines = ["hold cmd", "press q", "release cmd"]
+            lines = ["hold cmd", "press t", "release cmd"]  # cmd+t: cmd+q would ask (it quits)
             work = asyncio.create_task(s.call("act", lines=lines))
             for line in lines:
                 command = (await until(ws, "computer.commands"))["cmds"][0]

@@ -14,7 +14,8 @@ from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
-from ..safety.gate import MODIFIER_KEYS, SafetyGate
+from ..act.keys import normalize_key
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
@@ -51,9 +52,17 @@ def crop_png(frame, a):
     return dict(png=base64.b64encode(buf.getvalue()).decode("ascii"), width=crop.width, height=crop.height)
 
 
+# Coordinate lines that post no input and read the turn's own frame (the
+# brain crops inspect's zoom from it before the client runs the line): a
+# screen that changed since cannot make them act on the wrong thing.
+READS_ITS_FRAME = frozenset({"inspect"})
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
+    if cmd.verb in READS_ITS_FRAME:
+        return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
@@ -74,6 +83,16 @@ def stale(cmd, frame, latest, now):
             return im.crop(box).tobytes()
 
     return pixels(frame) != pixels(latest)
+
+
+def _reported_name(name: str) -> str:
+    """A client's held-key name as the gate names it: mouse_left -> mouse,
+    ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
+    normalize_key does not know stays as sent, lowercased."""
+    k = name.strip().lower()
+    if k.startswith("mouse"):
+        return "mouse"
+    return _unside(normalize_key(k) or k)
 
 
 class WireGate(SafetyGate):
@@ -98,15 +117,19 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.line = session.typed_line
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
-        gate names them (mouse_left is the mouse). A report the gate cannot
-        read counts as every modifier held."""
+        gate names them (mouse_left is the mouse). The Windows and Linux
+        clients send ctrl, alt and win, the gate's rules say control, option
+        and cmd, so each name goes through normalize_key and loses its side
+        (rightctrl is control). A report the gate cannot read counts as every
+        modifier held."""
         names = self.s.state.get("held") or []
         if not isinstance(names, list) or not all(isinstance(k, str) for k in names):
             return set(MODIFIER_KEYS)
-        return {"mouse" if k.startswith("mouse") else k for k in names}
+        return {_reported_name(k) for k in names}
 
     # The gate's own held set holds only keys it approved; the client
     # reports what is really down. After a desync (a reconnect with cmd
@@ -289,7 +312,13 @@ class WireSink(Executor):
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
-        return ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
+        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
+        observed = reply.get("observed")
+        if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+            display = observed.get("opened_app")
+            if isinstance(display, str) and display.isprintable() and len(display) <= 256:
+                result.opened_app = display
+        return result
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
@@ -305,6 +334,9 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    "background_focus": "focusing that element would bring its app to the front, which Background mode never "
+    "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
+    "and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -443,10 +475,11 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
-        if error and cmd.verb in draw.ALL_DRAW_VERBS:
+        if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
-            # many on screen, drawing paused): the model gets the feedback
-            # line, nothing was acted on, the run goes on.
+            # many on screen, drawing paused), or an inspect the client failed:
+            # the model gets the feedback line, nothing was acted on, the run
+            # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
@@ -517,17 +550,18 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
-        try:
-            for i, cmd in enumerate(commands, 1):
-                t = self.clock.now()
-                await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                last = self.timings[-1].extra
-                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
-                    break
-        finally:
-            # MCP act, Live act and Insert end here, and the caller then goes
-            # back to Listening: never leave the mouse button down.
-            await self._let_go_bounded("direct commands ended")
+        with self.acting():
+            try:
+                for i, cmd in enumerate(commands, 1):
+                    t = self.clock.now()
+                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    last = self.timings[-1].extra
+                    if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                        break
+            finally:
+                # MCP act, Live act and Insert end here, and the caller then goes
+                # back to Listening: never leave the mouse button down.
+                await self._let_go_bounded("direct commands ended")
         return self.confirmed
 
     async def _release_after_stalled_move(self):

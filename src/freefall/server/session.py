@@ -10,7 +10,7 @@ import unicodedata
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from io import BytesIO
 
 from PIL import Image
@@ -18,6 +18,7 @@ from PIL import Image
 from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
+from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
@@ -31,6 +32,9 @@ from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
+from ..safety.acting import AgentActing, LockUnavailable
+from ..safety import egress
+from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -188,6 +192,13 @@ def failure_message(result) -> str:
     return text[:300]
 
 
+def acting_code(exc: AgentActing) -> str:
+    """The error code for a run the acting lock refused (safety/acting.py):
+    agent_acting when another run holds it, acting_lock when the lock file
+    cannot be opened."""
+    return "acting_lock" if isinstance(exc, LockUnavailable) else "agent_acting"
+
+
 def failure_note(result, message: str) -> str:
     """The History note of a failed task. An unverified run keeps the
     model's claim, marked as unverified so it never reads as a success."""
@@ -202,7 +213,7 @@ MAX_TALK_S = 120
 
 
 class Session:
-    def __init__(self, cfg, ws=None):
+    def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -210,7 +221,9 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
-        self.tasks = TaskStore()
+        # task_ids: the brain's counter, shared by every session (Hub), so an
+        # id is never reused after a reconnect (public #1039).
+        self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -240,10 +253,19 @@ class Session:
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
+        # Text typed since the last Return, for the whole session: every task,
+        # MCP act and Live act gets a fresh gate, and a command typed in one
+        # and run by a Return in the next is still checked (gate.TypedLine).
+        # Unlike held, Paused and Listening keep it: the terminal keeps the line.
+        self.typed_line = TypedLine()
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        # Transcribes push to talk in the pause before the keys are released
+        # (audio/early.py); one per recording, handed to listen() at the end.
+        # It only transcribes: nothing is planned or run before the release.
+        self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -255,6 +277,18 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # True when this session presented the owner token of the app that
+        # started the brain (Hub.is_owner, public #958). Only the owner may
+        # loosen the brain's own settings; others can only tighten them.
+        self.owner = False
+        # (reason, brain time it was reported) while the client holds screen
+        # frames because it cannot hide a password field or has no
+        # Accessibility access (client.state frames_held). Turns and Live
+        # actions wait: the newest frame may be stale.
+        self.frames_held: tuple[str, float] | None = None
+        # The brain's half of the owner proof (Hub.owner_proof), sent back in
+        # session.created so the app knows this is the brain it started.
+        self.owner_proof = None
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -334,7 +368,8 @@ class Session:
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
-            return await asyncio.wait_for(future, timeout)
+            async with asyncio.timeout(timeout):
+                return await future
         except TimeoutError:
             return None
         finally:
@@ -371,7 +406,7 @@ class Session:
         ):
             raise ValueError("invalid display")
         self.modes = MODES.intersection(modes) | {"dry-run"}
-        self.consent = data.get("drive_consent") is True
+        self.consent = self.drive_consent(data.get("drive_consent"))
         self.mode = data.get("mode", "dry-run")
         self.validate_mode(self.mode)
         if data.get("displays"):
@@ -388,8 +423,11 @@ class Session:
         # Clients from before capture modes limited capture to the target app.
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
-        if data.get("confirmations") is False:
-            self.confirmations = False
+        asked = data.get("confirmations")
+        if asked is True:
+            self.confirmations = True  # anyone may ask for confirmations
+        elif asked is False and self.owner:
+            self.confirmations = False  # only the app that started the brain turns them off
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -406,6 +444,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
@@ -436,17 +475,18 @@ class Session:
             return
         if kind == 2:
             if len(payload) % 2:
-                self.audio.clear()
+                self.drop_audio()
                 raise ValueError("invalid PCM16")
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
                 # Not an invalid event: the user just talked long. Nothing of
                 # this recording is transcribed or sent anywhere.
-                self.audio.clear()
+                self.drop_audio()
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
+            self.feed_early(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -501,11 +541,36 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    def drop_audio(self):
+        """Discard the push to talk recording so far, and its early transcription."""
+        self.audio.clear()
+        if self.early is not None:
+            self.early.cancel()
+            self.early = None
+
+    def feed_early(self, payload):
+        if self.early is None:
+            try:
+                if not early_enabled(self.cfg):
+                    return
+                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+            except Exception:
+                return  # a bad setting or STT: transcribe at release as before
+        self.early.feed(payload, self.audio)
+
+    async def listen(self, pcm, early=None):
         try:
             failure = None
-            # Silence is never transcribed (nor sent to a cloud speech service).
-            text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+            text = None
+            if early is not None:
+                # Started in the pause before release; None when they spoke
+                # again after it, or it failed: then transcribe it all.
+                text = await early.take()
+                if text is not None and self.telemetry:
+                    self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+            if text is None:
+                # Silence is never transcribed (nor sent to a cloud speech service).
+                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -588,7 +653,7 @@ class Session:
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False
-                    self.audio.clear()
+                    self.drop_audio()
                     await self.emit(
                         "error",
                         code="audio",
@@ -600,7 +665,7 @@ class Session:
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
-                    self.audio.clear()  # never prepend it to the next utterance
+                    self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
                 if not self.audio:
@@ -609,7 +674,8 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                early, self.early = self.early, None
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -630,11 +696,14 @@ class Session:
                     raise ValueError("invalid held keys")
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
+                # Checked first: a malformed hold rejects the whole report,
+                # never half of it.
+                self.note_frames_held(d.get("frames_held"))
                 self.state.pop("ax_focus", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
-                    self.consent = d["drive_consent"] is True
+                    self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
                         await self.stop()
                         self.mode = "dry-run"
@@ -794,6 +863,7 @@ class Session:
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
+            frames_held=lambda: self.frames_held,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -807,6 +877,7 @@ class Session:
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
+                private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
@@ -928,11 +999,37 @@ class Session:
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 
+    def note_frames_held(self, reason):
+        """client.state's frames_held: a short reason while the client holds
+        frames, absent once they flow again. Frames that arrived before now
+        (brain time) may be stale."""
+        if reason is None:
+            self.frames_held = None
+            return
+        if not isinstance(reason, str) or not reason or len(reason) > 200 or not reason.isprintable():
+            raise ValueError("invalid frames_held")
+        self.frames_held = (reason, self.frames_held[1] if self.frames_held else self.clock.now())
+
+    def held_message(self):
+        return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
+
     async def fresh(self):
         if self.fresh_after is not None:
             if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
+
+    async def _cancelled_job(self, t):
+        # Closing Live can cancel a job through its delegate watcher.
+        # Explicit Stop and session shutdown already finish it in stop().
+        if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
+            return
+        self.stopped.add(t.id)
+        self.tasks.done(t.id)
+        self.current = None
+        with suppress(Exception):  # a disconnected client must not mask cancellation
+            await self.label("Listening")
+            await self.publish_tasks()
 
     async def plan(self, b, t, routine=None):
         candidate = None
@@ -989,6 +1086,15 @@ class Session:
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except AgentActing as exc:
+            # Another run acts on this computer (safety/acting.py).
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            log(f"task {t.id} refused: {acting_code(exc)}")
+            await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
@@ -1038,6 +1144,8 @@ class Session:
     async def run_instant(self, t, intent, decider=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
+        b = None
+        status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
@@ -1065,23 +1173,55 @@ class Session:
                 )
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+            else:
+                status = "done"
+        except AgentActing as exc:
+            self.stopped.add(t.id)
+            self.tasks.note(str(exc), t.id)
+            await self.emit("error", code=acting_code(exc), message=str(exc))
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
             await self.emit("error", code="instant", message=str(exc))
         except TimeoutError:
+            status = "timeout"
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
         except Exception as exc:
+            status = "error"
             await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
 
+    def _log_instant(self, kind, status, timings):
+        # Omit arguments, client errors and the placeholder model timestamps from raw().
+        try:
+            for timing in timings:
+                safe = replace(timing, command=kind, extra={}, headers_t=None, line_start_t=None)
+                self.telemetry.event("timing", **safe.to_dict())
+            self.telemetry.event("run_done", status=status, summary=kind, turns=0, commands=len(timings))
+        except OSError:
+            log("Could not record instant command timings")
+
     # ------------------------------------------------------------- live mode
+    def drive_consent(self, asked) -> bool:
+        """A client's drive_consent is a request (public #958): the app that
+        started the brain sets it, any other client gets Drive only when the
+        brain's own config allows it, and every client can withhold it."""
+        if asked is not True:
+            return False
+        return self.owner or getattr(self.cfg, "drive_allowed", False) is True
+
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
@@ -1091,6 +1231,15 @@ class Session:
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
+        # The app that started the brain sends the user's Live choice; any
+        # other client picks only what the brain's config allows (#957/#958).
+        if provider and not self.owner:
+            try:
+                spec = egress.check("live provider", provider, cfg)
+            except ValueError as exc:
+                log(f"refused live.start: {exc}")
+                await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
+                raise LiveStartError(str(exc)) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
@@ -1128,10 +1277,12 @@ class Session:
             await self.emit("live.state", on=False, provider=redact(name), error=reason)
             raise LiveStartError(reason) from None
         self.live = agent
-        self.audio.clear()
+        self.drop_audio()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
-        await self.label("Listening")
+        # Listening tells clients to drop pending commands and release held input.
+        if not self.turn_busy():
+            await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
@@ -1211,6 +1362,9 @@ class Session:
             self.validate_mode(self.mode)
             if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
                 return ["denied: " + DryRunOnly.MESSAGE]
+            if self.frames_held is not None:
+                # The last frame may be stale: nothing acts on it.
+                return [self.held_message()]
             await self.fresh()
             try:
                 return await self.brain().raw(lines)
@@ -1244,6 +1398,10 @@ class Session:
                 await self.fresh()
                 result = await self.brain().raw(["type " + quote(text)])
                 return result
+            except AgentActing as exc:
+                # Say why first; the insert error below still closes the app's note.
+                await self.emit("error", code=acting_code(exc), message=str(exc))
+                return result
             finally:
                 if not (result and result[-1].endswith(" (ok)")):
                     # Denied, blocked, refused (Guide mode), stopped or failed:
@@ -1258,7 +1416,7 @@ class Session:
         self.stopping = True
         try:
             cancelled = []
-            self.audio.clear()
+            self.drop_audio()
             self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
@@ -1320,6 +1478,9 @@ class Session:
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
+        if op in ("act", "observe", "decide") and self.frames_held is not None:
+            # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
+            raise ValueError(self.held_message())
         match op:
             case "observe":
                 if not await self.ring.wait_first():
@@ -1335,7 +1496,12 @@ class Session:
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]
             case "task_status":
-                return self.describe(self.tasks.get(args["id"]))
+                t = self.tasks.get(args["id"])
+                if t is None:
+                    # Ids are unique per brain, so this is an id from an
+                    # earlier app session (or none at all): never another task.
+                    raise ValueError("unknown task: not started in this app session")
+                return self.describe(t)
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
@@ -1346,6 +1512,16 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
+                # The caller names where frames go only within what the user
+                # configured (public #957): anything else is refused, never
+                # swapped for another backend.
+                for kind in ("provider", "decider"):
+                    if args.get(kind) is not None:
+                        try:
+                            args[kind] = egress.check(kind, args[kind], self.cfg)
+                        except ValueError as exc:
+                            log(f"refused run_task: {exc}")
+                            raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
             case "act":
                 self.idle()
