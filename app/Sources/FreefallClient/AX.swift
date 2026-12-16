@@ -17,6 +17,32 @@ public struct AXNode: CustomStringConvertible {
         return err == .success ? value : nil
     }
 
+    /// A fresh, bounded set of read-only attributes, never a node cache.
+    func attributes(_ names: [String]) -> AXAttributes {
+        Self.readAttributes(names, copyMultiple: { names in
+            var values: CFArray?
+            let err = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
+            return err == .success ? values as? [CFTypeRef] : nil
+        }, copySingle: attr)
+    }
+
+    static func readAttributes(_ names: [String], copyMultiple: ([String]) -> [CFTypeRef]?,
+                               copySingle: (String) -> CFTypeRef?) -> AXAttributes {
+        let values: [CFTypeRef?]
+        if let batch = copyMultiple(names), batch.count == names.count {
+            values = batch.map { $0 }
+        } else {
+            values = names.map(copySingle)
+        }
+        var out: [String: CFTypeRef] = [:]
+        for (name, slot) in zip(names, values) {
+            guard let value = slot, CFGetTypeID(value) != CFNullGetTypeID() else { continue }
+            if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError { continue }
+            out[name] = value
+        }
+        return AXAttributes(values: out)
+    }
+
     public func string(_ name: String) -> String? {
         guard let v = attr(name) else { return nil }
         if let s = v as? String { return s }
@@ -96,7 +122,11 @@ public struct AXNode: CustomStringConvertible {
             guard let p = copySingle(names[0]), let s = copySingle(names[1]) else { return nil }
             values = [p, s]
         }
-        let p = values[0], s = values[1]
+        return decodeFrame(position: values[0], size: values[1])
+    }
+
+    static func decodeFrame(position: CFTypeRef?, size: CFTypeRef?) -> CGRect? {
+        guard let p = position, let s = size else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
         // A batch may succeed but contain AXError or CFNull slots. Reject
@@ -205,6 +235,21 @@ public struct AXNode: CustomStringConvertible {
         let name = [title, label, identifier].first(where: { !$0.isEmpty }) ?? ""
         return "\(role)\(name.isEmpty ? "" : " '\(name)'")\(value.map { " value='\($0.prefix(60))'" } ?? "")"
     }
+}
+
+/// Values from one explicit read. Missing/error slots stay absent, preserving
+/// the single-attribute reader's string conversion and enabled default.
+struct AXAttributes {
+    var values: [String: CFTypeRef]
+
+    func string(_ name: String) -> String? {
+        guard let value = values[name] else { return nil }
+        if let s = value as? String { return s }
+        return (value as? NSNumber)?.stringValue
+    }
+
+    var frame: CGRect? { AXNode.decodeFrame(position: values[kAXPositionAttribute], size: values[kAXSizeAttribute]) }
+    var enabled: Bool { (values[kAXEnabledAttribute] as? Bool) ?? true }
 }
 
 public enum AXPermission {
