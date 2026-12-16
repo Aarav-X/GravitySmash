@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from typing import Any, AsyncIterator
 
@@ -15,12 +16,22 @@ from .base import ProviderError, StreamTiming
 
 # Read timeout is generous by default: a planning request carries a full
 # screen frame, and slow links routinely need more than a minute.
-# Override with FREEFALL_HTTP_READ_TIMEOUT (seconds).
+# Override with FREEFALL_HTTP_READ_TIMEOUT (seconds); invalid values are ignored.
+DEFAULT_READ_TIMEOUT = 180.0
+
+
 def _default_timeout() -> httpx.Timeout:
-    try:
-        read = float(os.environ.get("FREEFALL_HTTP_READ_TIMEOUT", "180"))
-    except ValueError:
-        read = 180.0
+    # Only a finite, positive number is a usable read timeout: 0, a negative
+    # value, nan and inf are all rejected and the default is kept instead.
+    read = DEFAULT_READ_TIMEOUT
+    raw = os.environ.get("FREEFALL_HTTP_READ_TIMEOUT")
+    if raw is not None:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = 0.0
+        if math.isfinite(value) and value > 0:
+            read = value
     return httpx.Timeout(connect=10.0, read=read, write=60.0, pool=10.0)
 
 
