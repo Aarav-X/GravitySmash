@@ -10,7 +10,11 @@ from an earlier session is an unknown task, never another one.
 A restart used to start the counter again at 1, so an agent that slept through
 the whole restart could poll its old id and get a newer task's `done`. The
 brain now keeps its counter in a small owner-only file (only the last id, no
-task text) and keeps counting after a restart.
+task text) and keeps counting after a restart. On the first launch after an
+upgrade there is no file yet, so the counter starts in a random high block and
+ids from a build that counted from 1 stay unknown. A counter write that fails
+(a reader holding the file on Windows) aborts the add before any task row
+changes.
 
 Offline, after the reporters' checks: one Hub, real WebSocket sessions one
 after the other, the MCP control path (Hub.control, what the MCP bridge
@@ -156,6 +160,47 @@ def test_ids_keep_counting_across_many_restarts(tmp_path):
     assert seen == list(range(1, 9))
 
 
+def test_a_new_file_starts_high_and_saved_ids_win_afterwards(tmp_path):
+    counter = tmp_path / "task-ids-8765"
+    # A build without the counter file issued ids from 1; the first launch
+    # after an upgrade starts high, so those ids cannot name a new task.
+    ids = TaskIds(counter, first=10_000_000_000)
+    assert ids() == 10_000_000_000
+    # Later processes read the file; a different `first` is ignored.
+    assert TaskIds(counter, first=1)() == 10_000_000_001
+
+
+def test_the_first_launch_after_an_upgrade_does_not_reuse_an_old_id(tmp_path):
+    async def run():
+        # The old build issued id 1 and never wrote a counter file.
+        h = hub(TaskIds(tmp_path / "task-ids-8765", first=10_000_000_000))
+        with socket_dir() as tmp:
+            async with app_session(h, tmp, "after-upgrade") as (_, s):
+                new = s.tasks.add("Open the report", activate=True)
+                assert new.id != 1
+                assert await control(h, op="task_status", id=1) == {
+                    "error": "unknown task: not started in this app session"
+                }
+
+    asyncio.run(run())
+
+
+def test_a_failed_id_leaves_the_active_task_and_database_unchanged():
+    store = TaskStore()
+    first = store.add("A", activate=True)
+
+    def locked():
+        raise PermissionError("the counter file is open elsewhere")
+
+    store.next_id = locked
+    with pytest.raises(PermissionError):
+        store.add("B", activate=True)
+    assert store.active() == first
+    assert not store.db.in_transaction
+    store.note("still attached")
+    assert store.notes(first.id) == ["still attached"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 def test_the_counter_file_is_owner_only_and_holds_only_the_last_id(tmp_path):
     folder = tmp_path / "data"
@@ -173,6 +218,11 @@ def test_a_broken_counter_file_is_refused_instead_of_reusing_ids(tmp_path):
     path.write_text("one", encoding="utf-8")
     with pytest.raises(ValueError, match="task id counter is unreadable"):
         TaskIds(path)
+
+
+def test_the_first_id_is_always_positive(tmp_path):
+    with pytest.raises(ValueError, match="positive"):
+        TaskIds(tmp_path / "task-ids-8765", first=0)
 
 
 def test_two_connected_apps_are_still_refused():

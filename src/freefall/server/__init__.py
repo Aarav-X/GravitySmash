@@ -256,8 +256,11 @@ async def serve(host, port, cfg):
     path = socket_path(port)
     # Only the last id is kept, next to the control socket: task ids keep
     # counting after a brain restart, so an old MCP poll never finds a newer
-    # task with the same number (public #1159).
-    hub = Hub(cfg, owner_token=take_owner_token(), task_ids=TaskIds(path.with_name(f"task-ids-{port}")))
+    # task with the same number (public #1159). A build without this file
+    # issued ids from 1, so the first launch after an upgrade starts in a
+    # random high block, still within the JSON safe integer range.
+    ids = TaskIds(path.with_name(f"task-ids-{port}"), first=secrets.randbits(35) * 100_000 + 1_000_000)
+    hub = Hub(cfg, owner_token=take_owner_token(), task_ids=ids)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)

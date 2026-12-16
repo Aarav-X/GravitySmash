@@ -52,10 +52,18 @@ class TaskIds:
     that slept through it could poll its old id and get a newer task's state
     (public #1159). The file holds only the last id handed out, never task
     text, and is replaced atomically: a crash leaves the old value or the new
-    one, never half a number. Owner-only like the control socket beside it."""
+    one, never half a number. Owner-only like the control socket beside it.
 
-    def __init__(self, path: str | Path):
+    `first`: the first id when the file does not exist yet. serve() passes a
+    random high start so ids issued by a build without this file (they counted
+    from 1) are not reused on the first launch after an upgrade. Once the file
+    exists, `first` is ignored and the saved id wins."""
+
+    def __init__(self, path: str | Path, first: int = 1):
+        if first < 1:
+            raise ValueError("the first task id must be positive")
         self.path = Path(path)
+        self.first = first
         self._lock = threading.Lock()
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._read()  # a broken file is refused at startup, not on the first task
@@ -64,7 +72,7 @@ class TaskIds:
         try:
             text = self.path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
-            return 0
+            return self.first - 1
         if not text.isascii() or not text.isdigit():
             raise ValueError(f"task id counter is unreadable: {self.path}")
         return int(text)
@@ -114,13 +122,19 @@ class TaskStore:
         now = time.time()
         status = "queued"
         if activate or self.active() is None:
-            self._deactivate()
             status = "active"
-        cur = self.db.execute(
-            "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
-            (self.next_id() if self.next_id else None, title, status, now, now),  # None: AUTOINCREMENT
-        )
-        self.db.commit()
+        # Ask for the id before changing any row. `next_id` may write to disk
+        # (TaskIds, public #1159), and a failed add must leave the active task
+        # and the database as they were. The deactivation and insert below
+        # commit or roll back together.
+        new_id = self.next_id() if self.next_id else None  # None: AUTOINCREMENT
+        with self.db:
+            if status == "active":
+                self._deactivate()
+            cur = self.db.execute(
+                "INSERT INTO tasks (id, title, status, created, updated) VALUES (?,?,?,?,?)",
+                (new_id, title, status, now, now),
+            )
         self.log("task_add", title, cur.lastrowid)
         return Task(cur.lastrowid, title, status)
 
