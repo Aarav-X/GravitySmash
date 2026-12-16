@@ -77,7 +77,10 @@ _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
-_CLICK = re.compile(r"^(?:(double|right|ডাবল|রাইট)[\s-]+)?(?:click|ক্লিক)(?:\s+(?:here|there|it|that|করো|করুন|koro|korun))?$", re.I)
+_CLICK = re.compile(
+    r"^(?:(double|right|ডাবল|রাইট)[\s-]+)?(?:click|ক্লিক)(?:\s+(?:here|there|it|that|করো|করুন|koro|korun))?$",
+    re.I,
+)
 # Common app shortcuts, English, Spanish and Bangla (incl. Roman Bangla), by exact phrasing only: anything
 # longer ("find Jev on this page", "go back to the inbox") goes to the model.
 # Each is one key chord, so nothing is typed and no text field is involved.
