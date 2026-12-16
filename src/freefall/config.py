@@ -13,6 +13,7 @@ works without the key touching disk.
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import sys
 import tomllib
@@ -357,13 +358,25 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 
 
-def _coerce(current: Any, raw: str) -> Any:
+def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
         return raw.lower() in {"1", "true", "yes", "on"}
     if isinstance(current, int):
-        return int(raw)
+        try:
+            return int(raw)
+        except ValueError:
+            name = env or "value"
+            raise ConfigError(f"{name} must be an integer, got {raw!r}") from None
     if isinstance(current, float):
-        return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            name = env or "value"
+            raise ConfigError(f"{name} must be a number, got {raw!r}") from None
+        if not math.isfinite(value):
+            name = env or "value"
+            raise ConfigError(f"{name} must be a finite number, got {raw!r}")
+        return value
     if isinstance(current, list):
         return [p for p in raw.split(",") if p]
     return raw
@@ -416,12 +429,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
+        env = f"FREEFALL_{f.name.upper()}"
+        raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     return cfg
