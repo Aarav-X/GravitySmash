@@ -17,7 +17,7 @@ import FreefallCore
 ///   Accessibility is off, the frame is held: not sent at all.
 /// - **Other password fields are best effort.** A scan of the front app's
 ///   (or the shared app's) windows, bounded by node count, a per-element
-///   messaging timeout and a deadline, refreshes in the background at most
+///   messaging timeout and a deadline, refreshes asynchronously at most
 ///   every `ttl` seconds; frames use the last scan of the same app.
 ///
 /// Limits: apps that do not report their fields to Accessibility, custom
@@ -122,7 +122,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         if due { scanning = true }
         lock.unlock()
         if due {
-            background { [self] in
+            let refresh: @Sendable () -> Void = { [self] in
                 let found = scan(pid)
                 lock.lock()
                 last = (pid, now(), found.rects)
@@ -133,6 +133,13 @@ public final class SecureFieldMask: @unchecked Sendable {
                     onLog?("password scan of pid \(pid) stopped at its limit (1500 elements or 0.3 s): "
                         + "password fields past it are not hidden")
                 }
+            }
+            // Walking our own SwiftUI children from a worker can wait for
+            // main while holding the AX lock the next focus probe needs.
+            if pid == getpid() {
+                DispatchQueue.main.async(execute: refresh)
+            } else {
+                background(refresh)
             }
         }
         if let pageHold { return .hold(pageHold) }
@@ -579,7 +586,9 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
-        enableManualAccessibility(pid: pid)
+        // Our native windows need no Chromium flag. Keep main off the lock
+        // held while setting that flag in another process.
+        if pid != getpid() { enableManualAccessibility(pid: pid) }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
         let end = ProcessInfo.processInfo.systemUptime + deadline
