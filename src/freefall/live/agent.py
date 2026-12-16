@@ -28,6 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -252,6 +253,10 @@ class LiveAgent:
         *,
         crop_below: float = 0.3,
         keepalive_s: float = 60.0,
+        # No new screen frame for this long ends Live: a client keeps a frame
+        # at least every `heartbeat_s` (2 s by default), so silence this long
+        # means its capture stopped (see `_frames`).
+        stall_s: float = 30.0,
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
         speak: bool = False,
@@ -262,6 +267,7 @@ class LiveAgent:
         self.decider = decider
         self.crop_below = crop_below
         self.keepalive_s = keepalive_s
+        self.stall_s = stall_s
         # Frame pacing (LiveKit-style): the backend's max fps while the user
         # speaks or the agent acts, one frame per `idle_gap_s` otherwise.
         self.idle_gap_s = idle_gap_s
@@ -354,17 +360,30 @@ class LiveAgent:
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
+        fresh_t = self.s.clock.now()  # when a frame with new pixels last arrived
         while True:
-            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
+            # Wake at least every `stall_s` too, so a client that stops sending
+            # frames is noticed on its own deadline and not on the 5 s tick.
+            f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=min(5.0, self.stall_s))
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
                 # While the client holds frames the newest one may be stale:
                 # never resend it as if it were the screen now.
                 held = getattr(self.s, "frames_held", None) is not None
+                if not held and self.s.clock.now() - fresh_t >= self.stall_s:
+                    # The client keeps a frame at least every `heartbeat_s`, so
+                    # nothing for this long means its capture stopped: Live can
+                    # no longer see the screen. Resending the last frame below
+                    # would keep the provider's idle timer away and read to the
+                    # model as "nothing changed", so the session would stay on,
+                    # blind, until the user noticed.
+                    await self._screen_stalled()
+                    return
                 if f is not None and prev is not None and idle > self.keepalive_s and not held:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
+            fresh_t = self.s.clock.now()
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
@@ -387,6 +406,21 @@ class LiveAgent:
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
+
+    async def _screen_stalled(self) -> None:
+        """End Live because the client stopped sending screen frames.
+
+        The reason names the provider and goes through `redact` like every
+        other one that reaches a client (proxy passwords and URL credentials
+        are scrubbed), and it is emitted before the session lets go, so the
+        client is told why Live ended instead of keeping a session that cannot
+        see anything."""
+        reason = redact(f"Live screen stopped: no screen frame for {self.stall_s:.0f} s from {self.backend.name}")[:300]
+        self.metrics.errors.append(reason)
+        try:
+            await self.s.emit("live.state", on=False, provider=redact(self.backend.name), error=reason)
+        finally:
+            await self.s.live_stop(notify=False)
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
