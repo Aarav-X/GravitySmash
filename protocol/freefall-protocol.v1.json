@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "dictation"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -71,7 +71,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
+        "session.create", "input.text.append", "input.audio.end", "input.dictation", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
@@ -87,6 +87,7 @@
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+      {"if": {"properties": {"type": {"const": "input.dictation"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputDictation"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -165,6 +166,17 @@
         "origin": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
       },
       "examples": [{"id": 1, "width_pt": 1920, "height_pt": 1080, "scale": 1.25, "origin": [-1920, 0]}]
+    },
+    "DictationId": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "InputDictation": {
+      "x-events": ["input.dictation"], "x-direction": "client-to-brain", "x-swift": "InputDictation",
+      "description": "Only after both ends advertise dictation. One complete recording, separate from Live and push-to-talk audio. The client binds a fresh ID to the focused, non-secure field until Stop, refusal or a single matching type command.",
+      "type": "object", "required": ["dictation_id", "pcm"], "additionalProperties": false,
+      "properties": {
+        "dictation_id": {"$ref": "#/$defs/DictationId"},
+        "pcm": {"type": "string", "contentEncoding": "base64", "minLength": 4, "maxLength": 3840000, "description": "At most 60 seconds of mono PCM16LE at 24 kHz."}
+      },
+      "examples": [{"dictation_id": "741748ff-92e5-438f-a3b0-b480a00de509", "pcm": "AAAAAA=="}]
     },
     "InputTextAppend": {
       "x-events": ["input.text.append"], "x-direction": "client-to-brain", "x-swift": "InputTextAppend",
@@ -373,7 +385,8 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
-        "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
+        "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
+        "dictation": {"type": "boolean", "description": "Accepts input.dictation and returns the recording ID on its gated type command."}
       },
       "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}]
     },
@@ -402,6 +415,7 @@
       "properties": {
         "cmd_id": {"type": "string"},
         "line": {"type": "string"},
+        "dictation_id": {"$ref": "#/$defs/DictationId", "description": "Type into this recording's original field only. Never fall back to ordinary typing."},
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
@@ -493,7 +507,7 @@
     "Error": {
       "x-events": ["error"], "x-direction": "brain-to-client", "x-swift": "ErrorEvent",
       "type": "object", "required": ["code", "message"], "additionalProperties": false,
-      "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
+      "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "dictation_id": {"$ref": "#/$defs/DictationId"}},
       "examples": [{"code": "dry_run_only", "message": "a scripted model plans in dry-run only"}]
     },
     "LiveState": {

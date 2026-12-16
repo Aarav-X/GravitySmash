@@ -19,8 +19,20 @@ import Testing
         #expect(s.talk == Shortcut.defaultTalk)
         #expect(s.talk.display == "⌃Space")
         #expect(s.stop == nil)  // Esc twice only
+        #expect(s.dictate == nil)
         #expect(s.microphoneUID == nil)  // system default
         #expect(s.memoryEnabled)
+    }
+
+    @Test func dictationNeverTakesAnotherShortcut() {
+        let d = freshDefaults()
+        var s = CompanionSettings()
+        s.stop = Shortcut("control+option+cmd+.")!
+        for shortcut in [s.talk, s.stop, s.open, Shortcut("cmd+space")].compactMap({ $0 }) {
+            s.dictate = shortcut
+            s.save(to: d)
+            #expect(CompanionSettings.load(from: d).dictate == nil)
+        }
     }
 
     @Test func settingsRoundTrip() {
@@ -28,6 +40,7 @@ import Testing
         var s = CompanionSettings()
         s.talk = Shortcut("option+cmd+k")!
         s.stop = Shortcut("control+option+cmd+.")!
+        s.dictate = Shortcut("control+option+d")!
         s.microphoneUID = "BuiltInMicrophoneDevice"
         s.memoryEnabled = false
         s.save(to: d)

@@ -17,6 +17,7 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..audio.dictation import clean_dictation, decode_recording
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
@@ -31,6 +32,7 @@ from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
+from ..safety.gate import has_line_break
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -135,7 +137,7 @@ def _transcription_error(spec: str, exc: Exception) -> str:
 
 
 class NoModel:
-    """The planner stand-in for instant commands: they never call a model."""
+    """Planner stand-in for instant commands and dictation."""
 
     name = "instant"
     coordinate_space = PIXELS
@@ -406,6 +408,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"dictation": True} if "dictation" in self.capabilities else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
@@ -585,6 +588,8 @@ class Session:
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
+            case "input.dictation":
+                await self.start_dictation(d.get("dictation_id"), d.get("pcm"))
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False
@@ -767,18 +772,22 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, *, dictation_id=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
-        if model is None:
+        if dictation_id is not None:
+            # The recording goes only to the chosen STT. Use the gate's
+            # offline risk checker, with no planner, pointer or run log.
+            model, decision = NoModel(), None
+        elif model is None:
             decision = get_decider(decider or cfg.decider, cfg)
         else:
             try:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider), dictation_id=dictation_id)
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
@@ -790,10 +799,10 @@ class Session:
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
-            pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
+            pointer=None if guide or dictation_id else self.pointer(),
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
-            telemetry=self.telemetry,
+            telemetry=None if dictation_id else self.telemetry,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1216,6 +1225,94 @@ class Session:
                 return await self.brain().raw(lines)
             finally:
                 await self.label("Listening")
+
+    def dictation_allowed(self) -> bool:
+        """The client also verifies the actual focused field at the write."""
+        if self.mode == "guide" or self.live is not None or self.guard_tripped() or self.stopping:
+            return False
+        if self.capture_mode == "app" and not self.target_app:
+            return False
+        if self.target_app and self.state.get("frontmost_app") != self.target_app:
+            return False
+        focus = self.state.get("ax_focus") or {}
+        # The app reports a secure subrole as AXSecureTextField. Never infer
+        # a writable field from an absent, unknown or secure role.
+        if not isinstance(focus, dict) or focus.get("role") not in (
+            "AXTextField",
+            "AXTextArea",
+            "AXSearchField",
+            "AXComboBox",
+        ):
+            return False
+        return not self.held and not self.state.get("held")
+
+    async def start_dictation(self, token: str | None, encoded: str | None) -> None:
+        if (
+            self.local
+            or "dictation" not in self.capabilities
+            or not isinstance(token, str)
+            or str(uuid.UUID(token)) != token.lower()
+        ):
+            raise ValueError("invalid dictation request")
+        self.validate_mode(self.mode)
+        if (
+            self.turn_busy()
+            or (self.transcription and not self.transcription.done())
+            or self.audio
+            or self.audio_overflow
+        ):
+            await self.emit(
+                "error",
+                code="dictation",
+                dictation_id=token,
+                message="Wait for the task or recording to end.",
+            )
+            return
+        if not self.dictation_allowed():
+            await self.emit(
+                "error",
+                code="dictation",
+                dictation_id=token,
+                message="Focus a text field outside Live or Guide.",
+            )
+            return
+        # A single cancellable job owns transcription, confirmation and the
+        # write. Never route the words through listen(), even for "stop".
+        self.job = asyncio.create_task(self.dictate(token, decode_recording(encoded)))
+
+    async def dictate(self, token: str, pcm: bytes) -> None:
+        async def refuse(message: str) -> None:
+            # The idle label resets the pill. Show the reason afterwards.
+            await self.label("Listening")
+            await self.emit("error", code="dictation", dictation_id=token, message=message)
+
+        try:
+            await self.label("Thinking")
+            cfg = self.cfg
+            words = await make_stt(cfg.stt, cfg).transcribe(pcm, 24000) if heard_speech(pcm, 24000) else ""
+            text = clean_dictation(words, cfg.stt_language)
+            if not text:
+                return await refuse("No speech heard.")
+            if len(text) > MAX_TYPE_CHARS:
+                return await refuse("Dictation too long. Try a shorter passage.")
+            if self.stopping:
+                return  # a recognizer can finish even after cancellation
+            await self.fresh()
+            if not self.dictation_allowed():
+                return await refuse("Dictation stopped. Check the focused field.")
+            brain = self.brain(dictation_id=token)
+            if has_line_break(text):
+                brain.gate.confirmations = True
+            result = await brain.raw(["type " + quote(text)])
+            if not result or not result[-1].endswith(" (ok)"):
+                await refuse("Dictation did not run.")
+        except MissingSTTKey as exc:
+            await refuse(f"Voice needs an API key for {exc.vendor_label}.")
+        except Exception:
+            # Speech service errors can contain the transcript.
+            await refuse("Check Voice settings and field focus.")
+        finally:
+            await self.label("Listening")
 
     async def insert_answer(self, text):
         """Type an answer Freefall gave into the focused field: one `type`

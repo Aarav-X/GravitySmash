@@ -311,13 +311,19 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Keys")) {
                 LabeledContent("Push to talk (hold)") {
-                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+                    ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open, state.companion.dictate],
                                      clearable: false) { s in
                         if let s { state.companion.talk = s }
                     }
                 }
+                LabeledContent("Dictate into a field (hold)") {
+                    ShortcutRecorder(current: state.companion.dictate, others: [state.companion.talk, state.companion.stop, state.companion.open],
+                                     clearable: true) { state.companion.dictate = $0 }
+                }
+                Text("Focus an editable field, hold to speak, then release to insert. Uses your Voice settings. No task starts. Line breaks ask first. Press Esc twice to cancel.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 LabeledContent("Open the command box") {
-                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
+                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop, state.companion.dictate],
                                      clearable: true) { s in
                         state.companion.open = s
                     }
@@ -325,7 +331,7 @@ struct SettingsView: View {
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Also stop with") {
-                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
+                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open, state.companion.dictate],
                                      clearable: true) { s in
                         state.companion.stop = s
                     }
@@ -336,6 +342,7 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.talk != .defaultTalk {
                     Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
+                        .disabled(state.companion.dictate == .defaultTalk)
                 }
             }
         }
@@ -355,7 +362,7 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone opens while you hold the talk or dictation keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {

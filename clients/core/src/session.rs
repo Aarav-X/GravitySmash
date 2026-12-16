@@ -414,6 +414,11 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
+        // This client has no dictation field binding. Never turn a write
+        // for a specific recording into ordinary typing at the current focus.
+        if c.dictation_id.is_some() {
+            return Err("off_target_element".into());
+        }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));

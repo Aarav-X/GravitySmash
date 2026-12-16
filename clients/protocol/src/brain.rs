@@ -79,6 +79,22 @@ pub struct InputTextAppend {
     pub routine_only: Option<bool>,
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InputDictation {
+    pub dictation_id: String,
+    pub pcm: String,
+}
+
+// Keep the recording out of debug output for decoded events.
+impl std::fmt::Debug for InputDictation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputDictation")
+            .field("dictation_id", &self.dictation_id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
@@ -345,6 +361,7 @@ pub enum ClientEvent {
     SessionCreate(SessionCreate),
     InputTextAppend(InputTextAppend),
     InputAudioEnd,
+    InputDictation(InputDictation),
     CommandResults(CommandResults),
     InputNack(InputNack),
     TaskActivate(TaskAction),
@@ -383,6 +400,7 @@ impl ClientEvent {
             ev::SESSION_CREATE => ClientEvent::SessionCreate(d(kind, data)?),
             ev::INPUT_TEXT_APPEND => ClientEvent::InputTextAppend(d(kind, data)?),
             ev::INPUT_AUDIO_END => d::<Empty>(kind, data).map(|_| ClientEvent::InputAudioEnd)?,
+            ev::INPUT_DICTATION => ClientEvent::InputDictation(d(kind, data)?),
             ev::COMMAND_RESULTS => ClientEvent::CommandResults(d(kind, data)?),
             ev::INPUT_NACK => ClientEvent::InputNack(d(kind, data)?),
             ev::TASK_ACTIVATE => ClientEvent::TaskActivate(d(kind, data)?),
@@ -410,6 +428,7 @@ impl ClientEvent {
             ClientEvent::SessionCreate(_) => ev::SESSION_CREATE,
             ClientEvent::InputTextAppend(_) => ev::INPUT_TEXT_APPEND,
             ClientEvent::InputAudioEnd => ev::INPUT_AUDIO_END,
+            ClientEvent::InputDictation(_) => ev::INPUT_DICTATION,
             ClientEvent::CommandResults(_) => ev::COMMAND_RESULTS,
             ClientEvent::InputNack(_) => ev::INPUT_NACK,
             ClientEvent::TaskActivate(_) => ev::TASK_ACTIVATE,

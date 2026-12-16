@@ -6,6 +6,7 @@ public enum EventType {
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
     public static let inputAudioEnd = "input.audio.end"
+    public static let inputDictation = "input.dictation"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
     public static let taskActivate = "task.activate"
@@ -364,6 +365,16 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
+/// A single hold. Never put these samples on the task or Live audio stream.
+public struct InputDictation: Codable, Equatable, Sendable {
+    public var dictation_id: String
+    public var pcm: String
+    public init(id: String, audio: Data) {
+        dictation_id = id
+        pcm = audio.base64EncodedString()
+    }
+}
+
 /// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
 /// as a model task (origin "model"): a replayed title may be model text, so
 /// it never becomes a remembered task or preference. Absent = typed by the user.
@@ -471,6 +482,7 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    public var dictation: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -520,6 +532,7 @@ public struct WireCommand: Codable, Equatable, Sendable {
     }
     public var cmd_id: String
     public var line: String
+    public var dictation_id: String?
     public var target: Target?
     public var mode: String?
     public var image: Picture?
@@ -672,6 +685,7 @@ public struct ClockReport: Codable, Equatable, Sendable {
 public struct ErrorEvent: Codable, Equatable, Sendable {
     public var code: String
     public var message: String
+    public var dictation_id: String?
 
     public init(code: String, message: String) {
         self.code = code

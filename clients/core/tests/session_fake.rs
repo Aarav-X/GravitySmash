@@ -113,6 +113,28 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
 }
 
 #[test]
+fn a_dictation_write_cannot_fall_back_to_typing_on_a_client_without_the_field() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    brain.expect(ev::AX_ELEMENTS);
+    let result = command(
+        &mut brain,
+        &mut c,
+        json!([{
+            "cmd_id": "d1",
+            "frame_seq": 1,
+            "line": "type \"hello\"",
+            "dictation_id": "741748ff-92e5-438f-a3b0-b480a00de509"
+        }]),
+    );
+    assert_eq!(result[0]["error"], "off_target_element");
+    assert!(h.posted.borrow().is_empty());
+    assert!(h.acted.borrow().is_empty());
+}
+
+#[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());

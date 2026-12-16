@@ -164,6 +164,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<SessionCreate>(&s, "SessionCreate");
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
+    check::<InputDictation>(&s, "InputDictation");
     check::<Empty>(&s, "Empty");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
@@ -193,6 +194,15 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+}
+
+#[test]
+fn dictation_requires_both_fields_and_keeps_audio_out_of_debug_output() {
+    let id = "741748ff-92e5-438f-a3b0-b480a00de509";
+    let event = ClientEvent::decode("input.dictation", json!({"dictation_id": id, "pcm": "AAAAAA=="})).unwrap();
+    assert!(!format!("{event:?}").contains("AAAAAA=="));
+    assert!(ClientEvent::decode("input.dictation", json!({"pcm": "AAAAAA=="})).is_err());
+    assert!(ClientEvent::decode("input.dictation", json!({"dictation_id": id})).is_err());
 }
 
 #[test]

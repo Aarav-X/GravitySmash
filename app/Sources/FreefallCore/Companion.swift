@@ -6,6 +6,8 @@ import Foundation
 public struct CompanionSettings: Codable, Equatable, Sendable {
     /// Hold to talk.
     public var talk = Shortcut.defaultTalk
+    /// Hold to type into the focused field without starting a task. Off until assigned.
+    public var dictate: Shortcut?
     /// An extra stop shortcut. Esc twice always stops too and cannot be turned off.
     public var stop: Shortcut?
     /// Opens the command box from any app (default ⇧⌘Space; nil = none). It
@@ -42,6 +44,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         let stored = d.data(forKey: defaultsKey) != nil
         s.talk = SystemShortcuts.fallbackTalk
         if s.stop == s.talk { s.stop = nil }
+        if s.dictate == s.talk { s.dictate = nil }
         if stored { s.save(to: d) }
         d.set(true, forKey: talkMovedKey)
         return (s, stored)
@@ -51,7 +54,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(self) { d.set(data, forKey: Self.defaultsKey) }
     }
 
-    enum CodingKeys: String, CodingKey { case talk, stop, open, microphoneUID, memoryEnabled }
+    enum CodingKeys: String, CodingKey { case talk, dictate, stop, open, microphoneUID, memoryEnabled }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,11 +69,14 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         if !ShortcutRules.allowed(talk) { talk = Shortcut.defaultTalk }
         if let s = stop, !ShortcutRules.allowed(s, other: talk) { stop = nil }
         if let o = open, !ShortcutRules.allowed(o, others: [talk, stop].compactMap { $0 }) { open = nil }
+        dictate = try? c.decodeIfPresent(Shortcut.self, forKey: .dictate)
+        if let d = dictate, !ShortcutRules.allowed(d, others: [talk, stop, open].compactMap { $0 }) { dictate = nil }
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(talk, forKey: .talk)
+        try c.encodeIfPresent(dictate, forKey: .dictate)
         try c.encodeIfPresent(stop, forKey: .stop)
         try c.encode(open, forKey: .open)  // null when turned off, so it is not reset to the default
         try c.encodeIfPresent(microphoneUID, forKey: .microphoneUID)
