@@ -1,4 +1,4 @@
-# Freefall desktop app (Windows and Linux), Phase 1 shell
+# Freefall desktop app (Windows and Linux), Phases 1 and 2
 
 Tauri 2 shell around the existing Rust client core. Phase 1 of `XPLAT-ROADMAP.md`.
 The Swift app in `app/` (repo root) stays the macOS app; the brain is unchanged.
@@ -31,8 +31,8 @@ clients/app/
 - i18n: every user-facing string has Dutch and English keys; the default follows the OS language
   (webview language in the UI, locale variables for the tray). Tests fail if a key is missing in either.
 - Security: CSP `default-src 'none'` with only `'self'` scripts and styles, no remote content, IPC only;
-  capability allow-list grants the popover its eight own commands and event listening, nothing else
-  (no fs, shell, http, opener or window control).
+  capability allow-list: the popover its own commands, the overlay only the model and language, the pill additionally
+  `confirm_answer`; event listening only; no fs, shell, http, opener or window control from any webview.
 
 ## Build and test
 
@@ -53,28 +53,61 @@ message (`core/tests/brain_e2e.rs`, against `clients/scripts/fake_brain.py`).
 Linux system libraries for the shell (Ubuntu 24.04; needs sudo, not run by the build):
 
 ```
-sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
 
 Windows needs the WebView2 runtime (present on Windows 11). The shell is not a default workspace member, so
 `cargo test` without `-p freefall-app` does not need these libraries.
 
+## Phase 2: overlay, draw layer, confirm pill, Private mode
+
+Driven by the existing client core, which gained an additive UI view (`core/src/ui.rs`): labels, speech,
+errors, task updates, drawings and confirmation requests as `UiEvent`s, and `ConfirmPolicy::Ask`. The
+headless binaries set none of it and behave as before.
+
+- Overlay window: transparent, always on top, over the primary monitor, click-through (input region
+  emptied after the window is shown; a click on a drawing reaches the window below). Seven companion states
+  (idle, listening, thinking, working, paused, error, done) from the brain's labels, task updates, errors
+  and stop. It hides a few seconds after a task ends.
+- Draw layer: the v1 ink lines the brain sends to clients without the `draw` capability: `circle X Y R`,
+  `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `point X Y`, `clear`, with an optional quoted label. They never
+  post input, work in every mode (guide included), are acknowledged as `via: overlay`, and are converted from
+  frame pixels to display points. The richer `x-draw` lines (box, step, card, ink, element-following) are not
+  implemented, and `draw.event` is not sent.
+- Confirm pill: a separate window (the only one that may answer). Cancel denies, Now approves, Esc cancels.
+  The countdown is the brain's `countdown_s`; no answer is a denial (protocol rule), so the pill never
+  approves itself. Esc twice (the core's stop) denies open confirmations and clears the overlay.
+- Esc twice: the real backends' monitors (XInput2 on X11, the portal shortcut on Wayland, hooks on Windows)
+  are passed to the session as before; Stop in the popover injects the same event.
+- Private mode: Scope picker in the popover (whole screen, or one app from the running list). The list comes
+  from X11 on Linux (needs X11 or XWayland; on Wayland the portal chooses the window) and from the window list
+  on Windows (unverified). Background mode requires an app.
+- Not done: companion that follows the pointer, draw layer per display (primary monitor only), HiDPI scaling
+  of drawings beyond the core's points, password-field masking of drawings, `draw.event`.
+
 ## Status
 
 | Part | State |
 |---|---|
-| `freefall-app-core` unit tests (25), integration tests against the real brain with the fake model (4) | ran and passed on Linux |
-| UI: Vitest (18), `vue-tsc`, `vite build` | ran and passed |
-| Tauri shell (`app/shell`) | written, NOT compiled: the system libraries above are missing on the dev machine (no sudo), so the tray, popover window, IPC and CSP have never run |
-| Windows (`OsFactory` on Windows, keyring `windows-native`, tray) | written, not type-checked or run |
-| macOS | the shell does not build real backends there (fake only); the Swift app remains the macOS app |
-| Linux real backends through the app | compiled; not exercised end to end from the UI (needs X11/Wayland session and the shell) |
+| `freefall-client-core`: new draw, UI-event and confirmation tests, all existing tests | ran and passed on Linux |
+| `freefall-app-core`: unit tests, integration tests against the real brain (fake model) and a scripted brain | ran and passed on Linux |
+| UI: Vitest (37 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
+| Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay with drawings, pill, Now and Esc, click-through, auto-hide | ran; screenshots in the session notes. Tray: the tray is created without error, but no tray host runs under Xvfb, so the icon was not seen |
+| Transparency | not verifiable under Xvfb (no compositor, the overlay shows black); needs a real desktop |
+| Windows (`OsFactory`, app list, keyring, tray, overlay) | `cargo check` for `x86_64-pc-windows-msvc` of `freefall-app-core` passes (includes the Windows factory and app list); the shell cannot be checked from Linux (its Windows resource build needs `llvm-rc`); nothing has run on Windows |
+| macOS | the shell builds only the fake backends there; the Swift app remains the macOS app; nothing run |
+| Real Linux backends through the UI (X11 capture, Esc-twice monitor) | compiled, not exercised from the UI |
+
+Under Xvfb set `GDK_BACKEND=x11 GIO_USE_PORTAL=0 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1`
+and do not start the app inside `dbus-run-session` (the portal activation blocks window creation there).
+Try the overlay by hand: `python clients/app/scripts/scripted_brain.py` (prints a port), then
+`FREEFALL_BRAIN_URL=ws://127.0.0.1:PORT/v1/session freefall-app --fake` and ask for anything.
 
 ## Limits
 
+- Add `--features custom-protocol` when building the shell by hand to embed the UI (`tauri build` does it).
 - Drive mode is refused by the bridge (and locked in the UI) until the consent flow exists (roadmap phase 5).
-- Full-screen capture only; Private mode (single app) is not in the UI yet.
-- No overlay, push-to-talk, onboarding, settings, history, auto-update (later phases).
+- No push-to-talk, onboarding, settings, history, auto-update (later phases).
 - GNOME needs the AppIndicator extension for a tray icon; Wayland has no free-positioned popover, so the
   popover opens where the compositor puts it.
 - The popover hides on focus loss and close; only the tray Quit exits.
