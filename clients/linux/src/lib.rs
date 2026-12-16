@@ -191,28 +191,43 @@ mod linux {
 
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
+        if server == DisplayServer::None {
+            return Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into());
+        }
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
         // AT-SPI only in Private mode: full screen reads no app's tree, so it
-        // neither connects to the accessibility bus nor turns it on.
+        // neither connects to the accessibility bus nor turns it on. On X11
+        // capture and target resolution do not need AT-SPI, so a missing bus
+        // must not stop Private mode; Background mode still needs the tree.
         let mut atspi = match private {
-            Some(_) => Some(
-                atspi_dbus::DbusSource::connect()
-                    .map_err(|err| format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"))?,
-            ),
+            Some(_) => match atspi_dbus::DbusSource::connect() {
+                Ok(src) => Some(src),
+                Err(err) if server == DisplayServer::X11 && mode != Mode::Background => {
+                    eprintln!(
+                        "note: AT-SPI is unavailable ({err}); Private mode continues without element tables"
+                    );
+                    None
+                }
+                Err(err) => {
+                    return Err(format!("Private mode needs the AT-SPI bus (at-spi2-core): {err}"));
+                }
+            },
             None => None,
         };
         match server {
-            DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
+            DisplayServer::None => unreachable!("checked above"),
             DisplayServer::X11 => {
                 let x = x11::X11::connect()?;
-                let target = match (private, atspi.as_mut()) {
-                    (Some(name), Some(a)) => {
+                let target = match private {
+                    Some(name) => {
                         let mut candidates = x.candidates(&probe);
-                        candidates.extend(atspi_candidates(a, &probe));
+                        if let Some(a) = atspi.as_mut() {
+                            candidates.extend(atspi_candidates(a, &probe));
+                        }
                         Some(target::resolve(name, &target::merge(candidates))?)
                     }
-                    _ => None,
+                    None => None,
                 };
                 let capture = x11::X11Capture::new(x, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
@@ -239,6 +254,7 @@ mod linux {
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
+                    (Some(_), None) => return Err("Private mode on Wayland needs the AT-SPI bus (at-spi2-core)".into()),
                     _ => None,
                 };
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
