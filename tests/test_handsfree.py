@@ -127,6 +127,59 @@ def test_hesitation_does_not_start_another_handsfree_task():
     asyncio.run(check())
 
 
+def test_spoken_stop_interrupts_an_action_with_another_phrase_waiting(monkeypatch):
+    async def check():
+        recognizer = AsyncMock()
+        recognizer.transcribe.side_effect = ["open Calculator", "open Safari", "stop"]
+        monkeypatch.setattr("freefall.server.session.make_stt", lambda *args: recognizer)
+        async with client(capabilities=["audio.handsfree"]) as (ws, session):
+            await send(ws, "input.audio.handsfree", on=True)
+            phrase = [VOICE] * 10 + [QUIET] * 20
+            await audio(ws, phrase)
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Calculator"'
+            # Hold the first command's receipt. The spoken stop must reach the
+            # session even though the next normal request is waiting for it.
+            await audio(ws, phrase * 2)
+            await until(ws, "task.updated", title="open Calculator", state="stopped")
+            assert recognizer.transcribe.await_count == 3
+            assert len(session.tasks.list()) == 1
+
+    asyncio.run(check())
+
+
+def test_turning_off_discards_waiting_phrases_and_preserves_the_running_action(monkeypatch):
+    async def check():
+        recognizer = AsyncMock()
+        heard = asyncio.Event()
+
+        async def transcribe(pcm, rate):
+            heard.set()
+            return "open Calculator"
+
+        recognizer.transcribe.side_effect = transcribe
+        monkeypatch.setattr("freefall.server.session.make_stt", lambda *args: recognizer)
+        async with client(capabilities=["audio.handsfree"]) as (ws, session):
+            await send(ws, "input.audio.handsfree", on=True)
+            phrase = [VOICE] * 10 + [QUIET] * 20
+            await audio(ws, phrase)
+            active = (await until(ws, "computer.commands"))["cmds"][0]
+            for _ in range(4):
+                heard.clear()
+                await audio(ws, phrase)
+                await asyncio.wait_for(heard.wait(), 2)
+            error = await until(ws, "error", code="audio")
+            assert "Three spoken requests are waiting" in error["message"]
+            assert recognizer.transcribe.await_count == 5
+            await send(ws, "input.audio.handsfree", on=False)
+            await ack(ws, active)
+            await until(ws, "task.updated", title="open Calculator", state="done")
+            assert len(session.tasks.list()) == 1
+            assert not session.waiting_phrases and session.phrase_worker is None
+
+    asyncio.run(check())
+
+
 def test_handsfree_keeps_an_in_phrase_pause_and_finishes_after_half_a_second():
     async def check():
         session = Session(Config())

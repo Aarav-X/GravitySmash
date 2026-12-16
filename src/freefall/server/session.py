@@ -200,6 +200,8 @@ def failure_note(result, message: str) -> str:
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+MAX_WAITING_PHRASES = 3
+SPEECH_QUEUE_FULL = "Three spoken requests are waiting. Please repeat the last one after they finish."
 
 
 class Session:
@@ -227,6 +229,8 @@ class Session:
         self.spoken_queue = []
         self.spoken_warning = None
         self.spoken_worker = None
+        self.waiting_phrases = []
+        self.phrase_worker = None
         self.audio_overflow = False
         self.job = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
@@ -518,12 +522,10 @@ class Session:
                     self.spoken_warning = "That request was too long. Pause, then say it in shorter parts."
                 elif event.kind != "end":
                     continue
-                elif len(self.spoken_queue) < 3:
+                elif len(self.spoken_queue) < MAX_WAITING_PHRASES:
                     self.spoken_queue.append((event.pcm, _point(self.state.get("pointer"))))
                 else:
-                    self.spoken_warning = (
-                        "Three spoken requests are waiting. Please repeat the last one after they finish."
-                    )
+                    self.spoken_warning = SPEECH_QUEUE_FULL
                 if self.spoken_worker is None or self.spoken_worker.done():
                     self.spoken_worker = asyncio.create_task(self.run_spoken_queue())
 
@@ -547,11 +549,36 @@ class Session:
             else None
         )
         self.spoken_queue.clear()
+        self.waiting_phrases.clear()
         self.spoken_warning = None
-        worker, self.spoken_worker = self.spoken_worker, None
-        if worker and worker != asyncio.current_task() and not worker.done():
+        workers = [
+            w for w in (self.spoken_worker, self.phrase_worker) if w and w != asyncio.current_task() and not w.done()
+        ]
+        self.spoken_worker = self.phrase_worker = None
+        for worker in workers:
             worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
+        await asyncio.gather(*workers, return_exceptions=True)
+
+    async def run_waiting_phrases(self):
+        # Dispatch in speaking order without blocking recognition of a later "stop".
+        while self.waiting_phrases:
+            if self.job and not self.job.done():
+                # Cancelling this worker on mic-off leaves an already issued command alone.
+                await asyncio.wait({self.job})
+            else:
+                text, self.request_pointer = self.waiting_phrases.pop(0)
+                await self.start_spoken(text)
+
+    async def start_spoken(self, text):
+        try:
+            if not self.guard_tripped():
+                await self.start(text, user=True)
+        except MissingKey as exc:
+            self.last_error = str(exc)
+            await self.emit("error", code="missing_key", message=str(exc))
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+            await self.emit("error", code="audio", message="Speech recognized. Task did not start.")
 
     async def listen(self, pcm, *, handsfree=False, pointer=None):
         try:
@@ -574,11 +601,16 @@ class Session:
             if handsfree:
                 if is_hesitation(text):
                     return
-                if self.job and not self.job.done():
-                    await asyncio.shield(self.job)
+                if self.waiting_phrases or (self.job and not self.job.done()):
+                    if len(self.waiting_phrases) >= MAX_WAITING_PHRASES:
+                        await self.emit("error", code="audio", message=SPEECH_QUEUE_FULL)
+                        return
+                    self.waiting_phrases.append((text, pointer))
+                    if self.phrase_worker is None or self.phrase_worker.done():
+                        self.phrase_worker = asyncio.create_task(self.run_waiting_phrases())
+                    return
                 self.request_pointer = pointer
-            if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+            await self.start_spoken(text)
         except MissingSTTKey as exc:
             self.last_error = str(exc)
             await self.emit(
@@ -599,11 +631,6 @@ class Session:
         except LocalSpeechError as exc:
             self.last_error = str(exc)
             await self.emit("error", code="audio", message=str(exc))
-        except MissingKey as exc:
-            # Speech was recognized; the model has no key. Same code and words
-            # as a typed request, so the app can send the user to Settings.
-            self.last_error = str(exc)
-            await self.emit("error", code="missing_key", message=str(exc))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
