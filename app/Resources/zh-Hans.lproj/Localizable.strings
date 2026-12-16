@@ -162,7 +162,6 @@
 "In use" = "使用中";
 "Input mode" = "输入模式";
 "Insert did not run" = "填入操作未执行";
-"Insert did not run" = "填入操作未执行";
 "Insert" = "填入";
 "Inserted" = "已填入";
 "Inserting" = "正在填入";
@@ -191,6 +190,7 @@
 "Let the model see its drawings" = "让模型看到自己画的标注";
 "Listening and watching" = "正在聆听并观看屏幕";
 "Listening" = "聆听中";
+"Live is on: talk to it directly, or turn Live off first" = "实时模式已开启：直接说话即可，或先关闭实时模式";
 "Live mode" = "实时模式";
 "Live" = "实时";
 "Looked closer" = "仔细查看";

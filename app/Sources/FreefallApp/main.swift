@@ -189,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let h = Hotkey(id: 1, keyCode: UInt32(talk.keyCode), modifiers: talk.carbonModifiers,
                        down: { [weak self] in self?.state.startListening() },
                        up: { [weak self] in self?.state.stopListening() })
+        NSLog("Freefall: talk shortcut %@ registered=%d", talk.display, h.registered ? 1 : 0)
         if h.registered { hotkey = h } else { taken.append(talk.display) }
         if let stop = state.companion.stop {
             let s = Hotkey(id: 2, keyCode: UInt32(stop.keyCode), modifiers: stop.carbonModifiers,
@@ -429,6 +430,10 @@ if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
+} else if let i = argv.firstIndex(of: "--diagnose"), i + 1 < argv.count {
+    Diagnose.run(outFile: argv[i + 1], argv: argv)
+} else if let i = argv.firstIndex(of: "--talk-test"), i + 1 < argv.count {
+    TalkTest.run(outFile: argv[i + 1], argv: argv)
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
