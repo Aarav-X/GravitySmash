@@ -31,7 +31,8 @@ from pathlib import Path
 ANTHROPIC_API = "https://api.anthropic.com/v1"
 # A token is asked for again after this long; `ant` renews it when needed.
 TOKEN_REUSE_SECONDS = 240.0
-_cache: tuple[float, str] | None = None
+# "token" -> (when it was asked for, the token)
+_cache: dict[str, tuple[float, str]] = {}
 
 
 class SignInError(Exception):
@@ -63,10 +64,10 @@ def _looks_like_token(text: str) -> bool:
 def access_token(*, fresh: bool = False, run=subprocess.run) -> str | None:
     """A current access token, or None when there is no `ant` or no sign-in.
     The token is never logged or written anywhere by Freefall."""
-    global _cache
     now = time.monotonic()
-    if not fresh and _cache and now - _cache[0] < TOKEN_REUSE_SECONDS:
-        return _cache[1]
+    held = _cache.get("token")
+    if not fresh and held and now - held[0] < TOKEN_REUSE_SECONDS:
+        return held[1]
     ant = ant_path()
     if ant is None:
         return None
@@ -83,15 +84,14 @@ def access_token(*, fresh: bool = False, run=subprocess.run) -> str | None:
         return None
     token = (done.stdout or "").strip()
     if done.returncode != 0 or not _looks_like_token(token):
-        _cache = None
+        _cache.clear()
         return None
-    _cache = (now, token)
+    _cache["token"] = (now, token)
     return token
 
 
 def forget_cached_token() -> None:
-    global _cache
-    _cache = None
+    _cache.clear()
 
 
 def signed_in(run=subprocess.run) -> bool:
