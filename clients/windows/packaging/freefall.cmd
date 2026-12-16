@@ -15,9 +15,22 @@ echo.
 
 rem Is a brain answering? --fake: fake backends, so the check installs no
 rem input hooks and captures nothing from the screen; without --text it only
-rem connects, and exits 0 when the brain answers.
+rem connects, and exits 0 when the brain answers and 1 when none does. Any
+rem other code (2 and up, or negative when Windows cannot load or stops the
+rem client) means the client itself failed: stop and say so, never "ready".
+rem An ERRORLEVEL variable in the environment would hide the real code.
+set "ERRORLEVEL="
+if not exist "%CLIENT%" goto no_client
 "%CLIENT%" --fake >nul 2>&1
-if not errorlevel 1 goto ready
+set "CODE=%errorlevel%"
+if "%CODE%"=="0" goto ready
+if not "%CODE%"=="1" goto client_failed
+rem No brain answers: start one, but only when its files are there. A brain
+rem that already answers needs none of them.
+set "MISSING=%HERE%freefall-brain.cmd"
+if not exist "%MISSING%" goto missing
+set "MISSING=%HERE%brain\python\python.exe"
+if not exist "%MISSING%" goto missing
 echo Starting the Freefall brain in its own window...
 start "Freefall brain" /min "%HERE%freefall-brain.cmd"
 for /l %%i in (1,1,60) do (
@@ -26,6 +39,28 @@ for /l %%i in (1,1,60) do (
 )
 echo The brain did not answer within a minute. Open the "Freefall brain"
 echo window on the taskbar to see why.
+pause
+exit /b 1
+
+:no_client
+echo Freefall cannot start: the Windows client is missing:
+echo   "%CLIENT%"
+echo Reinstall Freefall to put it back.
+goto stop
+
+:client_failed
+echo Freefall cannot start: the Windows client exited with code %CODE%:
+echo   "%CLIENT%"
+echo Run that file in a terminal to see the error, or reinstall Freefall.
+goto stop
+
+:missing
+echo Freefall cannot start its brain: this file is missing:
+echo   "%MISSING%"
+echo Reinstall Freefall to put it back.
+goto stop
+
+:stop
 pause
 exit /b 1
 
