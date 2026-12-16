@@ -96,7 +96,7 @@ impl PipeWireFrames {
                         format: None,
                         size: [0, 0],
                     })
-                    .param_changed(|_, n, id, param| {
+                    .param_changed(|stream, n, id, param| {
                         let Some(param) = param else { return };
                         if id != spa::param::ParamType::Format.as_raw() {
                             return;
@@ -105,6 +105,51 @@ impl PipeWireFrames {
                         if info.parse(param).is_ok() {
                             n.format = layout(info.format());
                             n.size = [info.size().width, info.size().height];
+                            let data_types: i32 = (1 << spa::buffer::DataType::MemFd.as_raw())
+                                | (1 << spa::buffer::DataType::MemPtr.as_raw());
+                            let buf_obj = spa::pod::Object {
+                                type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+                                id: spa::param::ParamType::Buffers.as_raw(),
+                                properties: vec![
+                                    spa::pod::Property {
+                                        key: spa::sys::SPA_PARAM_BUFFERS_buffers,
+                                        flags: spa::pod::PropertyFlags::empty(),
+                                        value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                                            spa::utils::ChoiceFlags::empty(),
+                                            spa::utils::ChoiceEnum::Range {
+                                                default: 2,
+                                                min: 1,
+                                                max: 8,
+                                            },
+                                        ))),
+                                    },
+                                    spa::pod::Property {
+                                        key: spa::sys::SPA_PARAM_BUFFERS_blocks,
+                                        flags: spa::pod::PropertyFlags::empty(),
+                                        value: spa::pod::Value::Int(1),
+                                    },
+                                    spa::pod::Property {
+                                        key: spa::sys::SPA_PARAM_BUFFERS_dataType,
+                                        flags: spa::pod::PropertyFlags::empty(),
+                                        value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                                            spa::utils::ChoiceFlags::empty(),
+                                            spa::utils::ChoiceEnum::Flags {
+                                                default: data_types,
+                                                flags: vec![data_types],
+                                            },
+                                        ))),
+                                    },
+                                ],
+                            };
+                            if let Ok((cursor, _)) = spa::pod::serialize::PodSerializer::serialize(
+                                std::io::Cursor::new(Vec::new()),
+                                &spa::pod::Value::Object(buf_obj),
+                            ) {
+                                let bytes = cursor.into_inner();
+                                if let Some(pod) = Pod::from_bytes(&bytes) {
+                                    let _ = stream.update_params(&mut [pod]);
+                                }
+                            }
                         }
                     })
                     .process(move |stream, n| {
