@@ -103,6 +103,35 @@ public struct CompanionNotice: Equatable, Sendable {
             full: "Freefall could not reach the brain after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
                 + ". Check Settings > Brain, or ask again to try once more.")
     }
+
+    // MARK: - Live
+
+    /// Live was refused because the voice stays on this Mac. Names what keeps
+    /// Live off: the speech `model` picked, the "Voice stays on this Mac"
+    /// switch (`whisperServer`), or, with neither set in the app, the
+    /// connected brain's own choice. Both settings are named when both are
+    /// on: changing only one would leave Live refused. What to do comes
+    /// first, because the bubble cuts long text. For a setting it never says
+    /// the voice stays here: a brain someone else started can ignore it.
+    public static func liveRefused(model: LocalSpeechModel?, whisperServer: Bool) -> CompanionNotice {
+        let why = " Live streams your voice to its model."
+        if let model {
+            return CompanionNotice(
+                short: "\(model.name) is picked: Live is off",
+                full: (whisperServer
+                    ? "To use Live, in Settings > Voice choose Cloud for Speech recognition and turn off Voice stays on this Mac."
+                    : "To use Live, choose Cloud instead of \(model.name) in Settings > Voice > Speech recognition.") + why)
+        }
+        if whisperServer {
+            return CompanionNotice(
+                short: "Voice stays on this Mac: Live is off",
+                full: "To use Live, turn off Voice stays on this Mac in Settings > Voice." + why)
+        }
+        return CompanionNotice(
+            short: "The brain keeps voice local: Live is off",
+            full: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/freefall/config.toml. "
+                + "If you just changed Settings > Voice, try again in a moment.")
+    }
 }
 
 /// When to try the brain again after the connection drops: a few quick tries
