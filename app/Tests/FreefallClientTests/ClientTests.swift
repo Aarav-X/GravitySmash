@@ -728,6 +728,43 @@ import Testing
         #expect(b.expired(at: 20))
     }
 
+    @Test func streamingBubbleUpdatesSmoothlyWithoutResetting() {
+        let m = BuddyModel()
+        m.streamSay("Hello", final: false)
+        let b1 = m.bubble!
+        #expect(b1.streaming)
+        #expect(b1.visible(at: b1.start - 0.1) == 5)
+        #expect(!b1.expired(at: b1.start + 60))
+
+        m.streamSay("Hello world", final: false)
+        let b2 = m.bubble!
+        #expect(b2.text == "Hello world")
+        #expect(b2.start == b1.start)
+        #expect(b2.visible(at: b2.start) == 11)
+
+        m.streamSay("Hello world!", final: true)
+        let b3 = m.bubble!
+        #expect(!b3.streaming)
+        #expect(b3.visible(at: b3.start) == 12)
+        #expect(b3.expired(at: b3.start + 10))
+    }
+
+    @Test func voicePlayerEchoGuardCoversPlaybackAndTail() {
+        var now = 100.0
+        let player = VoicePlayer(clock: { now })
+        player.echoTailSeconds = 0.45
+        #expect(!player.isEchoGuardActive)
+        player.markPlayback(active: true)
+        #expect(player.isEchoGuardActive)
+        now = 101.0
+        player.markPlayback(active: false)
+        #expect(player.isEchoGuardActive)
+        now = 101.4
+        #expect(player.isEchoGuardActive)
+        now = 101.5
+        #expect(!player.isEchoGuardActive)
+    }
+
     @Test func keyboardLayoutResolvesNamedKeysToFixedCodes() {
         #expect(KeyboardLayout.shared.resolve("return") == 36)
         #expect(KeyboardLayout.shared.resolve("escape") == 53)

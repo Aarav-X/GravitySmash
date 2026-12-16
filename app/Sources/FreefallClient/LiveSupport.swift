@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import FreefallCore
+import QuartzCore
 
 /// Answers `ax.query`: the actionable elements of the target app (or, only
 /// in a session without a target, the frontmost app) with their frames in
@@ -149,8 +150,40 @@ public final class VoicePlayer {
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
     public var onLevel: ((Double) -> Void)?
+    /// Seconds after playback finishes during which mic audio stays gated to
+    /// absorb room/speaker echo and prevent TTS self-trigger loops.
+    public var echoTailSeconds: Double = 0.45
 
-    public init() {}
+    private let stateLock = NSLock()
+    private var pendingBuffers = 0
+    private var generation: UInt64 = 0
+    private var lastPlaybackEnd: Double = -.infinity
+    private let clock: () -> Double
+
+    public init(clock: @escaping () -> Double = { CACurrentMediaTime() }) {
+        self.clock = clock
+    }
+
+    /// True while TTS audio is actively playing or within `echoTailSeconds` of
+    /// playback finishing.
+    public var isEchoGuardActive: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if pendingBuffers > 0 { return true }
+        return (clock() - lastPlaybackEnd) < echoTailSeconds
+    }
+
+    /// Test helper to simulate active/completed playback without audio hardware.
+    public func markPlayback(active: Bool) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if active {
+            pendingBuffers += 1
+        } else {
+            pendingBuffers = max(0, pendingBuffers - 1)
+            if pendingBuffers == 0 { lastPlaybackEnd = clock() }
+        }
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -168,17 +201,42 @@ public final class VoicePlayer {
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        stateLock.lock()
+        pendingBuffers += 1
+        let gen = generation
+        stateLock.unlock()
+        node.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.stateLock.lock()
+            if self.generation == gen {
+                self.pendingBuffers = max(0, self.pendingBuffers - 1)
+                if self.pendingBuffers == 0 {
+                    self.lastPlaybackEnd = self.clock()
+                }
+            }
+            self.stateLock.unlock()
+        }
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
+        stateLock.lock()
+        let hadAudio = pendingBuffers > 0
+        generation &+= 1
+        pendingBuffers = 0
+        if hadAudio { lastPlaybackEnd = clock() }
+        stateLock.unlock()
         guard started else { return }
         node.stop()
         node.play()
     }
 
     public func stop() {
+        stateLock.lock()
+        generation &+= 1
+        pendingBuffers = 0
+        lastPlaybackEnd = -.infinity
+        stateLock.unlock()
         guard started else { return }
         node.stop()
         engine.stop()

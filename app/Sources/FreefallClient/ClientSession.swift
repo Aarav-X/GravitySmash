@@ -152,6 +152,9 @@ public final class ClientSession {
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
     lazy var voice = VoicePlayer()
+    /// True while TTS output is playing (or within its echo tail), used to gate
+    /// live mic audio so speaker output cannot loop back into the model.
+    public var isSpeaking: Bool { voice.isEchoGuardActive }
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
@@ -712,7 +715,11 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text)
+                } else {
+                    overlay?.model.streamSay(t.text, final: t.final ?? false)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
