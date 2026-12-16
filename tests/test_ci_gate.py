@@ -204,3 +204,19 @@ def test_a_home_folder_is_found(gate, line):
 )
 def test_what_looks_like_a_home_folder_but_is_not(gate, line):
     assert not gate.MACHINE_PATH.search(line)
+
+
+def test_the_shared_ssh_clone_user_is_not_a_personal_email(gate):
+    """`git clone git@github.com:owner/repo.git` is in half the READMEs there are."""
+    line = "git clone git@github.com:owner/repo.git"
+    assert [m.group(0) for m in gate.EMAIL.finditer(line)] == ["git@github.com"]
+    assert gate.EMAIL_OK.search("git@github.com")
+    assert not gate.EMAIL_OK.search("someone@github.com")  # a person at that host still counts
+
+
+@pytest.mark.parametrize(
+    "line", ["C:/" + "Users/runneradmin/AppData", "c:/" + "Users/runneradmin", "C:\\" + "Users\\runneradmin"]
+)
+def test_the_windows_runner_home_is_not_a_home_folder(gate, line):
+    """The /Users/ half must not match inside C:/Users/runneradmin before the exclusion applies."""
+    assert not gate.MACHINE_PATH.search(line)

@@ -64,7 +64,10 @@ MACHINE_PATH = re.compile(
     r"|(?<!\w)[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}(?!runneradmin\b)\w+"
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
-EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
+# The addresses that are nobody's: the placeholders, GitHub's noreply ones, and
+# the shared SSH clone user (`git clone git@github.com:owner/repo.git`), which is
+# a user name the host hands to everyone, not a person to write to.
+EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$|^git@github\.com$")
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
 
