@@ -28,6 +28,32 @@ def take_updates(s):
     return rows
 
 
+def test_late_client_gets_one_snapshot_then_only_changes():
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"))
+        try:
+            first = s.tasks.add("first")
+            second = s.tasks.add("second")
+            s.user_tasks.add(first.id)
+            s.stopped.add(second.id)
+            await s.publish_tasks()
+            s.local, s.ws, s.emit = False, object(), AsyncMock()
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(first), s.describe(second)]
+            with patch.object(s.tasks, "list", side_effect=AssertionError("repeated snapshot")):
+                s.stopped.discard(second.id)
+                s.user_tasks.add(second.id)
+                await s.publish_tasks()
+                assert take_updates(s) == [s.describe(second)]
+                s.tasks.done(first.id)
+                await s.publish_tasks()
+                assert take_updates(s) == [s.describe(s.tasks.get(first.id))]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_new_task_does_not_replay_completed_tasks_or_read_their_notes():
     async def run():
         async with session() as s:

@@ -205,8 +205,8 @@ MAX_TALK_S = 120
 class _TaskFlags(set[int]):
     """The session-only flags also participate in task.updated delivery."""
 
-    def __init__(self, changes: set[int]):
-        super().__init__()
+    def __init__(self, changes: set[int], initial=()):
+        super().__init__(initial)
         self.changes = changes
 
     def add(self, key: int) -> None:
@@ -787,6 +787,13 @@ class Session:
         # state, stopped flag, origin or notes change. Titles never change, and
         # a new note invalidates its task even when nothing else did.
         async with self._publish_lock:
+            if self.tasks.changes is None:
+                # A client can attach after local tasks already exist. Seed once,
+                # then track mutations just as for a session created with a socket.
+                self._changed_tasks.update(t.id for t in self.tasks.list())
+                self.tasks.changes = self._changed_tasks
+                self.stopped = _TaskFlags(self._changed_tasks, self.stopped)
+                self.user_tasks = _TaskFlags(self._changed_tasks, self.user_tasks)
             for note_id, key in self.tasks.note_targets_since(self._last_note_id):
                 if key is not None:
                     self._published_tasks.pop(key, None)
