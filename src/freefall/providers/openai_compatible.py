@@ -84,6 +84,9 @@ class OpenAICompatibleProvider:
         return p
 
     def _choice_delta(self, choice: dict) -> dict:
+        # Text and its finish reason can arrive in separate events.
+        if choice.get("index", 0) != 0:
+            return {}
         if choice.get("finish_reason") == "length":
             self.timing.truncated = True
         return choice.get("delta") or {}

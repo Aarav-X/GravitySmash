@@ -124,7 +124,7 @@ class VercelProvider(OpenAICompatibleProvider):
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
-        # A tool line's leading newline would also complete any cut-off text.
+        # The leading newline of a tool call would also complete any cut-off text.
         if not self.timing.truncated:
             for _, call in sorted(calls.items()):
                 if call["name"]:

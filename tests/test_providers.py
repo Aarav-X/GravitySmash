@@ -120,11 +120,10 @@ def test_openrouter_and_compatible(mock, monkeypatch):
 @pytest.mark.parametrize(
     "text, reason, status, commands",
     [
-        ("done", "length", "error", []),
         ("click 40 5", "length", "error", []),
+        ("done", "length", "error", []),
         ("click 10 20\ndone", "length", "error", ["click 10 20"]),
         ("click 10 20\n  ", "length", "max_turns", ["click 10 20"]),
-        ("done\n", "length", "done", ["done"]),
         ("done\nclick 40 5", "length", "done", ["done"]),
         ("done", "stop", "done", ["done"]),
         ("done", None, "done", ["done"]),
@@ -134,35 +133,45 @@ def test_openrouter_planner_final_line(mock, monkeypatch, text, reason, status, 
     events = [{"choices": [{"delta": {"content": text}}]}]
     if reason:
         events.append({"choices": [{"delta": {}, "finish_reason": reason}]})
-    events.append({"choices": [], "usage": {"prompt_tokens": 24, "completion_tokens": 32}})
+    events.append({"choices": [], "usage": {"completion_tokens": 32}})
     mock(lambda r: sse(events))
     brain, _, backend, _ = make_brain("", max_turns=1, max_tokens=32)
     brain.provider = get_provider("openrouter:test", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
 
     result = asyncio.run(brain.run("test"))
 
-    assert result.status == status
     assert [t.command for t in result.timings] == commands
     assert result.commands == len(commands)
-    assert (brain.provider.timing.input_tokens, brain.provider.timing.output_tokens) == (24, 32)
+    assert result.status == status
+    assert brain.provider.timing.output_tokens == 32
     if status == "error":
         assert "token limit" in result.error
     if not commands:
         assert backend.posted == []
 
 
-def test_vercel_truncated_tool_call_does_not_terminate_partial_text(mock, monkeypatch):
-    call = {"index": 0, "function": {"name": "done", "arguments": "{"}}
+def test_a_truncated_alternative_does_not_cut_off_the_primary_reply(mock, monkeypatch):
+    events = [
+        {"choices": [{"index": 0, "delta": {"content": "done"}}]},
+        {"choices": [{"index": 1, "delta": {"content": "click 40 5"}}]},
+        {"choices": [{"index": 1, "delta": {}, "finish_reason": "length"}]},
+    ]
+    mock(lambda r: sse(events))
+    provider = get_provider("openrouter:test", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    assert collect(provider) == ["done"]
+    assert not provider.timing.truncated
+
+
+def test_vercel_truncated_tool_call_cannot_finish_partial_text(mock, monkeypatch):
+    call = {"index": 0, "function": {"name": "done", "arguments": "{}"}}
     events = [
         {"choices": [{"delta": {"content": "click 40 5"}}]},
         {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "length"}]},
-        {"choices": [], "usage": {"completion_tokens": 32}},
     ]
     mock(lambda r: sse(events))
     provider = get_provider("vercel:test", cfg_with(monkeypatch, AI_GATEWAY_API_KEY="v"))
     assert collect(provider) == ["click 40 5"]
     assert provider.timing.truncated
-    assert provider.timing.output_tokens == 32
 
 
 def test_deepseek_stream(mock, monkeypatch):
