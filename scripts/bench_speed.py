@@ -411,8 +411,10 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
     final: dict = {}
     done = asyncio.Event()
 
+    # perf_counter, not monotonic: before Python 3.13 time.monotonic on Windows
+    # moves in 15.6 ms steps, which rounds every latency here to that tick.
     def mark(key: str) -> None:
-        marks.setdefault(key, time.monotonic())
+        marks.setdefault(key, time.perf_counter())
 
     async with connect(f"ws://127.0.0.1:{port}/v1/session", max_size=8 << 20) as ws:
 
@@ -474,13 +476,13 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
             step = int(RATE * CHUNK_S) * 2
             endpoint = make_endpointer(args.endpoint)
             release_s = speech_end_s + float(args.endpoint.split(":", 1)[1]) / 1000 if endpoint is None else None
-            start = time.monotonic()
+            start = time.perf_counter()  # the clock mark() reads
             marks["speech_end"] = start + speech_end_s
             i = 0
             tail = noise(step // 2, rng)
             while True:
                 at = start + i * CHUNK_S
-                await asyncio.sleep(max(0.0, at - time.monotonic()))
+                await asyncio.sleep(max(0.0, at - time.perf_counter()))
                 chunk = pcm[i * step : (i + 1) * step] or tail
                 await ws.send(HEADER.pack(2, time.monotonic() - t0, i + 1) + chunk)
                 i += 1
