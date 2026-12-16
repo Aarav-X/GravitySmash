@@ -19,7 +19,8 @@ from .. import draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.vad import EnergyVAD
+from ..audio.utterance import clean_transcript, heard_speech, is_hesitation, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -200,6 +201,10 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
+        self.handsfree_vad = None
+        self.spoken_queue = []
+        self.spoken_warning = None
+        self.spoken_worker = None
         self.audio_overflow = False
         self.job = None
         # live_act is in progress. idle() watches this as well as `job`:
@@ -380,6 +385,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"handsfree": True} if "audio.handsfree" in self.capabilities else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
@@ -413,6 +419,9 @@ class Session:
             if len(payload) % 2:
                 self.audio.clear()
                 raise ValueError("invalid PCM16")
+            if self.handsfree_vad is not None:
+                self.handsfree_audio(payload)
+                return
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
@@ -467,7 +476,50 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    def handsfree_audio(self, pcm):
+        # The Mac normally sends 40 ms. Bound each VAD update for other callers too.
+        for offset in range(0, len(pcm), 1920):
+            for event in self.handsfree_vad.feed(pcm[offset : offset + 1920], partials=False):
+                if event.kind == "overlong":
+                    self.spoken_warning = "That request was too long. Pause, then say it in shorter parts."
+                elif event.kind != "end":
+                    continue
+                elif len(self.spoken_queue) < 3:
+                    self.spoken_queue.append((event.pcm, _point(self.state.get("pointer"))))
+                else:
+                    self.spoken_warning = (
+                        "Three spoken requests are waiting. Please repeat the last one after they finish."
+                    )
+                if self.spoken_worker is None or self.spoken_worker.done():
+                    self.spoken_worker = asyncio.create_task(self.run_spoken_queue())
+
+    async def run_spoken_queue(self):
+        while self.spoken_worker is asyncio.current_task():
+            if self.spoken_warning:
+                message, self.spoken_warning = self.spoken_warning, None
+                await self.emit("error", code="audio", message=message)
+            elif self.spoken_queue:
+                pcm, pointer = self.spoken_queue.pop(0)
+                await self.listen(pcm, handsfree=True, pointer=pointer)
+            else:
+                return
+
+    async def clear_handsfree(self, enabled=False):
+        # Switching off drops buffered speech, queued requests and a recognition
+        # still in flight. A task already dispatched has its own stop control.
+        self.handsfree_vad = (
+            EnergyVAD(rate=24000, hangover_ms=520, max_utterance_s=MAX_TALK_S, discard_overlong=True)
+            if enabled
+            else None
+        )
+        self.spoken_queue.clear()
+        self.spoken_warning = None
+        worker, self.spoken_worker = self.spoken_worker, None
+        if worker and worker != asyncio.current_task() and not worker.done():
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    async def listen(self, pcm, *, handsfree=False, pointer=None):
         try:
             failure = None
             # Silence is never transcribed (nor sent to a cloud speech service).
@@ -485,6 +537,12 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if handsfree:
+                if is_hesitation(text):
+                    return
+                if self.job and not self.job.done():
+                    await asyncio.shield(self.job)
+                self.request_pointer = pointer
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
@@ -548,6 +606,18 @@ class Session:
                             and cap <= ts
                         ):
                             f.meta["captured"] = float(cap)
+            case "input.audio.handsfree":
+                on = d.get("on")
+                if type(on) is not bool or "audio.handsfree" not in self.capabilities:
+                    raise ValueError("invalid hands-free microphone request")
+                if on and (self.live is not None or self.transcription and not self.transcription.done()):
+                    await self.emit(
+                        "error", code="handsfree", message="Finish the current voice request, then turn the mic on."
+                    )
+                    return
+                self.audio.clear()
+                self.audio_overflow = False
+                await self.clear_handsfree(enabled=on)
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False
@@ -1027,6 +1097,9 @@ class Session:
 
         if self.live is not None or self.guard_tripped():
             return
+        if self.handsfree_vad is not None:
+            await self.emit("live.state", on=False, error="Turn off the floating mic before starting Live.")
+            return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1188,6 +1261,7 @@ class Session:
                 cancelled.append(job)
         # Cancel both before waiting so the planner cannot send another
         # command while the speech recognizer closes.
+        await self.clear_handsfree(enabled=self.handsfree_vad is not None and notify)
         await asyncio.gather(*cancelled, return_exceptions=True)
         if self.current:
             self.stopped.add(self.current)
