@@ -31,6 +31,10 @@ Try a client against a local brain, with the fakes:
 cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text "show me a dry run"
 ```
 
+Both clients reject a missing option value before starting a backend. For
+example, `--text --fake` fails with `--text needs a value`. A longer request
+such as `--text "explain --fake"` still works.
+
 Modes: dry-run (the default), background, guide (explain, point and draw;
 the client refuses every acting command itself) and drive (needs the app's
 consent flow, so the headless binaries refuse it).
