@@ -32,6 +32,37 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app (`freefall-app`)
+
+`freefall-app.exe` is the Windows counterpart of the macOS menu-bar app,
+drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
+
+- a tray icon (the Drop, in its state's colour). Click it, or press
+  Ctrl+Space, for the command popover: ask field, Dry-run / Background /
+  Drive / Guide, the task running now with its steps and Stop, the latest
+  answer, Recent. Where a Chinese, Japanese or Korean input method uses
+  Ctrl+Space, the app takes Ctrl+Alt+Space and says so.
+- the companion: the Drop beside the pointer, with its label pill and stop
+  button while a task runs. Tray menu > Show the companion turns it off.
+- a first-run card that says what is shared and with whom; nothing is
+  shared before Allow.
+
+Each task runs the same session as the command line, with the same rules
+(dry-run default, Esc twice, takeover, the mode gate); the Stop button
+reads as Esc twice. Background mode binds the task to the app that was in
+front when the popover opened (Private mode for that app). Drive stays off
+until its consent flow exists. Freefall's own windows are left out of
+every frame (`WDA_EXCLUDEFROMCAPTURE`). If no brain answers on
+`ws://127.0.0.1:8765`, the app starts the bundled one
+(`brain\python\python.exe` beside it) or a checkout's `.venv` above it.
+Settings and history are in `%APPDATA%\Freefall`.
+
+Not yet on Windows: voice (hold to talk, Live), the Settings, History and
+onboarding windows, confirmation pills, drawings.
+
+Layout, state and the session worker are OS-neutral (`src/ui/`), tested on
+any OS; `src/win/gui/` draws them with Direct2D and DirectWrite.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
