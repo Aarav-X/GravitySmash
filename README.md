@@ -108,7 +108,7 @@ flowchart LR
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
 - **Realtime and computer-use models.** OpenAI Realtime, Gemini Live and Gemini Computer Use are supported providers.
-- **Live mode (preview).** An always-on voice and screen session: one realtime model hears you, watches the screen and acts through tools while you talk. See [Live mode](#live-mode-preview).
+- **Live mode (preview).** An always-on voice and screen session: one realtime model hears you, watches the screen and acts through tools while you talk. See [Live mode](#live-mode-preview). For Gemini Live through the Antigravity CLI, see [freefall agy](#gemini-live-voice-with-antigravity-cli).
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall bench` measures capture and provider latency.
 - **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
@@ -326,6 +326,43 @@ Tools:
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+
+### Gemini Live voice with Antigravity CLI
+
+Use `freefall agy` to talk to [Antigravity CLI](https://antigravity.google/docs/voice-mode/?tab=cli)
+while it uses Freefall tools. Antigravity handles Google sign-in, audio, quotas
+and tool approvals. This route needs no Gemini API key in Freefall. The native
+[Live mode](#live-mode-preview) still uses its own API key and continuous video.
+Here, Antigravity requests a still image each time it calls `freefall_observe`.
+
+1. Install the Freefall CLI in a virtual environment and sign in to `agy`
+   1.5.0 or later on macOS. Gemini Live must be available for your account.
+   Use a local interactive terminal. Print mode and remote agents lack voice mode.
+2. Open the Freefall app and connect it to its brain. For a first try, use
+   **Private mode** with one test window. Leave Freefall's Live switch off.
+3. Run `freefall agy` and confirm sharing. If Antigravity asks about workspace
+   trust, check that the path matches the temporary folder Freefall printed.
+   Run `/mcp` to check that the **freefall** server is connected.
+4. Press **F6** or enter `/voice live`. Try “Use Freefall to describe the
+   buttons in this window.” The default tool can only observe.
+5. To try actions, quit that session and run `freefall agy --live`. Type
+   `live` to confirm and start voice mode again. Try “Use Freefall to click
+   the search field.” This adds `freefall_act` and `freefall_stop`. The app's
+   mode, safety checks and confirmations still apply. Dry-run stays a dry run.
+   Press **Esc twice** to stop Freefall actions. Exit voice mode in agy separately.
+
+**Privacy.** Google can receive microphone audio through agy even with local
+speech recognition selected in Freefall. Screenshots follow the app's current
+sharing scope, which defaults to the whole screen. The bridge omits task
+history and offers no mode or provider switch. If the app disconnects, it
+refuses requests instead of starting another screen capture. The tool limits
+apply only to this Freefall connection. Other tools and plugins in agy have
+their own permissions.
+
+Freefall writes a [workspace MCP configuration](https://antigravity.google/docs/cli/mcp/)
+in a temporary directory and removes the directory on normal exit. It leaves
+the global agy configuration alone. Avoid creating work you want to keep in
+that folder. Use `FREEFALL_PORT` if the connected brain runs on a custom port.
 
 ## Use any model
 

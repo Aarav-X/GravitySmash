@@ -1,4 +1,4 @@
-"""freefall run | doctor | replay | bench | serve | mcp | update"""
+"""freefall run | doctor | replay | bench | serve | mcp | agy | update"""
 
 from __future__ import annotations
 
@@ -1366,8 +1366,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
-    mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    transport = mcp.add_mutually_exclusive_group()
+    transport.add_argument("--http", metavar="127.0.0.1:8766")
+    transport.add_argument("--agy", choices=("observe", "control"), help="connected-app stdio tools for Antigravity")
     mcp.set_defaults(func=cmd_mcp)
+
+    agy = sub.add_parser("agy", help="open an Antigravity CLI workspace for Gemini Live voice control")
+    agy.add_argument(
+        "--live", action="store_true", help="allow Freefall actions after confirmation (default: observe only)"
+    )
+    agy.set_defaults(func=cmd_agy)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
@@ -1683,7 +1691,13 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    run(args.http, agy=args.agy)
+
+
+def cmd_agy(args):
+    from .agy import launch
+
+    return launch(live=args.live)
 
 
 def main(argv: list[str] | None = None) -> int:

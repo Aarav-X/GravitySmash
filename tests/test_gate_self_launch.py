@@ -59,6 +59,7 @@ CONFIRM = [
     "freefall serve --port 8765",
     "freefall-client connect --mode drive",
     "freefall mcp",
+    "freefall agy --live",
     "python3 -I -B -u -m freefall.cli serve --host 127.0.0.1",
     # In prose, Markdown code or a docs table the command asks; only the start
     # of a shell command (a line, or after ; & | $( ) refuses.

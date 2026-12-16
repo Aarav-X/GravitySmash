@@ -280,7 +280,7 @@ _FREEFALL_AGENT = re.compile(
           | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
             (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)(?:freefall|freefall)(?:-client)?(?:\.exe)?['"]?
         )
-        \s+(?:run|serve|connect|mcp)\b""",
+        \s+(?:run|serve|connect|mcp|agy)\b""",
     re.I | re.X,
 )
 _COMMAND_LEAD = frozenset(" \t'\"(`")  # skipped back over before a command start (with any \s)
