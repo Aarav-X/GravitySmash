@@ -15,10 +15,22 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
 
-    public init(url: URL) { self.url = url }
+    /// Set: the brain must prove it holds this secret (BrainProof) before
+    /// anything is sent or any event is delivered. Nil: a brain the user runs.
+    let proofSecret: String?
+    let challenge = BrainProof.random()
+    var proven: Bool
+
+    public init(url: URL, proofSecret: String? = nil) {
+        self.url = url
+        self.proofSecret = proofSecret
+        proven = proofSecret == nil
+    }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        var request = URLRequest(url: url)
+        if proofSecret != nil { request.setValue(challenge, forHTTPHeaderField: BrainProof.challengeHeader) }
+        let t = session.webSocketTask(with: request)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()
@@ -34,7 +46,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     var sentTap: ((Envelope) -> Void)?
 
     public func send(_ env: Envelope) {
-        guard let text = try? env.encoded() else { return }
+        guard proven, let text = try? env.encoded() else { return }
         sentEvents += 1
         sentTap?(env)
         task?.send(.string(text)) { [weak self] err in
@@ -43,6 +55,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func send(media: MediaFrame) {
+        guard proven else { return }
         sentFrames += 1
         task?.send(.data(media.encoded())) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
@@ -56,7 +69,9 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
             case .failure(let e):
                 self.closed(e.localizedDescription)
             case .success(let msg):
-                if case .string(let s) = msg, let env = try? Envelope.decode(s) {
+                if !self.proven {
+                    // Not shown to be our brain (yet): hear nothing from it.
+                } else if case .string(let s) = msg, let env = try? Envelope.decode(s) {
                     DispatchQueue.main.async { self.onEvent?(env) }
                 } else if case .data(let d) = msg, let m = try? MediaFrame.decode(d) {
                     DispatchQueue.main.async { self.onMedia?(m) }
@@ -74,6 +89,15 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        if let secret = proofSecret {
+            let proof = (webSocketTask.response as? HTTPURLResponse)?.value(forHTTPHeaderField: BrainProof.proofHeader)
+            guard BrainProof.verify(proof, secret: secret, challenge: challenge) else {
+                closed(BrainLaunch.unprovenBrainMessage)
+                webSocketTask.cancel(with: .policyViolation, reason: nil)
+                return
+            }
+            proven = true
+        }
         isOpen = true
         DispatchQueue.main.async { self.onOpen?() }
     }

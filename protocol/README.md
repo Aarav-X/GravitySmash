@@ -41,6 +41,17 @@ on one side and not here fails the tests.
 3. `make test-protocol`. A new optional field keeps v1; removing or renaming a
    field, or changing what a field means, needs v2 at a new path.
 
+## Proof that the brain is the app's own
+
+Any local program can listen on the brain port. A client that starts its own
+brain sets `FREEFALL_APP_PROOF=1` and writes a random secret (64 lowercase hex
+digits and a newline) as the first line of the brain's stdin. On the WebSocket
+upgrade it sends `Freefall-Brain-Challenge`, 64 fresh hex digits. The brain
+answers with `Freefall-Brain-Proof`, the hex HMAC-SHA256 keyed with the secret's
+ASCII text over `freefall-brain-v1\n` plus the challenge. The client sends
+nothing and runs nothing until that matches. Clients that send no challenge
+connect as before. The macOS app does this; the Windows and Linux clients do not yet.
+
 ## Rules every client keeps
 
 - Dry-run is the default mode: plan every event, post nothing.
