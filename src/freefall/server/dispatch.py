@@ -271,7 +271,7 @@ class WireSink(Executor):
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
-                s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
+                s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"], s.input_app())
             return res
         s.validate_mode(s.mode)
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
@@ -329,7 +329,7 @@ class WireSink(Executor):
             self.clipboard_said = True
             await s.emit("say", text=CLIPBOARD_NOTICE)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
-            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
+            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"], s.input_app())
         at = reply.get("at")
         client_t = (
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
