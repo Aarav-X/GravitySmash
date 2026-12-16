@@ -309,8 +309,8 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
-# The installer's license page needs RTF: the LICENSE text, escaped, one
-# paragraph per line.
+# The MSI's license page (WixUI_Minimal) needs RTF: the LICENSE text,
+# escaped, one paragraph per line. The setup .exe links to LICENSE.txt.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))
 if (-not (Test-Ascii $LicenseText)) { throw "LICENSE must be ASCII for the RTF license page" }
 $LicenseRtf = Join-Path $Out "license.rtf"
@@ -454,7 +454,7 @@ try {
   & $Wix extension add $BaExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $BaExt" }
   & $Wix build (Join-Path $Here "Bundle.wxs") -arch $Arch -ext $BaExt `
-    -d "Version=$Version" -d "Msi=$Msi" -d "LicenseRtf=$LicenseRtf" -o $Setup
+    -d "Version=$Version" -d "Msi=$Msi" -d "LicenseTxt=$(Join-Path $Stage 'LICENSE.txt')" -o $Setup
   if ($LASTEXITCODE -ne 0) { throw "wix build of the setup bundle failed" }
 } finally {
   Pop-Location

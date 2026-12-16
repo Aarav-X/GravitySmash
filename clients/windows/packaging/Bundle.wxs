@@ -1,10 +1,16 @@
 <!--
   Freefall-Setup-<version>-<arch>.exe: one file to download and double-click.
   A WiX Burn bundle around the MSI that build-msi.ps1 just built (same
-  architecture, x64 or arm64): the license, a progress page, and a last page
-  with a Launch button that opens Freefall (freefall.cmd, the Start menu
-  entry's target). Apps and features lists the bundle; it removes the MSI
-  with it. Built by build-msi.ps1 with the pinned WiX and its Bal extension.
+  architecture, x64 or arm64): a welcome page with a link to the license, a
+  progress page, and a last page with a Launch button that opens Freefall
+  (freefall.cmd, the Start menu entry's target). Apps and features lists the
+  bundle; it removes the MSI with it. Built by build-msi.ps1 with the pinned
+  WiX and its Bal extension.
+
+  Its window is dark: theme\FreefallDark.xml (layout and colours),
+  theme\FreefallDark.wxl (strings) and the PNGs beside them, which
+  theme\make_images.py draws. The license link opens LICENSE.txt, carried
+  in the .exe.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
@@ -16,13 +22,31 @@
       AboutUrl="https://github.com/walidboulanouar/freefall"
       HelpUrl="https://github.com/walidboulanouar/freefall/issues">
     <BootstrapperApplication>
+      <!-- hyperlinkLicense: the stock theme whose payloads (thm.xml,
+           thm.wxl, logo.png) ThemeFile, LocalizationFile and LogoFile
+           replace. LicenseUrl is a file name, so the link opens the
+           LICENSE.txt payload below, next to the bootstrapper. -->
       <bal:WixStandardBootstrapperApplication
-          Theme="rtfLicense"
-          LicenseFile="$(var.LicenseRtf)"
+          Theme="hyperlinkLicense"
+          ThemeFile="$(sys.SOURCEFILEDIR)theme\FreefallDark.xml"
+          LocalizationFile="$(sys.SOURCEFILEDIR)theme\FreefallDark.wxl"
+          LogoFile="$(sys.SOURCEFILEDIR)theme\logo.png"
+          LicenseUrl="LICENSE.txt"
           LaunchTarget="[ProgramFiles64Folder]Freefall\freefall.cmd"
           LaunchWorkingFolder="[ProgramFiles64Folder]Freefall"
           SuppressOptionsUI="yes"
           SuppressRepair="yes" />
+      <Payload Name="LICENSE.txt" SourceFile="$(var.LicenseTxt)" />
+      <Payload Name="divider.png" SourceFile="$(sys.SOURCEFILEDIR)theme\divider.png" />
+      <Payload Name="progress.png" SourceFile="$(sys.SOURCEFILEDIR)theme\progress.png" />
+      <Payload Name="button.png" SourceFile="$(sys.SOURCEFILEDIR)theme\button.png" />
+      <Payload Name="button-hover.png" SourceFile="$(sys.SOURCEFILEDIR)theme\button-hover.png" />
+      <Payload Name="button-pressed.png" SourceFile="$(sys.SOURCEFILEDIR)theme\button-pressed.png" />
+      <Payload Name="button-focus.png" SourceFile="$(sys.SOURCEFILEDIR)theme\button-focus.png" />
+      <Payload Name="primary.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary.png" />
+      <Payload Name="primary-hover.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary-hover.png" />
+      <Payload Name="primary-pressed.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary-pressed.png" />
+      <Payload Name="primary-focus.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary-focus.png" />
     </BootstrapperApplication>
     <Chain>
       <!-- The MSI inside the .exe (no separate download); Apps and features
