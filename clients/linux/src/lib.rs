@@ -111,9 +111,9 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
 }
 
 /// How to start a brain when the client could not reach one.
-pub const START_HINT: &str = "Start the brain first: run `freefall serve` in another terminal and leave it open, \
-     or use the Freefall AppImage, which starts one if none is running. If you pass --brain with another port, \
-     give the brain the same port (freefall serve --port N).";
+pub const START_HINT: &str = "Start the brain first: run `freefall serve` in another terminal and leave it open. \
+     The Freefall AppImage starts a brain only for the default endpoint, if none is running. If you pass --brain with another URL, \
+     start the brain on the same port yourself (freefall serve --port N).";
 
 /// "cannot reach the brain" alone does not say what to do: add how to start
 /// one. Other errors stay unchanged.
