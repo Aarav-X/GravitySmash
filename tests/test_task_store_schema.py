@@ -12,7 +12,9 @@ import sqlite3
 
 import pytest
 
-from freefall.tasks import SCHEMA_VERSION, TaskStore, TaskStoreError
+from freefall.tasks import TaskStore
+
+SCHEMA_VERSION = 1  # the schema version this build writes
 
 
 def make_db(path, tables: dict[str, str]) -> None:
@@ -57,7 +59,7 @@ def test_a_fresh_store_opens_and_round_trips(tmp_path):
 def test_a_database_this_build_did_not_write_is_refused_by_name(tmp_path, tables, why):
     path = tmp_path / "tasks.sqlite"
     make_db(path, tables)
-    with pytest.raises(TaskStoreError) as caught:
+    with pytest.raises(sqlite3.Error) as caught:
         TaskStore(path)
     message = str(caught.value)
     assert str(path) in message  # names the file
@@ -80,7 +82,7 @@ def test_a_newer_schema_with_extra_columns_still_opens(tmp_path):
 def test_a_file_that_is_not_a_database_is_refused_by_name(tmp_path):
     path = tmp_path / "tasks.sqlite"
     path.write_bytes(b"this is not a database, it is a note to self")
-    with pytest.raises(TaskStoreError) as caught:
+    with pytest.raises(sqlite3.Error) as caught:
         TaskStore(path)
     assert str(path) in str(caught.value) and "Move it aside" in str(caught.value)
 
@@ -88,7 +90,7 @@ def test_a_file_that_is_not_a_database_is_refused_by_name(tmp_path):
 def test_a_directory_where_the_database_belongs_is_refused_by_name(tmp_path):
     path = tmp_path / "tasks.sqlite"
     path.mkdir()
-    with pytest.raises(TaskStoreError) as caught:
+    with pytest.raises(sqlite3.Error) as caught:
         TaskStore(path)
     assert str(path) in str(caught.value)
 
@@ -106,7 +108,7 @@ def test_a_database_from_a_newer_build_is_refused_by_name(tmp_path):
     db.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 4}")
     db.commit()
     db.close()
-    with pytest.raises(TaskStoreError) as caught:
+    with pytest.raises(sqlite3.Error) as caught:
         TaskStore(path)
     assert str(path) in str(caught.value) and "newer version" in str(caught.value)
 
