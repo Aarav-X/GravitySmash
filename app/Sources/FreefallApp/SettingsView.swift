@@ -230,7 +230,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, or the Groq key when it is the only one, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -387,15 +387,16 @@ struct SettingsView: View {
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
+                    Text("Groq (cloud)").tag(SpeechSettings.Engine.groq)
                 }
                 .disabled(!state.voiceOn)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")
-                    if state.voiceEngine == .system {
-                        ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                    if let cloud = state.voiceEngine.cloud {
+                        ForEach(cloud.voices, id: \.self) { Text($0.capitalized).tag($0) }
                     } else {
-                        ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                        ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
                     }
                 }
                 .disabled(!state.voiceOn)
@@ -413,11 +414,7 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
-                     ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                Text(Self.voiceNote(state.voiceEngine))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -532,6 +529,21 @@ struct SettingsView: View {
         .onAppear {
             appNotes.refreshChoices()
             appNotes.refresh()
+        }
+    }
+
+    static func voiceNote(_ engine: SpeechSettings.Engine) -> String {
+        switch engine {
+        case .system:
+            return "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
+        case .openai where KeychainStore.has(account: "OPENAI_API_KEY"):
+            return "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+        case .groq where KeychainStore.has(account: "GROQ_API_KEY"):
+            return "Each reply's text goes to Groq with your Groq key, a sentence at a time. Rate applies to the other voices only. The talk keys or Esc stop it at once."
+        case .openai:
+            return "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."
+        case .groq:
+            return "Needs a Groq key (Settings > Models). Until then replies are spoken on this Mac."
         }
     }
 

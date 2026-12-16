@@ -201,13 +201,15 @@ final class FakeSink: PCMSink {
             #expect(fake.spoken.count == 2)  // stopped sessions stay quiet until the next request
         }
         // Voice off, and default settings (spoken replies are opt-in): no engine at all.
-        #expect(Speech.make(SpeechSettings(enabled: false), openAIKey: { "k" }) == nil)
-        #expect(Speech.make(SpeechSettings(), openAIKey: { "k" }) == nil)
+        #expect(Speech.make(SpeechSettings(enabled: false), key: { "k" }) == nil)
+        #expect(Speech.make(SpeechSettings(), key: { "k" }) == nil)
         #expect(!SpeechSettings().enabled)
-        // Turned on: the on-device voice, or the cloud voice with a key.
-        #expect(Speech.make(SpeechSettings(enabled: true), openAIKey: { "k" }) is SystemSpeech)
-        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), openAIKey: { "  " }) is SystemSpeech)
-        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "nova"), openAIKey: { "k" }) is OpenAISpeech)
+        // Turned on: the on-device voice, or a cloud voice with its key.
+        #expect(Speech.make(SpeechSettings(enabled: true), key: { "k" }) is SystemSpeech)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), key: { "  " }) is SystemSpeech)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "nova"), key: { "k" }) is CloudSpeech)
+        #expect((Speech.make(SpeechSettings(enabled: true, engine: .groq), key: { "gsk" }) as? CloudSpeech)?.service == .groq)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .groq), key: { nil }) is SystemSpeech)
         // freefall-client and other configs without speech stay silent.
         #expect(ClientSession(config: SessionConfig()).speaker == nil)
     }
@@ -224,7 +226,7 @@ final class FakeSink: PCMSink {
     // MARK: Cloud voice, streamed
 
     /// A fetch that yields `chunks` one by one, waiting `gap` between them.
-    static func slowFetch(_ chunks: [Data], gap: UInt64 = 40_000_000, requests: Box<[URLRequest]>) -> OpenAISpeech.Fetch {
+    static func slowFetch(_ chunks: [Data], gap: UInt64 = 40_000_000, requests: Box<[URLRequest]>) -> CloudSpeech.Fetch {
         { req in
             requests.value.append(req)
             return AsyncThrowingStream { c in
@@ -252,8 +254,8 @@ final class FakeSink: PCMSink {
         let sink = FakeSink()
         let reqs = Box<[URLRequest]>([])
         let chunk = Data(repeating: 1, count: 4_800)
-        let tts = OpenAISpeech(key: "sk-test-123", voice: "nova", rate: 0.5, sink: sink,
-                               fetch: Self.slowFetch([chunk, chunk, chunk, Data([1, 2, 3])], requests: reqs))
+        let tts = CloudSpeech(key: "sk-test-123", voice: "nova", rate: 0.5, sink: sink,
+                              fetch: Self.slowFetch([chunk, chunk, chunk, Data([1, 2, 3])], requests: reqs))
         tts.speak("Search is at the top.")
         await waitUntil { !sink.chunks.isEmpty }
         // Playing before the stream is done: only the first chunk so far.
@@ -261,10 +263,10 @@ final class FakeSink: PCMSink {
         await waitUntil { sink.chunks.count == 4 }
         #expect(sink.chunks.map(\.count) == [4_800, 4_800, 4_800, 2])  // the odd tail byte is dropped
         let req = try #require(reqs.value.first)
-        #expect(req.url == OpenAISpeech.endpoint && req.httpMethod == "POST")
+        #expect(req.url == CloudVoice.openai.endpoint && req.httpMethod == "POST")
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test-123")
         let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
-        #expect(body?["model"] as? String == OpenAISpeech.model && body?["voice"] as? String == "nova")
+        #expect(body?["model"] as? String == CloudVoice.openai.model && body?["voice"] as? String == "nova")
         #expect(body?["response_format"] as? String == "pcm" && body?["input"] as? String == "Search is at the top.")
         #expect(body?["speed"] as? Double == 1.0)
     }
@@ -273,7 +275,7 @@ final class FakeSink: PCMSink {
         let sink = FakeSink()
         let reqs = Box<[URLRequest]>([])
         let chunk = Data(repeating: 1, count: 4_800)
-        let tts = OpenAISpeech(key: "k", sink: sink, fetch: Self.slowFetch(Array(repeating: chunk, count: 20), requests: reqs))
+        let tts = CloudSpeech(key: "k", sink: sink, fetch: Self.slowFetch(Array(repeating: chunk, count: 20), requests: reqs))
         tts.speak("one long line")
         tts.speak("a second line that must never play")
         await waitUntil { !sink.chunks.isEmpty }
@@ -293,8 +295,8 @@ final class FakeSink: PCMSink {
     @Test func cloudErrorsFallBackAndNeverShowTheKey() async {
         let fallback = FakeSpeech()
         let errors = Box<[String]>([])
-        let tts = OpenAISpeech(key: "sk-secret-999", sink: FakeSink(), fallback: fallback, fetch: { _ in
-            AsyncThrowingStream { $0.finish(throwing: OpenAISpeech.FetchError.status(401)) }
+        let tts = CloudSpeech(key: "sk-secret-999", sink: FakeSink(), fallback: fallback, fetch: { _ in
+            AsyncThrowingStream { $0.finish(throwing: CloudSpeech.FetchError.status(401)) }
         })
         tts.onError = { errors.value.append($0) }
         tts.speak("hello")
@@ -302,5 +304,99 @@ final class FakeSink: PCMSink {
         #expect(fallback.spoken == ["hello"])
         #expect(errors.value.first?.contains("HTTP 401") == true)
         #expect(!errors.value.joined().contains("sk-secret"))
+    }
+
+    // MARK: Groq voice (WAV, 200 characters per request)
+
+    /// A 16-bit PCM WAV with these samples (interleaved when stereo).
+    static func wav(_ samples: [Int16], rate: Int = 24_000, channels: Int = 1, dataSize: Int? = nil) -> Data {
+        func le32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+        func le16(_ v: Int) -> [UInt8] { (0..<2).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+        let pcm = samples.flatMap { le16(Int($0)) }
+        var b = Array("RIFF".utf8) + le32(36 + pcm.count) + Array("WAVE".utf8)
+        b += Array("LIST".utf8) + le32(4) + Array("INFO".utf8)  // a chunk to skip
+        b += Array("fmt ".utf8) + le32(16) + le16(1) + le16(channels) + le32(rate)
+        b += le32(rate * channels * 2) + le16(channels * 2) + le16(16)
+        b += Array("data".utf8) + le32(dataSize ?? pcm.count) + pcm
+        return Data(b)
+    }
+
+    static func samples(_ d: Data) -> [Int16] {
+        stride(from: 0, to: d.count - 1, by: 2).map { Int16(bitPattern: UInt16(d[d.startIndex + $0]) | UInt16(d[d.startIndex + $0 + 1]) << 8) }
+    }
+
+    @Test func wavIsReadIntoThePlayersFormat() throws {
+        // Already 24 kHz mono: the samples as they are.
+        #expect(Self.samples(try #require(WAV.pcm24kMono(Self.wav([1, -2, 300, -32768])))) == [1, -2, 300, -32768])
+        // A streamed WAV with no data size (Groq sends 0xFFFFFFFF): to the end of the file.
+        #expect(Self.samples(try #require(WAV.pcm24kMono(Self.wav([5, 6, 7], dataSize: 0)))) == [5, 6, 7])
+        #expect(Self.samples(try #require(WAV.pcm24kMono(Self.wav([5, 6, 7], dataSize: 0xFFFF_FFFF)))) == [5, 6, 7])
+        // Stereo is mixed down; 48 kHz is halved, 12 kHz doubled.
+        #expect(Self.samples(try #require(WAV.pcm24kMono(Self.wav([100, 300, -100, -300], channels: 2)))) == [200, -200])
+        #expect(Self.samples(try #require(WAV.pcm24kMono(Self.wav([0, 10, 20, 30, 40, 50], rate: 48_000)))) == [0, 20, 40])
+        #expect(Self.samples(try #require(WAV.pcm24kMono(Self.wav([0, 100], rate: 12_000)))) == [0, 50, 100, 100])
+        // Not a 16-bit PCM WAV: nil, so the on-device voice takes over.
+        #expect(WAV.pcm24kMono(Data("{\"error\":\"x\"}".utf8)) == nil)
+        #expect(WAV.pcm24kMono(Data()) == nil)
+    }
+
+    @Test func longRepliesAreSplitToFitGroq() {
+        #expect(CloudSpeech.pieces("Short one.", max: 200) == ["Short one."])
+        let sentence = "This sentence is about sixty characters long, give or take. "
+        let reply = String(repeating: sentence, count: 7)
+        let parts = CloudSpeech.pieces(reply, max: 200)
+        #expect(parts.allSatisfy { $0.count <= 200 && !$0.isEmpty })
+        #expect(parts.allSatisfy { $0.hasSuffix(".") })  // cut at sentence ends
+        #expect(parts.joined(separator: " ") == reply.trimmingCharacters(in: .whitespaces))
+        // One long sentence: at commas or spaces, never mid-word.
+        let words = String(repeating: "word ", count: 120).trimmingCharacters(in: .whitespaces)
+        let cut = CloudSpeech.pieces(words, max: 200)
+        #expect(cut.allSatisfy { $0.count <= 200 } && cut.joined(separator: " ") == words)
+        #expect(CloudSpeech.pieces(String(repeating: "x", count: 450), max: 200).map(\.count) == [200, 200, 50])
+    }
+
+    @Test func groqVoiceAsksForWavAndPlaysEachSentence() async throws {
+        let sink = FakeSink()
+        let reqs = Box<[URLRequest]>([])
+        let audio = Self.wav(Array(repeating: 7, count: 3_000))  // 6 000 bytes of PCM
+        let tts = CloudSpeech(service: .groq, key: "gsk-test-1", sink: sink,
+                              fetch: Self.slowFetch([audio.prefix(100), audio.dropFirst(100)], requests: reqs))
+        let first = String(repeating: "a", count: 150) + "."
+        tts.speak(first + " " + String(repeating: "b", count: 150) + ".")
+        await waitUntil { reqs.value.count == 2 && sink.chunks.count == 4 }
+        #expect(sink.chunks.map(\.count) == [4_800, 1_200, 4_800, 1_200])  // the header never reaches the player
+        let req = try #require(reqs.value.first)
+        #expect(req.url == CloudVoice.groq.endpoint && req.httpMethod == "POST")
+        #expect(req.url?.absoluteString == "https://api.groq.com/openai/v1/audio/speech")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer gsk-test-1")
+        let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(body?["model"] as? String == "canopylabs/orpheus-v1-english")
+        #expect(body?["voice"] as? String == "hannah" && body?["response_format"] as? String == "wav")
+        #expect(body?["input"] as? String == first)
+        #expect(body?["speed"] == nil)  // Groq takes no speed
+        tts.stop()
+    }
+
+    @Test func groqBadAudioFallsBackAndStopIsImmediate() async {
+        let fallback = FakeSpeech()
+        let errors = Box<[String]>([])
+        let reqs = Box<[URLRequest]>([])
+        let bad = CloudSpeech(service: .groq, key: "gsk-secret-7", sink: FakeSink(), fallback: fallback,
+                              fetch: Self.slowFetch([Data("not audio".utf8)], requests: reqs))
+        bad.onError = { errors.value.append($0) }
+        bad.speak("hello there")
+        await waitUntil { !fallback.spoken.isEmpty }
+        #expect(fallback.spoken == ["hello there"])
+        #expect(errors.value.first?.contains("unreadable audio") == true && !errors.value.joined().contains("gsk-secret"))
+
+        let sink = FakeSink()
+        let slow = Box<[URLRequest]>([])
+        let tts = CloudSpeech(service: .groq, key: "k", sink: sink,
+                              fetch: Self.slowFetch(Array(repeating: Data([0]), count: 30), requests: slow))
+        tts.speak("One. " + String(repeating: "Two two two two. ", count: 20))
+        await waitUntil { slow.value.count == 1 }
+        tts.stop()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        #expect(sink.chunks.isEmpty && slow.value.count == 1)  // nothing played, nothing more fetched
     }
 }

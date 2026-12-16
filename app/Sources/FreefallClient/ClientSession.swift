@@ -49,7 +49,7 @@ public struct SessionConfig {
     public var speakLive = false
     /// Spoken `say` lines (Settings > Voice). nil = silent (freefall-client default).
     public var speech: SpeechSettings?
-    /// The OpenAI key for the optional cloud voice, read only when it is picked.
+    /// The key of the picked cloud voice (OpenAI or Groq), read only when one is picked.
     public var speechKey: () -> String? = { nil }
     /// Install the listen-only takeover tap. Drive always installs it; only
     /// the app's `--self-test` (a dry run) turns it off, so the test never
@@ -225,8 +225,8 @@ public final class ClientSession {
     /// Swap the voice (Settings > Voice changed): stops the old one first.
     public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
         speaker?.stop()
-        speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
-        if let cloud = speaker as? OpenAISpeech {
+        speaker = settings.flatMap { Speech.make($0, key: key) }
+        if let cloud = speaker as? CloudSpeech {
             cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         }
     }

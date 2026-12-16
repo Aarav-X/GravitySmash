@@ -11,7 +11,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "GROQ_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
@@ -23,6 +23,25 @@ import Testing
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
+    }
+
+    @Test func groqKeyGoesToTheBrainOnlyWhenGroqTranscribes() {
+        // Every combination: Groq hears the voice only with a Groq key, no OpenAI key, and the voice not kept local.
+        for openAI in [false, true] {
+            for groq in [false, true] {
+                for local in [false, true] {
+                    let hears = BrainLaunch.groqHearsVoice(openAIKey: openAI, groqKey: groq, voiceLocal: local)
+                    #expect(hears == (groq && !openAI && !local), "openAI=\(openAI) groq=\(groq) local=\(local)")
+                    let accounts = BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x", groqHears: hears)
+                    #expect(accounts.contains("GROQ_API_KEY") == hears, "openAI=\(openAI) groq=\(groq) local=\(local)")
+                }
+            }
+        }
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x", groqHears: true)
+            == ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY"])
+        // Without the flag (and by default) the list is exactly what it was.
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "gemini-live:x")
+            == ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
     }
 
     @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {

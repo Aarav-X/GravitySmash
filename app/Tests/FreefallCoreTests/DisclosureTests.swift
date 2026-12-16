@@ -87,6 +87,12 @@ import Testing
         // Local and Demo models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
         #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])
+        // Groq is named exactly when it transcribes the voice.
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false, groqHears: true) == ["Anthropic", "Groq"])
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false) == ["Anthropic"])
+        // ...or when it reads the replies aloud (Settings > Voice: Groq), even with an OpenAI key for the voice.
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: true, groqSpeaks: true)
+            == ["Anthropic", "OpenAI", "Groq"])
         #expect(Disclosure.list(["A", "B"]) == "A and B")
     }
 

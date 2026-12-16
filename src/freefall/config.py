@@ -34,6 +34,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
+    "groq": ["GROQ_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
 }
@@ -49,10 +50,15 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    "groq": "https://api.groq.com/openai/v1",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
 }
+
+DEFAULT_STT = "openai:gpt-4o-mini-transcribe"
+# Speech-to-text when none was chosen and Groq holds the only voice key.
+GROQ_STT = "groq:whisper-large-v3-turbo"
 
 FREEFALL_ENVS = {
     "FREEFALL_POINTER": "pointer",
@@ -243,7 +249,9 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
-    stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
+    # "whisper-local" keeps the audio on this Mac. Left unset, it is Groq when
+    # GROQ_API_KEY is the only voice key (no OPENAI_API_KEY); see load_config.
+    stt: str = DEFAULT_STT
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
@@ -466,6 +474,7 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
+    stt_chosen = False  # set by a config file, FREEFALL_STT or --stt
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if path is None and not p.is_file():
@@ -476,6 +485,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             if path is None and p == CWD_CONFIG:
                 data = _only_adds_exclusions(cfg, _untrusted(data))
             _apply(cfg, data)
+            stt_chosen = stt_chosen or any(str(k).replace("-", "_") == "stt" for k in data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
@@ -513,6 +523,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    stt_chosen = stt_chosen or os.environ.get("FREEFALL_STT") is not None or bool(overrides and overrides.get("stt"))
+    if not stt_chosen and not cfg.api_key("openai") and cfg.api_key("groq"):
+        # Nobody picked a speech-to-text service and the default (OpenAI) has
+        # no key: use Groq, whose key is the one set. A choice is never overridden.
+        cfg.stt = GROQ_STT
     return cfg
 
 
