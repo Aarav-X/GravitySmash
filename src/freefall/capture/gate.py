@@ -10,7 +10,15 @@ THUMB = (96, 60)
 
 
 def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
-    """Size with the long edge capped at max_edge, aspect kept, never upscaled."""
+    """Size with the long edge capped at max_edge, aspect kept, never upscaled.
+
+    Never returns a zero or negative edge. Both callers need a positive one:
+    PIL refuses a 0-size image, and a grab region with a zero edge fails. A
+    display that reports no area (headless, mirrored away) or a max_edge of 0
+    becomes a 1x1 frame, which the change gate and the planner can carry,
+    instead of an exception inside the capture loop."""
+    width, height = max(1, width), max(1, height)
+    max_edge = max(1, max_edge)
     long_edge = max(width, height)
     if long_edge <= max_edge:
         return width, height
