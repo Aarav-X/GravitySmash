@@ -19,6 +19,10 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 CLOCKS = ("endpoint_ms", "feedback_ms", "pointer_ms", "action_ms", "answer_ms", "done_ms")
 
+# Keep the published workload independent of later additions to bench_speed.
+SPEED_CASES = {"search", "answer", "scroll", "find", "click"}
+REPLAY_CASES = SPEED_CASES | {"pause", "trailing", "scroll+fan", "scroll+cough"}
+
 # Language and expected requests in the generated controls. Each tuple
 # bounds the audible start and end, not the detector's measured latency.
 SPEECH = {
@@ -201,7 +205,15 @@ def published(root):
     rows = []
     for path in files:
         try:
-            counts = raw(read(path))
+            doc = read(path)
+            counts = raw(doc)
+            # A whole missing scenario has no rows for raw() to count. Even
+            # a freshly rendered page will agree with the shortened report.
+            args = doc["args"]
+            if args.get("replay") or args.get("scenario", "all") == "all":
+                plan = REPLAY_CASES if args.get("replay") else SPEED_CASES
+                groups = set(doc["results"])
+                require(groups == plan, f"scenario mismatch: {', '.join(sorted(plan ^ groups))}")
             rows.append(dict(id=path.stem, passed=True, **counts))
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             rows.append(dict(id=path.stem, passed=False, reason=str(exc)))

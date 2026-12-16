@@ -1,6 +1,7 @@
 """Exercise the accounting checks without invoking a model or running any command."""
 
 import json
+import shutil
 
 import pytest
 
@@ -23,6 +24,21 @@ def test_current_raw_reports_and_page_reconcile():
     checks = bench.published(bench.ROOT)
     assert checks and all(row["passed"] for row in checks)
     assert checks[-1]["id"] == "published-page"
+
+
+@pytest.mark.parametrize(
+    "run,group", [("speed-baseline", "find"), ("endpoint-baseline", "scroll+fan"), ("speed-step9-before", "click")]
+)
+def test_regenerating_the_page_cannot_hide_a_whole_missing_group(tmp_path, run, group):
+    runs = shutil.copytree(bench.ROOT / "benchmarks", tmp_path / "benchmarks")
+    path = runs / f"{run}.json"
+    data = bench.read(path)
+    del data["results"][group]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "BENCHMARKS.md").write_text(bench.bench_report.render(runs), encoding="utf-8")
+    failed = [row for row in bench.published(tmp_path) if not row["passed"]]
+    assert [r["id"] for r in failed] == [run]
+    assert group in failed[0]["reason"]
 
 
 def test_failed_trial_is_valid_data_but_a_missing_trial_is_not():
@@ -139,6 +155,19 @@ def test_release_checks_identify_the_packet_even_if_the_summary_claims_success(t
     assert bench.main(["--speech-controls", str(path)]) == 1
     failed = [c for c in json.loads(capsys.readouterr().out)["checks"] if not c["passed"]]
     assert [c["id"] for c in failed] == ["speech/pause-zh/30"]
+
+
+@pytest.mark.skipif(not (bench.ROOT / "scripts/bench_speech.py").is_file(), reason="speech producer unavailable")
+def test_release_checks_read_the_installed_speech_producer():
+    from freefall.audio import voice
+    from scripts import bench_speech
+
+    checks = bench.speech_checks(bench_speech.compare_endpoints(None))
+    if not hasattr(voice, "make_voice_vad"):
+        assert len(checks) == 1 and checks[0]["id"] == "speech/voice" and not checks[0]["passed"]
+    else:
+        assert len(checks) == 15
+        assert [row["id"] for row in checks if not row["passed"]] == []
 
 
 @pytest.mark.parametrize(

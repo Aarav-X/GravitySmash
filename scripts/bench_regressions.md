@@ -17,6 +17,10 @@ BENCHMARKS.md. It does not execute the printed reproduction commands.
 A failed task is useful data. It increments recorded_failures without
 failing the integrity check. Removing that row, duplicating a run, losing
 a required field or recording a non-finite time does fail the check.
+The checker also verifies the five scenarios in a published all-scenario
+run and the nine inputs in an endpoint replay. Dropping an entire group
+fails even after regenerating the page. Single-scenario files retain their
+declared scope. These checks assume the recorded plan itself is trustworthy.
 A null clock and a zero observation are different. Existing timing
 conventions are preserved. No local wall clock or live model determines
 whether a regression passes.
@@ -48,6 +52,11 @@ relative to the generated signal, and the consistency of the observation
 flags. For example, adding a second end to the 30 ms pause case must fail
 `speech/pause-zh/30`, even with a clean aggregate summary. Use `--suite`
 for custom recordings. The fixed controls check segmentation only.
+
+When the speech comparison script is present, the regular pytest suite
+also feeds its generated controls to the checker. If the voice policy is
+missing, the test verifies that the checker reports it as unavailable.
+Only the explicit release command above requires a working voice policy.
 
 ## Add deterministic expectations
 
