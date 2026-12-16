@@ -531,9 +531,22 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
 
 @pytest.mark.parametrize(
     "turn",
-    [{"status": "interrupted"}, {"status": "inProgress"}, {"status": "failed"}, {}, None, "invalid"],
+    [
+        {"status": "interrupted"},
+        {"status": "inProgress"},
+        {"status": "failed"},
+        {"status": "failed", "error": {"message": "quota spent"}},
+        {"status": "failed", "error": "not-a-dict"},
+        {},
+        None,
+        "invalid",
+    ],
 )
 def test_unfinished_codex_turn_does_not_release_chat_text(turn):
+    """Only a completed turn is a success: interrupted, failed, missing or
+    malformed statuses end the turn as an error, and the chat text such a
+    turn had accumulated is never released as a fallback."""
+
     async def send_partial(t):
         await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='say "partial"'))
         await t.from_codex.put(note("turn/completed", turn=turn))
@@ -542,10 +555,10 @@ def test_unfinished_codex_turn_does_not_release_chat_text(turn):
         with pytest.raises(ProviderError, match="Codex turn") as exc:
             await anext(p.stream(MSGS))
         assert "partial" not in str(exc.value)
-        assert p.timing.first_token_at is None
+        assert p.timing.first_token_at is None  # nothing was streamed out
 
     _, t = run_memory(send_partial, consume)
-    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # the turn is already over on Codex's side
 
 
 @pytest.mark.parametrize("lines", [[], ['say "tool"']])
@@ -561,7 +574,7 @@ def test_chat_text_is_only_a_fallback_when_no_tool_lines_were_sent(lines):
         await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
 
     async def consume(p):
-        return [chunk async for chunk in p.stream(MSGS)]
+        return [c async for c in p.stream(MSGS)]
 
     chunks, t = run_memory(turn, consume)
     assert chunks == (['say "tool"\n'] if lines else [text + "\n"])
@@ -569,6 +582,10 @@ def test_chat_text_is_only_a_fallback_when_no_tool_lines_were_sent(lines):
 
 
 def test_a_burst_of_queued_deltas_can_be_cancelled():
+    """A caller's cancel must land promptly even while the reader drains a
+    long backlog of queued deltas: without an occasional yield to the loop,
+    the burst would run to completion and swallow the cancel."""
+
     async def turn(t):
         call = note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['say "first"']})
         await t.from_codex.put({"id": 7, **call})
@@ -591,6 +608,9 @@ def test_a_burst_of_queued_deltas_can_be_cancelled():
 
 @pytest.mark.parametrize("queued", [True, False])
 def test_codex_deadline_applies_to_queued_and_stalled_output(queued):
+    """One turn timer: it fires whether Codex went silent or keeps messages
+    coming, and the unfinished turn is interrupted either way."""
+
     async def turn(t):
         if queued:
             await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='say "late"'))
@@ -604,6 +624,151 @@ def test_codex_deadline_applies_to_queued_and_stalled_output(queued):
 
     _, t = run_memory(turn, consume)
     assert sum(m.get("method") == "turn/interrupt" for m in t.sent) == 1
+
+
+def test_a_call_delivered_twice_by_codex_dispatches_once():
+    """Codex can deliver a finished call again: the same callId is answered
+    but its lines run once, and the offsets of what streamed out stand."""
+
+    async def turn(t):
+        call = note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['say "one"', 'say "two"']})
+        await t.from_codex.put({"id": 7, **call})
+        await t.from_codex.put({"id": 8, **call})  # the same callId again
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        return [c async for c in p.stream(MSGS)]
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ['say "one"\n', 'say "two"\n']
+    assert [(c.offset, c.attempt) for c in chunks] == [(0, 0), (10, 0)]
+    answers = {m["id"]: m for m in t.sent if m.get("id") in (7, 8)}
+    assert "received 2 line(s)" in answers[7]["result"]["contentItems"][0]["text"]
+    assert "received 0 line(s)" in answers[8]["result"]["contentItems"][0]["text"]
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
+def test_a_retry_after_streamed_commands_never_restores_fallback():
+    """A retry (an `error` with willRetry) continues the reply: the finished
+    call is not dispatched again, the streamed lines keep their offset and
+    attempt, and the chat text after the retry is never released because
+    tool lines already went out for this turn."""
+
+    async def turn(t):
+        call = note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['say "one"']})
+        await t.from_codex.put({"id": 7, **call})
+        await t.from_codex.put(note("error", error={"message": "overloaded"}, willRetry=True))
+        await t.from_codex.put({"id": 8, **call})  # the retry redelivers the finished call
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="chat after the retry"))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        return [c async for c in p.stream(MSGS)]
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ['say "one"\n']
+    assert [(c.offset, c.attempt) for c in chunks] == [(0, 0)]
+    answers = {m["id"]: m for m in t.sent if m.get("id") in (7, 8)}
+    assert "received 1 line(s)" in answers[7]["result"]["contentItems"][0]["text"]
+    assert "received 0 line(s)" in answers[8]["result"]["contentItems"][0]["text"]
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
+def test_a_retry_drops_only_the_failed_attempt_chat_text():
+    """With no tool lines sent, the text after a retry is still a fallback:
+    only the failed attempt's chat text is thrown away."""
+
+    async def turn(t):
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="text the retry throws away "))
+        await t.from_codex.put(note("error", error={"message": "overloaded"}, willRetry=True))
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='say "kept"'))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        return [c async for c in p.stream(MSGS)]
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ['say "kept"\n']
+    assert not isinstance(chunks[0], chatgpt.Delta)  # a text fallback, not a tool-line delta
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
+def test_a_cancelled_request_is_cancelled_at_every_loop_step():
+    """CodexClient.request (thread/start, turn/start) cancelled at each loop
+    step around Codex's immediate reply: a cancel the task accepted always
+    ends in CancelledError, never in a returned reply."""
+
+    class Echo(MemoryTransport):
+        async def send(self, msg):
+            await super().send(msg)
+            if "id" in msg and "method" in msg:
+                self.from_codex.put_nowait({"id": msg["id"], "result": {"ok": True}})
+
+    async def go():
+        t = Echo()
+        client = chatgpt.CodexClient(t)
+        client._reader = asyncio.create_task(client._read_loop())
+        lost = []
+        try:
+            for step in range(12):
+                task = asyncio.create_task(client.request("ping", {}, timeout=5))
+                for _ in range(step):
+                    await asyncio.sleep(0)
+                if not task.cancel():
+                    continue  # it had already finished: nothing to drop
+                try:
+                    await task
+                    lost.append(step)
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            await client.close()
+        return lost
+
+    assert asyncio.run(go()) == []
+
+
+def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
+    """The brain cancels a speculative planner turn when step_done says the
+    task is done. On Python 3.11, asyncio.wait_for dropped that cancel when
+    Codex's next message (here turn/completed) arrived in the same loop step:
+    the stream then ended normally and the brain waited forever for a turn
+    it had cancelled. The cancel must win."""
+    got: list[str] = []
+    outcome: dict = {}
+
+    async def turn(t):
+        await t.from_codex.put(
+            {
+                "id": 7,
+                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['done "ok"']}),
+            }
+        )
+
+    async def consume(p):
+        async def read():
+            async for chunk in p.stream(MSGS, images=[FRAME]):
+                got.append(chunk)
+
+        task = asyncio.create_task(read())
+        while not got:
+            await asyncio.sleep(0)
+        for _ in range(5):
+            await asyncio.sleep(0)  # the stream is back waiting for Codex's next message
+        client = next(iter(chatgpt._CLIENTS.values()))
+        # The message and the cancel in the same loop step: the turn is still
+        # running when it is cancelled.
+        client._threads["T"].put_nowait(note("turn/completed", turn={"id": "U", "status": "completed"}))
+        assert task.cancel()
+        try:
+            await asyncio.wait_for(task, 5)
+            outcome["result"] = "finished"
+        except asyncio.CancelledError:
+            outcome["result"] = "cancelled"
+
+    run_memory(turn, consume)
+    assert got == ['done "ok"\n']
+    assert outcome["result"] == "cancelled"
 
 
 @pytest.mark.parametrize(

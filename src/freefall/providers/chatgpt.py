@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
@@ -503,8 +503,9 @@ class ProcessTransport(Transport):
             try:
                 if p.stdin and not p.stdin.is_closing():
                     p.stdin.close()
-                await asyncio.wait_for(p.wait(), 2)
-            except (asyncio.TimeoutError, ProcessLookupError, OSError):
+                async with asyncio.timeout(2):
+                    await p.wait()
+            except (TimeoutError, ProcessLookupError, OSError):
                 try:
                     p.kill()
                     await p.wait()
@@ -584,8 +585,11 @@ class CodexClient:
         self._pending[rid] = fut
         await self.t.send({"method": method, "id": rid, "params": params})
         try:
-            msg = await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError as exc:
+            # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
+            # cancel that lands as the reply arrives (see stream()).
+            async with asyncio.timeout(timeout):
+                msg = await fut
+        except TimeoutError as exc:
             self._pending.pop(rid, None)
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
         if "error" in msg:
@@ -737,6 +741,12 @@ class ChatGPTProvider:
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
         return client
 
+    async def warm(self) -> None:
+        """Start the shared app-server now (no thread, no turn, nothing sent
+        about the screen), so the first request does not wait for it. A
+        failure here changes nothing: the first request reports it as before."""
+        await self._client()
+
     def _thread_params(self, instructions: str) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
@@ -771,7 +781,16 @@ class ChatGPTProvider:
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
-        text: list[str] | None = []
+        sent_lines = 0
+        text: list[str] = []
+        # Each tool call runs once: Codex can deliver a call again (the same
+        # callId), also after a retry (an `error` with willRetry), which
+        # continues the reply rather than writing it again. The lines go out
+        # as Deltas at their offset in the reply, so the brain passes on only
+        # what did not already run (brain/stream_guard.py).
+        calls_seen: set[str] = set()
+        attempt = 0
+        attempt_len = 0
         timer: asyncio.TimerHandle | None = None
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
@@ -782,12 +801,18 @@ class ChatGPTProvider:
             self.timing.mark_headers()
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self.turn_timeout_s
-            # Wake only this turn's queue. The task consuming our output may be doing its own work.
+            # One timer for the whole turn: when it fires it wakes only this
+            # turn's queue, never the brain's own task (the consumer may be
+            # doing its own work at a yield below). A plain queue.get() also
+            # keeps a caller's cancel that lands as the message arrives: on
+            # Python 3.11, wait_for dropped it and the brain then waited
+            # forever for a turn it had cancelled (an early done during the
+            # Codex turn).
             expired = object()
             timer = loop.call_at(deadline, queue.put_nowait, expired)
             received = 0
             while True:
-                if received == 64:  # Give cancellation a chance during a burst of queued deltas.
+                if received == 64:  # Give the timer and a cancellation a chance during a burst of queued deltas.
                     await asyncio.sleep(0)
                     received = 0
                 msg = await queue.get()
@@ -803,7 +828,12 @@ class ChatGPTProvider:
                 params = msg.get("params") or {}
                 if "id" in msg:  # a request from Codex
                     if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
+                        call = str(params.get("callId") or "")
                         lines = split_lines(params.get("arguments"))
+                        repeat = bool(call) and call in calls_seen
+                        calls_seen.add(call)
+                        if repeat:
+                            lines = []  # already queued: answer again, run nothing
                         await client.reply(
                             msg,
                             {
@@ -817,11 +847,11 @@ class ChatGPTProvider:
                                 ],
                             },
                         )
-                        if lines:
-                            text = None  # Tool lines supersede all chat text for this turn.
                         for line in lines:
                             self.timing.mark_token()
-                            yield line + "\n"
+                            sent_lines += 1
+                            yield Delta(line + "\n", attempt_len, attempt)
+                            attempt_len += len(line) + 1
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
@@ -834,7 +864,7 @@ class ChatGPTProvider:
                         raise ProviderError(
                             f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
-                elif method == "item/agentMessage/delta" and text is not None:
+                elif method == "item/agentMessage/delta":
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
@@ -843,6 +873,15 @@ class ChatGPTProvider:
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
                     raise ProviderError(f"Codex error: {str(err.get('message') or 'unknown')[:200]}")
+                elif method == "error":
+                    # Codex retries the request but continues the reply: a
+                    # tool call it finished was saved before it ran, so the
+                    # retry does not write those lines again. Only the failed
+                    # attempt's chat text is dropped. The lines already sent
+                    # keep their place (attempt and offset unchanged), so a
+                    # deliberate second "press tab" still runs; a call
+                    # delivered twice is caught by its callId above.
+                    text = []
                 elif method == "turn/completed":
                     finished = True
                     t = params.get("turn")
@@ -852,15 +891,16 @@ class ChatGPTProvider:
                         message = err.get("message") if isinstance(err, dict) else None
                         raise ProviderError(f"Codex turn failed: {str(message or 'unknown')[:200]}")
                     if status == "interrupted":
+                        # Never release the chat text an interrupted turn wrote.
                         raise ProviderError("Codex turn was interrupted")
                     if status != "completed":
                         raise ProviderError("Codex turn did not complete")
                     break
-            if text and (fallback := "".join(text).strip()):
+            if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
                 # safety gate decide what they are, as for any text provider.
                 self.timing.mark_token()
-                yield fallback + "\n"
+                yield "".join(text).strip() + "\n"
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
