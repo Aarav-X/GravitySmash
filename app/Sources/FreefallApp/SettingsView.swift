@@ -173,14 +173,29 @@ struct SettingsView: View {
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = BrainLaunch.provider(named: name).defaultModel
-                        state.brainSettingsChanged()
+                        state.chooseModel(name)
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
+                }
+            }
+            if state.provider == CustomProvider.name {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Base URL") {
+                        HStack(spacing: 8) {
+                            TextField("https://your-server.example/v1", text: $state.customBaseURL)
+                                .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 300)
+                                .onSubmit { state.brainSettingsChanged() }
+                            Button("Apply") { state.brainSettingsChanged() }
+                        }
+                    }
+                    if let issue = state.customConfigIssue {
+                        Text(issue).font(T.callout).foregroundStyle(P.cutaway)
+                    }
+                    Text("OpenAI-compatible Chat Completions. The API key is optional for a local server. Remote servers must use HTTPS.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             ChatGPTPlanRow(state: state)
@@ -202,39 +217,7 @@ struct SettingsView: View {
         }
     }
 
-    @ViewState var keyDraft = KeychainDraft()
-    @ViewState var keyAccount = "OPENAI_API_KEY"
-
-    var models: some View {
-        Form {
-            brainSection
-            Section(header: FormHeader("API keys")) {
-                Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
-                }
-                .onChange(of: keyAccount) { _, _ in
-                    keyDraft = KeychainDraft()
-                }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
-                    LabeledContent("Saved in Keychain") {
-                        Button("Replace") { keyDraft.beginReplacement() }
-                    }
-                } else {
-                    HStack {
-                        SecureField("Paste the key", text: $keyDraft.value)
-                        Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                state.keySaved(account: keyAccount)
-                            }
-                        }.disabled(!keyDraft.canSave)
-                    }
-                }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
-                    .font(T.callout).foregroundStyle(P.ink2)
-            }
-        }
-    }
+    var models: some View { ModelSettingsView(state: state) }
 
     var safety: some View { Form { safetySection } }
 

@@ -77,6 +77,20 @@ import Testing
         #expect(local.contains("stay on this Mac"))
     }
 
+    @Test func customProviderNamesOnlyRemoteServers() {
+        #expect(Disclosure.recipients(provider: CustomProvider.name, model: "m", liveProvider: nil, openAIKey: false,
+                                      customBaseURL: "http://127.0.0.1:8000/v1").isEmpty)
+        #expect(Disclosure.recipients(provider: CustomProvider.name, model: "m", liveProvider: nil, openAIKey: false,
+                                      customBaseURL: "https://gw.example/v1") == ["the model server at gw.example"])
+        #expect(Disclosure.recipients(provider: CustomProvider.name, model: "m", liveProvider: nil, openAIKey: true,
+                                      customBaseURL: "https://gw.example/v1") == ["the model server at gw.example", "OpenAI"])
+        #expect(Disclosure.notesRecipient(provider: CustomProvider.name, model: "m", localBaseURL: nil,
+                                          customBaseURL: "https://gw.example/v1") == "the model server at gw.example")
+        #expect(Disclosure.firstRun(provider: CustomProvider.name, model: "m", liveProvider: "gemini-live:x", liveOn: false,
+                                    openAIKey: false, customBaseURL: "https://gw.example/v1")
+            .contains("to the model server at gw.example,"))
+    }
+
     @Test func recipientsAreEveryCompanyThatGetsData() {
         // Planner, Live model and OpenAI (speech-to-text, safety check), once each.
         #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: "openai-realtime:gpt-realtime", openAIKey: true) == ["OpenAI"])

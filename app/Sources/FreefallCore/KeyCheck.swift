@@ -57,6 +57,8 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        case CustomProvider.name:
+            return Route(vendor: CustomProvider.vendor, base: CustomProvider.defaultBaseURL, path: "/models", headers: bearer)
         default: return nil
         }
     }
@@ -97,9 +99,12 @@ public enum KeyCheck {
         guard !k.isEmpty, let r = route(provider) else { return .none }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
-        let isCustom = !custom.isEmpty && custom != r.base
-        if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }
-        guard let url = URL(string: (isCustom ? custom : r.base) + r.path) else { return .saveUnchecked }
+        let isCustom = provider == CustomProvider.name || (!custom.isEmpty && custom != r.base)
+        let target = isCustom ? custom : r.base
+        if isCustom && (target.isEmpty || !brainAllows(baseURL: target, allowCleartext: allowCleartext)) {
+            return .saveUnchecked
+        }
+        guard let url = URL(string: target + r.path) else { return .saveUnchecked }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         req.httpMethod = "GET"
         for (h, v) in r.headers(k) { req.setValue(v, forHTTPHeaderField: h) }
@@ -108,8 +113,8 @@ public enum KeyCheck {
 
     /// The check request for a provider's own API (BrainLaunch provider name),
     /// nil when it has no key to check.
-    public static func request(provider: String, key: String) -> URLRequest? {
-        if case .send(let r, _) = plan(provider: provider, key: key) { return r }
+    public static func request(provider: String, key: String, baseURL: String? = nil) -> URLRequest? {
+        if case .send(let r, _) = plan(provider: provider, key: key, baseURL: baseURL) { return r }
         return nil
     }
 

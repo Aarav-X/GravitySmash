@@ -51,6 +51,7 @@ import Testing
         #expect(ModelChoice.offer(provider: "OpenAI", chatgpt: .chatgpt, keySaved: { $0 == "OPENAI_API_KEY" }) == nil)
         #expect(ModelChoice.offer(provider: ChatGPTPlan.providerName, chatgpt: .chatgpt, keySaved: noKeys) == nil)
         #expect(ModelChoice.offer(provider: "Local", chatgpt: .missing, keySaved: noKeys) == nil)
+        #expect(ModelChoice.offer(provider: CustomProvider.name, chatgpt: .missing, keySaved: noKeys) == nil)
     }
 
     @Test func savingAKeyLeavesTheDemoModel() {

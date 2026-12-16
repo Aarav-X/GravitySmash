@@ -42,7 +42,9 @@ extension AppState {
             setUseChatGPTPlan(true)
         } else {
             provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+            model = name == CustomProvider.name
+                ? (defaults.string(forKey: "customModel") ?? "")
+                : BrainLaunch.provider(named: name).defaultModel
             brainSettingsChanged()
         }
         if session == nil { connect() }
@@ -55,7 +57,9 @@ extension AppState {
         AppState.keyPresence.clear()
         if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
             provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+            model = name == CustomProvider.name
+                ? (defaults.string(forKey: "customModel") ?? "")
+                : BrainLaunch.provider(named: name).defaultModel
         }
         brainSettingsChanged()
     }
