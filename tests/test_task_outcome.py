@@ -162,6 +162,29 @@ def test_a_task_finished_by_hand_keeps_no_run_outcome():
     asyncio.run(run())
 
 
+def test_the_users_own_finish_clears_the_question_it_answers():
+    """A run that ended on a question keeps `asked` only until the user acts on it."""
+
+    async def run():
+        s = session()
+        try:
+            finished = await run_task(s, status="asked", summary="Which folder?")
+            assert (await s.call("task_status", id=finished.id))["outcome"] == "asked"
+            await s.receive('{"type": "task.finish", "data": {"task_id": %d}}' % finished.id)
+            row = await s.call("task_status", id=finished.id)
+            assert row["state"] == "done" and "outcome" not in row
+
+            dismissed = await run_task(s, status="asked", summary="Which folder?")
+            assert (await s.call("task_status", id=dismissed.id))["outcome"] == "asked"
+            await s.receive('{"type": "task.dismiss", "data": {"task_id": %d}}' % dismissed.id)
+            row = await s.call("task_status", id=dismissed.id)
+            assert row["state"] == "stopped" and "outcome" not in row
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_reactivating_a_task_drops_the_last_outcome(monkeypatch):
     async def run():
         s = session()

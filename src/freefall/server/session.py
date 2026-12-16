@@ -787,6 +787,10 @@ class Session:
                     # Re-activation keeps the task's origin: a model-added task stays "model".
                     await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
                 else:
+                    # The user's own finish or dismiss is how the task ended, and
+                    # the state carries it: a run outcome from before it (a
+                    # question the planner asked) must not outlive the answer.
+                    self.outcomes.pop(key, None)
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
