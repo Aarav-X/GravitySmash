@@ -93,6 +93,29 @@ pub fn exit_code(result: Result<(), String>) -> i32 {
 }
 
 pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
+    entry(client_name, |a, print| match real() {
+        Ok(b) => exit_code(run_with_output(client_name, a, b, RunHooks::fake(), print)),
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    })
+}
+
+/// OS binaries share parsing and the fake path. A real run always discloses
+/// the capture scope before the platform starts its own monitor and backends.
+pub fn platform_main(
+    client_name: &str,
+    disclosure: fn(&Args) -> String,
+    real: impl FnOnce(&Args, fn(String)) -> Result<(), String>,
+) -> i32 {
+    entry(client_name, |a, print| {
+        eprintln!("{}", disclosure(a));
+        exit_code(real(a, print))
+    })
+}
+
+fn entry(client_name: &str, real: impl FnOnce(&Args, fn(String)) -> i32) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match parse_args(&args) {
         Ok(a) => a,
@@ -101,20 +124,12 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
             return 2;
         }
     };
-    let backends = if a.fake {
-        fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0
-    } else {
-        match real() {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("{e}");
-                return 2;
-            }
-        }
-    };
-    exit_code(run_with_output(client_name, &a, backends, RunHooks::fake(), |line| {
-        println!("{line}")
-    }))
+    let print = |line: String| println!("{line}");
+    if !a.fake {
+        return real(&a, print);
+    }
+    let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+    exit_code(run_with_output(client_name, &a, backends, RunHooks::fake(), print))
 }
 
 /// What an OS binary adds to [`run`]: the real Private-mode target and the

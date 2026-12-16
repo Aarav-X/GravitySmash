@@ -49,7 +49,6 @@ pub mod pw;
 pub mod x11;
 
 use freefall_client_core::backend::Backends;
-use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
@@ -113,23 +112,7 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let print = |line: String| println!("{line}");
-    let result = if a.fake {
-        let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
-    } else {
-        eprintln!("{}", disclosure(&a));
-        run_real(&a, print)
-    };
-    runner::exit_code(result)
+    runner::platform_main(CLIENT_NAME, disclosure, run_real)
 }
 
 /// The Linux backends for this session.
@@ -148,7 +131,7 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use freefall_client_core::backend::{Accessibility, AxAction, Input};
+    use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input};
     use freefall_client_core::privacy::{AxNode, ProcessProbe};
     use freefall_client_core::protocol::AxElement;
 
@@ -184,8 +167,8 @@ mod linux {
             ),
             None => None,
         };
-        match server {
-            DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
+        let (capture, input, target, monitor): (Box<dyn Capture>, _, _, _) = match server {
+            DisplayServer::None => return Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
             DisplayServer::X11 => {
                 let x = x11::X11::connect()?;
                 let target = match (private, atspi.as_mut()) {
@@ -203,16 +186,7 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 let monitor = x11::start_monitor(tx).ok().map(|_| monitor);
-                Ok(Real {
-                    backends: Backends {
-                        capture: Box::new(capture),
-                        ax: ax_backend(atspi),
-                        input,
-                        probe: Box::new(ProcProbe),
-                    },
-                    target,
-                    monitor,
-                })
+                (Box::new(capture), input, target, monitor)
             }
             DisplayServer::Wayland => {
                 let target = match (private, atspi.as_mut()) {
@@ -230,18 +204,19 @@ mod linux {
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
                 let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
-                Ok(Real {
-                    backends: Backends {
-                        capture: Box::new(capture),
-                        ax: ax_backend(atspi),
-                        input,
-                        probe: Box::new(ProcProbe),
-                    },
-                    target,
-                    monitor,
-                })
+                (Box::new(capture), input, target, monitor)
             }
-        }
+        };
+        Ok(Real {
+            backends: Backends {
+                capture,
+                ax: ax_backend(atspi),
+                input,
+                probe: Box::new(probe),
+            },
+            target,
+            monitor,
+        })
     }
 
     fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
@@ -277,6 +252,7 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freefall_client_core::fakes;
     use freefall_client_core::protocol::platform_of;
 
     #[test]

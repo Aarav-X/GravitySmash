@@ -62,8 +62,7 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    tables: VecDeque<AxElements>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -98,7 +97,6 @@ impl<T: Transport> Client<T> {
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
-            last_table: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -247,10 +245,12 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+        if let Some(last) = self.tables.back()
+            && last.frame == size
+            && last.elements.as_ref() == Some(&elements)
+            && last.truncated.unwrap_or(false) == truncated
         {
-            let table = table.clone();
+            let table = last.table.clone();
             return self.send(
                 ev::AX_ELEMENTS,
                 &AxElements {
@@ -264,23 +264,20 @@ impl<T: Transport> Client<T> {
             );
         }
         self.table_serial += 1;
-        let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
-        while self.tables.len() > KEEP_TABLES {
+        let update = AxElements {
+            table: format!("t{}", self.table_serial),
+            frame_seq: seq,
+            frame: size,
+            elements: Some(elements),
+            truncated: truncated.then_some(true),
+            unchanged: None,
+        };
+        self.send(ev::AX_ELEMENTS, &update)?;
+        self.tables.push_back(update);
+        if self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
-        self.send(
-            ev::AX_ELEMENTS,
-            &AxElements {
-                table,
-                frame_seq: seq,
-                frame: size,
-                elements: Some(elements),
-                truncated: truncated.then_some(true),
-                unchanged: None,
-            },
-        )
+        Ok(())
     }
 
     /// Receive and handle at most one message, and carry on after a `wait`
@@ -538,8 +535,13 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let el = self
+            .tables
+            .iter()
+            .find(|t| t.table == r.table)
+            .and_then(|t| t.elements.as_ref())
+            .and_then(|elements| elements.iter().find(|e| e.n == Some(n)))
+            .ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
