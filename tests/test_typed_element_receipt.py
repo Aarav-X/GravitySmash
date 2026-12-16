@@ -174,6 +174,7 @@ def test_incomplete_or_ambiguous_table_cannot_prove_a_mismatch(fields):
 
 def test_only_the_original_table_can_establish_a_conflict():
     # Even a table that reuses the model's id cannot bind a different field.
+    assert wire_result(RECEIPT, before=table(NOTES)) is None
     assert wire_result(RECEIPT, before=table(DRAFT, NOTES)) is None
     assert wire_result(RECEIPT, before=table(DRAFT, NOTES, name="t2")) is None
     assert wire_result(RECEIPT, fields=table(DRAFT), during=table(DRAFT, NOTES, name="t2")) is None

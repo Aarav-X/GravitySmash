@@ -237,8 +237,9 @@ def _wrong_typed_field(cmd: Command, table: ElementTable | None, observed: objec
     """Only a native AX setter identifies the field it wrote. Never compare values."""
     if table is None or table.truncated or table.table != cmd.args["table"]:
         return False
-    target = cmd.args["element"]
-    if table.get(cmd.args["el"]) is not target:  # a reused table id cannot bind a new field
+    # A reused table id cannot bind a missing or replaced field.
+    target = table.get(cmd.args["el"])
+    if target is None or target is not cmd.args["element"]:
         return False
     if not isinstance(observed, dict) or observed.get("via") not in ("ax-insert", "ax-value"):
         return False
