@@ -267,3 +267,36 @@ def test_invalid_proxy_does_not_expose_its_value(monkeypatch):
             await aclose_all()
 
     asyncio.run(check())
+
+
+def test_cli_drains_voice_request_before_closing_the_http_pool(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from freefall import cli
+    from freefall.types import DisplayGeometry
+
+    entered = asyncio.Event()
+
+    async def wait_for_audio(request):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def start_voice(args, cfg, decider, brain, out):
+        brain._voice_task = asyncio.create_task(client("https://voice.invalid").post("https://voice.invalid/asr"))
+        await asyncio.wait_for(entered.wait(), 3)
+        return ""
+
+    # The CLI can exit with speech-to-text still in flight. Use an empty
+    # utterance to exercise that exit path without touching a screen or mic.
+    mock = httpx.AsyncClient(transport=httpx.MockTransport(wait_for_audio))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: mock)
+    monkeypatch.setattr(cli, "_voice_start", start_voice)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *a: SimpleNamespace(name="fake"))
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda *_: DisplayGeometry(1, 0, 0, 320, 200, 1))
+    monkeypatch.setattr("freefall.capture.capturer.Capturer.start", lambda self: None)
+    monkeypatch.setattr("freefall.capture.capturer.Capturer.stop", lambda self: None)
+    cfg = cli.Config(provider="fake:scripted", decider="fake", data_dir=str(tmp_path), runs_dir=str(tmp_path / "runs"))
+    args = cli.build_parser().parse_args(["run", "--voice-file", "unused.wav", "--no-tap"])
+    assert asyncio.run(cli._run_async(args, cfg)) == 2
+    assert entered.is_set()
+    assert mock.is_closed
