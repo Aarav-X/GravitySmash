@@ -195,6 +195,11 @@ def test_provider_conventions():
         ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
         ("ollama:qwen2.5vl:7b", PIXELS),
         ("ollama:qwen3:4b", PIXELS),
+        ("ollama:qwen3.5:4b", NORM1000),
+        ("ollama:qwen3.5:9b-q4_K_M", NORM1000),
+        ("lmstudio:Qwen/Qwen3.5-9B-GGUF", NORM1000),
+        ("ollama:ahmadwaqar/holo-3.1:4b-q4", NORM1000),
+        ("vllm:HCompany/Holo3.1-4B", NORM1000),
         ("vllm:Qwen3-VL/custom-pixel-model", PIXELS),
     ],
 )
