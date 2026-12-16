@@ -35,6 +35,10 @@ env:
 jobs:
   dmg:
     name: dmg
+    # Off unless the repository variable BUILD_DMG is "true" (Settings,
+    # Variables): this fork ships Windows, and a macOS runner that never
+    # comes held every release up until GitHub cancelled the job.
+    if: ${{ vars.BUILD_DMG == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 90
     # The signing and notary secrets live in this environment only (Settings,
