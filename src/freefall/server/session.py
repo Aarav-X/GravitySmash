@@ -1562,9 +1562,11 @@ class Session:
                 if thinking:
                     await self.label("Thinking")
                 try:
+                    images = self.ring.latest()
+                    if self.local and images and images[-1].meta.get("grab_failed"):
+                        raise ValueError("screen capture failed")
                     answers = await get_decider(self.cfg.decider, self.cfg).decide(
-                        [Question(**q) for q in args["questions"]],
-                        images=self.ring.latest(),
+                        [Question(**q) for q in args["questions"]], images=images
                     )
                 finally:
                     if thinking and self.status == "Thinking":
