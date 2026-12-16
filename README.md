@@ -190,7 +190,7 @@ Live mode keeps one realtime model connected. It receives your voice and screen 
 
 In the macOS app, wait about half a second after Freefall finishes speaking before you reply. To keep the model from hearing its own voice through the speakers, the app sends silence during playback and for 450 ms afterward. The model will miss anything you say during that time.
 
-The speech bubble updates in place as the reply arrives and starts fading only after the reply ends. When Gemini Live supplies a speech transcript, Freefall uses it for the rest of that reply to avoid displaying the same words twice.
+The speech bubble updates in place as the reply arrives and starts fading only after the reply ends. If Gemini Live sends text before the speech transcript, Freefall shows that text immediately. The first transcript chunk replaces the preview, then each new chunk extends the reply.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.

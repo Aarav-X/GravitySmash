@@ -162,6 +162,9 @@ class GeminiLiveBackend:
                     yield LiveEvent("interrupted")
                 out = sc.get("outputTranscription")
                 has_out = isinstance(out, dict) and bool(out.get("text")) and not interrupted
+                # Model text can arrive before the speech transcript. Only the
+                # first transcript chunk replaces that provisional text.
+                first_transcript = has_out and not self._turn_has_output_tx
                 if has_out:
                     self._turn_has_output_tx = True
                 turn = sc.get("modelTurn")
@@ -175,7 +178,7 @@ class GeminiLiveBackend:
                         if part.get("text") and not interrupted and not self._turn_has_output_tx:
                             yield LiveEvent("transcript_out", text=part["text"])
                 if has_out:
-                    yield LiveEvent("transcript_out", text=out["text"])
+                    yield LiveEvent("transcript_out", text=out["text"], replace_text=first_transcript)
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
                     self._turn_has_output_tx = False
                     yield LiveEvent("turn_complete")
