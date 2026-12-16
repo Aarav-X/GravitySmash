@@ -52,13 +52,18 @@ def pins(out: Path | None) -> list[str]:
 
 
 # ---------------------------------------------------------------- leaks
-# A home folder of a real machine, and an email that is not a placeholder or
-# a GitHub noreply address. The same rules the public tree is exported under.
+# A home folder of a real machine, in either spelling (Python, Rust and
+# PowerShell print a Windows path with forward slashes too), and an email that
+# is not a placeholder or a GitHub noreply address. The same rules the public
+# tree is exported under. The CI runners' own users (runner on Linux,
+# runneradmin on Windows) are not a machine, and git@github.com is the shared
+# SSH user in every clone URL, so neither is a leak.
 MACHINE_PATH = re.compile(
-    r"/Users/(?!Shared\b)[A-Za-z0-9._-]+|/home/[a-z][a-z0-9._-]+|[A-Z]:\\{1,2}Users\\{1,2}(?!runneradmin\b)\w+"
+    r"(?:/Users/|(?:[A-Za-z]:)?[/\\]{1,2}Users[/\\]{1,2})(?!Shared\b|runneradmin\b)[A-Za-z0-9._-]+"
+    r"|/home/(?!runner\b)[a-z][a-z0-9._-]+"
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
-EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
+EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$|^git@github\.com$")
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
 

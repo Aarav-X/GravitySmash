@@ -105,6 +105,23 @@ def test_leak_patterns(gate):
     assert not gate.EMAIL.search("cargo-deny" + "@" + "0.22.1")  # a version, not an address
 
 
+def test_leak_patterns_see_every_way_a_home_folder_is_printed(gate):
+    """A Windows home folder reaches the tree in either slash (Python, Rust and
+    PowerShell print forward slashes), and the runners' own users and the shared
+    GitHub SSH user are not personal, so the scan must leave them alone."""
+    fwd = "C:" + "/" + "Users/" + "someone/x"
+    assert gate.MACHINE_PATH.search(fwd)
+    assert gate.MACHINE_PATH.search(fwd.replace("/", "\\"))
+    assert gate.MACHINE_PATH.search("c:" + "\\" + "Users\\" + "someone")
+    assert not gate.MACHINE_PATH.search("C:" + "/" + "Users/" + "runneradmin/x")
+    assert gate.MACHINE_PATH.search("/" + "home/" + "someone")
+    assert not gate.MACHINE_PATH.search("/" + "home/" + "runner/work/freefall")
+    ssh = "git" + "@" + "github.com"
+    assert gate.EMAIL_OK.search(gate.EMAIL.search(ssh).group(0))
+    staff = "someone" + "@" + "github.com"
+    assert not gate.EMAIL_OK.search(gate.EMAIL.search(staff).group(0))
+
+
 def test_conflict_markers_are_found(gate, tmp_path):
     ours, base, mid, theirs = "<" * 7, "|" * 7, "=" * 7, ">" * 7
     text = f"intro\n{ours} HEAD\nmine\n{base} base\nold\n{mid}\nyours\n{theirs} origin/main\nend\n"
