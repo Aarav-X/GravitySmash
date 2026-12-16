@@ -5,10 +5,10 @@
 //! Only shared-memory buffers in 32-bit RGB layouts are asked for (no DMA-BUF
 //! modifiers), so the compositor falls back to buffers the CPU can read.
 //!
-//! Never run on real Linux by its author; it needs libpipewire-0.3 and clang
-//! to build, so it is compiled only where those exist (the Linux CI job).
+//! Building this feature requires libpipewire-0.3 and clang.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -20,6 +20,24 @@ use crate::pixels::PixelFormat;
 use crate::portal_dbus::{FrameSource, RawFrame};
 
 type Latest = Arc<Mutex<Option<RawFrame>>>;
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+// A window portal may omit its size. Until the first usable buffer arrives,
+// the client has neither display bounds nor pixels for its initial capture.
+fn publish(latest: &Latest, frame: RawFrame, ready: &mpsc::Sender<Result<(), String>>) {
+    let Ok(mut slot) = latest.lock() else { return };
+    if slot.replace(frame).is_none() {
+        let _ = ready.send(Ok(()));
+    }
+}
+
+fn wait_for_frame(ready: &mpsc::Receiver<Result<(), String>>, timeout: Duration) -> Result<(), String> {
+    match ready.recv_timeout(timeout) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("pipewire: timed out waiting for the first frame".into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("pipewire thread ended".into()),
+    }
+}
 
 pub struct PipeWireFrames {
     latest: Latest,
@@ -57,12 +75,12 @@ impl PipeWireFrames {
         let fd: std::os::fd::OwnedFd = fd.into();
         let latest: Latest = Arc::new(Mutex::new(None));
         let (stop, stop_rx) = pw::channel::channel::<()>();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = mpsc::channel();
         let shared = latest.clone();
         std::thread::Builder::new()
             .name("freefall-pipewire".into())
             .spawn(move || {
-                let fail = |tx: &std::sync::mpsc::Sender<Result<(), String>>, e: pw::Error| {
+                let fail = |tx: &mpsc::Sender<Result<(), String>>, e: pw::Error| {
                     let _ = tx.send(Err(format!("pipewire: {e}")));
                 };
                 pw::init();
@@ -90,6 +108,7 @@ impl PipeWireFrames {
                     Ok(s) => s,
                     Err(e) => return fail(&ready_tx, e),
                 };
+                let first_frame = ready_tx.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
@@ -135,9 +154,7 @@ impl PipeWireFrames {
                             format,
                             data: bytes[offset..end].to_vec(),
                         };
-                        if let Ok(mut l) = shared.lock() {
-                            *l = Some(frame);
-                        }
+                        publish(&shared, frame, &first_frame);
                     })
                     .register();
                 let _listener = match listener {
@@ -218,11 +235,57 @@ impl PipeWireFrames {
                 }
                 let quit = mainloop.clone();
                 let _stop = stop_rx.attach(mainloop.loop_(), move |_| quit.quit());
-                let _ = ready_tx.send(Ok(()));
                 mainloop.run();
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
-        ready_rx.recv().map_err(|_| "pipewire thread ended".to_string())??;
-        Ok(PipeWireFrames { latest, stop })
+        // Construct before waiting so Drop also stops the loop on timeout.
+        let frames = PipeWireFrames { latest, stop };
+        wait_for_frame(&ready_rx, FIRST_FRAME_TIMEOUT)?;
+        Ok(frames)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_frame_supplies_missing_portal_bounds_before_ready() {
+        let stream = crate::portal::Stream::default();
+        let latest = Latest::default();
+        let (tx, rx) = mpsc::channel();
+        let bounds = || stream.bounds(latest.lock().unwrap().as_ref().map(|f| [f.width, f.height]));
+        assert_eq!(bounds(), None);
+        assert!(wait_for_frame(&rx, Duration::ZERO).unwrap_err().contains("timed out"));
+
+        let frame = |width| RawFrame {
+            width,
+            height: 1,
+            stride: width as usize * 4,
+            format: PixelFormat::BGRX,
+            data: vec![0; width as usize * 4],
+        };
+        publish(&latest, frame(2), &tx);
+        wait_for_frame(&rx, Duration::ZERO).unwrap();
+        assert_eq!(bounds(), Some([0.0, 0.0, 2.0, 1.0]));
+
+        publish(&latest, frame(3), &tx);
+        assert_eq!(bounds(), Some([0.0, 0.0, 3.0, 1.0]));
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn startup_preserves_setup_errors_and_detects_worker_exit() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("pipewire: setup failed".into())).unwrap();
+        drop(tx);
+        assert_eq!(
+            wait_for_frame(&rx, Duration::ZERO).unwrap_err(),
+            "pipewire: setup failed"
+        );
+        assert_eq!(
+            wait_for_frame(&rx, Duration::ZERO).unwrap_err(),
+            "pipewire thread ended"
+        );
     }
 }

@@ -54,15 +54,14 @@ pub struct Stream {
 
 impl Stream {
     /// `[x, y, w, h]` in logical points, from the stream properties (or the
-    /// frame size when the compositor gives none).
+    /// frame size when the compositor omits the size or reports an empty one).
     pub fn bounds(&self, frame: Option<[u32; 2]>) -> Option<[f64; 4]> {
         let [x, y] = self.position.unwrap_or([0, 0]);
-        let [w, h] = match (self.size, frame) {
-            (Some(s), _) => s,
-            (None, Some(f)) => [f[0] as i32, f[1] as i32],
-            (None, None) => return None,
+        let [w, h] = match self.size {
+            Some([w, h]) if w > 0 && h > 0 => [f64::from(w), f64::from(h)],
+            _ => frame?.map(f64::from),
         };
-        (w > 0 && h > 0).then_some([x as f64, y as f64, w as f64, h as f64])
+        (w > 0.0 && h > 0.0).then_some([x as f64, y as f64, w, h])
     }
 }
 
@@ -83,6 +82,25 @@ pub fn private_window(stream: &Stream, target: TargetBinding, frame: Option<[u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_use_frame_dimensions_when_portal_size_is_unavailable() {
+        let mut stream = Stream {
+            position: Some([-800, 10]),
+            ..Stream::default()
+        };
+        let frame = Some([1600, 1200]);
+        for size in [None, Some([0, 0]), Some([800, 0]), Some([-1, 600])] {
+            stream.size = size;
+            assert_eq!(stream.bounds(None), None);
+            assert_eq!(stream.bounds(Some([0, 600])), None);
+            assert_eq!(stream.bounds(frame), Some([-800.0, 10.0, 1600.0, 1200.0]));
+        }
+
+        // Keep logical dimensions on a scaled display.
+        stream.size = Some([800, 600]);
+        assert_eq!(stream.bounds(frame), Some([-800.0, 10.0, 800.0, 600.0]));
+    }
 
     #[test]
     fn paths_codes_and_streams() {
