@@ -122,8 +122,7 @@ def test_nack_stops_pending_and_requires_fresh_frame(monkeypatch):
         async with client() as (ws, s):
             await send(ws, "input.text.append", text="test")
             await until(ws, "computer.commands")
-            # Simulate a coarse clock: the old frame, the stop and the new
-            # frame all have the same timestamp.
+            # The old frame, Stop and a new heartbeat can all share a clock tick.
             tick = s.ring.newest().t
             monkeypatch.setattr(s.clock, "now", lambda: tick)
             await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
@@ -138,20 +137,26 @@ def test_nack_stops_pending_and_requires_fresh_frame(monkeypatch):
     asyncio.run(run())
 
 
-def test_fresh_keeps_the_pre_stop_frame_out_and_accepts_a_same_tick_heartbeat(monkeypatch):
+def test_a_second_stop_on_the_same_tick_requires_another_heartbeat(monkeypatch):
     async def run():
-        s = Session(Config())
-        monkeypatch.setattr(s.clock, "now", lambda: 1.0)
-        try:
-            s.media(frame(17))
+        async with client() as (_, s):
+            first = s.ring.newest()
+            monkeypatch.setattr(s.clock, "now", lambda: first.t)
+            planner = s.brain(planning=True)
             await s.stop(notify=False)
+            assert not planner.frame_ready(first)
             waiting = asyncio.create_task(s.fresh())
-            await asyncio.sleep(0)  # let fresh inspect the old frame
+            await asyncio.sleep(0)
             assert not waiting.done()
-            s.media(frame(18))  # same pixels, same time, later sequence
+            s.media(frame(18))
+            assert planner.frame_ready(s.ring.newest())
+            # Stop again before the first wait can clear its cutoff.
+            await s.stop(notify=False)
+            assert not planner.frame_ready(s.ring.newest())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            s.media(frame(19))
             await asyncio.wait_for(waiting, 1)
-        finally:
-            await s.close()
 
     asyncio.run(run())
 
@@ -619,7 +624,7 @@ def test_missing_speech_key_names_the_configured_vendor(monkeypatch, stt, label)
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
-            assert message.startswith(f"No key for {label} speech to text.") and message.endswith("You can still type.")
+            assert label in message and message.endswith("See Settings.") and len(message) <= 40
 
     asyncio.run(run())
 
@@ -644,10 +649,7 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
                 await ws.send(HEADER.pack(2, i * 1000, i + 1) + chunk)
             await send(ws, "input.audio.end")
             message = (await until(ws, "error", code="audio"))["message"]
-            assert message == (
-                "That push to talk ran past 120 s, the most Freefall transcribes at a time. "
-                "Nothing was sent. Say it in shorter parts, or type it."
-            )
+            assert message == "Over 120 s. Say it in parts."  # the detail is in brain.log
             # The next push to talk works again.
             assert not s.audio_overflow and not s.audio
 

@@ -42,9 +42,17 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, unreadable_reply
+from ..providers.base import Message, Provider, ProviderError, unreadable_reply
 from ..redact import error_text
-from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
+from ..safety.gate import (
+    AX_FOCUS_FAILED,
+    CHORD_MODIFIERS,
+    FOCUS_KEYS,
+    MODIFIER_KEYS,
+    SafetyGate,
+    Verdict,
+    leaves_field_at,
+)
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -109,6 +117,37 @@ def moves_focus(cmd: Command) -> bool:
     # Every press but plain modifiers: arrows move through a list or a
     # dialog's buttons, Escape closes a sheet, Cmd+N opens a window.
     return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
+
+
+def keeps_app(
+    cmd: Command, hit: dict | None, focus: dict | None, held: frozenset[str], clicks_keep_app: bool = False
+) -> bool:
+    """A planned line after which keys surely still go to the same app:
+    typing text, a move or scroll onto a known element of this turn's table
+    (`hit`: the element under its point), a click or `#N` line on a text
+    input when clicks cannot move the keys (`clicks_keep_app`), or a plain
+    key (no Cmd, Control or Option) while the planned focus (`focus`) is a
+    text input. Anything else may send keys elsewhere: open, a click on a
+    button or link or on no known element, a shortcut, a held key or button,
+    and a move or scroll over no known element. In Background mode the Mac
+    client sends keys to the app last pointed at (`Executor.targetPID`), so a
+    scroll over Slack makes that Slack even while Notes stays in front. In
+    Drive with Screen capture a click is system-wide: on a part of the text
+    area another window covers, it lands on that window and brings it
+    forward, and keys follow the app in front."""
+    v, a = cmd.verb, cmd.args
+    if held & CHORD_MODIFIERS:
+        return False
+    if v in ("move", "scroll"):
+        return "x" not in a or isinstance(hit, dict)
+    if v in ("wait", "say", "note", "point", "inspect", "type"):
+        return True
+    if v in ("click", "double", "el_focus", "el_type", "el_press"):
+        el = a.get("element") if v.startswith("el_") else hit
+        return clicks_keep_app and isinstance(el, dict) and el.get("role") in TEXT_ROLES
+    if v == "press":
+        return not set(a["keys"]) & CHORD_MODIFIERS and isinstance(focus, dict) and focus.get("role") in TEXT_ROLES
+    return False
 
 
 def sends_keys(cmd: Command) -> bool:
@@ -350,6 +389,7 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -357,6 +397,7 @@ class Brain:
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
+        self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -390,6 +431,9 @@ class Brain:
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
+        # Bundle id of the app in front when the turn began, until a planned
+        # line may bring another forward (`_plan`); None = unknown.
+        self._plan_app: str | None = None
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
@@ -820,9 +864,14 @@ class Brain:
         - press or hold of Space or Return, and typing a space or line break:
           the focused element (`_focused`).
         held: keys a `hold` line before this one keeps down, so `hold cmd`
-        then `press return` is checked as Cmd+Return."""
+        then `press return` is checked as Cmd+Return.
+        app: the bundle id of the app keys went to when the turn began
+        (`_plan_app`, read by `front_bundle()`), until a line planned before
+        this one may have sent keys elsewhere (`keeps_app`); then None for the
+        rest of the turn."""
         v, a = cmd.verb, cmd.args
         held = frozenset(self._planned_held)
+        app, focus_before = self._plan_app, self._focus
         out: list[dict | None] = []
         focus_key = (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS)) or (v == "hold" and a.get("key") in FOCUS_KEYS)
         if v in ("click", "double") and "x" in a:
@@ -870,7 +919,15 @@ class Brain:
                 self._focus = el if el and el.get("role") in TEXT_ROLES else None
             else:
                 self._focus = None
-        return {"targets": targets, "held": held}
+        if v in ("click", "double"):
+            hit = targets[0] if targets else None
+        elif v in ("move", "scroll") and "x" in a:
+            hit = self._hit(a["x"], a["y"])
+        else:
+            hit = None
+        if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
+            self._plan_app = None
+        return {"targets": targets, "held": held, "app": app}
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an
@@ -1579,23 +1636,40 @@ class Brain:
         run gives up (frames_held_max_s, or a stop)."""
         held = self.frames_held() if self.frames_held else None
         if held is None:
-            return None
-        reason, since = held
+            frame = self.ring.newest()
+            if self.frame_ready is None or frame is None or self.frame_ready(frame):
+                return None
+        reason, since = held or ("waiting for a fresh frame after capture resumed", self.clock.now())
         self.print(f"waiting: the app is holding screen frames ({reason})")
         self._log("frames_held", reason=reason)
         deadline = self.clock.now() + self.cfg.frames_held_max_s
-        while (held := self.frames_held()) is not None:
+        while self.frames_held and (held := self.frames_held()) is not None:
             reason, since = held
             if self.clock.now() >= deadline or self.killswitch.stopped:
                 return reason
             await asyncio.sleep(0.1)
-        # Arrival time, not seq: a capture restart numbers frames from 1 again.
-        # A hold that cleared just before the deadline still gets a fair wait.
-        fresh = await self.ring.wait_for(lambda f: f.t > since, max(2.0, deadline - self.clock.now()))
-        return None if fresh is not None else reason
+        # A clear just before the deadline still gets a fair wait. A session
+        # knows which generation a frame belongs to, even across clock ties
+        # or a restarted capture sequence; other callers keep the time check.
+        fresh = await self.ring.wait_for(
+            lambda f: (
+                self.killswitch.stopped
+                or (
+                    not (self.frames_held and self.frames_held())
+                    and (self.frame_ready(f) if self.frame_ready else f.t > since)
+                )
+            ),
+            max(2.0, deadline - self.clock.now()),
+            poll=0.1,
+        )
+        return None if fresh is not None and not self.killswitch.stopped else reason
 
     def _frames_held_now(self) -> bool:
-        return self.frames_held is not None and self.frames_held() is not None
+        frame = self.ring.newest()
+        return bool(
+            (self.frames_held and self.frames_held() is not None)
+            or (self.frame_ready and frame is not None and not self.frame_ready(frame))
+        )
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
@@ -1610,6 +1684,7 @@ class Brain:
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
+        self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
@@ -1794,6 +1869,10 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif not guard.text.strip() and not self._stopping():
+                    # A stream of role or usage events can end normally. Sending
+                    # the screen again with command feedback would waste a turn.
+                    raise ProviderError("the planner returned no text")
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
@@ -2051,6 +2130,29 @@ class Brain:
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
+
+    def clicks_keep_app(self) -> bool:
+        """A click cannot move where keys go (`keeps_app`). Never here: the
+        CLI's clicks are system-wide and its keys go to the app in front, so a
+        click on a covered part of a window brings the other app forward."""
+        return False
+
+    async def front_bundle(self) -> str | None:
+        """Bundle id of the app keyboard lines go to now, for the gate's
+        editor exemption (EDITOR_APPS); None when unknown. Here the macOS
+        CLI's own reading: the app in front, and the app a refocus would
+        bring back when one is recorded, only when both are the same app."""
+        if self.front_app is None or self.cfg.app_client:
+            return None
+        try:
+            front = await asyncio.to_thread(self.front_app.front_pid)
+            if front is None:
+                return None
+            pids = {front} if self._refocus_target is None else {front, self._refocus_target}
+            bundles = {await asyncio.to_thread(self.front_app.bundle_id, pid) for pid in pids}
+        except Exception:
+            return None
+        return bundles.pop() if len(bundles) == 1 and None not in bundles else None
 
     def notes_app(self) -> str | None:
         """The app whose notes this turn may see (None: no notes)."""
