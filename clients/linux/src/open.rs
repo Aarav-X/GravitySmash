@@ -349,11 +349,103 @@ fn folder_in(parent: &Path, wanted: &str) -> Option<PathBuf> {
     ci
 }
 
-fn find_folder(name: &str, home: &Path, config_home: &Path) -> Option<PathBuf> {
-    if let Some(found) = folder_in(home, name) {
-        return Some(found);
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &s[prefix.len()..])
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let start = s.len().checked_sub(suffix.len())?;
+    let tail = s.get(start..)?;
+    tail.eq_ignore_ascii_case(suffix).then(|| &s[..start])
+}
+
+fn folder_words(name: &str) -> String {
+    let trimmed = name.trim().trim_end_matches('/');
+    let stripped = strip_prefix_ci(trimmed, "the ")
+        .or_else(|| strip_prefix_ci(trimmed, "my "))
+        .unwrap_or(trimmed);
+    let stripped = strip_suffix_ci(stripped, " folder")
+        .or_else(|| strip_suffix_ci(stripped, " application"))
+        .unwrap_or(stripped);
+    stripped.trim().to_string()
+}
+
+fn split_inside(name: &str) -> Option<(&str, &str)> {
+    let low = name.to_ascii_lowercase();
+    for marker in [" inside ", " in "] {
+        if let Some(at) = low.find(marker) {
+            let left = name[..at].trim();
+            let right = name[at + marker.len()..].trim();
+            if !left.is_empty() && !right.is_empty() {
+                return Some((left, right));
+            }
+        }
     }
-    let mut roots = vec![home.join("Desktop"), home.join("Documents"), home.join("Downloads")];
+    None
+}
+
+fn heavy_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules" | "target" | "build" | "dist" | "vendor" | "__pycache__" | "venv" | "snap" | "Library"
+        )
+}
+
+fn nested_folder(name: &str, roots: &[PathBuf], max_depth: u8) -> Option<PathBuf> {
+    let mut current: Vec<PathBuf> = roots.iter().filter(|p| p.is_dir()).cloned().collect();
+    let mut visited = 0;
+    for _ in 0..max_depth {
+        let mut next = Vec::new();
+        let mut ci_match = None;
+        for dir in current {
+            if visited >= 4000 {
+                break;
+            }
+            visited += 1;
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    continue;
+                }
+                let Some(child) = path.file_name().and_then(OsStr::to_str) else {
+                    continue;
+                };
+                if child.starts_with('.') && !name.starts_with('.') {
+                    continue;
+                }
+                if child == name {
+                    return Some(path);
+                }
+                if ci_match.is_none() && child.eq_ignore_ascii_case(name) {
+                    ci_match = Some(path.clone());
+                }
+                if !heavy_dir(child) && next.len() < 4000 {
+                    next.push(path);
+                }
+            }
+        }
+        if let Some(found) = ci_match {
+            return Some(found);
+        }
+        current = next;
+        if current.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
+fn folder_roots(home: &Path, config_home: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![home.to_path_buf()];
     for (key, path) in user_dirs(home, config_home) {
         if matches!(
             key.as_str(),
@@ -364,15 +456,99 @@ fn find_folder(name: &str, home: &Path, config_home: &Path) -> Option<PathBuf> {
     }
     roots.sort();
     roots.dedup();
-    roots.into_iter().find_map(|root| folder_in(&root, name))
+    roots
 }
 
-pub fn resolve_in(
+fn find_folder(name: &str, home: &Path, config_home: &Path, last: Option<&Path>) -> Option<PathBuf> {
+    let roots = folder_roots(home, config_home);
+    for root in &roots {
+        if let Some(found) = folder_in(root, name) {
+            return Some(found);
+        }
+    }
+    if let Some(last) = last
+        && let Some(found) = folder_in(last, name)
+    {
+        return Some(found);
+    }
+    nested_folder(name, &roots, 3)
+}
+
+fn last_folder_file(home: &Path) -> PathBuf {
+    home.join(".local/state/freefall/last-folder")
+}
+
+fn read_last_folder(home: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(last_folder_file(home)).ok()?;
+    let path = PathBuf::from(text.trim());
+    path.is_dir().then_some(path)
+}
+
+fn remember_folder(home: &Path, path: &Path) {
+    let file = last_folder_file(home);
+    if let Some(parent) = file.parent()
+        && fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    let _ = fs::write(file, path.to_string_lossy().as_bytes());
+}
+
+fn resolve_folder_path(target: &str, home: &Path, config_home: &Path, last: Option<&Path>) -> Option<PathBuf> {
+    let name = target.trim();
+    if name == "~" {
+        return Some(home.to_path_buf());
+    }
+    if let Some(rest) = name.strip_prefix("~/") {
+        let path = home.join(rest);
+        return path.exists().then_some(path);
+    }
+    let path = PathBuf::from(name);
+    if path.is_absolute() || name.contains('/') {
+        if path.exists() {
+            return Some(path);
+        }
+        let relative = home.join(name);
+        if relative.exists() {
+            return Some(relative);
+        }
+        if let Some(last) = last {
+            let relative = last.join(name);
+            if relative.exists() {
+                return Some(relative);
+            }
+        }
+        return None;
+    }
+    let folder_name = folder_words(name);
+    let folder_low = folder_name.to_ascii_lowercase();
+    if matches!(folder_low.as_str(), "home" | "home directory") {
+        return Some(home.to_path_buf());
+    }
+    if let Some((key, default_name)) = folder_alias(&folder_low) {
+        let dirs = user_dirs(home, config_home);
+        let found = dirs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, p)| p.clone())
+            .unwrap_or_else(|| home.join(default_name));
+        return found.exists().then_some(found);
+    }
+    if let Some(last) = last
+        && let Some(found) = folder_in(last, &folder_name)
+    {
+        return Some(found);
+    }
+    find_folder(&folder_name, home, config_home, last)
+}
+
+fn resolve_inner(
     target: &str,
     home: &Path,
     config_home: &Path,
     data_home: &Path,
     data_dirs: &[PathBuf],
+    last: Option<&Path>,
 ) -> Result<Resolved, String> {
     let name = target.trim();
     if name.is_empty() {
@@ -392,6 +568,21 @@ pub fn resolve_in(
         }
         return Err(NOT_FOUND.into());
     }
+    if let Some((child, parent)) = split_inside(name) {
+        let child_name = folder_words(child);
+        let Some(parent_path) = resolve_folder_path(parent, home, config_home, last) else {
+            return Err(NOT_FOUND.into());
+        };
+        if child_name.contains('/') {
+            let path = parent_path.join(&child_name);
+            if path.exists() {
+                return Ok(Resolved::Path(path));
+            }
+        } else if let Some(found) = folder_in(&parent_path, &child_name) {
+            return Ok(Resolved::Path(found));
+        }
+        return Err(NOT_FOUND.into());
+    }
     let path = PathBuf::from(name);
     if path.is_absolute() || name.contains('/') {
         if path.exists() {
@@ -401,19 +592,20 @@ pub fn resolve_in(
         if relative.exists() {
             return Ok(Resolved::Path(relative));
         }
+        if let Some(last) = last {
+            let relative = last.join(name);
+            if relative.exists() {
+                return Ok(Resolved::Path(relative));
+            }
+        }
         return Err(NOT_FOUND.into());
     }
-    let low = name.to_ascii_lowercase();
-    let stripped = low.strip_suffix('/').unwrap_or(&low);
-    let stripped = stripped
-        .strip_prefix("my ")
-        .or_else(|| stripped.strip_prefix("the "))
-        .unwrap_or(stripped);
-    let folder_name = stripped.strip_suffix(" folder").unwrap_or(stripped);
-    if matches!(folder_name, "home" | "home directory") {
+    let folder_name = folder_words(name);
+    let folder_low = folder_name.to_ascii_lowercase();
+    if matches!(folder_low.as_str(), "home" | "home directory") {
         return Ok(Resolved::Path(home.to_path_buf()));
     }
-    if let Some((key, default_name)) = folder_alias(folder_name) {
+    if let Some((key, default_name)) = folder_alias(&folder_low) {
         let dirs = user_dirs(home, config_home);
         let found = dirs
             .iter()
@@ -425,13 +617,28 @@ pub fn resolve_in(
         }
         return Err(NOT_FOUND.into());
     }
+    if let Some(last) = last
+        && let Some(found) = folder_in(last, &folder_name)
+    {
+        return Ok(Resolved::Path(found));
+    }
+    if let Some(found) = find_folder(&folder_name, home, config_home, last) {
+        return Ok(Resolved::Path(found));
+    }
     if let Some(found) = find_desktop(name, data_home, data_dirs) {
         return Ok(found);
     }
-    if let Some(found) = find_folder(folder_name, home, config_home) {
-        return Ok(Resolved::Path(found));
-    }
     Err(NOT_FOUND.into())
+}
+
+pub fn resolve_in(
+    target: &str,
+    home: &Path,
+    config_home: &Path,
+    data_home: &Path,
+    data_dirs: &[PathBuf],
+) -> Result<Resolved, String> {
+    resolve_inner(target, home, config_home, data_home, data_dirs, None)
 }
 
 fn run_status(mut cmd: Command, label: &str) -> Result<(), String> {
@@ -484,11 +691,19 @@ pub fn open_in(
     data_home: &Path,
     data_dirs: &[PathBuf],
 ) -> Result<(), String> {
-    match resolve_in(target, home, config_home, data_home, data_dirs)? {
-        Resolved::Url(url) => xdg_open(OsStr::new(&url)),
-        Resolved::Path(path) => xdg_open(path.as_os_str()),
-        Resolved::Desktop { path, id } => launch_desktop(&path, &id),
+    let last = read_last_folder(home);
+    let resolved = resolve_inner(target, home, config_home, data_home, data_dirs, last.as_deref())?;
+    match &resolved {
+        Resolved::Url(url) => xdg_open(OsStr::new(url))?,
+        Resolved::Path(path) => xdg_open(path.as_os_str())?,
+        Resolved::Desktop { path, id } => launch_desktop(path, id)?,
     }
+    if let Resolved::Path(path) = &resolved
+        && path.is_dir()
+    {
+        remember_folder(home, path);
+    }
+    Ok(())
 }
 
 pub struct LinuxLauncher;
@@ -567,7 +782,7 @@ mod tests {
         let data_home = home.join(".local/share");
         let data = root.join("share");
         fs::create_dir_all(home.join("Downloads")).unwrap();
-        fs::create_dir_all(home.join("coding/freefall")).unwrap();
+        fs::create_dir_all(home.join("coding/freefall/clients")).unwrap();
         fs::create_dir_all(home.join("Documents/Reports")).unwrap();
         fs::create_dir_all(config.join("freefall")).unwrap();
         fs::create_dir_all(data_home.join("applications")).unwrap();
@@ -576,6 +791,11 @@ mod tests {
         fs::write(
             data.join("applications/org.gnome.Nautilus.desktop"),
             "[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus\n",
+        )
+        .unwrap();
+        fs::write(
+            data.join("applications/ai.freefall.Freefall.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Freefall\nExec=freefall\n",
         )
         .unwrap();
         assert_eq!(
@@ -628,6 +848,60 @@ mod tests {
         );
         assert_eq!(
             resolve_in("coding/freefall", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding/freefall")))
+        );
+        assert_eq!(
+            resolve_in("freefall", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding/freefall")))
+        );
+        assert_eq!(
+            resolve_in("clients", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding/freefall/clients")))
+        );
+        assert_eq!(
+            resolve_in(
+                "freefall folder inside the coding folder",
+                &home,
+                &config,
+                &data_home,
+                &[data.clone()]
+            ),
+            Ok(Resolved::Path(home.join("coding/freefall")))
+        );
+        assert_eq!(
+            resolve_in("coding/freefall/clients", &home, &config, &data_home, &[data.clone()]),
+            Ok(Resolved::Path(home.join("coding/freefall/clients")))
+        );
+        assert_eq!(
+            resolve_in(
+                "clients folder inside freefall",
+                &home,
+                &config,
+                &data_home,
+                &[data.clone()]
+            ),
+            Ok(Resolved::Path(home.join("coding/freefall/clients")))
+        );
+        assert_eq!(
+            resolve_inner(
+                "clients",
+                &home,
+                &config,
+                &data_home,
+                &[data.clone()],
+                Some(&home.join("coding/freefall"))
+            ),
+            Ok(Resolved::Path(home.join("coding/freefall/clients")))
+        );
+        assert_eq!(
+            resolve_inner(
+                "freefall",
+                &home,
+                &config,
+                &data_home,
+                &[data.clone()],
+                Some(&home.join("coding"))
+            ),
             Ok(Resolved::Path(home.join("coding/freefall")))
         );
         assert_eq!(

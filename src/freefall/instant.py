@@ -250,10 +250,11 @@ def match(
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+        word_limit = 9 if re.search(r"\sinside\s", name, flags=re.I) else 4
         if (
             not name
             or len(name) > MAX_OPEN_CHARS
-            or len(name.split()) > 4
+            or len(name.split()) > word_limit
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
