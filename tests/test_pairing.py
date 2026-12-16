@@ -1,11 +1,25 @@
-"""Loopback phone pairing: one-time tokens, revocable device keys, text-only state."""
+"""LAN phone pairing: private-interface binding, one-time tokens, revocable device keys, text-only state."""
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 
-from freefall.pairing import MAX_BODY, MAX_DEVICES, MAX_TEXT, PAGE, PairingService, safe_snapshot
+import pytest
+
+from freefall.pairing import (
+    MAX_BODY,
+    MAX_DEVICES,
+    MAX_TEXT,
+    PAIR_BLOCK_BASE_S,
+    PAIR_FAIL_LIMIT,
+    PAGE,
+    PairingService,
+    is_private_peer,
+    lan_address,
+    safe_snapshot,
+)
 
 
 class FakeLink:
@@ -13,11 +27,9 @@ class FakeLink:
         self.snap = {
             "label": "Working",
             "tasks": [{"task_id": 1, "title": "export report", "state": "active"}],
-            "confirmations": [{"confirm_id": "c1", "summary": 'press "Send"', "countdown_s": 10}],
+            "confirmations": [{"summary": 'press "Send"', "expires_in": 10}],
         }
         self.submitted: list[str] = []
-        self.answers: list[tuple[str, bool]] = []
-        self.confirm_ok = True
         self.fail_submit = False
 
     def snapshot(self):
@@ -28,16 +40,17 @@ class FakeLink:
             raise ValueError("refused")
         self.submitted.append(text)
 
-    async def answer(self, confirm_id, approved):
-        self.answers.append((confirm_id, approved))
-        return self.confirm_ok
 
-
-async def http(port, method, path, body=None, headers=None, raw_body=None):
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+async def http(port, method, path, body=None, headers=None, raw_body=None, host="127.0.0.1"):
+    reader, writer = await asyncio.open_connection(host, port)
     data = raw_body if raw_body is not None else (b"" if body is None else json.dumps(body).encode())
-    lines = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1", f"Content-Length: {len(data)}"]
-    for k, v in (headers or {}).items():
+    given = headers or {}
+    host_header = next((v for k, v in given.items() if k.lower() == "host"), f"{host}:{port}")
+    cl = next((v for k, v in given.items() if k.lower() == "content-length"), str(len(data)))
+    lines = [f"{method} {path} HTTP/1.1", f"Host: {host_header}", f"Content-Length: {cl}"]
+    for k, v in given.items():
+        if k.lower() in ("host", "content-length"):
+            continue
         lines.append(f"{k}: {v}")
     writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + data)
     await writer.drain()
@@ -66,6 +79,12 @@ async def pair(port, info, name="Phone"):
     return data
 
 
+async def service(link=None, **kw):
+    svc = PairingService(link or FakeLink(), host=kw.pop("host", "127.0.0.1"), **kw)
+    await svc.start()
+    return svc
+
+
 def test_safe_snapshot_drops_image_like_keys_at_every_depth():
     out = safe_snapshot(
         {
@@ -79,11 +98,31 @@ def test_safe_snapshot_drops_image_like_keys_at_every_depth():
     assert out == {"label": "ok", "nested": {"safe": "z"}, "items": [{"title": "kept"}]}
 
 
+def test_private_peer_and_lan_address():
+    for ip in ("127.0.0.1", "192.168.1.20", "10.0.0.5", "172.16.4.2", "::ffff:192.168.1.9"):
+        assert is_private_peer(ip), ip
+    for ip in ("8.8.8.8", "1.1.1.1", "203.0.113.5", "2001:4860:4860::8888", "not-an-ip", ""):
+        assert not is_private_peer(ip), ip
+    lan = lan_address()
+    if lan is not None:
+        addr = ipaddress.ip_address(lan)
+        assert addr.version == 4 and addr.is_private and not addr.is_loopback
+
+
+def test_pairing_refuses_public_or_unspecified_bind_hosts():
+    async def run():
+        for bad in ("0.0.0.0", "8.8.8.8", "203.0.113.5", "not-a-host", "::"):
+            with pytest.raises(ValueError):
+                await PairingService(FakeLink(), host=bad).start()
+
+    asyncio.run(run())
+
+
 def test_one_time_pairing_authentication_and_immediate_revocation():
     async def run():
         link = FakeLink()
-        svc = PairingService(link)
-        info = await svc.start()
+        svc = await service(link)
+        info = svc.new_pairing()
         assert info["address"] == f"http://127.0.0.1:{svc.port}"
         assert info["pair_url"].startswith(info["address"] + "/pair#") and info["expires_in"] == 600
         token = info["pair_url"].split("#", 1)[1]
@@ -129,8 +168,7 @@ def test_state_page_is_text_only_and_carries_security_headers():
                 "nested": {"screenshot": "x", "ok": "yes"},
             }
         )
-        svc = PairingService(link)
-        await svc.start()
+        svc = await service(link)
         dev = await pair(svc.port, svc.new_pairing())
         headers = {"Authorization": f"Bearer {dev['key']}"}
         status, hdrs, state = await http(svc.port, "GET", "/api/state", headers=headers)
@@ -147,17 +185,19 @@ def test_state_page_is_text_only_and_carries_security_headers():
         assert status == 200 and hdrs["content-type"].startswith("text/html")
         assert page == PAGE and "<img" not in page.lower() and "innerHTML" not in page
         assert "/api/state" in page and "/api/pair" in page and "localStorage" in page and "textContent" in page
+        assert "/api/confirm" not in page and "confirm_id" not in page
+        assert "Waiting for confirmation on your Mac" in page
         assert (await http(svc.port, "GET", "/pair"))[2] == PAGE
         await svc.stop()
 
     asyncio.run(run())
 
 
-def test_requests_and_confirmations_are_forwarded_without_mode_changes():
+def test_requests_are_rate_limited_and_confirmations_stay_on_the_mac():
     async def run():
+        clock = [100.0]
         link = FakeLink()
-        svc = PairingService(link)
-        await svc.start()
+        svc = await service(link, now=lambda: clock[0])
         dev = await pair(svc.port, svc.new_pairing())
         headers = {"Authorization": f"Bearer {dev['key']}"}
         status, _, data = await http(
@@ -168,25 +208,87 @@ def test_requests_and_confirmations_are_forwarded_without_mode_changes():
             headers=headers,
         )
         assert status == 200 and data == {"ok": True} and link.submitted == ["export the report\nand email it"]
+        # Back-to-back requests from the same device are throttled.
+        status, _, data = await http(svc.port, "POST", "/api/request", {"text": "again"}, headers=headers)
+        assert status == 429 and data == {"error": "rate_limited"} and len(link.submitted) == 1
+        clock[0] += 1.1
         assert (await http(svc.port, "POST", "/api/request", {"text": "  \n "}, headers=headers))[0] == 400
+        clock[0] += 1.1
         assert (await http(svc.port, "POST", "/api/request", {"text": "x" * (MAX_TEXT + 1)}, headers=headers))[0] == 400
         assert link.submitted == ["export the report\nand email it"]
+        clock[0] += 1.1
         link.fail_submit = True
         assert (await http(svc.port, "POST", "/api/request", {"text": "hello"}, headers=headers))[0] == 400
         link.fail_submit = False
+        assert (await http(svc.port, "POST", "/api/request", {"text": "x"}))[0] == 401
 
+        # Confirmations are answered on the Mac only: the phone endpoint does not exist.
         status, _, data = await http(
             svc.port, "POST", "/api/confirm", {"confirm_id": "c1", "approved": True}, headers=headers
         )
-        assert status == 200 and data == {"ok": True} and link.answers == [("c1", True)]
-        link.confirm_ok = False
+        assert status == 404 and data == {"error": "not_found"}
+        status, _, state = await http(svc.port, "GET", "/api/state", headers=headers)
+        assert status == 200 and state["confirmations"] == [{"summary": 'press "Send"', "expires_in": 10}]
+        await svc.stop()
+
+    asyncio.run(run())
+
+
+def test_host_origin_and_peer_checks_refuse_dns_rebinding_and_cross_origin_posts():
+    async def run():
+        link = FakeLink()
+        svc = await service(link)
+        expected = {"Host": f"127.0.0.1:{svc.port}"}
+        # Foreign Host is refused for pages and APIs.
+        assert (await http(svc.port, "GET", "/", headers={"Host": "evil.example"}))[0] == 403
+        assert (await http(svc.port, "GET", "/api/state", headers={"Host": f"evil.example:{svc.port}"}))[0] == 403
+        dev = await pair(svc.port, svc.new_pairing())
+        auth = {"Authorization": f"Bearer {dev['key']}"}
+        # Foreign Origin POST is refused before authentication or work.
         status, _, data = await http(
-            svc.port, "POST", "/api/confirm", {"confirm_id": "expired", "approved": False}, headers=headers
+            svc.port,
+            "POST",
+            "/api/request",
+            {"text": "x"},
+            headers={**auth, "Origin": "http://evil.example"},
         )
-        assert status == 200 and data == {"ok": False} and link.answers[-1] == ("expired", False)
-        for bad in [{"confirm_id": "c1", "approved": "yes"}, {"confirm_id": "", "approved": True}, {"approved": True}]:
-            assert (await http(svc.port, "POST", "/api/confirm", bad, headers=headers))[0] == 400
-        assert (await http(svc.port, "POST", "/api/request", {"text": "x"}))[0] == 401
+        assert status == 403 and data == {"error": "bad_origin"} and link.submitted == []
+        status, _, data = await http(
+            svc.port,
+            "POST",
+            "/api/request",
+            {"text": "same origin"},
+            headers={**auth, "Origin": f"http://127.0.0.1:{svc.port}"},
+        )
+        assert status == 200 and data == {"ok": True} and link.submitted == ["same origin"]
+        # Non-private peers are refused even if they reach the socket.
+        route = await svc._route("GET", "/", expected, b"", peer="8.8.8.8")
+        assert route[0] == 403 and json.loads(route[1]) == {"error": "forbidden"}
+        await svc.stop()
+
+    asyncio.run(run())
+
+
+def test_failed_pairing_attempts_back_off_per_ip():
+    async def run():
+        clock = [100.0]
+        svc = await service(now=lambda: clock[0])
+        info = svc.new_pairing()
+        token = info["pair_url"].split("#", 1)[1]
+        for _ in range(PAIR_FAIL_LIMIT):
+            assert (await http(svc.port, "POST", "/api/pair", {"token": "wrong", "name": "Phone"}))[0] == 403
+        status, _, data = await http(svc.port, "POST", "/api/pair", {"token": token, "name": "Phone"})
+        assert status == 429 and data == {"error": "rate_limited"}
+        # Even the right token waits out the block.
+        clock[0] += PAIR_BLOCK_BASE_S + 1
+        status, _, data = await http(svc.port, "POST", "/api/pair", {"token": token, "name": "Phone"})
+        assert status == 200, data
+        # A successful pair resets the failures for that IP.
+        for _ in range(PAIR_FAIL_LIMIT - 1):
+            assert (await http(svc.port, "POST", "/api/pair", {"token": "wrong", "name": "Phone"}))[0] == 403
+        # Not blocked yet: a fresh token can still pair.
+        other = await pair(svc.port, svc.new_pairing(), "Second")
+        assert other["name"] == "Second"
         await svc.stop()
 
     asyncio.run(run())
@@ -195,9 +297,8 @@ def test_requests_and_confirmations_are_forwarded_without_mode_changes():
 def test_pairing_token_expires_and_limits_are_enforced():
     async def run():
         clock = [100.0]
-        svc = PairingService(FakeLink(), now=lambda: clock[0], pair_ttl_s=60)
-        info = await svc.start()
-        token = info["pair_url"].split("#", 1)[1]
+        svc = await service(now=lambda: clock[0], pair_ttl_s=60)
+        token = svc.new_pairing()["pair_url"].split("#", 1)[1]
         clock[0] += 61
         assert (await http(svc.port, "POST", "/api/pair", {"token": token, "name": "Phone"}))[0] == 403
         for i in range(MAX_DEVICES):
@@ -213,8 +314,8 @@ def test_pairing_token_expires_and_limits_are_enforced():
 
 def test_malformed_and_oversized_requests_are_rejected():
     async def run():
-        svc = PairingService(FakeLink())
-        await svc.start()
+        clock = [100.0]
+        svc = await service(now=lambda: clock[0])
         dev = await pair(svc.port, svc.new_pairing())
         headers = {"Authorization": f"Bearer {dev['key']}"}
         # Forged Content-Length above the body cap is refused before reading it.

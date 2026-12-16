@@ -1,11 +1,14 @@
-"""Loopback-only phone pairing: pair a phone, read text status, submit a
-request and answer confirmations. No screen frame ever leaves this module.
+"""LAN-only phone pairing: pair a phone on the local network, read text status
+and submit requests. Confirmations stay on the Mac; no screen frame ever
+leaves this module.
 
-The service binds 127.0.0.1 only; for a phone use an SSH tunnel to the port
-(macOS: `ssh -L PORT:127.0.0.1:PORT mac`). Pairing uses a one-time token in
-the URL fragment so it never reaches the server's request line; each paired
-device gets a random key stored only as a hash, and revoking it refuses the
-next request at once. The mobile page is self-contained and text-only.
+The service binds one private LAN IPv4 interface (not 0.0.0.0) and refuses
+non-private peers. Pairing uses a one-time token in the URL fragment so it
+never reaches the server's request line; each paired device gets a random key
+stored only as a hash, and revoking it refuses the next request at once.
+Requests are checked for the expected Host and same-origin POSTs, rate
+limited per device, and pairing attempts back off per IP. The mobile page is
+self-contained and text-only.
 """
 
 from __future__ import annotations
@@ -13,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import secrets
+import socket
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
@@ -23,6 +28,10 @@ from typing import Any, Protocol, runtime_checkable
 MAX_BODY = 16 * 1024
 MAX_DEVICES = 8
 PAIR_TTL_S = 600
+PAIR_FAIL_LIMIT = 5
+PAIR_BLOCK_BASE_S = 30
+PAIR_BLOCK_MAX_S = 600
+REQUEST_MIN_INTERVAL_S = 1.0
 MAX_TEXT = 2000
 MAX_NAME = 64
 _BAD_KEY_PARTS = ("jpeg", "jpg", "png", "image", "frame", "screenshot", "b64", "data_url", "photo")
@@ -58,7 +67,7 @@ button{background:#0f7b6c;color:#fff;border:0;font-weight:600}button.secondary{b
 <textarea id="request" maxlength="2000" rows="3" placeholder="Ask Freefall…"></textarea>
 <button id="send">Send request</button>
 </section>
-<p class="muted">This page receives text status only, never screen images. Freefall stays in charge on your Mac: modes and confirmations cannot be changed here, and Esc twice on the Mac stops everything.</p>
+<p class="muted">This page receives text status only, never screen images. Freefall stays in charge on your Mac: modes and confirmations cannot be changed here, confirmations are answered on the Mac only, and Esc twice on the Mac stops everything and turns phone access off.</p>
 </main><script>
 const KEY='freefall-device-key';
 const $=id=>document.getElementById(id);
@@ -84,12 +93,9 @@ async function load(){
     for(const t of (s.tasks||[])){const d=text('div','item',(t.title||'Task')+' — '+(t.state||''));tasks.append(d)}
     const cf=$('confirms');cf.replaceChildren();
     for(const c of (s.confirmations||[])){
-      const box=text('div','item',c.summary||'Confirm?');const row=document.createElement('div');row.className='row';
-      const yes=text('button','', 'Yes');const no=text('button','secondary','No');
-      const answer=async v=>{yes.disabled=no.disabled=true;try{await api('/api/confirm',{method:'POST',body:JSON.stringify({confirm_id:c.confirm_id,approved:v})})}catch(e){}load()};
-      yes.onclick=()=>answer(true);no.onclick=()=>answer(false);row.append(yes,no);box.append(row);cf.append(box);
+      cf.append(text('div','item','Waiting for confirmation on your Mac: '+(c.summary||'Confirm?')));
     }
-    $('status').textContent=s.confirmations&&s.confirmations.length?'Waiting for your answer':'Connected'
+    $('status').textContent=s.confirmations&&s.confirmations.length?'Waiting for confirmation on your Mac':'Connected'
   }catch(e){$('status').textContent=e.message}
 }
 $('pairBtn').onclick=async()=>{
@@ -107,6 +113,62 @@ $('send').onclick=async()=>{
 };
 show(true);load();timer=setInterval(load,2000);
 </script></body></html>"""
+
+
+_LAN_V4 = tuple(
+    ipaddress.ip_network(net)
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8")
+)
+_LAN_V6 = tuple(ipaddress.ip_network(net) for net in ("fc00::/7", "fe80::/10", "::1/128"))
+
+
+def _private_address(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """RFC1918 / ULA / link-local / loopback only; documentation and public ranges are refused."""
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if isinstance(addr, ipaddress.IPv4Address):
+        return any(addr in net for net in _LAN_V4)
+    return any(addr in net for net in _LAN_V6)
+
+
+def is_private_peer(ip: str) -> bool:
+    """True for a local-network peer address (loopback allowed for local tests)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except (ValueError, TypeError):
+        return False
+    return _private_address(addr) and not addr.is_unspecified and not addr.is_multicast
+
+
+def lan_address() -> str | None:
+    """The Mac's private LAN IPv4 address, or None when there is no LAN interface."""
+    candidates: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            # UDP connect sends no packet; it only selects the default-route interface.
+            sock.connect(("192.0.2.1", 80))
+            candidates.append(str(sock.getsockname()[0]))
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addr = info[4][0]
+            if isinstance(addr, str) and addr not in candidates:
+                candidates.append(addr)
+    except OSError:
+        pass
+    for addr in candidates:
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if (
+            ip.version == 4
+            and _private_address(ip)
+            and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast)
+        ):
+            return str(ip)
+    return None
 
 
 def _clean(value: Any, limit: int, *, multiline: bool = False) -> str:
@@ -160,8 +222,6 @@ class PairingLink(Protocol):
 
     async def submit(self, text: str) -> None: ...
 
-    async def answer(self, confirm_id: str, approved: bool) -> bool: ...
-
 
 @dataclass
 class Device:
@@ -172,18 +232,29 @@ class Device:
 
 
 class PairingService:
-    """Off-by-default loopback HTTP server for paired phones."""
+    """Off-by-default private-LAN HTTP server for paired phones."""
 
-    def __init__(self, link: PairingLink, *, now=time.monotonic, pair_ttl_s: float = PAIR_TTL_S):
+    def __init__(
+        self,
+        link: PairingLink,
+        *,
+        host: str | None = None,  # tests bind 127.0.0.1; production discovers the LAN address
+        now=time.monotonic,
+        pair_ttl_s: float = PAIR_TTL_S,
+    ):
         self.link = link
         self.now = now
         self.pair_ttl_s = pair_ttl_s
+        self._bind_host = host
+        self._host: str | None = None
         self._server: asyncio.AbstractServer | None = None
         self._port = 0
         self._devices: dict[str, Device] = {}
         self._by_hash: dict[str, Device] = {}
         self._token_hash: str | None = None
         self._token_exp = 0.0
+        self._pair_backoff: dict[str, tuple[int, float]] = {}  # peer IP -> (failures, blocked_until)
+        self._last_request: dict[str, float] = {}  # device id -> last request time
 
     @property
     def running(self) -> bool:
@@ -194,28 +265,41 @@ class PairingService:
         return self._port
 
     async def start(self) -> dict[str, Any]:
-        """Listen on 127.0.0.1 with a fresh port and return a fresh pairing URL."""
+        """Listen on the Mac's private LAN IPv4 address and return a fresh pairing URL."""
+        host = self._bind_host or lan_address()
+        if not host:
+            raise RuntimeError("no private LAN address: connect this Mac to Wi-Fi or Ethernet to pair a phone")
+        try:
+            addr = ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise ValueError("pairing host must be a private LAN IPv4 address") from exc
+        if addr.version != 4 or not _private_address(addr) or addr.is_unspecified or addr.is_multicast:
+            raise ValueError("pairing host must be a private LAN IPv4 address")
         if self._server is None:
-            self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0, limit=MAX_BODY + 8192)
+            self._host = str(addr)
+            self._server = await asyncio.start_server(self._handle, self._host, 0, limit=MAX_BODY + 8192)
             self._port = self._server.sockets[0].getsockname()[1]
         return self.new_pairing()
 
     def new_pairing(self) -> dict[str, Any]:
         """Rotate the one-time pairing token (the token travels in the URL fragment)."""
-        if self._server is None:
+        if self._server is None or not self._host:
             raise RuntimeError("pairing is not running")
         token = secrets.token_urlsafe(24)
         self._token_hash = _hash(token)
         self._token_exp = self.now() + self.pair_ttl_s
-        base = f"http://127.0.0.1:{self._port}"
+        base = f"http://{self._host}:{self._port}"
         return {"address": base, "pair_url": f"{base}/pair#{token}", "expires_in": self.pair_ttl_s}
 
     async def stop(self) -> None:
         server, self._server = self._server, None
         self._port = 0
+        self._host = None
         self._devices.clear()
         self._by_hash.clear()
         self._token_hash = None
+        self._pair_backoff.clear()
+        self._last_request.clear()
         if server is not None:
             server.close()
             await server.wait_closed()
@@ -228,6 +312,7 @@ class PairingService:
         if d is None:
             return False
         self._by_hash.pop(d.key_hash, None)
+        self._last_request.pop(device_id, None)
         return True
 
     def _token_ok(self, token: Any) -> bool:
@@ -274,22 +359,44 @@ class PairingService:
             return None
         return data if isinstance(data, dict) else None
 
-    async def _route(self, method: str, path: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes, str]:
+    async def _route(
+        self, method: str, path: str, headers: dict[str, str], body: bytes, peer: str = "127.0.0.1"
+    ) -> tuple[int, bytes, str]:
         js = "application/json"
+        if not is_private_peer(peer):
+            return 403, b'{"error":"forbidden"}', js
+        expected = f"{self._host}:{self._port}" if self._host and self._port else ""
+        if not expected or headers.get("host", "").strip().lower() != expected:
+            return 403, b'{"error":"bad_host"}', js
+        origin = headers.get("origin")
+        if method not in ("GET", "HEAD") and origin is not None:
+            if origin.strip().rstrip("/").lower() != f"http://{expected}":
+                return 403, b'{"error":"bad_origin"}', js
         if method == "GET" and path in ("/", "/pair"):
             return 200, PAGE.encode("utf-8"), "text/html; charset=utf-8"
         if method == "POST" and path == "/api/pair":
+            now = self.now()
+            failures, blocked_until = self._pair_backoff.get(peer, (0, 0.0))
+            if now < blocked_until:
+                return 429, b'{"error":"rate_limited"}', js
             data = self._json(body)
             if data is None:
                 return 400, b'{"error":"bad_request"}', js
             name = _clean(data.get("name"), MAX_NAME)
             if not self._token_ok(data.get("token")) or not name:
+                failures += 1
+                block = 0.0
+                if failures >= PAIR_FAIL_LIMIT:
+                    steps = min(5, failures - PAIR_FAIL_LIMIT)
+                    block = min(float(PAIR_BLOCK_MAX_S), float(PAIR_BLOCK_BASE_S) * (2**steps))
+                self._pair_backoff[peer] = (failures, now + block)
                 return 403, b'{"error":"pairing_failed"}', js
             if len(self._devices) >= MAX_DEVICES:
                 return 429, b'{"error":"too_many_devices"}', js
+            self._pair_backoff.pop(peer, None)
             self._token_hash = None  # one-time
             key = secrets.token_urlsafe(32)
-            device = Device(id=secrets.token_hex(4), name=name, key_hash=_hash(key), created_at=self.now())
+            device = Device(id=secrets.token_hex(4), name=name, key_hash=_hash(key), created_at=now)
             self._devices[device.id] = device
             self._by_hash[device.key_hash] = device
             return 200, json.dumps({"id": device.id, "name": device.name, "key": key}).encode(), js
@@ -303,6 +410,11 @@ class PairingService:
                 return 503, b'{"error":"unavailable"}', js
             return 200, json.dumps(snap, allow_nan=False).encode(), js
         if method == "POST" and path == "/api/request":
+            now = self.now()
+            last = self._last_request.get(device.id)
+            if last is not None and now - last < REQUEST_MIN_INTERVAL_S:
+                return 429, b'{"error":"rate_limited"}', js
+            self._last_request[device.id] = now
             data = self._json(body)
             raw = data.get("text") if data else None
             if not isinstance(raw, str) or len(raw) > MAX_TEXT:
@@ -315,19 +427,14 @@ class PairingService:
             except ValueError:
                 return 400, b'{"error":"refused"}', js
             return 200, b'{"ok":true}', js
-        if method == "POST" and path == "/api/confirm":
-            data = self._json(body)
-            cid, approved = (data.get("confirm_id"), data.get("approved")) if data else (None, None)
-            if not isinstance(cid, str) or not 1 <= len(cid) <= 128 or not isinstance(approved, bool):
-                return 400, b'{"error":"bad_request"}', js
-            try:
-                ok = bool(await self.link.answer(cid, approved))
-            except Exception:
-                ok = False
-            return 200, json.dumps({"ok": ok}).encode(), js
         return 404, b'{"error":"not_found"}', js
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer_info = writer.get_extra_info("peername")
+        peer = str(peer_info[0]) if isinstance(peer_info, (tuple, list)) and peer_info else ""
+        if not is_private_peer(peer):
+            await self._respond(writer, 403, b'{"error":"forbidden"}', "application/json")
+            return
         try:
             raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
             lines = raw.decode("latin-1").split("\r\n")
@@ -348,7 +455,7 @@ class PairingService:
                 await self._respond(writer, 413, b'{"error":"too_large"}', "application/json")
                 return
             body = await asyncio.wait_for(reader.readexactly(length), 5) if length else b""
-            status, payload, ctype = await self._route(method, path.split("?", 1)[0], headers, body)
+            status, payload, ctype = await self._route(method, path.split("?", 1)[0], headers, body, peer=peer)
         except Exception:
             status, payload, ctype = 400, b'{"error":"bad_request"}', "application/json"
         await self._respond(writer, status, payload, ctype)
