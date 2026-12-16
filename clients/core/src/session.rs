@@ -122,6 +122,8 @@ pub struct Client<T: Transport> {
     answers: Option<AnswerSource>,
     /// Confirmations waiting for the user (policy Ask), with their deadline.
     pending: Vec<(String, Instant)>,
+    /// Where the bound app's password fields were at the last element table (frame pixels).
+    secure: Vec<[i64; 4]>,
     /// Proves this app started the brain (only then may the brain allow Drive).
     owner: Option<Box<dyn OwnerAuth>>,
     /// Push-to-talk audio from the app (voice sessions).
@@ -161,6 +163,7 @@ impl<T: Transport> Client<T> {
             observer: None,
             answers: None,
             pending: Vec::new(),
+            secure: Vec::new(),
             owner: None,
             audio: None,
             audio_seq: 0,
@@ -316,6 +319,7 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        self.secure = privacy::secure_rects(&tree, target);
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -590,6 +594,16 @@ impl<T: Transport> Client<T> {
             .find(|(s, _)| *s == seq)
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
+        // Never draw over a password field (the model must not mark it, and a
+        // mark must not cover what the user types there).
+        let [bx, by, bw, bh] = draw_bounds(d);
+        if self
+            .secure
+            .iter()
+            .any(|r| bx < r[0] + r[2] && r[0] < bx + bw && by < r[1] + r[3] && r[1] < by + bh)
+        {
+            return Err("bad_command: not drawn: it would cover a password field".into());
+        }
         let origin = self
             .b
             .capture
@@ -976,6 +990,21 @@ impl<T: Transport> Client<T> {
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+    }
+}
+
+/// The pixel box a drawing covers (a point's ring included).
+fn draw_bounds(d: &lines::Draw) -> [i64; 4] {
+    use lines::Draw;
+    match d {
+        Draw::Circle { x, y, r, .. } => [x - r, y - r, 2 * r, 2 * r],
+        Draw::Arrow { x1, y1, x2, y2, .. } => {
+            let (x, y) = ((*x1).min(*x2), (*y1).min(*y2));
+            [x, y, (x1 - x2).abs().max(1), (y1 - y2).abs().max(1)]
+        }
+        Draw::Highlight { x, y, w, h, .. } => [*x, *y, *w, *h],
+        Draw::Point { x, y, .. } => [x - 22, y - 22, 44, 44],
+        Draw::Clear => [0, 0, 0, 0],
     }
 }
 

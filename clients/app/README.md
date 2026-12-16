@@ -82,8 +82,10 @@ headless binaries set none of it and behave as before.
 - Private mode: Scope picker in the popover (whole screen, or one app from the running list). The list comes
   from X11 on Linux (needs X11 or XWayland; on Wayland the portal chooses the window) and from the window list
   on Windows (unverified). Background mode requires an app.
+- Drawings are kept off password fields in Private mode (the tree is read only there); a full-screen run cannot
+  know where they are.
 - Not done: companion that follows the pointer, draw layer per display (primary monitor only), HiDPI scaling
-  of drawings beyond the core's points, password-field masking of drawings, `draw.event`.
+  of drawings beyond the core's points, `draw.event`.
 
 ## Phase 3: voice
 
@@ -126,7 +128,54 @@ headless binaries set none of it and behave as before.
 - History: tasks with their result lines (the task book), search, grouped by day, Run again, Clear. Kept on
   this computer only (JSON, owner-only).
 - Not done: update download and install (only the check), HiDPI or multi-monitor tuning, per-step timing clocks
-  in History, the Live model option.
+  in History, the Live model option, the richer `x-draw` lines (the app sends no `draw` capability).
+
+## Phase 5: Drive mode
+
+- Consent: Settings, Drive mode. Off by default; turning it on takes a second, explicit step after the
+  explanation (it uses the real mouse and keyboard; touching them stops the steps and lets go of held keys; Esc
+  twice stops everything; risky actions still ask). Revoking stops a Drive task at once. The bridge refuses Drive
+  without consent (`drive_gated`); the bare CLIs still refuse it.
+- Owner proof: the brain grants Drive only to the app that started it. The app starts its brain with a random
+  owner token in its environment only, every session presents a nonce and an HMAC-SHA256 proof, and the client
+  trusts nothing (no frame, no audio) until the brain's session.created carries the brain's proof. Without the
+  brain the app started (a brain you run yourself, auto-start off) Drive is refused with an explanation
+  (`drive_owner`). Brains the app starts now serve only the app.
+- Linux X11: `XTestInput` now tracks what the agent holds, leaves it out of the "user holds a modifier"
+  check, and lets go on takeover, Esc twice and a failed post. Before, a held Shift stayed down.
+- Tests: bridge and owner proof against the real brain and a stand-in that verifies the proof with the brain's
+  own HMAC; `clients/linux/scripts/e2e.sh` runs Drive against the GTK fixture under Xvfb with XTest (click only
+  with consent, takeover and Esc twice release Shift). User input in those tests is injected into the session
+  (XTest events are always the agent's), the real XInput2 monitor and its tagging are covered separately.
+- Windows Drive: written, type-checked only.
+
+## Phase 6: packaging
+
+`packaging/`: `make-icons.py` (icons drawn from `clients/linux/packaging/freefall.svg`), `stage-brain-linux.sh`
+(the AppImage script's pins and checks), `stage-brain-windows.ps1` (steps 2 and 3 of `build-msi.ps1` copied
+unchanged: pinned embeddable Python, signature checks, hash-locked wheels), `stage-brain-macos.sh`
+(`scripts/dmg_brain.py`), `build-linux.sh` (deb, rpm, AppImage), `build-windows.ps1` (MSI, NSIS),
+`build-macos.sh` (dmg, alternate artefact), `sums.py` (SHA256SUMS). Bundle metadata is in `tauri.conf.json`; the
+brain is added as resources only through `tauri.bundle.conf.json`, so plain builds do not need it. The app finds
+the brain in the bundle's resource folder (`brain/python`). Builds only: nothing is signed or uploaded.
+
+Built and run here: deb and rpm without the brain (`build-linux.sh --no-brain`), the deb extracted and run
+under Xvfb (window, CSP, brain from the resource folder with a stand-in Python, quit). Not built here: the
+AppImage (Tauri's bundler downloads linuxdeploy from GitHub; it timed out), anything with the real bundled
+brain (the pinned CPython download was not run), MSI, NSIS, dmg.
+
+## Phase 7: CI
+
+`.github/workflows/app-linux.yml`, `app-windows.yml`, `app-macos.yml`: independent, per OS: lint, unit,
+integration, build (bundles with the brain, SHA256SUMS, artifact), Linux also e2e (Xvfb: X11 and Drive tests and
+`scripts/smoke-linux.sh`), and on an `app-v*` tag a release job that only creates or fills a DRAFT release (the
+only job with `contents: write`, in the `release` environment). Actions pinned by commit, read-only token by
+default, no secrets used. `actionlint` (the repo's pinned copy) and the repo's workflow policy pass; none of it
+has run on GitHub. Tauri's own bundler downloads its tools (WiX, NSIS, linuxdeploy), which this repo does not hash-pin.
+
+## Phase 8: docs
+
+`docs/PARITY.md` (feature checklist, only verified entries are Y), `INSTALL.md` (per OS install and limits).
 
 ## Status
 
@@ -135,6 +184,8 @@ headless binaries set none of it and behave as before.
 | `freefall-client-core` incl. draw, UI events, confirmations, audio | ran and passed on Linux |
 | `freefall-app-core`: 90 unit tests, 11 integration tests against the real brain (fake model), a scripted brain and its own tools | ran and passed on Linux |
 | UI: Vitest (68 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
+| Drive: consent and owner proof against the real brain and a stand-in; X11 Drive e2e (XTest, GTK fixture, takeover, Esc twice) under Xvfb | ran and passed (`clients/linux/scripts/e2e.sh`) |
+| Packaging: deb and rpm built, deb extracted and run under Xvfb; SHA256SUMS; actionlint and workflow policy | ran |
 | Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay, pill, onboarding walk-through with the Demo model, history, settings, speech-model list from the real brain, shortcut recorder, Talk button and Ctrl+Space (tone microphone) through the real brain to a finished task | ran; screenshots in the session notes |
 | Real microphone capture (`pw-record`) | the program path is tested with a stand-in; the real microphone was not used in tests |
 | Spoken replies with a real speech engine | not run (a fake speaker and a script stand-in were tested) |
