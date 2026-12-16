@@ -13,7 +13,9 @@ from __future__ import annotations
 import pytest
 
 from freefall.act.events import OSEvent
-from freefall.act.quartz import MAX_POSTED, DryRunBackend
+from freefall.act.quartz import DryRunBackend
+
+KEEP = 1000  # what a long run keeps: the bound the backend documents
 
 KINDS = ("mouse_move", "mouse_down", "mouse_up", "mouse_drag", "key_down", "key_up", "scroll", "unicode", "sleep")
 
@@ -35,12 +37,12 @@ def test_a_kind_the_live_backend_would_refuse_is_refused_here_too(kind):
 
 def test_a_long_run_keeps_only_the_recent_events():
     backend = DryRunBackend()
-    for i in range(MAX_POSTED + 500):
+    for i in range(KEEP + 500):
         backend.post(OSEvent("mouse_move", x=float(i), y=0.0))
-    assert len(backend.posted) == MAX_POSTED
+    assert len(backend.posted) == KEEP
     # The newest are the ones kept: the last event posted is still the last one recorded.
-    assert backend.posted[-1].x == float(MAX_POSTED + 499)
-    assert backend.posted[0].x == float(500)
+    assert backend.posted[-1].x == float(KEEP + 499)
+    assert backend.posted[0].x == float(KEEP + 500 - KEEP)
 
 
 def test_a_short_run_keeps_everything():
