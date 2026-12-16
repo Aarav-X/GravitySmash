@@ -32,8 +32,10 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text 
 ```
 
 Modes: dry-run (the default), background, guide (explain, point and draw;
-the client refuses every acting command itself) and drive (needs the app's
-consent flow, so the headless binaries refuse it).
+the client refuses every acting command itself) and drive (real input: it
+needs `drive_allowed = true` in the brain's config and your typed `yes`
+before each task; `freefall-windows` asks for it, `freefall-linux` has no
+prompt yet and refuses it).
 
 ## Linux client
 

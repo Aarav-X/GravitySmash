@@ -145,6 +145,63 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
+def test_a_dropped_or_busy_request_is_sent_again_before_any_reply(mock, monkeypatch):
+    monkeypatch.setattr(_http, "RETRY_DELAYS_S", (0.0, 0.0))
+    answers = iter(
+        [
+            httpx.RemoteProtocolError("Server disconnected without sending a response."),
+            httpx.Response(503, text="busy"),
+            sse([{"choices": [{"delta": {"content": "click 1 2\n"}}]}]),
+        ]
+    )
+
+    def handler(request):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    seen = mock(handler)
+    p = get_provider("deepseek:deepseek-flash", cfg_with(monkeypatch, DEEPSEEK_API_KEY="d"))
+    assert collect(p) == ["click 1 2\n"]
+    assert len(seen) == 3
+
+
+def test_retries_run_out_and_a_bad_request_is_not_retried(mock, monkeypatch):
+    monkeypatch.setattr(_http, "RETRY_DELAYS_S", (0.0, 0.0))
+    seen = mock(lambda r: httpx.Response(503, text="busy"))
+    p = get_provider("deepseek:deepseek-flash", cfg_with(monkeypatch, DEEPSEEK_API_KEY="d"))
+    with pytest.raises(ProviderError, match="HTTP 503"):
+        collect(p)
+    assert len(seen) == 3
+    mock(lambda r: httpx.Response(400, json={"error": {"message": "bad image"}}))
+    with pytest.raises(ProviderError, match="HTTP 400"):
+        collect(p)
+    assert len(seen) == 4
+
+
+def test_a_reply_cut_off_midway_is_not_sent_again(monkeypatch):
+    monkeypatch.setattr(_http, "RETRY_DELAYS_S", (0.0, 0.0))
+    calls = []
+
+    async def once(url, **kw):
+        calls.append(url)
+        yield {"choices": [{"delta": {"content": "click 1 2\n"}}]}
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    monkeypatch.setattr(_http, "_sse_once", once)
+    p = get_provider("deepseek:deepseek-flash", cfg_with(monkeypatch, DEEPSEEK_API_KEY="d"))
+    got = []
+
+    async def go():
+        async for c in p.stream(MSGS, images=(FRAME,), max_tokens=50):
+            got.append(c)
+
+    with pytest.raises(httpx.RemoteProtocolError):
+        asyncio.run(go())
+    assert got == ["click 1 2\n"] and len(calls) == 1
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(
         lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})
@@ -319,7 +376,10 @@ def gemini_reply(*chunks):
 
 
 @pytest.mark.parametrize("status", [200, 429, 502])
-def test_gemini_does_not_retry_http_400_in_error_text(mock, gemini_provider, status):
+def test_gemini_does_not_retry_http_400_in_error_text(mock, gemini_provider, status, monkeypatch):
+    # Gemini's own thinking fallback is under test, not the transport retry.
+    monkeypatch.setattr(_http, "RETRY_DELAYS_S", ())
+
     def handler(request):
         if len(seen) > 1:
             return gemini_reply("ready")  # A spurious retry would hide the original failure.

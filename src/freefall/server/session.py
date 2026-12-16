@@ -45,6 +45,8 @@ from . import routines
 HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+# Also the WebSocket close reason (at most 123 bytes), so a client can say why.
+DRIVE_REFUSED = "drive refused: this brain allows it only with drive_allowed = true in its config"
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
@@ -376,7 +378,7 @@ class Session:
         if mode not in MODES or mode not in self.modes:
             raise ValueError("mode unavailable on this client")
         if mode == "drive" and not self.consent:
-            raise ValueError("drive requires explicit app consent")
+            raise ValueError(DRIVE_REFUSED)
 
     def scripted_ok(self, mode):
         """May a scripted model (fake:) send input in `mode`? Dry-run and

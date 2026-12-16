@@ -6,7 +6,7 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|background|guide|drive] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -16,7 +16,8 @@ running instance of that app (pid plus process creation time). The client
 prints what it shares before the first frame, and Windows draws its yellow
 capture border around it while the run lasts. Esc twice stops everything.
 
-Command results and replies go to stdout. The exit status is 0 when the task
+Command results and replies go to stdout: each command as it finishes, as
+`<cmd_id> ok=<true|false> <line> [-> error]`, then what the brain said. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
 (a connection check); 1 when the brain stopped the task, `--seconds` ran out
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
@@ -56,11 +57,43 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode posts real clicks and keys, so it takes two consents:
+
+- **The brain's.** A brain started by anything other than the macOS app
+  refuses a client's drive request unless its config says
+  `drive_allowed = true`; the client then exits with
+  `brain closed the session: drive refused: ...`.
+- **Yours, per task.** `freefall-windows --mode drive --text ...` says what
+  it will do and how to stop it, and runs only after you type `yes`. No flag
+  skips the question. While it runs, steps the brain flags as risky (sending,
+  deleting, ...) are asked on the console (`Allow? [y/N]`); the keys you type
+  to answer are not taken as a takeover. In dry-run and guide they stay
+  denied, as before.
+
+`--private APP` keeps drive's points and keys on that app's windows
+(`keys::require_on_target`). The drive fixes above are tested with fakes on
+any OS and, on a real desktop, by `tests/e2e_windows.rs`; a full DeepSeek drive
+run on Notepad (`--private notepad`) typed Chinese text into it through
+`KEYEVENTF_UNICODE`.
+
+## Dev launcher
+
+`dev/freefall-dev.cmd` runs this checkout: it starts the brain from `.venv`
+through `dev/freefall-dev-brain.cmd` unless one answers (config
+`dev/config.toml`, copied from `dev/config.example.toml` and ignored by git;
+`%FREEFALL_CONFIG%` overrides it), asks once for the mode (dry-run or
+drive), then runs each task with the client from
+`%CARGO_TARGET_DIR%\release` (or `clients\target\release`;
+`%FREEFALL_CLIENT%` overrides it) and `--seconds 600`
+(`%FREEFALL_SECONDS%`). The brain writes `logs\brain.log` and one JSONL
+record per session to `runs\`, which names every line the model planned.
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\ft"
+cargo build --release --manifest-path clients\Cargo.toml -p freefall-windows
+copy clients\windows\dev\config.example.toml clients\windows\dev\config.toml
+clients\windows\dev\freefall-dev.cmd
+```
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -92,16 +125,20 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+## What has run on real Windows
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+On one Windows 11 desktop (3000x2000 primary display) each test of
+`tests/e2e_windows.rs` passes when run on its own
+(`FREEFALL_WINDOWS_E2E=1`, `FREEFALL_PYTHON=.venv\Scripts\python.exe`):
+full-screen capture, Private-mode UI Automation typing and pressing in the
+fixture, the hooks' Esc twice, and drive holds kept on the target. A real
+drive run on Notepad passed too. Known issue: run together in one process,
+the second test that creates the Windows backends crashes with
+`STATUS_ACCESS_VIOLATION` inside `win::init`/`win::backends`, whatever the
+first test was. The binary creates them once per process, so runs are not
+affected; until it is fixed, run the e2e tests one per process, for example
+`e2e_windows.exe <test name>`. Not yet tried here: per-window capture
+while resizing, the posted background messages on other apps, and the MSI.
 
 ## Packaging
 

@@ -23,7 +23,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
-from .session import Session
+from .session import DRIVE_REFUSED, Session
 
 
 def socket_path(port):
@@ -116,8 +116,9 @@ class Hub:
                         code="bad_event",
                         message="Invalid event or busy session",
                     )
-        except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
-            await ws.close(1008, "invalid session.create or missing consent")
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError) as exc:
+            reason = str(exc) if str(exc) == DRIVE_REFUSED else "invalid session.create or missing consent"
+            await ws.close(1008, reason)
         except ConnectionClosed:
             pass
         finally:

@@ -91,6 +91,28 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     yield None
 
 
+# A request that fails before any event arrived is sent again: a dropped
+# connection (RemoteProtocolError: "Server disconnected without sending a
+# response"), a refused or timed-out connect, or a busy server. A read timeout
+# is not retried (the model may be slow, not gone), and nothing is retried once
+# an event was yielded, so a reply is never doubled.
+RETRY_DELAYS_S = (0.5, 1.5)
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_RETRY_ERRORS = (
+    httpx.RemoteProtocolError,
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+)
+
+
+class _Retry(Exception):
+    def __init__(self, error: ProviderError):
+        self.error = error
+
+
 async def sse_json(
     url: str,
     *,
@@ -99,14 +121,43 @@ async def sse_json(
     timing: StreamTiming | None = None,
     base_url: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
-    """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
+    """POST `payload` and yield each SSE `data:` JSON object as it arrives.
+    Retried (RETRY_DELAYS_S) only while nothing has been yielded."""
+    for attempt in range(len(RETRY_DELAYS_S) + 1):
+        last = attempt == len(RETRY_DELAYS_S)
+        yielded = False
+        try:
+            async for event in _sse_once(url, headers=headers, payload=payload, timing=timing, base_url=base_url):
+                yielded = True
+                yield event
+            return
+        except _Retry as exc:
+            if last:
+                raise exc.error from None
+        except _RETRY_ERRORS:
+            if yielded or last:
+                raise
+        await asyncio.sleep(RETRY_DELAYS_S[attempt])
+
+
+async def _sse_once(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timing: StreamTiming | None,
+    base_url: str,
+) -> AsyncIterator[dict[str, Any]]:
     c = client(base_url or _origin(url))
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            error = ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            if resp.status_code in RETRY_STATUSES:
+                raise _Retry(error)
+            raise error
         pending: list[str] = []
         async for data in _sse_data(resp):
             if data is None:

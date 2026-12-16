@@ -1,0 +1,15 @@
+# Freefall brain config for the Windows dev launcher (freefall-dev.cmd).
+# Copy to config.toml next to this file (git ignores it) and edit.
+# Keys are never written here: name the environment variable that holds one.
+
+provider = "deepseek:deepseek-flash"
+decider = "local"
+
+# Drive mode (real clicks and keys) for freefall-windows. The brain refuses a
+# client's drive request unless this is on; the client still asks you to type
+# yes before every drive task. Leave it off to allow only dry-run.
+# drive_allowed = true
+
+[keys]
+# DeepSeek reads DEEPSEEK_API_KEY by default; point it at another variable:
+# deepseek = "MY_DEEPSEEK_KEY"
