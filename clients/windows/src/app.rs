@@ -23,8 +23,10 @@ pub const CREDENTIAL_PREFIX: &str = "Freefall:";
 pub enum ToUi {
     /// The one-line state under the ask field.
     Status(String),
-    /// A line for the history (a reply, a result, an error).
+    /// A line for the history (a result, an error).
     Line(String),
+    /// A reply from the brain: listed, and spoken when Speak replies is on.
+    Say(String),
     /// Where the next command acts (global physical pixels), and what it is.
     Point(Option<[f64; 2]>, String),
     /// Ask the person; send the answer on `reply` (false when the countdown ends).
@@ -62,6 +64,8 @@ pub struct Settings {
     pub model: String,
     pub mode: Mode,
     pub drive_allowed: bool,
+    /// Speak replies with the Windows voice, on this computer (off by default, as on macOS).
+    pub speak: bool,
     /// Private mode: share and read only this app (an executable name, as
     /// `--private`); empty shares the full screen.
     pub private: String,
@@ -75,6 +79,7 @@ impl Default for Settings {
             model: DEMO_MODEL.into(),
             mode: Mode::Background,
             drive_allowed: false,
+            speak: false,
             private: String::new(),
             disclosed_to: None,
         }
@@ -91,6 +96,7 @@ impl Settings {
                 "mode" => s.mode = Mode::parse(v).unwrap_or(s.mode),
                 "drive_allowed" => s.drive_allowed = v == "true",
                 "private" => s.private = v.into(),
+                "speak" => s.speak = v == "true",
                 "disclosed_to" if !v.is_empty() => s.disclosed_to = Some(v.into()),
                 _ => {}
             }
@@ -103,10 +109,11 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nprivate={}\ndisclosed_to={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
+            self.speak,
             self.private,
             self.disclosed_to.as_deref().unwrap_or_default()
         )
@@ -204,7 +211,7 @@ pub fn disclosure(provider: &str) -> String {
 pub fn describe(event: &BrainEvent) -> Option<ToUi> {
     match event {
         BrainEvent::Label(l) => Some(ToUi::Status(l.label.clone())),
-        BrainEvent::Say(s) => Some(ToUi::Line(s.text.clone())),
+        BrainEvent::Say(s) => Some(ToUi::Say(s.text.clone())),
         BrainEvent::Error(e) => Some(ToUi::Line(format!("Error: {}", e.message))),
         BrainEvent::TaskUpdated(t) => match t.state.as_str() {
             "done" => Some(ToUi::Line(format!("Done: {}", t.title))),
@@ -309,7 +316,7 @@ mod tests {
         });
         assert!(matches!(describe(&label), Some(ToUi::Status(s)) if s == "Thinking"));
         let say = BrainEvent::Say(Say { text: "Hi".into() });
-        assert!(matches!(describe(&say), Some(ToUi::Line(s)) if s == "Hi"));
+        assert!(matches!(describe(&say), Some(ToUi::Say(s)) if s == "Hi"));
         let err = BrainEvent::Error(ErrorEvent {
             code: "audio".into(),
             message: "No speech heard".into(),
@@ -387,6 +394,7 @@ mod tests {
             model: "openrouter:google/gemini-3.1-flash-lite".into(),
             mode: Mode::Guide,
             drive_allowed: true,
+            speak: true,
             private: "notepad".into(),
             disclosed_to: Some("OpenRouter".into()),
         };

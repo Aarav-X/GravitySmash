@@ -28,6 +28,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture, eConsole,
 };
+use windows::Win32::Media::Speech::{ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SpVoice};
 use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
 };
@@ -64,6 +65,7 @@ const ID_KEY: i32 = 107;
 const ID_DRIVE: i32 = 108;
 const ID_SAVE: i32 = 109;
 const ID_PRIVATE: i32 = 110;
+const ID_SPEAK: i32 = 111;
 const ID_NOW: i32 = 201;
 const ID_CANCEL: i32 = 202;
 const ID_QUIT: usize = 301;
@@ -84,6 +86,8 @@ struct Ui {
     talking: Option<Arc<AtomicBool>>,
     /// The last window in front that was not Freefall's.
     front: Option<isize>,
+    /// Text to speak, or None to stop speaking.
+    voice: Sender<Option<String>>,
     post: Arc<dyn Fn(ToUi) + Send + Sync>,
     pending: Option<(Sender<bool>, Instant, String)>,
     point: Option<([f64; 2], String)>,
@@ -482,6 +486,26 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     drop(brain);
 }
 
+// ------------------------------------------------------------ spoken replies
+
+/// Speak replies with the Windows voice (SAPI): on this computer, no network.
+/// Each reply is queued after the last; `None` stops at once.
+fn speaker(rx: Receiver<Option<String>>) {
+    // SAFETY: a COM object used on this thread only.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(voice) = CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL) else {
+            return;
+        };
+        for msg in rx {
+            let _ = match msg {
+                Some(text) => voice.Speak(&HSTRING::from(text), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32, None),
+                None => voice.Speak(PCWSTR::null(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None),
+            };
+        }
+    }
+}
+
 // --------------------------------------------------------------- push to talk
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
@@ -558,6 +582,7 @@ fn talk_start(ui: &mut Ui) {
         return;
     }
     note_front(ui);
+    let _ = ui.voice.send(None); // the talk keys stop a spoken reply, as on macOS
     let _ = ui.worker.send(ToWorker::Target(ui.front));
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, sink) = (stop.clone(), ui.worker.clone());
@@ -811,6 +836,19 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
         [12, 428, 330, 22],
         ID_DRIVE,
     );
+    control(
+        h,
+        w!("BUTTON"),
+        "Speak replies (Windows voice, on this computer)",
+        BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0,
+        Default::default(),
+        [12, 452, 330, 22],
+        ID_SPEAK,
+    );
+    if s.speak {
+        // SAFETY: a check box of ours.
+        unsafe { SendMessageW(item(h, ID_SPEAK), BM_SETCHECK, Some(WPARAM(1)), None) };
+    }
     if s.drive_allowed {
         // SAFETY: a check box of ours.
         unsafe { SendMessageW(item(h, ID_DRIVE), BM_SETCHECK, Some(WPARAM(1)), None) };
@@ -863,6 +901,11 @@ fn save_from_window(ui: &mut Ui) {
     };
     s.drive_allowed = drive;
     s.private = get_text(ui.main, ID_PRIVATE).trim().to_string();
+    // SAFETY: a check box of ours.
+    s.speak = unsafe { SendMessageW(item(ui.main, ID_SPEAK), BM_GETCHECK, None, None) }.0 == 1;
+    if !s.speak {
+        let _ = ui.voice.send(None);
+    }
     if !drive && s.mode == Mode::Drive {
         s.mode = Mode::Background;
     }
@@ -898,6 +941,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             let _ = ui.worker.send(ToWorker::Task(text));
         }
         ID_STOP => {
+            let _ = ui.voice.send(None);
             let _ = ui.worker.send(ToWorker::Stop);
         }
         ID_MODE if code == CBN_SELCHANGE => {
@@ -986,6 +1030,12 @@ fn drain_worker(ui: &mut Ui) {
         match m {
             ToUi::Status(s) => set_text(ui.main, ID_STATUS, &s),
             ToUi::Line(l) if !l.is_empty() => append_history(ui.main, &l),
+            ToUi::Say(text) => {
+                append_history(ui.main, &text);
+                if ui.settings.speak {
+                    let _ = ui.voice.send(Some(text));
+                }
+            }
             ToUi::Line(_) => {}
             ToUi::Point(at, line) => show_point(ui, at, line),
             ToUi::Confirm {
@@ -1281,7 +1331,7 @@ fn run_inner() -> Result<(), String> {
         w!("FreefallMain"),
         "Freefall",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        [CW_USEDEFAULT, 0, 492, 498],
+        [CW_USEDEFAULT, 0, 492, 522],
         None,
     )?;
     let confirm = window(
@@ -1379,6 +1429,8 @@ fn run_inner() -> Result<(), String> {
     };
     let worker_settings = settings.clone();
     let poster: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(post.clone());
+    let (voice_tx, voice_rx) = mpsc::channel();
+    std::thread::spawn(move || speaker(voice_rx));
     let worker_thread = std::thread::spawn(move || worker(worker_rx, post, worker_settings));
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
@@ -1390,6 +1442,7 @@ fn run_inner() -> Result<(), String> {
             settings,
             talking: None,
             front: None,
+            voice: voice_tx,
             post: poster,
             pending: None,
             point: None,
