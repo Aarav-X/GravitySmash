@@ -262,7 +262,9 @@ def render(runs_dir: Path = RUNS) -> str:
         "",
         "Scenarios: `search` (type into a field, press a button, by element), `answer` (read the screen and answer), "
         "`scroll` (an instant command), `find` (open the find bar), `click` (a pixel click that waits for the safety "
-        "decision).",
+        "decision), and `open` (the simulated client acknowledges an instant Safari launch). Run the launch scenario "
+        "with `.venv/bin/python scripts/bench_speed.py --scenario open`. It measures the command path, excluding "
+        "real macOS app startup.",
     ]
     for section in SECTIONS:
         lines += ["", f"## {section.title}", "", section.intro]

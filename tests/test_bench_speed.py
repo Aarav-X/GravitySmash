@@ -118,7 +118,7 @@ def test_table_reports_p50_p95_and_success(bench):
 
 def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
     """One run per scenario, fast stand-in latencies: every clock is measured
-    from the end of speech and in order; the instant scroll needs no planner."""
+    from the end of speech and in order; instant scroll and open need no planner."""
     # The bench drops API keys and sets the fake provider's timings for its
     # process: give it a copy so the rest of the suite sees the old values.
     monkeypatch.setattr(os, "environ", os.environ.copy())
@@ -128,7 +128,7 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
     monkeypatch.setattr(session, "make_stt", session.make_stt)
     a = args(tmp_path, scenario="all")
     results = {}
-    for name in ("search", "answer", "scroll", "click"):
+    for name in ("search", "answer", "scroll", "click", "open"):
         a.scenario = name
         a.port = free_port()
         results.update(asyncio.run(bench.main_async(a)))
@@ -139,6 +139,10 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch):
     assert search["feedback_ms"] < search["action_ms"] and search["planner_turns"] >= 1
     assert answer["action_ms"] is None and answer["feedback_ms"] <= answer["answer_ms"]
     assert scroll["planner_turns"] == 0 and scroll["action_ms"] is not None
+    launch = results["open"][0]
+    assert launch["ok"] and launch["acted"] == ['open "Safari"'], launch
+    assert launch["planner_turns"] == 0 and launch["planner_frames"] == 0, launch
+    assert 0 < launch["endpoint_ms"] <= launch["feedback_ms"] <= launch["action_ms"] <= launch["done_ms"], launch
     click = results["click"][0]
     assert click["ok"] and click["pointer_ms"] is not None and click["pointer_ms"] <= click["action_ms"], click
 
