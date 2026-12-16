@@ -37,10 +37,13 @@ shot_bundle() {
   echo "$contents/MacOS/$1"
 }
 
-require_frame() {  # shot theme
+require_frame() {  # shot theme preview_pid
   if [ ! -s "$FRAME" ]; then
     printf 'Cannot capture %s (%s, %s): the preview did not report a window or frame in time.\n' \
       "$1" "$2" "$LANGUAGE_TAG" >&2
+    # With set -e the caller won't reach its normal wait on timeout.
+    kill "$3" 2>/dev/null || true
+    wait "$3" 2>/dev/null || true
     return 1
   fi
 }
@@ -50,7 +53,7 @@ shot_overlay() {  # state theme delay
   "$FREEFALL_CLIENT" overlay-demo --state "$1" --theme "$2" --seconds "$(echo "$3 + 1.5" | bc)" --frame-file "$FRAME" -AppleLanguages "$PREFERRED_LANGUAGES" >/dev/null 2>&1 &
   pid=$!
   sleep "$3"
-  require_frame "overlay-$1" "$2"
+  require_frame "overlay-$1" "$2" "$pid"
   screencapture -x -R "$(cat "$FRAME")" "$OUT/overlay-$1-$2.png"
   wait "$pid" 2>/dev/null || true
   echo "$OUT/overlay-$1-$2.png"
@@ -61,7 +64,7 @@ shot_sheet() {  # theme
   "$FREEFALL_CLIENT" overlay-demo --sheet --theme "$1" --seconds 3.5 --frame-file "$FRAME" -AppleLanguages "$PREFERRED_LANGUAGES" >/dev/null 2>&1 &
   pid=$!
   sleep 2
-  require_frame buddy-states "$1"
+  require_frame buddy-states "$1" "$pid"
   screencapture -x -o -l "$(cat "$FRAME")" "$OUT/buddy-states-$1.png"
   wait "$pid" 2>/dev/null || true
   echo "$OUT/buddy-states-$1.png"
@@ -77,7 +80,7 @@ shot_window() {  # name theme
     if [ -s "$FRAME" ]; then break; fi
     sleep 0.2
   done
-  require_frame "$1" "$2"
+  require_frame "$1" "$2" "$pid"
   screencapture -x -o -l "$(cat "$FRAME")" "$OUT/$1-$2.png"
   wait "$pid" 2>/dev/null || true
   echo "$OUT/$1-$2.png"

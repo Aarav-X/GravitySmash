@@ -207,6 +207,14 @@ def test_contextual_keys_keep_their_english_defaults() -> None:
         assert tables[language]["notes.app"] != tables[language]["App"]
 
 
+def test_chinese_private_indicators_keep_the_same_mode_label() -> None:
+    tables = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")
+    for language, label in (("zh-Hans", "隐私模式"), ("zh-Hant", "隱私模式")):
+        for key, value in tables[language].items():
+            if key.startswith(("Private:", "Private mode:")):
+                assert value.startswith(label + "："), (language, key, value)
+
+
 def test_countdown_is_a_confirmation_deadline() -> None:
     # BuddyModel declines on timeout. Do not imply that waiting approves an action.
     tables = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")

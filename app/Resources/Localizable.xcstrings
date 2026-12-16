@@ -272,7 +272,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@你的 %@ 密鑰已儲存在 Freefall 中。這個後端服務由外部啟動，使用自己的環境變數（%@）。"
+            "value" : "%@你的 %@ 金鑰已儲存在 Freefall 中。這個後端服務由外部啟動，使用自己的環境變數（%@）。"
           }
         }
       }
@@ -465,7 +465,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 需要密鑰。請在「設定」>「模型」中貼上密鑰。"
+            "value" : "%@ 需要金鑰。請在「設定」>「模型」中貼上金鑰。"
           }
         }
       }
@@ -823,13 +823,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "。你的语音留在这台 Mac 上"
+            "value" : "；你的语音留在这台 Mac 上"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "。你的語音留在這部 Mac 上"
+            "value" : "；你的語音留在這部 Mac 上"
           }
         }
       }
@@ -865,7 +865,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "依預設腳本示範，不需要密鑰或網路"
+            "value" : "依預設指令稿示範，不需要金鑰或網路"
           }
         }
       }
@@ -917,7 +917,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "API 密鑰"
+            "value" : "API 金鑰"
           }
         }
       }
@@ -2520,7 +2520,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex 目前使用 API 密鑰登入，未使用 ChatGPT 訂閱方案。請執行 codex login 並選擇 ChatGPT。"
+            "value" : "Codex 目前使用 API 金鑰登入，未使用 ChatGPT 訂閱方案。請執行 codex login 並選擇 ChatGPT。"
           }
         }
       }
@@ -3073,7 +3073,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已完成。你的指標全程都沒有移動。"
+            "value" : "已完成。你的游標全程都沒有移動。"
           }
         }
       }
@@ -3437,7 +3437,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每則回覆的文字都會連同你的 OpenAI 密鑰一起傳送給 OpenAI，語音會一邊接收一邊播放。按下說話快速鍵或 Esc 即可立即停止。"
+            "value" : "每則回覆的文字都會連同你的 OpenAI 金鑰一起傳送給 OpenAI，語音會一邊接收一邊播放。按下說話快速鍵或 Esc 即可立即停止。"
           }
         }
       }
@@ -5358,7 +5358,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "密鑰"
+            "value" : "金鑰"
           }
         }
       }
@@ -5464,7 +5464,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "密鑰儲存在你的登入鑰匙圈中。Freefall 只會透過程序的環境變數，將所選模型的密鑰和用於語音的 OpenAI 密鑰交給它在這部 Mac 上啟動的後端服務。傳遞密鑰時絕不經由網路，也絕不寫入檔案或日誌。儲存密鑰或變更模型會重新啟動該服務。你自行啟動的後端服務或遠端後端服務使用各自的環境變數。"
+            "value" : "金鑰儲存在你的登入鑰匙圈中。Freefall 只會透過處理程序的環境變數，將所選模型的金鑰和用於語音的 OpenAI 金鑰交給它在這部 Mac 上啟動的後端服務。傳遞金鑰時絕不經由網路，也絕不寫入檔案或日誌。儲存金鑰或變更模型會重新啟動該服務。你自行啟動的後端服務或遠端後端服務使用各自的環境變數。"
           }
         }
       }
@@ -6071,7 +6071,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需要 OpenAI 密鑰（「設定」>「模型」）。在此之前，回覆會在這部 Mac 上朗讀。"
+            "value" : "需要 OpenAI 金鑰（「設定」>「模型」）。在此之前，回覆會在這部 Mac 上朗讀。"
           }
         }
       }
@@ -6331,7 +6331,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未連接（使用系統預設裝置）"
+            "value" : "未連線（使用系統預設裝置）"
           }
         }
       }
@@ -6348,7 +6348,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未連接到後端服務。"
+            "value" : "未連線到後端服務。"
           }
         }
       }
@@ -6365,7 +6365,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未連接，正在使用系統預設裝置"
+            "value" : "未連線，正在使用系統預設裝置"
           }
         }
       }
@@ -6838,7 +6838,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟後，螢幕截圖會包含標註，讓模型檢查位置。隱私權模式下的截圖一律不含標註。"
+            "value" : "開啟後，螢幕截圖會包含標註，讓模型檢查位置。隱私模式下的截圖一律不含標註。"
           }
         }
       }
@@ -6889,7 +6889,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一組密鑰即可使用多個模型：openrouter.ai/keys"
+            "value" : "一組金鑰即可使用多個模型：openrouter.ai/keys"
           }
         }
       }
@@ -7272,7 +7272,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "貼上密鑰"
+            "value" : "貼上金鑰"
           }
         }
       }
@@ -7289,7 +7289,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "貼上你的 %@ 密鑰"
+            "value" : "貼上你的 %@ 金鑰"
           }
         }
       }
@@ -7480,7 +7480,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "透過已登入的 Codex CLI 使用你的 ChatGPT 訂閱方案來規劃步驟，不需要 API 密鑰。Freefall 只會執行命令列工具，絕不讀取你的 Codex 登入資訊。"
+            "value" : "透過已登入的 Codex CLI 使用你的 ChatGPT 訂閱方案來規劃步驟，不需要 API 金鑰。Freefall 只會執行命令列工具，絕不讀取你的 Codex 登入資訊。"
           }
         }
       }
@@ -7548,7 +7548,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "指標速度"
+            "value" : "游標速度"
           }
         }
       }
@@ -7967,7 +7967,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "隱私權模式：僅限 %@，只在你提出要求時與 %@ 分享%@"
+            "value" : "隱私模式：僅限 %@，只在你提出要求時與 %@ 分享%@"
           }
         }
       }
@@ -8021,7 +8021,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "隱私權模式：正在傳送畫面給 %2$@，僅限 %1$@%3$@"
+            "value" : "隱私模式：正在傳送畫面給 %2$@，僅限 %1$@%3$@"
           }
         }
       }
@@ -8624,7 +8624,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "透過 Ollama 在這部 Mac 上執行，不需要密鑰"
+            "value" : "透過 Ollama 在這部 Mac 上執行，不需要金鑰"
           }
         }
       }
@@ -9421,13 +9421,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "展示计划执行的操作，不会点按任何内容。"
+            "value" : "仅演示操作，不会点按任何内容。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "顯示預計執行的操作，不會點按任何內容。"
+            "value" : "僅示範操作，不會點按任何內容。"
           }
         }
       }
@@ -9651,7 +9651,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在這部 Mac 上朗讀，不需要密鑰，任何資料都不會離開電腦。按下說話快速鍵或 Esc 即可立即停止。"
+            "value" : "在這部 Mac 上朗讀，不需要金鑰，任何資料都不會離開電腦。按下說話快速鍵或 Esc 即可立即停止。"
           }
         }
       }
@@ -11276,7 +11276,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "使用你自己的 Codex CLI（codex login），不需要 API 密鑰"
+            "value" : "使用你自己的 Codex CLI（codex login），不需要 API 金鑰"
           }
         }
       }
@@ -11608,7 +11608,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果本機後端服務網址沒有回應，Freefall 會使用你的模型和密鑰啟動後端服務。"
+            "value" : "如果本機後端服務網址沒有回應，Freefall 會使用你的模型和金鑰啟動後端服務。"
           }
         }
       }
