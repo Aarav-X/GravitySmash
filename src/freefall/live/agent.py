@@ -19,6 +19,7 @@ import json
 import re
 import sys
 import time
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -112,6 +113,10 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+TRACE_KEPT = 256
+METRICS_KEPT = 100
+REFS_KEPT = 512
+TRANSCRIPT_CHARS = 400  # the longest tail sent to the client
 
 
 @dataclass
@@ -121,13 +126,14 @@ class LiveMetrics:
     frames_skipped: int = 0
     crops_sent: int = 0
     audio_s: float = 0.0
-    tool_calls: list[dict] = field(default_factory=list)
+    tool_calls_total: int = 0
+    tool_calls: deque[dict] = field(default_factory=lambda: deque(maxlen=METRICS_KEPT))
     usage: Usage = field(default_factory=Usage)
     decisions: int = 0
     decision_tokens: int = 0
     interrupts: int = 0
-    errors: list[str] = field(default_factory=list)
-    speech_events: list[tuple[float, bool]] = field(default_factory=list)
+    errors: deque[str] = field(default_factory=lambda: deque(maxlen=5))
+    speech_events: deque[tuple[float, bool]] = field(default_factory=lambda: deque(maxlen=METRICS_KEPT))
 
 
 def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
@@ -142,24 +148,36 @@ def voiced(pcm: bytes, threshold: float = 0.01) -> bool:
     return math.sqrt(sum(x * x for x in a[::4]) / len(a[::4])) / 32768 > threshold
 
 
+def _thumbnail(img: Image.Image) -> Image.Image:
+    return img.convert("L").resize((160, max(1, round(img.height * 160 / img.width))))
+
+
 def diff_box(
     prev: Image.Image | None, cur: Image.Image, threshold: int = 24
 ) -> tuple[float, tuple[int, int, int, int] | None]:
     """(changed fraction 0..1, bounding box in `cur` pixels) between frames."""
     if prev is None or prev.size != cur.size:
         return 1.0, (0, 0, cur.width, cur.height)
-    w = 160
-    h = max(1, round(cur.height * w / cur.width))
-    a = prev.convert("L").resize((w, h))
-    b = cur.convert("L").resize((w, h))
+    return _diff_thumbs(_thumbnail(prev), _thumbnail(cur), cur.size, threshold)
+
+
+def _diff_thumbs(a: Image.Image, b: Image.Image, size: tuple[int, int], threshold: int = 24):
+    w, h = b.size
     d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
     box = d.getbbox()
     if box is None:
         return 0.0, None
-    sx, sy = cur.width / w, cur.height / h
+    sx, sy = size[0] / w, size[1] / h
     full = (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx) + 1, int(box[3] * sy) + 1)
     frac = (box[2] - box[0]) * (box[3] - box[1]) / (w * h)
     return frac, full
+
+
+@dataclass
+class _SentScreen:
+    jpeg: bytes
+    view: tuple
+    thumb: Image.Image
 
 
 # Outcome words that mean the line did not run. They also appear inside text
@@ -253,9 +271,12 @@ class LiveAgent:
         self.speak = speak
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
-        self.trace: list[dict[str, Any]] = []
+        # Only bench_live opts in, before the first event can arrive.
+        full_trace = getattr(session, "bench_live_trace", False) is True
+        self.trace: deque[dict[str, Any]] = deque(maxlen=None if full_trace else TRACE_KEPT)
         self.metrics = LiveMetrics()
-        self.refs: dict[str, Found] = {}
+        self.refs: OrderedDict[str, Found] = OrderedDict()
+        self._ref_seq = 0
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
@@ -330,34 +351,61 @@ class LiveAgent:
         last_seq, last_sent, prev = 0, -1e9, None
         while True:
             f = await ring.wait_for(lambda f, after=last_seq: f.seq > after, timeout=5)
-            if f is None:
-                f = ring.newest()
-                idle = getattr(self.backend, "idle_s", 0.0)
-                if f is not None and prev is not None and idle > self.keepalive_s:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+            keepalive = f is None
+            if keepalive and (prev is None or getattr(self.backend, "idle_s", 0.0) <= self.keepalive_s):
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
+            if f is None:
+                continue
             last_seq = f.seq
             try:
-                with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
-            except Exception:
+                update = self._frame_update(f, prev, keepalive)
+            except (OSError, ValueError, Image.DecompressionBombError):
                 continue
-            frac, box = diff_box(prev, img)
-            if box is None:
+            if update is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
-                self.metrics.crops_sent += 1
+            send, note, screen = update
             if await self.backend.send_frame(send, note):
                 self.metrics.frames_sent += 1
+                if send is not f:
+                    self.metrics.crops_sent += 1
                 last_sent = time.monotonic()
-                prev = img
+                prev = screen  # the full source of an accepted crop, never a rejected or gated frame
+
+    def _frame_update(
+        self, f: Frame, prev: _SentScreen | None, keepalive: bool
+    ) -> tuple[Frame, str, _SentScreen] | None:
+        # Sequence and capture times advance even for identical pixels. A new
+        # display, coordinate space or connection needs a fresh full screen.
+        view = (
+            f.width,
+            f.height,
+            f.display,
+            f.meta.get("display"),
+            f.meta.get("region"),
+            f.meta.get("scale"),
+            getattr(self.backend, "reconnects", 0),
+        )
+        if prev is not None and prev.view != view:
+            prev = None
+        if prev is not None and f.jpeg == prev.jpeg:
+            return (f, "", prev) if keepalive else None
+
+        with Image.open(BytesIO(f.jpeg)) as im:
+            img = im if im.mode == "RGB" else im.convert("RGB")
+            screen = _SentScreen(f.jpeg, view, _thumbnail(img))
+            if prev is not None and not keepalive:
+                frac, box = _diff_thumbs(prev.thumb, screen.thumb, img.size)
+                if box is None:
+                    return None
+                if self.backend.prefers_crops and frac < self.crop_below:
+                    crop, note = self._crop(f, img, box)
+                    return crop, note, screen
+            return f, "", screen
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box
@@ -408,12 +456,12 @@ class LiveAgent:
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self.user_text = (ev.text if ev.final else self.user_text + ev.text)[-TRANSCRIPT_CHARS:]
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
-            await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            await s.emit("live.transcript", role="user", text=self.user_text, final=ev.final)
         elif ev.kind == "transcript_out":
-            self.agent_text += ev.text
-            await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
+            self.agent_text = (self.agent_text + ev.text)[-TRANSCRIPT_CHARS:]
+            await s.emit("live.transcript", role="agent", text=self.agent_text, final=False)
         elif ev.kind == "audio_out":
             if self.speak:
                 await s.emit_media(3, ev.audio)
@@ -431,7 +479,7 @@ class LiveAgent:
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
-                await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
+                await s.emit("live.transcript", role="agent", text=self.agent_text, final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
@@ -465,6 +513,7 @@ class LiveAgent:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
+        self.metrics.tool_calls_total += 1
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
@@ -480,9 +529,21 @@ class LiveAgent:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
     def _ref(self, found: Found) -> str:
-        key = f"t{len(self.refs) + 1}"
+        # Evicted refs must fail as unknown, never point at a newer target.
+        self._ref_seq += 1
+        key = f"t{self._ref_seq}"
         self.refs[key] = found
+        if len(self.refs) > REFS_KEPT:
+            self.refs.popitem(last=False)
         return key
+
+    def _touch_refs(self, line: str) -> None:
+        # Resolving one end of a drag or arrow can add a ref. Don't evict
+        # the other end before we have resolved and checked both points.
+        for m in REF.finditer(line):
+            key = m.group(3)
+            if key in self.refs:
+                self.refs.move_to_end(key)
 
     async def tool_find(self, target: str = "") -> dict:
         f = await self.resolver.find(target, wait_s=0.6)
@@ -503,6 +564,7 @@ class LiveAgent:
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
         if verb in REF_VERBS and REF.search(resolved):
+            self._touch_refs(line)
             parts: list[str] = []
             pos = 0
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
@@ -584,6 +646,7 @@ class LiveAgent:
         ready: list[str] = []
         for line in lines[:12]:
             line = line.strip()
+            self._touch_refs(line)
             while m := REF.search(line):
                 desc = m.group(1) or m.group(2)
                 f = await self.resolver.find(desc) if desc else self.refs.get(m.group(3))
@@ -666,11 +729,11 @@ class LiveAgent:
             "frames_per_min": round(m.frames_sent / mins, 1),
             "crops_sent": m.crops_sent,
             "audio_s": round(m.audio_s, 1),
-            "tool_calls": len(m.tool_calls),
+            "tool_calls": m.tool_calls_total,
             "usage": json.loads(json.dumps(m.usage.__dict__)),
             "cost_usd": round(m.usage.cost(self.backend.model), 5),
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
             "interrupts": m.interrupts,
-            "errors": m.errors[-5:],
+            "errors": list(m.errors),
         }
