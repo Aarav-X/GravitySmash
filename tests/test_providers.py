@@ -438,3 +438,82 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+# A reply cut at the output limit is marked, so the brain never runs its
+# half-written last line (tests/test_truncated_reply.py).
+
+
+def test_anthropic_max_tokens_marks_the_reply_cut(mock, monkeypatch):
+    mock(
+        lambda r: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 3}}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 2\nclick 640 3"}},
+                {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 50}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    assert "".join(collect(p)) == "click 1 2\nclick 640 3"
+    assert p.timing.truncated is True
+
+
+def test_anthropic_end_turn_is_not_cut(mock, monkeypatch):
+    mock(
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 2\n"}},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 4}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    collect(p)
+    assert p.timing.truncated is False
+
+
+def test_openai_compatible_length_marks_the_reply_cut(mock, monkeypatch):
+    mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": 'type "hello wor'}, "finish_reason": None}]},
+                {"choices": [{"delta": {}, "finish_reason": "length"}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 50}},
+            ]
+        )
+    )
+    p = get_provider("openrouter:any/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    assert "".join(collect(p)) == 'type "hello wor'
+    assert p.timing.truncated is True
+    assert p.timing.output_tokens == 50  # the usage chunk after the cut is still read
+
+
+def test_openai_compatible_stop_is_not_cut(mock, monkeypatch):
+    mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 5\n"}, "finish_reason": "stop"}]}]))
+    p = get_provider("openrouter:any/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    collect(p)
+    assert p.timing.truncated is False
+
+
+def test_gemini_max_tokens_marks_the_reply_cut(mock, monkeypatch):
+    mock(
+        lambda r: sse(
+            [
+                {"candidates": [{"content": {"parts": [{"text": "press return\nclick 64"}]}}]},
+                {"candidates": [{"content": {"parts": []}, "finishReason": "MAX_TOKENS"}]},
+            ]
+        )
+    )
+    p = get_provider("gemini:gemini-3.1-flash-lite", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    assert "".join(collect(p)) == "press return\nclick 64"
+    assert p.timing.truncated is True
+
+
+def test_gemini_stop_is_not_cut(mock, monkeypatch):
+    mock(lambda r: sse([{"candidates": [{"content": {"parts": [{"text": "wait 5\n"}]}, "finishReason": "STOP"}]}]))
+    p = get_provider("gemini:gemini-3.1-flash-lite", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    collect(p)
+    assert p.timing.truncated is False
