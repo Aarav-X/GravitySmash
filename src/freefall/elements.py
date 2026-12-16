@@ -63,6 +63,7 @@ ACTIONABLE = {
     "link",
     "tab",
     "field",
+    "textarea",
     "combobox",
     "cell",
     "row",

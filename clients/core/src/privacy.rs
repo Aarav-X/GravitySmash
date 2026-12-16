@@ -210,9 +210,9 @@ pub struct AxNode {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
-const CONTROLS: [&str; 13] = [
-    "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
-    "terminal",
+const CONTROLS: [&str; 14] = [
+    "button", "field", "textarea", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider",
+    "document", "terminal",
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 

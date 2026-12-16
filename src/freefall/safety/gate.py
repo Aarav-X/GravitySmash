@@ -554,8 +554,10 @@ TEXT_VERBS = {"type", "el_type"}
 # fake a text role. AXTextArea is left out (documents, terminals, code
 # editors), and so is AXComboBox (a select-style combo box picks an option,
 # such as Delete, from one typed letter).
-# "field": Windows UIA / Linux AT-SPI normalized role for single-line text edits
-# (multiline/page documents report "document" and combo boxes report "combobox").
+# "field": the Windows and Linux clients' normalized role for a text field.
+# The Windows client reports a multi-line Edit as "textarea" (clients/windows
+# uia.rs element_role), a page as "document" and a combo box as "combobox":
+# none of those is fast, like AXTextArea and AXComboBox here.
 FAST_INPUT_ROLES = {"AXTextField", "AXSearchField", "field"}
 FAST_VERBS = {"el_press", "el_type"}
 # A fast line goes to the client with `ax_only`: if the field refuses AX

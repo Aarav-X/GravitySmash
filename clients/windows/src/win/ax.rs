@@ -23,8 +23,8 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::core::BSTR;
 
@@ -42,7 +42,18 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
 };
+
+/// ES_MULTILINE: a classic Win32 edit that takes several lines.
+const ES_MULTILINE: i32 = 0x0004;
+
+/// Does the classic Win32 edit `hwnd` have ES_MULTILINE?
+fn native_multiline(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW};
+    // SAFETY: a plain style read; 0 for a window that is gone.
+    hwnd != 0 && unsafe { GetWindowLongW(probe::hwnd(hwnd), GWL_STYLE) } & ES_MULTILINE != 0
+}
 
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
@@ -60,6 +71,8 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// DPI of the window being read (for `uia::looks_multiline`).
+    dpi: u32,
 }
 
 impl WinAx {
@@ -82,6 +95,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                dpi: 96,
             })
         }
     }
@@ -93,6 +107,12 @@ impl WinAx {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
             let r = e.CachedBoundingRectangle().unwrap_or_default();
+            let multiline = control_type == uia::control::EDIT
+                && uia::looks_multiline(
+                    native_multiline(e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0)),
+                    (r.bottom - r.top) as i64,
+                    self.dpi,
+                );
             let mut out = UiaElement {
                 handle: self.store.len(),
                 control_type,
@@ -101,6 +121,7 @@ impl WinAx {
                 help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
+                multiline,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
@@ -194,6 +215,8 @@ impl Accessibility for WinAx {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
+            // SAFETY: a plain DPI read of a live window (0 if it is gone).
+            self.dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(probe::hwnd(hwnd)) };
             let mut e = self.read(&root, false, 0)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
