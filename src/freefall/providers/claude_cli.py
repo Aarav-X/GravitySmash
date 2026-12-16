@@ -1,12 +1,13 @@
-"""Claude Code CLI as a text provider: `claude-cli:<model>`, e.g. `claude-cli:claude-haiku-5-5`.
+"""Claude Code CLI as a provider: `claude-cli:<model>`, e.g. `claude-cli:claude-haiku-5-5`.
 
 Runs the user's own installed `claude` binary in print mode with its existing
 login (no API key). The binary gets no tools, no settings files, no slash
-commands and no session saved, and the prompt goes in on stdin. Text deltas
-come from `--output-format stream-json --include-partial-messages`.
+commands and no session saved. The request goes in on stdin as one
+`stream-json` user message: screen frames as base64 image blocks, then the
+conversation as text. Text deltas come back from `--output-format stream-json
+--include-partial-messages`.
 
-Limits: text only (no screen frames), and the CLI has no max-token flag, so
-`max_tokens` is ignored.
+The CLI has no max-token flag, so `max_tokens` is ignored.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ def build_argv(binary: str, model: str, system: str) -> list[str]:
         "-p",
         "--model",
         model,
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -63,6 +66,18 @@ def build_prompt(messages: list[Message]) -> tuple[str, str]:
     return system, body
 
 
+def build_input(messages: list[Message], images: Sequence[Frame]) -> tuple[str, bytes]:
+    """Return (system prompt, one stream-json line for stdin). Images come before
+    the text, as Anthropic recommends."""
+    system, prompt = build_prompt(messages)
+    content: list[dict] = [
+        {"type": "image", "source": {"type": "base64", "media_type": f.mime, "data": f.b64()}} for f in images
+    ]
+    content.append({"type": "text", "text": prompt})
+    line = {"type": "user", "message": {"role": "user", "content": content}}
+    return system, (json.dumps(line) + "\n").encode("utf-8")
+
+
 def _child_env() -> dict[str, str]:
     # Use the CLI's own login. An API key in the environment would take priority
     # and bill the Console account instead, so it is removed for this child only.
@@ -72,7 +87,7 @@ def _child_env() -> dict[str, str]:
 
 
 class ClaudeCLIProvider:
-    supports_images = False
+    supports_images = True
     supports_audio_in = False
 
     def __init__(self, model: str, binary: str | None):
@@ -93,7 +108,7 @@ class ClaudeCLIProvider:
         if not binary:
             raise ProviderError("the claude CLI was not found; install Claude Code or set PATH")
         self.timing = StreamTiming()
-        system, prompt = build_prompt(messages)
+        system, stdin_line = build_input(messages, images)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *build_argv(binary, self.model, system),
@@ -106,7 +121,7 @@ class ClaudeCLIProvider:
         except OSError as exc:
             raise ProviderError(f"could not start the claude CLI: {exc.strerror or exc}") from exc
         assert proc.stdin and proc.stdout and proc.stderr
-        proc.stdin.write(prompt.encode("utf-8"))
+        proc.stdin.write(stdin_line)
         await proc.stdin.drain()
         proc.stdin.close()
         self.timing.mark_headers()
@@ -135,13 +150,17 @@ class ClaudeCLIProvider:
                     self.timing.output_tokens = usage.get("output_tokens")
                     if ev.get("is_error"):
                         result_error = str(ev.get("result") or "unknown error")
+                    break  # the result line is the last one; stdin stays closed
         finally:
             if proc.returncode is None:
-                proc.kill()
-            await proc.wait()
+                try:
+                    await asyncio.wait_for(proc.wait(), 2)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
         if result_error is not None:
             raise ProviderError(f"Claude CLI error: {result_error}")
-        if proc.returncode != 0:
+        if proc.returncode not in (0, None):
             err = (await proc.stderr.read()).decode("utf-8", "replace").strip()
             raise ProviderError(f"Claude CLI exited with code {proc.returncode}: {err[:300]}")
         self.timing.mark_done()

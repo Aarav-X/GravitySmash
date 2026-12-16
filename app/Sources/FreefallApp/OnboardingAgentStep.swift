@@ -186,7 +186,7 @@ extension OnboardingView {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else if state.provider == "Claude CLI" {
-                            Text("Uses the Claude CLI you are signed in to (claude auth login). No API key. Text only: screen images are not sent on this route.")
+                            Text("Uses the Claude CLI you are signed in to (claude auth login). No API key. Screenshots go to Anthropic through the CLI.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
                             keyRow

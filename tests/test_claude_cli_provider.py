@@ -37,6 +37,7 @@ def test_registry_maps_both_names():
 def test_argv_disables_tools_and_settings():
     argv = build_argv("/bin/claude", "claude-haiku-5-5", "SYS")
     assert argv[:4] == ["/bin/claude", "-p", "--model", "claude-haiku-5-5"]
+    assert argv[argv.index("--input-format") + 1] == "stream-json"
     assert argv[argv.index("--tools") + 1] == ""
     assert argv[argv.index("--setting-sources") + 1] == ""
     assert "--no-session-persistence" in argv
@@ -98,3 +99,35 @@ def test_claude_cli_needs_no_key_in_the_brain():
     assert _key_vendor("claude-cli:claude-haiku-5-5") is None
     assert _vendor_has_key(Config(), "claude-cli:claude-haiku-5-5")
     assert _key_vendor("anthropic:claude-haiku-5-5") == "anthropic"
+
+
+def test_frames_go_to_stdin_as_image_blocks(tmp_path):
+    import json
+
+    from freefall.providers.claude_cli import build_input
+    from freefall.types import Frame
+
+    frame = Frame(jpeg=b"\xff\xd8fake", width=10, height=10, t=0.0)
+    system, line = build_input([Message("system", "S"), Message("user", "click OK")], [frame])
+    msg = json.loads(line)
+    assert system == "S"
+    blocks = msg["message"]["content"]
+    assert [b["type"] for b in blocks] == ["image", "text"]
+    assert blocks[0]["source"]["media_type"] == "image/jpeg"
+    assert blocks[1]["text"] == "click OK"
+    assert ClaudeCLIProvider("m", None).supports_images
+
+
+def test_stdin_reaches_the_cli(tmp_path):
+    seen = tmp_path / "stdin.json"
+    binary = _stub(
+        tmp_path,
+        f"""
+        cat > "{seen}"
+        echo '{{"type":"result","is_error":false,"result":"ok"}}'
+        """,
+    )
+    _collect(ClaudeCLIProvider("m", binary), [Message("user", "hello")])
+    import json
+
+    assert json.loads(seen.read_text())["message"]["content"][-1]["text"] == "hello"
