@@ -26,6 +26,17 @@ DEFAULT_PING_MODELS = {
 
 
 # --------------------------------------------------------------------- helpers
+def emit(text: str, *, file: TextIO | None = None) -> None:
+    # Redirected Windows streams can have a narrower encoding than the stored text.
+    if file is None:
+        file = sys.stdout
+    try:
+        print(text, file=file)
+    except UnicodeEncodeError:
+        safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
+        print(safe, file=file)
+
+
 def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
     for pair in pairs or []:
         vendor, sep, env = pair.partition("=")
@@ -1098,14 +1109,6 @@ def cmd_replay(args) -> int:
     from .clock import ActionTiming
     from .telemetry import RunRecordError, iter_run
 
-    def emit(text: str, *, file: TextIO = sys.stdout) -> None:
-        # Redirected Windows streams may use a code page that can't represent the log.
-        try:
-            print(text, file=file)
-        except UnicodeEncodeError:
-            safe = text.encode(file.encoding, errors="backslashreplace").decode(file.encoding)
-            print(safe, file=file)
-
     path = Path(args.run)
     if path.is_dir():
         latest = max(
@@ -1198,7 +1201,7 @@ def cmd_bench(args) -> int:
     if args.provider:
         for _ in range(args.provider_n):
             _, message = asyncio.run(_ping(args.provider, cfg))
-            print(f"{args.provider}: {message}")
+            emit(f"{args.provider}: {message}")
     return 0
 
 
@@ -1211,21 +1214,21 @@ def cmd_models(args) -> int:
     try:
         cat = catalog.load(args.catalog_vendor, cfg, refresh=args.refresh)
     except (catalog.CatalogError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        emit(f"error: {exc}", file=sys.stderr)
         return 1
     models = cat.filtered(vision=args.vision, tools=args.tools)
     if args.json:
         print(json.dumps(catalog.to_json(cat, models), indent=1))
         return 0
     wants = " and ".join(w for w, on in (("take images", args.vision), ("call tools", args.tools)) if on)
-    print(
+    emit(
         f"{cat.vendor} models{' that ' + wants if wants else ''}: {len(models)} of {len(cat.models)} "
         f"(catalog from {cat.date}, {cat.source})"
     )
     for m in models:
         mark = "  tested with Freefall" if m.tested else ""
         caps = ",".join(c for c, on in (("images", m.vision), ("tools", m.tools)) if on) or "-"
-        print(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
+        emit(f"  {cat.vendor}:{m.id:<48} {caps:<13}{mark}")
     if not args.vision or not args.tools:
         print(f"Freefall needs both: freefall models --provider {cat.vendor} --vision --tools")
     return 0
