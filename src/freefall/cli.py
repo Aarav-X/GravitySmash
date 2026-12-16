@@ -46,6 +46,14 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
+    custom_words = getattr(args, "stt_custom_words", None)
+    if custom_words is not None:
+        overrides["stt_custom_words"] = [
+            word.strip()
+            for part in custom_words.replace("\r", "\n").split("\n")
+            for word in part.split(",")
+            if word.strip()
+        ]
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
 
@@ -1267,6 +1275,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
         sp.add_argument(
+            "--stt-custom-words",
+            metavar="WORDS",
+            help="comma-separated custom words for speech-to-text",
+        )
+        sp.add_argument(
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
@@ -1353,6 +1366,11 @@ def build_parser() -> argparse.ArgumentParser:
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    serve.add_argument(
+        "--stt-custom-words",
+        metavar="WORDS",
+        help="comma-separated custom words for speech-to-text",
+    )
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
