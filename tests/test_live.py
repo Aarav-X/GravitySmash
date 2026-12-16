@@ -19,6 +19,7 @@ from freefall.live.fake import FakeLiveBackend
 from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
+from freefall.live.qwen import QwenOmniBackend
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -186,6 +187,40 @@ def test_openai_session_update_has_tools_and_vad():
     assert {t["name"] for t in s["tools"]} == {"act", "find", "check", "say", "task", "draw"}
     assert s["audio"]["input"]["turn_detection"]["interrupt_response"] is True
     assert b.prefers_crops and b.max_fps <= 1
+
+
+def test_openai_dispatches_only_completed_function_calls():
+    def call(call_id, status):
+        fields = dict(call_id=call_id, name="say", arguments='{"text":"hello"}')
+        yield dict(type="response.function_call_arguments.done", **fields)
+        yield dict(type="response.output_item.done", item=dict(type="function_call", status=status, **fields))
+
+    messages = [
+        *call("c1", "completed"),
+        *call("c2", "incomplete"),
+        dict(type="response.done", response=dict(status="cancelled")),
+        *call("c3", "completed"),
+        dict(type="response.done", response=dict(status="completed")),
+    ]
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, messages)))
+        events = b.events()
+        assert await anext(events) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hello"})
+        assert await anext(events) == LiveEvent("interrupted")
+        assert await anext(events) == LiveEvent("turn_complete")
+        assert await anext(events) == LiveEvent("tool_call", call_id="c3", name="say", args={"text": "hello"})
+        assert await anext(events) == LiveEvent("turn_complete")
+
+    asyncio.run(run())
+
+
+def test_qwen_dispatches_on_arguments_done():
+    b = QwenOmniBackend(api_key="k")
+    call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')
+    b._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(call)]))
+    assert asyncio.run(anext(b.events())) == LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"})
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(1, "FFFFF"), (2, "FCFFC"), (3, "FCCFC")])
