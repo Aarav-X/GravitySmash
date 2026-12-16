@@ -45,6 +45,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "control": getattr(args, "control", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -738,7 +739,12 @@ async def _run_async(args, cfg: Config) -> int:
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
+    if cfg.control == "decider":
+        from .brain.control import NoPlanner
+
+        provider = NoPlanner()
+    else:
+        provider = get_provider(cfg.provider, cfg)
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -831,6 +837,7 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            control=cfg.control,
         ),
     )
 
@@ -964,9 +971,18 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
+    def decider_control() -> bool:
+        return getattr(getattr(brain, "cfg", None), "control", "planner") == "decider"
+
+    def on_partial(text: str) -> None:
+        if decider_control():
+            brain.hear_partial(text)
+
     def on_intent(text: str) -> None:
         out(f"voice intent: {text!r}")
         brain.task_from_partial = True
+        if decider_control():
+            brain.hear_partial(text)
         if not first.done():
             first.set_result(text)
 
@@ -980,6 +996,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         partial_every_s=cfg.partial_every_s,
         on_intent=on_intent,
         on_final=on_final,
+        on_partial=on_partial,
         early=early_enabled(cfg),
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
@@ -1050,7 +1067,7 @@ def cmd_run(args) -> int:
             print(f"error: {why}", file=sys.stderr)
             return 2
     if args.live:
-        if split_spec(cfg.provider)[0] == "fake":
+        if cfg.control != "decider" and split_spec(cfg.provider)[0] == "fake":
             print(
                 f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
                 "so it runs in dry-run only. Pick a real model for --live."
@@ -1270,6 +1287,11 @@ def build_parser() -> argparse.ArgumentParser:
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:google/gemini-3.1-flash-lite")
     r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jev | nemotron")
+    r.add_argument(
+        "--control",
+        choices=["planner", "decider"],
+        help="planner writes command lines (default), or decider picks each action from options on screen",
+    )
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
@@ -1347,6 +1369,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
+    serve.add_argument("--control", choices=["planner", "decider"], help="planner (default) or decider-driven control")
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")

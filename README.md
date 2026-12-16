@@ -193,6 +193,16 @@ Turn it on with **Live** in the app's popover, or headless with `app/build/freef
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
+## Decider-driven control (experimental)
+
+Instead of a planner model writing command lines, `--control decider` (or `control = "decider"` in the config) asks the decider to pick one action at a time from what is on screen. Each turn builds a closed list of options: accessibility elements (`press #N`, `type #N`, `focus #N`), text to type or search for, instant-command matches (scroll, open, press a shortcut), basic navigation and editing keys, a coarse 4x3 click grid, and `done`. The chosen line runs through the same safety gate, confirmations, modes and Esc-twice stop as a planner line. The planner provider is never called, so no provider key is needed.
+
+With `--voice`, partial voice transcripts update the request while you speak, so the next choice sees the latest wording:
+
+```bash
+freefall run --control decider --decider openai:gpt-6-luna --voice
+```
+
 ## The macOS app
 
 <p align="center">
