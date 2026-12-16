@@ -145,6 +145,96 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
+def test_fireworks_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "click 1 "}}]},
+                {"choices": [{"delta": {"content": "2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+            ]
+        )
+    )
+    model = "accounts/fireworks/models/kimi-k2p5"
+    p = get_provider(f"fireworks:{model}", cfg_with(monkeypatch, FIREWORKS_API_KEY="f"))
+    assert p.name == f"fireworks:{model}"
+    assert collect(p) == ["click 1 ", "2\n"]
+    assert str(seen[0].url) == "https://api.fireworks.ai/inference/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer f"
+    body = json.loads(seen[0].content)
+    assert body["model"] == model and body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+
+
+def test_fireworks_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="FIREWORKS_API_KEY"):
+        collect(get_provider("fireworks:accounts/fireworks/models/kimi-k2p5", Config()))
+    assert seen == []
+
+
+def test_fireworks_reasoning_effort_is_configurable():
+    body = get_provider("fireworks:m", Config()).payload([Message("user", "hi")], [], 10)
+    assert "reasoning_effort" not in body
+    body = get_provider("fireworks:m", Config(reasoning_effort="none")).payload([Message("user", "hi")], [], 10)
+    assert body["reasoning_effort"] == "none"
+
+
+def test_nexus_defaults_to_nexus_auto(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3}},
+            ]
+        )
+    )
+    cfg = cfg_with(monkeypatch, NEXUS_API_KEY="fw_" + "a" * 44)
+    p = get_provider("nexus", cfg)
+    assert p.name == "nexus:auto" and p.model == "auto"
+    assert collect(p) == ["click 1 2\n"]
+    assert str(seen[0].url) == "https://api.fireworks.ai/inference/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer fw_" + "a" * 44
+    body = json.loads(seen[0].content)
+    assert body["model"] == "auto" and body["stream"] is True
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (5, 3)
+
+
+def test_nexus_reads_the_stored_nexus_key(monkeypatch):
+    import freefall.config as config
+
+    monkeypatch.delenv("NEXUS_API_KEY", raising=False)
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    monkeypatch.setattr(config, "nexus_keychain_key", lambda: "fw_" + "b" * 44)
+    cfg = Config()
+    assert cfg.api_key("nexus") == "fw_" + "b" * 44
+    assert cfg.api_key_source("nexus") == config.NEXUS_KEYCHAIN_SOURCE
+    assert get_provider("nexus:auto", cfg)._key == "fw_" + "b" * 44
+
+
+def test_nexus_needs_a_key(mock, monkeypatch):
+    import freefall.config as config
+
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("NEXUS_API_KEY", raising=False)
+    monkeypatch.delenv("FIREWORKS_API_KEY", raising=False)
+    monkeypatch.setattr(config, "nexus_keychain_key", lambda: None)
+    with pytest.raises(ProviderError, match="Nexus API key"):
+        collect(get_provider("nexus:auto", Config()))
+    assert seen == []
+
+
+def test_fireworks_key_shape_is_redacted():
+    from freefall.redact import redact
+
+    key = "fw_" + "a" * 44
+    assert redact(f"bad key {key} here") == "bad key [redacted] here"
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(
         lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})

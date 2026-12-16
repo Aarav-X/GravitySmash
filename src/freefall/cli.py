@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .config import Config, ConfigError, load_config, split_spec
+from .config import NEXUS_KEYCHAIN_SOURCE, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -22,6 +22,8 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "fireworks": "fireworks:accounts/fireworks/models/kimi-k2p5",
+    "nexus": "nexus:auto",
 }
 
 
@@ -274,6 +276,8 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "fireworks": "FIREWORKS_API_KEY",
+    "nexus": "FIREWORKS_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -288,6 +292,8 @@ APP_PROVIDERS = {
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
+    "fireworks": "fireworks",
+    "nexus": "nexus",
     "local": "ollama",
     "demo": "fake",
 }
@@ -326,6 +332,10 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     return name, (None if k is None else k.returncode == 0)
 
 
+def _key_source_phrase(src: str) -> str:
+    return f"${src}" if src.isupper() else src
+
+
 def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
@@ -336,7 +346,7 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
         src = cfg.api_key_source(key_vendor)
         lines.append(
-            f"Selected model: {cfg.provider}. Its key {env} is available here (from ${src})."
+            f"Selected model: {cfg.provider}. Its key {env} is available here (from {_key_source_phrase(src)})."
             if src
             else f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
             "request to a brain started here fails."
@@ -633,12 +643,18 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "fireworks",
+        "nexus",
         "openai-compatible",
         "typesafe",
         "deepgram",
     ):
         src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        status = (
+            f"found in {_key_source_phrase(src)}"
+            if src
+            else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        )
         print(f"  {vendor:<18} {status}")
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
@@ -1520,8 +1536,11 @@ def serve_notes(cfg: Config) -> list[str]:
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
         supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
-        notes.append(f"model {cfg.provider} uses {src}, {where}")
+        if src == NEXUS_KEYCHAIN_SOURCE:
+            notes.append(f"model {cfg.provider} uses the Nexus CLI keychain")
+        else:
+            where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+            notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:

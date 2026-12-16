@@ -51,6 +51,11 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "Fireworks", vendor: "fireworks", keyAccount: "FIREWORKS_API_KEY",
+                 defaultModel: "accounts/fireworks/models/kimi-k2p5",
+                 keyHint: "app.fireworks.ai/settings/users/api-keys"),
+        Provider(name: "Nexus", vendor: "nexus", keyAccount: nil,
+                 defaultModel: "auto", keyHint: "Uses the key from nexus login (or NEXUS_API_KEY / FIREWORKS_API_KEY)"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -177,6 +182,7 @@ public enum BrainLaunch {
         let patterns = [(#"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#, "$1 [redacted]"),
                         (#"\bsk-[A-Za-z0-9_\-]{8,}"#, "[redacted]"),
                         (#"\bAIza[0-9A-Za-z_\-]{30,}"#, "[redacted]"),
+                        (#"\bfw_[A-Za-z0-9_\-]{16,}"#, "[redacted]"),
                         (#"([?&](?:key|api[_-]?key|access[_-]?token|token)=)[^&\s"']+"#, "$1[redacted]")]
         for (p, r) in patterns {
             t = t.replacingOccurrences(of: p, with: r, options: [.regularExpression, .caseInsensitive])
