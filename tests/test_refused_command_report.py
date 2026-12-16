@@ -1,4 +1,5 @@
 """Regression tests: refused/denied commands must not trigger app-response watchers or KeyError('cmd_id')."""
+
 import asyncio
 import json
 from io import BytesIO
@@ -90,12 +91,19 @@ def test_guide_mode_refused_command_with_frame_change_does_not_crash(monkeypatch
 
 
 def test_background_mode_global_shortcut_recovery_with_frame_change_does_not_crash(monkeypatch):
+    try:
+        from brain_host import as_brain_host
+    except ImportError:
+        as_brain_host = None
+    if as_brain_host is not None:
+        as_brain_host(monkeypatch, "macos")
     planner = FakeProvider(script=['press cmd+space\ntype "Safari"\n', 'open "Safari"\ndone "Opened Safari"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"step_done": 0.95}))
 
     async def go():
         s = make_session("background")
+        s.platform = "macos"
 
         def on_cmd(cmd):
             if cmd["line"].startswith("open "):
