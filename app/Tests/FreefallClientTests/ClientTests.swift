@@ -932,6 +932,37 @@ import Testing
         #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
     }
 
+    @MainActor @Test func liveReplySnapshotsNeverRetypeTheBeginning() throws {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        for (text, final) in [("Found", false), ("Found it.", false), ("Found it.", true)] {
+            let previous = overlay.model.bubble
+            session.handle(Envelope(type: EventType.liveTranscript, ts: 0,
+                                    data: ["role": "agent", "text": .string(text), "final": .bool(final)]))
+            let bubble = try #require(overlay.model.bubble)
+            if final { #expect(bubble == previous) }
+            #expect(bubble.text == text)
+            #expect(bubble.visible(at: bubble.start) == text.count)
+            #expect(bubble.expired(at: bubble.start + 10))
+        }
+    }
+
+    @MainActor @Test func liveInterruptionClearsOnlyTheAgentReply() throws {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        let interrupted = Envelope(type: EventType.liveActivity, ts: 0,
+                                   data: ["who": "agent", "active": false, "interrupted": true])
+        session.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "agent", "text": "Opening"]))
+        #expect(overlay.model.bubble != nil)
+        session.handle(interrupted)
+        #expect(overlay.model.bubble == nil)
+        session.handle(Envelope(type: EventType.liveTranscript, ts: 1, data: ["role": "user", "text": "Wait"]))
+        session.handle(interrupted)
+        let bubble = try #require(overlay.model.bubble)
+        #expect(bubble.text == "Wait")
+        #expect(bubble.expired(at: bubble.start + 10))
+    }
+
     @Test func bubbleTypesOnThenFades() {
         let b = BuddyModel.Bubble(text: "Found Jev. One result.", style: .say, start: 10)
         #expect(b.visible(at: 0) == 0)
