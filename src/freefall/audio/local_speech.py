@@ -346,7 +346,13 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        # Models that must be told the language list theirs; Whisper detects it
+        # and takes any ISO 639-1 code as a hint. Without this, a user's
+        # language (stt_language) was ignored on Whisper and noise was read as
+        # words in whatever language the detector guessed.
+        languages = MODELS[self.spec].languages
+        takes_hint = bool(language_hint) and (not languages or language_hint in languages)
+        options = {"language": language_hint} if takes_hint else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 

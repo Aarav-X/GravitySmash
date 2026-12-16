@@ -2,6 +2,7 @@ import AudioToolbox
 import AVFoundation
 import Combine
 import Foundation
+import FreefallObjC
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
@@ -130,7 +131,7 @@ public final class MicrophonePermission: ObservableObject {
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer {
-    let engine = AVAudioEngine()
+    var engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -145,34 +146,58 @@ public final class MicStreamer {
 
     public func start() throws {
         guard !running else { return }
-        let input = engine.inputNode
-        if var id = deviceID, let unit = input.audioUnit {
-            // A device that vanished since Settings listed it: keep the default.
-            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                              &id, UInt32(MemoryLayout<UInt32>.size))
-            if status != noErr { deviceID = nil }
+        var last: Error?
+        for attempt in 0..<3 {
+            let input = engine.inputNode
+            if var id = deviceID, let unit = input.audioUnit {
+                // A device that vanished since Settings listed it: keep the default.
+                let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                                  &id, UInt32(MemoryLayout<UInt32>.size))
+                if status != noErr { deviceID = nil }
+            }
+            // The tap must use the input node's hardware format: its output
+            // format can differ (another sample rate), and AVAudioEngine then
+            // refuses the tap ("format.sampleRate == inputHWFormat.sampleRate").
+            engine.prepare()
+            let fmt = input.inputFormat(forBus: 0)
+            guard fmt.channelCount > 0, fmt.sampleRate > 0 else {
+                last = NSError(domain: "ai.freefall.mic", code: 1,
+                               userInfo: [NSLocalizedDescriptionKey: "No microphone is available."])
+                if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
+                continue
+            }
+            converter = PCMConverter(from: fmt)
+            // A busy or half-connected device raises an Objective-C exception
+            // here, which Swift cannot catch: guard it, and say so instead of
+            // letting the app die. A Bluetooth device that is still waking up
+            // often works on the next try.
+            let failure = FreefallTryCatch {
+                input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+            }
+            if let failure {
+                last = NSError(domain: "ai.freefall.mic", code: 3,
+                               userInfo: [NSLocalizedDescriptionKey: failure.reason ?? "The microphone could not be opened."])
+                engine.stop()
+                // A graph left half-configured keeps failing: start over.
+                engine = AVAudioEngine()
+                if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
+                continue
+            }
+            do {
+                try engine.start()
+                running = true
+                return
+            } catch {
+                // Left in place, this tap makes the next start install a second
+                // one on bus 0, and AVAudioEngine raises an uncaught exception.
+                input.removeTap(onBus: 0)
+                last = error
+                engine.stop()
+            }
+            if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
         }
-        // The format read right after switching devices can be stale, and a tap
-        // whose format does not match the node raises an uncaught Objective-C
-        // exception (the app dies). Prepare first, and let the node's own
-        // format be the tap's: `handle` builds the converter from the buffer.
-        engine.prepare()
-        let fmt = input.outputFormat(forBus: 0)
-        guard fmt.channelCount > 0, fmt.sampleRate > 0 else {
-            throw NSError(domain: "ai.freefall.mic", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "No microphone is available."])
-        }
-        converter = nil
-        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
-        do {
-            try engine.start()
-        } catch {
-            // Left in place, this tap makes the next start install a second
-            // one on bus 0, and AVAudioEngine raises an uncaught exception.
-            input.removeTap(onBus: 0)
-            throw error
-        }
-        running = true
+        throw last ?? NSError(domain: "ai.freefall.mic", code: 2,
+                             userInfo: [NSLocalizedDescriptionKey: "The microphone could not be started."])
     }
 
     public func stop() {
@@ -185,15 +210,20 @@ public final class MicStreamer {
 
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
+        bufferCount += 1
         if converter == nil { converter = PCMConverter(from: buf.format) }
         guard let converted = converter?.convert(buf), !converted.isEmpty else { return }
-        let samples = Self.boost(converted, gain: &gain)
+        let samples = Self.boost(highPass.run(converted), gain: &gain)
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
     }
 
+    /// Buffers the tap delivered (0 means the microphone delivered nothing).
+    public private(set) var bufferCount = 0
     /// Running gain applied to the microphone signal.
     var gain: Float = 1
+    /// Takes the hum and handling rumble out before the level is measured.
+    var highPass = HighPass()
 
     /// Speech far from the microphone, or a quiet input device, arrives so low
     /// that the speech model reads noise instead of words. Bring it up towards
@@ -213,9 +243,42 @@ public final class MicStreamer {
             gain = max(1, gain * 0.9)
         }
         guard gain > 1.01 else { return samples }
+        // A sudden loud buffer must not clip: drop the gain for it at once.
+        if Float(peak) * gain > 24_000 { gain = max(1, 24_000 / Float(peak)) }
         return samples.map { s in
             let v = Float(s) * gain
             return Int16(max(-32767, min(32767, v)))
         }
+    }
+}
+
+/// A 2nd-order high-pass (about 180 Hz at 24 kHz). A microphone hum or a desk
+/// bump otherwise dominates the level, and the speech model reads that noise
+/// as words.
+public struct HighPass {
+    var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
+    var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
+
+    public init(cutoff: Double = 180, rate: Double = 24_000, q: Double = 0.707) {
+        let w0 = 2 * Double.pi * cutoff / rate
+        let c = cos(w0), s = sin(w0)
+        let alpha = s / (2 * q)
+        let a0 = 1 + alpha
+        b0 = ((1 + c) / 2) / a0
+        b1 = (-(1 + c)) / a0
+        b2 = ((1 + c) / 2) / a0
+        a1 = (-2 * c) / a0
+        a2 = (1 - alpha) / a0
+    }
+
+    public mutating func run(_ samples: [Int16]) -> [Int16] {
+        var out = [Int16](repeating: 0, count: samples.count)
+        for i in 0..<samples.count {
+            let x = Double(samples[i])
+            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+            out[i] = Int16(max(-32768, min(32767, y)))
+        }
+        return out
     }
 }

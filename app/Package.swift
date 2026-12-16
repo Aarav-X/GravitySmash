@@ -49,10 +49,13 @@ let package = Package(
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
         .target(name: "FreefallCore", swiftSettings: v5),
+        // Objective-C exception guard: AVAudioEngine raises NSException for a
+        // busy or half-connected input device and Swift cannot catch it.
+        .target(name: "FreefallObjC"),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "FreefallClient",
-            dependencies: ["FreefallCore"],
+            dependencies: ["FreefallCore", "FreefallObjC"],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),

@@ -103,6 +103,7 @@ enum TalkTest {
                 sum += Double(a) * Double(a)
             }
             let frames = bytes.count / 2
+            p("tap buffers: \(state.mic.bufferCount)")
             p("recorded \(bytes.count) bytes (\(String(format: "%.2f", Double(frames) / 24_000)) s), peak=\(peak), rms=\(Int(frames > 0 ? (sum / Double(frames)).squareRoot() : 0))")
             if let path = arg("--record") {
                 try? wav(recorded).write(to: URL(fileURLWithPath: path))
