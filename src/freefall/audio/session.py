@@ -15,7 +15,7 @@ from ..decide import Decider
 from ..safety import KillSwitch
 from .desktop import desktop_unlocked
 from .local_speech import LocalTranscription
-from .stt import STT, FakeSTT
+from .stt import STT, FakeSTT, missing_key
 from .utterance import is_stop
 from .voice import stt_failure_reason
 
@@ -85,6 +85,11 @@ async def run_continuous(
         stt = make_stt(cfg.stt, cfg)
     except Exception as exc:
         out(f"voice input unavailable: {exc}")
+        return 2
+    if missing_key(stt):
+        out(
+            f"No key for speech to text {stt.name}, so nothing was recorded. Pick another --stt or run freefall doctor."
+        )
         return 2
 
     class SessionSTT:

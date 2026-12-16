@@ -326,6 +326,7 @@ def test_continuous_source_checked_before_local_model_and_capture(monkeypatch, c
 )
 def test_listening_line_discloses_cloud_speech_before_microphone_opens(monkeypatch, spec, endpoint, cloud):
     cfg = Config(stt=spec)
+    monkeypatch.setattr(Config, "api_key", lambda *_: "fixture")
     vendor = spec.split(":")[0]
     monkeypatch.setenv(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL", endpoint)
     monkeypatch.setattr(session, "platform", "win32")
@@ -346,6 +347,20 @@ def test_listening_line_discloses_cloud_speech_before_microphone_opens(monkeypat
     monkeypatch.setattr(audio, "mic_chunks", open_microphone)
     rc = asyncio.run(session.run_continuous(args, cfg, LocalDecider(), switch, run, log.append))
     assert rc == 1 and switch.reason == "test complete"
+    run.assert_not_awaited()
+
+
+def test_missing_speech_key_never_opens_continuous_input(monkeypatch):
+    monkeypatch.setattr(session, "platform", "win32")
+    monkeypatch.setattr(session, "desktop_unlocked", lambda: True)
+    monkeypatch.setattr(Config, "api_key", lambda *_: None)
+    monkeypatch.setattr(audio, "mic_chunks", lambda: pytest.fail("microphone opened"))
+    args = SimpleNamespace(voice_file=None, live=False)
+    log, run = [], AsyncMock()
+    cfg = Config(stt="gemini:gemini-3.1-flash-lite")
+    rc = asyncio.run(session.run_continuous(args, cfg, LocalDecider(), KillSwitch(), run, log.append))
+    assert rc == 2 and "nothing was recorded" in log[0]
+    assert not any("LISTENING" in line for line in log)
     run.assert_not_awaited()
 
 

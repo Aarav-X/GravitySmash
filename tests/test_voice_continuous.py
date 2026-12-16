@@ -117,3 +117,44 @@ def test_continuous_requests_while_planning(monkeypatch, tmp_path, outcome, fast
             store.close()
 
     asyncio.run(asyncio.wait_for(run(), 3))
+
+
+def test_takeover_follows_the_active_request(monkeypatch, tmp_path):
+    from freefall.act import backend, interrupt
+    from freefall.audio import session
+
+    monitors = []
+    requests = []
+
+    def fake_start(monitor):
+        monitors.append(monitor)
+        return monitor
+
+    async def queue(args, cfg, decider, switch, run_request, out, **kwargs):
+        assert await run_request("first")
+        assert await run_request("second")
+        return 0
+
+    async def run(brain, text):
+        requests.append(brain)
+        assert brain.cfg.max_turns == cfg.turns_for("drive")
+        if text == "second":
+            monitors[0].handle("mouse_down", None, tagged=False)
+            await asyncio.sleep(0)
+            assert brain.interrupted.is_set()
+            assert brain.executor.user_event_count() == brain.takeovers == 1
+            assert requests[0].takeovers == 0
+        return SimpleNamespace(status="done", summary="ok", timings=[])
+
+    monkeypatch.setattr(displays, "pick_display", lambda _: DisplayGeometry(1, 0, 0, 640, 480, 1, True))
+    monkeypatch.setattr(backends, "make_backend", lambda *_: SimpleNamespace(name="fixture"))
+    monkeypatch.setattr(Capturer, "start", lambda c: c)
+    monkeypatch.setattr(backend, "make_input_backend", lambda live: backend.DryRunBackend())
+    monkeypatch.setattr(interrupt.UserInputMonitor, "start", fake_start)
+    monkeypatch.setattr(interrupt.UserInputMonitor, "stop", lambda _: None)
+    monkeypatch.setattr(session, "run_continuous", queue)
+    monkeypatch.setattr(Brain, "run", run)
+    args = cli.build_parser().parse_args(["run", "--voice", "--continuous", "--live"])
+    cfg = Config(provider="fake:demo", decider="local", data_dir=str(tmp_path), runs_dir=str(tmp_path))
+    assert asyncio.run(cli._run_async(args, cfg)) == 0
+    assert len(monitors) == 1 and len(requests) == 2
