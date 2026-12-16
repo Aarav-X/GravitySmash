@@ -1564,7 +1564,12 @@ def cmd_serve(args):
     print(interpreter_line(), flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
-    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+    exit_raw = os.environ.get("FREEFALL_EXIT_WITH_APP")
+    if exit_raw not in ("0", "1"):
+        # Invalid value: warn and ignore
+        import sys
+        print(f"warning: FREEFALL_EXIT_WITH_APP=\"{exit_raw}\" is invalid, expected 0 or 1", file=sys.stderr)
+    elif exit_raw == "1":
         exit_with_app()
     from .audio import local_speech
 

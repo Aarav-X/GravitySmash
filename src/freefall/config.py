@@ -471,10 +471,20 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
                 setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
             except ConfigError:
                 # Invalid env value: keep default and warn via stderr
-                print(f"warning: {env}='{raw}' is invalid, using default", file=__import__('sys').stderr)
+                print(f"warning: {env}='{raw}' is invalid, using default", file=sys.stderr)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
+            try:
+                setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
+            except ConfigError:
+                # Invalid env value: keep default and warn via stderr
+                print(f"warning: {env}='{os.environ[env]}' is invalid, using default", file=sys.stderr)
+    # Additional validation: FREEFALL_DEXTER_URL must be a valid http/https URL
+    dexter_url = os.environ.get("FREEFALL_DEXTER_URL")
+    if dexter_url and not dexter_url.startswith(("http://", "https://")):
+        # Invalid URL: warn and clear the value
+        print(f"warning: FREEFALL_DEXTER_URL=\"{dexter_url}\" is not a valid http/https URL, using default", file=sys.stderr)
+        cfg.dexter_url = ""
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     # Path("") is the current directory. Only store notes, tasks or logs

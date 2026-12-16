@@ -170,10 +170,20 @@ def is_local(spec: str) -> bool:
 def models_root() -> Path:
     root = os.environ.get("FREEFALL_MODELS_DIR")
     if root:
-        return Path(root).expanduser()
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Freefall/models"
-    return Path.home() / ".freefall/models"
+        p = Path(root).expanduser()
+        if not p.is_dir():
+            # Invalid dir: warn and fallback to default
+            import sys
+            print(
+                f"warning: FREEFALL_MODELS_DIR=\"{root}\" is not a directory, using default",
+                file=sys.stderr,
+            )
+            root = None
+    if not root:
+        if sys.platform == "darwin":
+            return Path.home() / "Library/Application Support/Freefall/models"
+        return Path.home() / ".freefall/models"
+    return p
 
 
 def model_dir(spec: str) -> Path:
@@ -306,6 +316,12 @@ def remove(spec: str) -> None:
 def language(supported: tuple[str, ...]) -> str:
     """The user's first preferred language the model knows, else its first."""
     wanted = [os.environ.get("FREEFALL_SPEECH_LANGUAGE", "")]
+    # Validate FREEFALL_SPEECH_LANGUAGE: must be ISO 639-1 code (2-3 lowercase letters)
+    lang = wanted[0].strip().lower()
+    if lang and not (lang.isalpha() and lang == lang.lower() and 2 <= len(lang) <= 3):
+        # Invalid language code: warn and clear so fallback logic runs
+        print(f"warning: FREEFALL_SPEECH_LANGUAGE=\"{wanted[0]}\" is not a valid ISO 639-1 code, using default", file=sys.stderr)
+        wanted[0] = ""
     if sys.platform == "darwin":
         try:
             from Foundation import NSLocale
