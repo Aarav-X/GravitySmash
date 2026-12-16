@@ -100,6 +100,16 @@ struct MenuBarActivity {
 
 /// App-wide state. Settings persist in UserDefaults, history in Application
 /// Support, API keys in the Keychain (never in files).
+/// Which input channels the user wants active in the UI and global hotkey.
+enum InputPreference: String, CaseIterable {
+    case text = "Text"
+    case voice = "Voice"
+    case both = "Both"
+
+    var allowsText: Bool { self != .voice }
+    var allowsVoice: Bool { self != .text }
+}
+
 final class AppState: ObservableObject {
     static let shared = AppState()
 
@@ -166,6 +176,12 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
+    @Published var inputPreference: InputPreference {
+        didSet {
+            defaults.set(inputPreference.rawValue, forKey: "inputPreference")
+            if !inputPreference.allowsVoice && listening { stopListening() }
+        }
+    }
     // Optional per-role model overrides (Settings > Models > Action models).
     @Published var grounderProvider: String { didSet { defaults.set(grounderProvider, forKey: "grounderProvider") } }
     @Published var grounderModel: String { didSet { defaults.set(grounderModel, forKey: "grounderModel") } }
@@ -249,6 +265,7 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
+        inputPreference = InputPreference(rawValue: d.string(forKey: "inputPreference") ?? "") ?? .both
         grounderProvider = d.string(forKey: "grounderProvider") ?? "Auto"
         grounderModel = d.string(forKey: "grounderModel") ?? ""
         deciderProvider = d.string(forKey: "deciderProvider") ?? "Auto"
@@ -692,6 +709,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃Space (or tap the mic button for auto-send on pause).
     /// Uses on-device macOS Speech Recognition automatically when no OpenAI STT key is saved.
     func startListening(autoStopOnSilence: Bool = false) {
+        guard inputPreference.allowsVoice else { return }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }

@@ -199,28 +199,30 @@ struct DockBarView: View {
                 .transition(.scale.combined(with: .opacity))
             }
 
-            Button {
-                if state.live {
-                    state.setLive(false)
-                } else if state.listening {
-                    state.stopListening()
-                } else {
-                    state.startListening(autoStopOnSilence: true)
+            if state.inputPreference.allowsVoice {
+                Button {
+                    if state.live {
+                        state.setLive(false)
+                    } else if state.listening {
+                        state.stopListening()
+                    } else {
+                        state.startListening(autoStopOnSilence: true)
+                    }
+                } label: {
+                    ZStack {
+                        Circle().fill((state.listening || state.live) ? P.canopy : Color.clear)
+                        Circle().stroke((state.listening || state.live) ? Color.clear : P.canopy, lineWidth: 1.2)
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle((state.listening || state.live) ? .white : P.canopy)
+                    }
+                    .frame(width: 30, height: 30)
+                    .contentShape(Circle())
                 }
-            } label: {
-                ZStack {
-                    Circle().fill((state.listening || state.live) ? P.canopy : Color.clear)
-                    Circle().stroke((state.listening || state.live) ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle((state.listening || state.live) ? .white : P.canopy)
-                }
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
+                .buttonStyle(.plain)
+                .help(state.live ? "Stop Live" : (state.listening ? "Stop listening" : "Talk (⌃Space)"))
+                .accessibilityLabel(state.live ? "Stop Live" : (state.listening ? "Stop listening" : "Talk"))
             }
-            .buttonStyle(.plain)
-            .help(state.live ? "Stop Live" : (state.listening ? "Stop listening" : "Talk (⌃Space)"))
-            .accessibilityLabel(state.live ? "Stop Live" : (state.listening ? "Stop listening" : "Talk"))
 
             Button { state.setLive(!state.live) } label: {
                 HStack(spacing: 4) {

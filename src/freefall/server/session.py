@@ -291,11 +291,16 @@ class Session:
     async def _submit_text(self, text: str):
         if self.live is not None:
             await self.live.feed_text(text)
-        elif self.job and not self.job.done() and self.active_brain is not None:
+        elif self.job and not self.job.done() and self.active_brain is not None and not self.stopping:
             self.active_brain.steer(text)
             self.tasks.note(f"Steered: {text.strip()[:120]}", self.current)
             await self.publish_tasks()
         else:
+            if self.job and not self.job.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(self.job), timeout=1.5)
+                except (asyncio.TimeoutError, Exception):
+                    pass
             try:
                 await self.start(text)
             except ProviderError as exc:
@@ -340,12 +345,10 @@ class Session:
                             }
                         )
             case "input.audio.end":
-                if (
-                    not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
-                ):
-                    raise ValueError("missing audio or busy")
+                if not self.audio:
+                    return
+                if self.transcription and not self.transcription.done():
+                    raise ValueError("busy, previous voice request is still transcribing")
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))

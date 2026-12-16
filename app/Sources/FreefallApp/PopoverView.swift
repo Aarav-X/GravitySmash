@@ -36,7 +36,9 @@ struct PopoverView: View {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if state.inputPreference.allowsVoice {
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+            }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             Divider().overlay(P.hairline)
             permissionsSection.padding(.horizontal, 14).padding(.vertical, 10)
@@ -211,46 +213,57 @@ struct PopoverView: View {
 
     var askField: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening(autoStopOnSilence: true) } label: {
-                ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
-                    Image(systemName: "mic.fill").font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
-                }
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(Freefall.talkShortcut)")
-            TextField("Ask Freefall to do something", text: $state.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(T.body)
-                .foregroundStyle(P.ink)
-                .lineLimit(1...4)
-                .padding(.vertical, 4)
-                .focused($askFocused)
-                .accessibilityHint("Press Return to send, Shift Return for a new line")
-                .onKeyPress(keys: [.return], phases: .down) { press in
-                    if press.modifiers.contains(.shift) { return .ignored }
-                    let t = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !t.isEmpty else { return .handled }
-                    state.ask(t)
-                    return .handled
-                }
-                .onSubmit { state.ask(state.draft) }
-            if !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button { state.ask(state.draft) } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(P.canopy)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Circle())
+            if state.inputPreference.allowsVoice {
+                Button { state.listening ? state.stopListening() : state.startListening(autoStopOnSilence: true) } label: {
+                    ZStack {
+                        Circle().fill(state.listening ? P.canopy : Color.clear)
+                        Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
+                        Image(systemName: "mic.fill").font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(state.listening ? .white : P.canopy)
+                    }
+                    .frame(width: 30, height: 30)
+                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Send")
-                .accessibilityLabel("Send text")
+                .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
+                .help("Talk: hold \(Freefall.talkShortcut)")
+            }
+            if state.inputPreference.allowsText {
+                TextField("Ask Freefall to do something", text: $state.draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(T.body)
+                    .foregroundStyle(P.ink)
+                    .lineLimit(1...4)
+                    .padding(.vertical, 4)
+                    .padding(.leading, state.inputPreference.allowsVoice ? 0 : 6)
+                    .focused($askFocused)
+                    .accessibilityHint("Press Return to send, Shift Return for a new line")
+                    .onKeyPress(keys: [.return], phases: .down) { press in
+                        if press.modifiers.contains(.shift) { return .ignored }
+                        let t = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty else { return .handled }
+                        state.ask(t)
+                        return .handled
+                    }
+                    .onSubmit { state.ask(state.draft) }
+                if !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button { state.ask(state.draft) } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(P.canopy)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Send")
+                    .accessibilityLabel("Send text")
+                }
+            } else {
+                Text(state.listening ? "Listening..." : "Tap the mic or hold \(Freefall.talkShortcut) to talk")
+                    .font(T.body)
+                    .foregroundStyle(P.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
             }
         }
         .padding(.leading, 6)
@@ -306,6 +319,24 @@ struct PopoverView: View {
                 Toggle("", isOn: $state.showDockBar)
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
                     .accessibilityLabel("Floating bar above Dock")
+            }
+            .padding(.bottom, 3)
+            HStack(spacing: 8) {
+                Image(systemName: "keyboard")
+                    .font(.system(size: 11))
+                    .foregroundStyle(P.ink3)
+                Text("Input").font(T.label).foregroundStyle(P.ink)
+                Spacer()
+                Picker("", selection: $state.inputPreference) {
+                    ForEach(InputPreference.allCases, id: \.self) { pref in
+                        Text(pref.rawValue).tag(pref)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 170)
+                .accessibilityLabel("Input mode")
             }
             .padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
