@@ -319,7 +319,13 @@ def match(
         words = chord.replace("+", " ").split()
         if not words or len(words) > 5:
             return None
-        keys = parse_combo("+".join(words))
+        if "+" in chord:
+            # parse_combo owns "+"-separated chords including the trailing-"++"
+            # literal-plus syntax; the replace-roundtrip dropped a requested "+"
+            # (typed "press cmd++" produced plain cmd).
+            keys = parse_combo(chord)
+        else:
+            keys = parse_combo("+".join(words))
         if keys is None:
             return None
         return Intent("press", keys=tuple(keys))
