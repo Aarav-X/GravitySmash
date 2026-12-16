@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import socket
 import sys
 import time
 from contextlib import aclosing
@@ -1619,6 +1620,12 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    # A port outside 0-65535 reaches bind() as an OverflowError traceback, and
+    # a host that cannot be resolved reaches it as socket.gaierror: both are
+    # values the user typed, so say which one is wrong instead of crashing.
+    if not 0 <= args.port <= 65535:
+        print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
+        return 2
     print(
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
@@ -1634,6 +1641,9 @@ def cmd_serve(args):
                 f"(check with: {check}), or pass --port.",
                 file=sys.stderr,
             )
+            return 2
+        if isinstance(exc, socket.gaierror):
+            print(f"error: cannot listen on {args.host}:{args.port}: {exc.strerror or exc}", file=sys.stderr)
             return 2
         raise
     except KeyboardInterrupt:
