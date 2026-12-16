@@ -83,7 +83,7 @@ def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeyp
     assert fallback.models[0].id == "saved" and fallback.source.startswith("stale cache")
 
 
-@pytest.mark.parametrize("vendor", ["openrouter", "vercel"])
+@pytest.mark.parametrize("vendor", ["openrouter", "vercel", "requesty"])
 def test_models_cli_can_list_models_without_a_writable_cache(tmp_path, monkeypatch, capsys, vendor):
     (tmp_path / "catalog").write_text("occupied")
     config = tmp_path / "config.toml"

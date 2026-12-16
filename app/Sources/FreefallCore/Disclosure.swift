@@ -9,6 +9,7 @@ public enum Disclosure {
     public static func company(vendor: String) -> String? {
         switch vendor.lowercased() {
         case "openrouter": return "OpenRouter"
+        case "requesty": return "Requesty"
         case "openai", "openai-realtime", "realtime": return "OpenAI"
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic": return "Anthropic"

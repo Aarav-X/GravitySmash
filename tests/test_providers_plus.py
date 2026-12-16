@@ -1,4 +1,4 @@
-"""Vercel AI Gateway provider, live model catalogs and Ollama thinking off.
+"""Vercel AI Gateway and Requesty providers, live model catalogs and Ollama thinking off.
 
 Every network peer here is a fake HTTP server on 127.0.0.1; any other
 connection fails the test (`offline`)."""
@@ -390,6 +390,162 @@ def test_committed_tested_list_is_valid():
     assert all(isinstance(ids, list) for ids in data["models"].values())
 
 
+# ---------------------------------------------------------------- Requesty
+REQUESTY_KEY = "rqsty-test0000secret0000value0000"
+REQUESTY_BODY = {
+    "object": "list",
+    "data": [
+        {
+            "id": "anthropic/claude-haiku-5-5",
+            "context_window": 1000000,
+            "supports_vision": True,
+            "supports_tool_calling": True,
+            "supports_output_text": True,
+            "supports_image_generation": False,
+        },
+        {
+            "id": "deepseek/deepseek-chat",
+            "context_window": 1000000,
+            "supports_vision": False,
+            "supports_tool_calling": True,
+            "supports_output_text": True,
+        },
+        {
+            "id": "openai/gpt-4o-mini",
+            "context_window": 128000,
+            "supports_vision": True,
+            "supports_tool_calling": True,
+            "supports_output_text": True,
+        },
+        {
+            "id": "google/gemini-2.5-flash-image",
+            "context_window": 32768,
+            "supports_vision": True,
+            "supports_tool_calling": True,
+            "supports_output_text": True,
+            "supports_image_generation": True,
+        },
+        {
+            "id": "typesafe/jev-1.14.0",
+            "context_window": 8000,
+            "supports_vision": True,
+            "supports_tool_calling": True,
+            "supports_output_text": False,
+        },
+    ],
+}
+
+
+def requesty_cfg(monkeypatch, server) -> Config:
+    monkeypatch.setenv("REQUESTY_API_KEY", REQUESTY_KEY)
+    monkeypatch.setenv("FREEFALL_REQUESTY_BASE_URL", server.url + "/v1")
+    return Config()
+
+
+def test_requesty_streams_with_image_and_skips_sse_comments(offline, server, monkeypatch):
+    stream = (
+        ": REQUESTY PROCESSING\n\n"
+        f"data: {json.dumps({'choices': [{'delta': {'content': 'click 120 340'}}]})}\n\n"
+        f"data: {json.dumps({'choices': [], 'usage': {'prompt_tokens': 900, 'completion_tokens': 12}})}\n\n"
+        "data: [DONE]\n\n"
+    )
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: (200, "text/event-stream", stream.encode())
+    p = get_provider("requesty:anthropic/claude-haiku-5-5", requesty_cfg(monkeypatch, server))
+    assert collect(p, images=[FRAME]) == "click 120 340"
+    (req,) = server.requests
+    assert req["headers"]["authorization"] == f"Bearer {REQUESTY_KEY}"
+    assert req["headers"]["x-title"] == "Freefall"
+    body = req["body"]
+    assert body["model"] == "anthropic/claude-haiku-5-5" and body["stream"] is True
+    parts = body["messages"][-1]["content"]
+    assert parts[0]["type"] == "image_url" and parts[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "reasoning_effort" not in body and "tools" not in body
+    assert p.timing.input_tokens == 900 and p.timing.output_tokens == 12
+    assert offline == []
+
+
+def test_requesty_needs_a_named_model_and_a_key(monkeypatch):
+    monkeypatch.delenv("REQUESTY_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="needs a model"):
+        get_provider("requesty:", Config())
+    p = get_provider("requesty:openai/gpt-4o-mini", Config())
+    assert p.base_url == "https://router.requesty.ai/v1"
+    with pytest.raises(ProviderError, match="REQUESTY_API_KEY"):
+        collect(p)
+
+
+def test_requesty_regional_hosts_use_the_same_adapter(monkeypatch):
+    monkeypatch.setenv("FREEFALL_REQUESTY_BASE_URL", "https://router.eu.requesty.ai/v1")
+    p = get_provider("requesty:anthropic/claude-haiku-5-5", Config())
+    assert p.vendor == "requesty" and p.base_url == "https://router.eu.requesty.ai/v1"
+    monkeypatch.setenv("FREEFALL_REQUESTY_BASE_URL", "http://router.requesty.ai/v1")
+    with pytest.raises(ValueError, match="cleartext"):
+        get_provider("requesty:anthropic/claude-haiku-5-5", Config())
+
+
+def test_requesty_errors_never_carry_the_key(offline, server, monkeypatch, caplog):
+    echo = {"error": {"message": f"invalid key {REQUESTY_KEY} (Authorization: Bearer {REQUESTY_KEY})", "type": "auth"}}
+    server.routes[("POST", "/v1/chat/completions")] = lambda body: (403, "application/json", json.dumps(echo).encode())
+    p = get_provider("requesty:openai/gpt-4o-mini", requesty_cfg(monkeypatch, server))
+    with pytest.raises(ProviderError) as exc:
+        collect(p)
+    assert REQUESTY_KEY not in str(exc.value) and "403" in str(exc.value)
+    assert REQUESTY_KEY not in caplog.text
+
+
+def test_requesty_catalog_keeps_models_that_take_images_and_call_tools(offline, server, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("FREEFALL_REQUESTY_BASE_URL", server.url + "/v1")
+    monkeypatch.setenv("REQUESTY_API_KEY", REQUESTY_KEY)
+    server.routes[("GET", "/v1/models")] = lambda _: (200, "application/json", json.dumps(REQUESTY_BODY).encode())
+    cfg = Config(data_dir=str(tmp_path))
+    cat = catalog.load("requesty", cfg)
+    assert [m.id for m in cat.models] == ["anthropic/claude-haiku-5-5", "deepseek/deepseek-chat", "openai/gpt-4o-mini"]
+    assert [m.id for m in cat.filtered(vision=True, tools=True)] == ["anthropic/claude-haiku-5-5", "openai/gpt-4o-mini"]
+    assert cat.models[0].context == 1000000 and not any(m.tested for m in cat.models)
+    (req,) = server.requests
+    assert req["method"] == "GET" and req["body"] is None
+    assert "authorization" not in {k.lower() for k in req["headers"]} and REQUESTY_KEY not in json.dumps(req)
+    conf = tmp_path / "c.toml"
+    conf.write_text(f'data_dir = "{tmp_path.as_posix()}"\n')
+    assert main(["models", "--config", str(conf), "--provider", "requesty", "--vision", "--tools"]) == 0
+    out = capsys.readouterr().out
+    assert "requesty:anthropic/claude-haiku-5-5" in out and "requesty:deepseek/deepseek-chat" not in out
+    assert "2 of 3" in out
+    assert offline == []
+
+
+def test_doctor_lists_the_requesty_key_by_name_only(monkeypatch, capsys):
+    from freefall import cli
+
+    monkeypatch.setenv("REQUESTY_API_KEY", REQUESTY_KEY)
+    monkeypatch.setattr(cli, "_perm_checks", lambda: [])
+    monkeypatch.setattr(cli, "app_selection", lambda *a, **k: (None, None))
+
+    async def no_local(cfg):
+        return []
+
+    monkeypatch.setattr(cli, "_local_servers", no_local)
+    monkeypatch.setattr(cli, "_port_open", lambda *a: False)
+    monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("off", None))
+    monkeypatch.setattr(cli, "voice_check", lambda cfg: ("fake", None))
+    monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("none", None))
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
+    monkeypatch.setattr(cli, "load_config", lambda *a, **k: Config(provider="requesty:anthropic/claude-haiku-5-5"))
+    assert main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "requesty" in out and "found in $REQUESTY_API_KEY" in out and REQUESTY_KEY not in out
+
+
+def test_requesty_key_shape_is_redacted_and_completion_ids_are_kept():
+    from freefall.redact import redact
+
+    assert redact("bad key rqsty-AbCdEf0123456789xyz here") == "bad key [redacted] here"
+    assert (
+        redact("id rqsty-cmpl-cca62e32-2658-4ba5-ad77-8408be02987b")
+        == "id rqsty-cmpl-cca62e32-2658-4ba5-ad77-8408be02987b"
+    )
+
+
 # ------------------------------------------------------------------ Ollama
 def ollama_cfg(server, tmp_path, think_toml: str = "") -> Config:
     conf = tmp_path / "c.toml"
@@ -495,7 +651,12 @@ def test_reasoning_effort_reaches_openai_compatible_servers():
 
 def test_reasoning_effort_is_never_sent_to_hosted_routers():
     cfg = Config(reasoning_effort="high")
-    for spec in ("openrouter:qwen/qwen3-vl-8b", "deepseek:deepseek-flash", "vercel:openai/gpt-5"):
+    for spec in (
+        "openrouter:qwen/qwen3-vl-8b",
+        "deepseek:deepseek-flash",
+        "vercel:openai/gpt-5",
+        "requesty:anthropic/claude-haiku-5-5",
+    ):
         p = get_provider(spec, cfg)
         body = (
             p.request([Message("user", "hi")], [], [], 10)

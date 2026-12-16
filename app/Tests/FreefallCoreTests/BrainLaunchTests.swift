@@ -10,8 +10,10 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
-        #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+        #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "REQUESTY_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+                                            "GEMINI_API_KEY", "DEEPSEEK_API_KEY"])
+        #expect(BrainLaunch.spec(provider: "Requesty", model: "") == "requesty:anthropic/claude-haiku-5-5")
+        #expect(BrainLaunch.spec(provider: "Requesty", model: "openai/gpt-4o-mini") == "requesty:openai/gpt-4o-mini")
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }

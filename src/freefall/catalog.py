@@ -1,4 +1,4 @@
-"""Live model catalogs (OpenRouter, Vercel AI Gateway) filtered to models that
+"""Live model catalogs (OpenRouter, Vercel AI Gateway, Requesty) filtered to models that
 can drive Freefall: they take images and call tools.
 
 The catalog request is a plain GET of the public model list: no key, no
@@ -29,7 +29,7 @@ import httpx
 
 from .config import Config
 
-CATALOG_VENDORS = ("openrouter", "vercel")
+CATALOG_VENDORS = ("openrouter", "vercel", "requesty")
 TTL_S = 24 * 3600
 TIMEOUT = httpx.Timeout(15.0)
 USER_AGENT = "freefall-catalog/1"
@@ -102,7 +102,24 @@ def _vercel(entry: dict[str, Any]) -> Model | None:
     )
 
 
-PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {"openrouter": _openrouter, "vercel": _vercel}
+def _requesty(entry: dict[str, Any]) -> Model | None:
+    # Image generators answer with pictures, not command lines, so they are not offered.
+    if entry.get("supports_output_text") is False or entry.get("supports_image_generation") is True:
+        return None
+    return Model(
+        id=str(entry["id"]),
+        name=str(entry["id"]),
+        vision=entry.get("supports_vision") is True,
+        tools=entry.get("supports_tool_calling") is True,
+        context=int(entry.get("context_window") or 0),
+    )
+
+
+PARSERS: dict[str, Callable[[dict[str, Any]], Model | None]] = {
+    "openrouter": _openrouter,
+    "vercel": _vercel,
+    "requesty": _requesty,
+}
 
 
 def parse(vendor: str, body: Any) -> list[Model]:

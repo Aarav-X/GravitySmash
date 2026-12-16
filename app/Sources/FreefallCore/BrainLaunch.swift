@@ -43,6 +43,8 @@ public enum BrainLaunch {
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
                  defaultModel: "google/gemini-3.1-flash-lite", keyHint: "One key for many models: openrouter.ai/keys"),
+        Provider(name: "Requesty", vendor: "requesty", keyAccount: "REQUESTY_API_KEY",
+                 defaultModel: "anthropic/claude-haiku-5-5", keyHint: "One key for many models: app.requesty.ai/api-keys"),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
                  defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
