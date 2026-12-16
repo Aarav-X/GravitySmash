@@ -388,8 +388,9 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let savedProvider = d.string(forKey: "provider") ?? "OpenAI"
+        provider = savedProvider
+        model = BrainLaunch.provider(named: savedProvider).resolvedModel(d.string(forKey: "model"))
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -683,6 +684,22 @@ final class AppState: ObservableObject {
     /// Applies a provider or model change; replaced in tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
+    /// The selection the Mac app will actually use if this provider is picked.
+    func modelForProvider(_ name: String, restoring previous: String? = nil) -> String {
+        let option = BrainLaunch.provider(named: name)
+        if option.name == "Demo" { return option.defaultModel }
+        let saved = name == provider ? model : defaults.string(forKey: "lastModel." + option.vendor)
+        return option.resolvedModel(previous ?? saved)
+    }
+
+    func selectProvider(_ name: String, restoring previous: String? = nil) {
+        // On upgrade the current choice is stored only in the old provider/model pair.
+        if provider != name { defaults.set(model, forKey: "lastModel." + BrainLaunch.provider(named: provider).vendor) }
+        let next = modelForProvider(name, restoring: previous)
+        provider = name
+        model = next
+    }
+
     /// Onboarding's model cards. On Run onboarding again while connected, the
     /// running brain and session switch to the new model at once, so frames
     /// never keep going to the old company while the menu bar names the new
@@ -691,12 +708,7 @@ final class AppState: ObservableObject {
     func chooseModel(_ name: String) {
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
         guard provider != name else { return }
-        if name == "Demo" {
-            useDemoModel()
-        } else {
-            provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
-        }
+        selectProvider(name)
         applyBrainSettings()
     }
 
@@ -847,8 +859,7 @@ final class AppState: ObservableObject {
 
     /// Onboarding's "Use the Demo model": the scripted model, no key, no network.
     func useDemoModel() {
-        provider = "Demo"
-        model = BrainLaunch.provider(named: "Demo").defaultModel
+        selectProvider("Demo")
     }
 
     /// A safe first run: a dry-run session (nothing is posted to any app) with
