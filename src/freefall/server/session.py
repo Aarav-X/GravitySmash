@@ -12,6 +12,7 @@ from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict
 from io import BytesIO
+from typing import Protocol
 
 from PIL import Image
 
@@ -35,6 +36,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
+from .tutorial import Tutorial
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -48,6 +50,18 @@ WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+
+
+class FrameActivity(Protocol):
+    """One user-visible session job observing changes in the existing capture scope."""
+
+    def changed(self, frame: Frame | None) -> None:
+        """Keep the latest change. None invalidates the previous view after a guard refusal."""
+        ...
+
+    async def stopped(self) -> None:
+        """Acknowledge a user or privacy stop, including a stop before the job first ran."""
+        ...
 
 
 class LiveStartError(ValueError):
@@ -247,6 +261,7 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        self.frame_activity: FrameActivity | None = None
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -283,6 +298,7 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.tutorial_audio: tuple[Tutorial, int] | None = None
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
@@ -406,6 +422,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"tutorial": True} if self.tutorial_available() else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
@@ -447,6 +464,8 @@ class Session:
                 self.audio_overflow = True
                 return
             self.audio.extend(payload)
+            if self.tutorial and self.tutorial_audio is None:
+                self.tutorial_audio = (self.tutorial, self.tutorial.visit)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -467,6 +486,8 @@ class Session:
                 im.load()
                 w, h = im.size
         if self.frame_guard is not None and not self.frame_guard(payload):
+            if self.frame_activity:
+                self.frame_activity.changed(None)
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
             # (the capture region changed) needs fresh window rects.
@@ -486,7 +507,7 @@ class Session:
         if self.cfg.ring_size:
             self._validated_jpeg = (payload, w, h)
         prev = self.ring.newest()
-        self.ring.push(
+        frame = self.ring.push(
             Frame(
                 payload,
                 w,
@@ -497,11 +518,55 @@ class Session:
             ),
             seq=seq,
         )
+        if self.frame_activity and frame.changed:
+            self.frame_activity.changed(frame)
 
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    @property
+    def tutorial(self) -> Tutorial | None:
+        return self.frame_activity if isinstance(self.frame_activity, Tutorial) else None
+
+    def tutorial_available(self):
+        return not self.local and self.mode == "guide" and {"tutorial", "draw"} <= self.capabilities
+
+    async def tutorial_control(self, data):
+        key, action = data.get("id"), data.get("action")
+        if not self.tutorial_available() or not isinstance(key, str) or not 1 <= len(key) <= 64:
+            raise ValueError("invalid walkthrough")
+        if action == "start":
+            request = data.get("request")
+            if (
+                set(data) != {"id", "action", "request"}
+                or not isinstance(request, str)
+                or not 1 <= len(request) <= 1024
+                or not request.strip()
+            ):
+                raise ValueError("invalid walkthrough request")
+            if self.tutorial and self.tutorial.key == key:
+                return
+            if not self.can_start_frame_activity():
+                await self.emit(
+                    "tutorial.state",
+                    id=key,
+                    state="error",
+                    text="Finish the current activity and check screen sharing first.",
+                )
+                return
+            lesson = Tutorial(self, key)
+            self.frame_activity = lesson
+            self.job = asyncio.create_task(lesson.run(request))
+            return
+        if set(data) != {"id", "action"} or action not in ("next", "back", "stop"):
+            raise ValueError("invalid walkthrough control")
+        if self.tutorial and self.tutorial.key == key:
+            if action == "stop":
+                await self.stop()
+            else:
+                self.tutorial.navigate(action)
+
+    async def listen(self, pcm, *, tutorial=None):
         try:
             failure = None
             # Silence is never transcribed (nor sent to a cloud speech service).
@@ -509,6 +574,8 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if tutorial is not None and self.tutorial is not tutorial[0]:
+                return  # a late walkthrough transcript must never become a task
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -518,6 +585,16 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
+                return
+            if tutorial is not None:
+                owner, visit = tutorial
+                if owner.visit != visit:
+                    return  # already advanced while we were transcribing
+                action = text.casefold().strip(" .!?,")
+                if action in ("next", "back"):
+                    owner.navigate(action)
+                else:
+                    await owner.report("hint", "Say next, back or stop.")
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -559,6 +636,8 @@ class Session:
         if not isinstance(d, dict):
             raise ValueError("invalid event data")
         match event["type"]:
+            case "tutorial.control":
+                await self.tutorial_control(d)
             case "media.frame.meta":
                 if type(d["seq"]) is not int or (
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
@@ -586,6 +665,7 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                tutorial, self.tutorial_audio = self.tutorial_audio, None
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.audio.clear()
@@ -609,7 +689,10 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                pcm = bytes(self.audio)
+                self.transcription = asyncio.create_task(
+                    self.listen(pcm, tutorial=tutorial) if tutorial else self.listen(pcm)
+                )
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -860,8 +943,24 @@ class Session:
         del self._history[:-TASK_HISTORY]
 
     def turn_busy(self):
-        """True while a planner task or a Live `act` owns the single turn."""
-        return self.stopping or self.acting or (self.job is not None and not self.job.done())
+        """True while a session job or Live `act` owns the single turn."""
+        return (
+            self.stopping
+            or self.acting
+            or self.frame_activity is not None
+            or (self.job is not None and not self.job.done())
+        )
+
+    def can_start_frame_activity(self) -> bool:
+        return not (
+            self.local
+            or self.turn_busy()
+            or self.live is not None
+            or self.audio
+            or (self.transcription and not self.transcription.done())
+            or self.guard_tripped()
+            or (self.capture_mode == "app" and not self.target_app)
+        )
 
     def idle(self):
         if self.turn_busy():
@@ -1087,6 +1186,9 @@ class Session:
 
         if self.live is not None or self.guard_tripped():
             return
+        if self.frame_activity:
+            await self.emit("live.state", on=False, error="Stop the current screen activity before starting Live.")
+            return
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1257,8 +1359,10 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         try:
+            activity, self.frame_activity = self.frame_activity, None
             cancelled = []
             self.audio.clear()
+            self.tutorial_audio = None
             self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
@@ -1277,6 +1381,8 @@ class Session:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None
+            if activity and (notify or self.guard_tripped()):
+                await activity.stopped()
         finally:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.

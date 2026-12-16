@@ -25,6 +25,7 @@ public enum EventType {
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
     public static let drawEvent = "draw.event"
+    public static let tutorialControl = "tutorial.control"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -37,6 +38,7 @@ public enum EventType {
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
     public static let inkDraw = "ink.draw"
+    public static let tutorialState = "tutorial.state"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
     public static let clockReport = "clock.report"
@@ -463,6 +465,29 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 
 // MARK: - Typed payloads (brain -> client)
 
+public struct TutorialControl: Codable, Equatable, Sendable {
+    public var id: String
+    public var action: String
+    public var request: String?
+
+    public init(id: String, action: String, request: String? = nil) {
+        self.id = id
+        self.action = action
+        self.request = request
+    }
+}
+
+public struct TutorialState: Codable, Equatable, Sendable {
+    public var id: String
+    public var state: String
+    public var text: String
+    public var number: Int?
+    public var total: Int?
+    public var frame_seq: UInt32?
+    public var x: Int?
+    public var y: Int?
+}
+
 public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
     public var session: String
@@ -471,6 +496,7 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    public var tutorial: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

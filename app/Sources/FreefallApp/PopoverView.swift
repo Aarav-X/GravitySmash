@@ -23,6 +23,9 @@ struct PopoverView: View {
             }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if state.mode == .guide && !state.live {
+                tutorialControls.padding(.horizontal, 14).padding(.top, 6)
+            }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -146,6 +149,7 @@ struct PopoverView: View {
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
+                .disabled(state.tutorial != nil)
                 .onSubmit { state.ask(state.draft) }
         }
         .padding(.leading, 6)
@@ -163,8 +167,10 @@ struct PopoverView: View {
             Keycap(text: state.companion.talk.display)
             Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
-            Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-                .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+            if state.tutorial == nil {
+                Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                    .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
@@ -215,7 +221,7 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            liveToggle.disabled(state.tutorial != nil).padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

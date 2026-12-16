@@ -74,6 +74,29 @@ struct CompanionRecoveryTests {
         #expect(state.answerIsProblem && state.answer?.contains("connected to the brain again") == true)
     }
 
+    @Test func losingTheConnectionEndsTheWalkthroughAndKeepsTheRecoveryNotice() throws {
+        let (state, _, _) = app()
+        state.scheduleReconnect = { _, _ in }  // inspect the notice before the retry
+        var config = SessionConfig()
+        config.mode = .guide
+        let s = ClientSession(config: config, overlay: state.overlay)
+        state.session = s
+        state.wire(s)
+        state.status = .connected
+        s.tutorialID = "lesson"
+        s.events.tutorial(TutorialState(id: "lesson", state: "planning", text: "Planning"))
+        state.overlay.model.say("Planning")
+        #expect(state.tutorial != nil)
+
+        s.connectionClosed("The network connection was lost.")
+
+        #expect(s.tutorialID == nil && state.tutorial == nil)
+        #expect(state.reconnectAttempt == 1)
+        let notice = try #require(state.overlay.model.bubble)
+        #expect(notice.text.contains("The network connection was lost."))
+        #expect(notice.text == state.answer)
+    }
+
     @Test func aSessionRefusedBeforeItOpenedDoesNotLoop() {
         let (state, starts, _) = app()
         let s = session(state)

@@ -94,6 +94,7 @@ public struct SessionEvents {
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
+    public var tutorial: (TutorialState?) -> Void = { _ in }
     public init() {}
 }
 
@@ -151,6 +152,9 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    public private(set) var supportsTutorial = false
+    var tutorialID: String?
+    var tutorialTicket: UUID?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -214,6 +218,7 @@ public final class ClientSession {
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
     func escapePressed() {
+        tutorialAction("stop")
         stopSpeaking()
         overlay?.model.clearInk()
         overlay?.drawing.store.clear(byUser: true)
@@ -224,6 +229,7 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("draw")
+            if config.mode == .guide && config.captureEnabled { c.append("tutorial") }
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
         return c
@@ -239,10 +245,7 @@ public final class ClientSession {
             guard let self, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
-        connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
-        }
+        connection.onClose = { [weak self] why in self?.connectionClosed(why) }
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
             let t = UserInputTap(clock: clock)
@@ -277,7 +280,16 @@ public final class ClientSession {
         installCrashRelease()
     }
 
+    func connectionClosed(_ why: String) {
+        // The companion replaces the lesson bubble with a recovery notice.
+        // Finish the lesson first so close() leaves that notice on screen.
+        clearTutorial()
+        events.disconnected(why)
+        close()
+    }
+
     public func close() {
+        clearTutorial()
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -533,6 +545,10 @@ public final class ClientSession {
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
         lastCaptureFailure = nil
+        if tutorialID != nil, let latest, latest != f.mapping {
+            tutorialTicket = nil
+            overlay?.model.clearTutorialPoint()
+        }
         connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
@@ -659,6 +675,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                supportsTutorial = config.mode == .guide && c.tutorial == true
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -693,6 +710,8 @@ public final class ClientSession {
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
+        case EventType.tutorialState:
+            if let update = try? env.payload(TutorialState.self) { showTutorial(update) }
         case EventType.say:
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
@@ -1112,6 +1131,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            clearTutorial()
             voice.flush()
             escapePressed()
         }

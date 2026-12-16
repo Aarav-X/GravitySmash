@@ -182,6 +182,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<RoutineStep>(&s, "RoutineStep");
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
+    check::<TutorialControl>(&s, "TutorialControl");
 }
 
 #[test]
@@ -190,6 +191,7 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<SafetyEvent>(&s, "SafetyEvent");
     check::<ClockReport>(&s, "ClockReport");
     check::<InkDraw>(&s, "InkDraw");
+    check::<TutorialState>(&s, "TutorialState");
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
@@ -212,6 +214,16 @@ fn unknown_fields_and_wrong_directions_are_refused() {
             task_id: TaskId::Str("7".into())
         })
     );
+}
+
+#[test]
+fn tutorial_navigation_cannot_carry_a_new_request() {
+    let kind = "tutorial.control";
+    assert!(ClientEvent::decode(kind, json!({"id":"t1","action":"start"})).is_err());
+    for action in ["next", "back", "stop"] {
+        assert!(ClientEvent::decode(kind, json!({"id":"t1","action":action})).is_ok());
+        assert!(ClientEvent::decode(kind, json!({"id":"t1","action":action,"request":"help"})).is_err());
+    }
 }
 
 #[test]
