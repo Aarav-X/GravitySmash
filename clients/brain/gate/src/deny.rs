@@ -124,6 +124,7 @@ struct Normalizer {
     ansi_c: Regex,
     ansi_c_escape: Regex,
     ansi_c_keep: Regex,
+    brace: Regex,
     quoted: Regex,
     cmd_quote_caret: Regex,
     escape: Regex,
@@ -141,6 +142,7 @@ fn normalizer() -> &'static Normalizer {
         ansi_c_escape: Regex::new(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})").unwrap(),
         // Python: _ANSI_C_KEEP.fullmatch(ch) with [\w./-].
         ansi_c_keep: Regex::new(&format!(r"\A[{WORD}./\-]\z")).unwrap(),
+        brace: Regex::new(r"\{([^{}\r\n,]+(?:,[^{}\r\n,]+)+)\}").unwrap(),
         // Python: (/[cCkK]\s*+")\^ (cmd /c "^del x": cmd strips the quotes,
         // then reads the ^ as an escape).
         cmd_quote_caret: Regex::new(&format!(r#"(/[cCkK][{SPACE}]*")\^"#)).unwrap(),
@@ -185,6 +187,20 @@ pub fn normalize_for_deny(text: &str) -> String {
         match body.find('\0') {
             Some(i) => body[..i].to_string(),
             None => body,
+        }
+    });
+    // Bash brace expansion: {rm,-rf} becomes the two words rm -rf.
+    let out = n.brace.replace_all(&out, |c: &Captures| {
+        let inner = &c[1];
+        if inner.split(',').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '/' | '-' | '='))
+        }) {
+            inner.replace(',', " ")
+        } else {
+            c[0].to_string()
         }
     });
     let out = n.quoted.replace_all(&out, |c: &Captures| {

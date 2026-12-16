@@ -395,6 +395,8 @@ _ANSI_C_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})")
 
 
 _ANSI_C_KEEP = re.compile(r"[\w./-]")
+_BRACE_GROUP = re.compile(r"\{([^{}\r\n,]+(?:,[^{}\r\n,]+)+)\}")
+_BRACE_ITEM = re.compile(r"[\w./=-]+")
 
 
 def _ansi_c_char(m: re.Match) -> str:
@@ -405,6 +407,13 @@ def _ansi_c_char(m: re.Match) -> str:
     _ansi_c_body cuts the string there."""
     ch = chr(int(m.group(1), 16) if m.group(1) else int(m.group(2), 8))
     return ch if ch == "\0" or _ANSI_C_KEEP.fullmatch(ch) else "_"
+
+
+def _brace_group(m: re.Match) -> str:
+    parts = m.group(1).split(",")
+    if all(_BRACE_ITEM.fullmatch(part) for part in parts):
+        return " ".join(parts)
+    return m.group(0)
 
 
 def _ansi_c_body(m: re.Match) -> str:
@@ -435,6 +444,8 @@ def normalize_for_deny(text: str) -> str:
     # also reads hex and octal escapes: $'\x73h' and $'\163h' run sh. An
     # escape that decodes to anything else ($'\x0a', $'\x3b') is "_".
     out = _ANSI_C.sub(_ansi_c_body, out)
+    # Bash brace expansion: {rm,-rf} becomes the two words rm -rf.
+    out = _BRACE_GROUP.sub(_brace_group, out)
     out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
     # The shell drops a backslash before a letter or digit: s\udo runs sudo.
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
