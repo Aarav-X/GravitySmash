@@ -18,6 +18,6 @@ pub const WINDOWS_DENY_TEXT: &str = r#"(?:^|[;&|({'\r\n"]|(?:(?:\b(?:cmd|powersh
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+          | (?:powershell|pwsh)(?:\.exe)?\s++(?:(?![-/]e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?\s)[-/](?:(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)\s++(?:\"[^\"\r\n]*+\"|'[^'\r\n]*+'|[^\s;&|()<>\"'/-][^\s;&|()<>\"']*+)|[\w:]++)\s++)*+[-/]e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?\s
         )
       | =\s*+(?:invoke-expression|iex)(?=[\s(])"#;

@@ -217,6 +217,20 @@ _WIN_SHELL = (
     r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
     rf"(?:(?:\s*+[/-](?!{_WIN_COMMANDS})[\w:]++)++\s*+|(?:\s*+[/-][\w:]++)++\s++|\s++))"
 )
+# PowerShell with an encoded command, which nobody can read before it runs.
+# PowerShell takes the switch in any shortened form (-e, -ec, -en ...
+# -encodedcommand) and with a slash, after other switches; some of those have
+# a value (`-ExecutionPolicy Bypass -enc x`, `-w hidden -nop -enc x`). Only
+# those take one here: in `-NoProfile build.ps1 -e prod` and `-File build.ps1
+# -e prod` the -e belongs to the script.
+_PS_ENCODED = r"[-/]e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?\s"
+_PS_VALUED = (
+    r"(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)"
+    r"""\s++(?:\"[^\"\r\n]*+\"|'[^'\r\n]*+'|[^\s;&|()<>\"'/-][^\s;&|()<>\"']*+)"""
+)
+_PS_RUNS_ENCODED = (
+    rf"(?:powershell|pwsh)(?:\.exe)?\s++(?:(?!{_PS_ENCODED})[-/](?:{_PS_VALUED}|[\w:]++)\s++)*+{_PS_ENCODED}"
+)
 WINDOWS_DENY_TEXT = re.compile(
     rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})\s*+"""
     r"""
@@ -233,7 +247,9 @@ WINDOWS_DENY_TEXT = re.compile(
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+          | """
+    + _PS_RUNS_ENCODED
+    + r"""
         )
       | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
