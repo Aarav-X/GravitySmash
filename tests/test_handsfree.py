@@ -43,6 +43,50 @@ def test_pause_submits_each_request_until_turned_off():
     asyncio.run(check())
 
 
+def test_arming_handsfree_discards_early_push_to_talk_transcription(monkeypatch):
+    async def check():
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        requests = iter(["open Calculator", "open Calendar"])
+
+        async def transcribe(pcm, rate):
+            if not started.is_set():
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return next(requests)
+
+        recognizer = AsyncMock()
+        recognizer.transcribe.side_effect = transcribe
+        monkeypatch.setattr("freefall.server.session.make_stt", lambda *args: recognizer)
+        async with client(capabilities=["audio.handsfree"]) as (ws, session):
+            session.cfg.stt_early = "on"
+            phrase = [VOICE] * 12 + [QUIET] * 20
+            await audio(ws, phrase)  # pause before releasing push-to-talk
+            await asyncio.wait_for(started.wait(), 2)
+            await send(ws, "input.audio.handsfree", on=True)
+            await asyncio.wait_for(cancelled.wait(), 2)
+            assert not session.audio and session.early is None and not session.tasks.list()
+
+            async def expect_open(app):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == f'open "{app}"'
+                await ack(ws, cmd)
+                await until(ws, "task.updated", title=f"open {app}", state="done")
+
+            await audio(ws, phrase)
+            await expect_open("Calculator")
+            await send(ws, "input.audio.handsfree", on=False)
+            await audio(ws, phrase)
+            await send(ws, "input.audio.end")
+            await expect_open("Calendar")
+            assert recognizer.transcribe.await_count == 3
+
+    asyncio.run(check())
+
+
 def test_off_cancels_an_inflight_transcription(monkeypatch):
     async def check():
         s = Session(Config())
