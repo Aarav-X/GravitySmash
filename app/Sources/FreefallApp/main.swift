@@ -388,9 +388,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func show(_ name: String) {
         popover.performClose(nil)
+        // Activate FIRST, then order the window front. Freefall is an
+        // LSUIElement (menu-bar accessory) app: ordering a window front
+        // while another app is frontmost can leave it behind that app, so
+        // an onboarding/disclosure window (and the macOS permission prompts
+        // it triggers) may never surface for the user to accept. Activating
+        // first makes the window reliably visible and key.
+        NSApp.activate(ignoringOtherApps: true)
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
             return
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
@@ -401,7 +407,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         w.center()
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 }
 

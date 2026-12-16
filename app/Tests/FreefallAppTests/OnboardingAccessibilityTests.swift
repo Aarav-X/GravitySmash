@@ -144,3 +144,28 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(labels.contains("Add Anthropic key"))
     #expect(!labels.contains { $0.hasPrefix("Use Claude") })
 }
+
+// MARK: - Window surfacing (access prompt must reach the user)
+
+/// Freefall is an LSUIElement (menu-bar accessory) app. `AppDelegate.show`
+/// must activate the app BEFORE ordering its window front, or the window
+/// (onboarding/disclosure, and the macOS permission prompts it triggers)
+/// can stay behind the previously frontmost app and the user never sees
+/// the prompt to accept. Window ordering itself needs a live WindowServer,
+/// so this pins the source order in `show(_:)` against regression.
+@Test func showActivatesBeforeOrderingFront() throws {
+    // Tests run from the package root (app/); main.swift is under Sources.
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // FreefallAppTests
+        .deletingLastPathComponent()  // Tests
+        .deletingLastPathComponent()  // app
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
+    guard let showStart = src.range(of: "func show(_ name: String)") else {
+        Issue.record("show(_:) not found in main.swift")
+        return
+    }
+    let body = String(src[showStart.lowerBound...])
+    let activate = try #require(body.firstRange(of: "NSApp.activate(ignoringOtherApps: true)"))
+    let orderFront = try #require(body.firstRange(of: "makeKeyAndOrderFront(nil)"))
+    #expect(activate.lowerBound < orderFront.lowerBound)
+}
