@@ -47,6 +47,12 @@ def unique(pairs):
     return result
 
 
+def finite(text):
+    value = float(text)
+    require(math.isfinite(value))
+    return value
+
+
 def require(test):
     if not test:
         raise ValueError("unrecognized or inconsistent benchmark data")
@@ -143,6 +149,7 @@ def summary(data, fixture_ids=False):
     require(seen)
     clean = dict(
         format=kind,
+        reproduction="synthetic_fixture_ids" if fixture_ids else "aggregate_only",
         clock=clock,
         attempted=len(seen),
         passed=counts["passed"],
@@ -158,32 +165,45 @@ def summary(data, fixture_ids=False):
     return dict(schema="benchmark-summary-v1", summary=clean, summary_sha256=hashlib.sha256(encoded(clean)).hexdigest())
 
 
-def export(source, dest, fixture_ids=False):
+def derive(source, fixture_ids=False):
     require(source.is_file() and not source.is_symlink() and source.stat().st_size <= 32 * 1024 * 1024)
     with source.open(encoding="utf-8") as src:
-        data = json.load(src, object_pairs_hook=unique)
-    payload = encoded(summary(data, fixture_ids))
+        data = json.load(src, object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
+    return summary(data, fixture_ids)
+
+
+def export(source, dest, fixture_ids=False):
+    payload = encoded(derive(source, fixture_ids))
     # Create a private file beside its destination. Hard-link publication
     # fails if that name already exists, without following or replacing it.
     with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
         stage = Path(scratch) / "summary.json"
         stage.write_bytes(payload)
         os.link(stage, dest)
+    return hashlib.sha256(payload).hexdigest()
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("report", type=Path)
-    p.add_argument("--out", type=Path, required=True)
+    action = p.add_mutually_exclusive_group(required=True)
+    action.add_argument("--out", type=Path)
+    action.add_argument("--match", metavar="SUMMARY_SHA256", help="check one candidate locally without writing")
     p.add_argument(
         "--fixture-ids", action="store_true", help="include built-in synthetic speed scenario IDs, runs and seed"
     )
     args = p.parse_args(argv)
     try:
-        export(args.report, args.out, args.fixture_ids)
+        if args.match is not None:
+            require(len(args.match) == 64 and set(args.match) <= set("0123456789abcdef"))
+            matches = derive(args.report, args.fixture_ids)["summary_sha256"] == args.match
+            print("Summary matches." if matches else "Different summary.")
+            return int(not matches)
+        digest = export(args.report, args.out, args.fixture_ids)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         p.error("export refused: check report type, integrity and that the destination is new")
-    print("Local summary created. Review the counts and timing before sharing.")
+    print(f"One local JSON file created. File SHA-256 {digest}.")
+    print("Paths, free text, commands and media omitted. Review counts, timing and any fixture IDs before sharing.")
     return 0
 
 

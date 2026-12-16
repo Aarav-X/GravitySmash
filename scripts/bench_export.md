@@ -23,6 +23,25 @@ audio are never copied. Aggregation combines all groups, so keep one
 condition per file if a comparison is intended. No tool can infer whether
 a user considers even a count or timing sensitive.
 
+## Locate an example in a known public fixture
+
+Copy `summary_sha256` from a shared summary and check an explicitly chosen
+candidate with the same export options. For the example above:
+
+```sh
+python scripts/bench_export.py benchmarks/speed-baseline.json --fixture-ids --match "$SUMMARY_SHA256"
+```
+
+The check writes nothing. Exit 0 means the derived fields match, exit 1
+means they differ. Multiple inputs may have the same summary. Verify the
+published commit, seed and the scenario/run pairs in `failed_fixture_runs`
+before reproducing the case. An `aggregate_only` summary cannot locate a
+particular trial. The file SHA-256 printed when writing an export covers
+the entire exported JSON, including its wrapper. It differs from the
+summary digest used for matching.
+
+## Scope
+
 - For speed, success uses the fixture result. For endpoint-only runs it
   means a detected end without an early cut. Live uses the verified outcome.
   Click uses the final trial verdict. A missing clock is not zero.

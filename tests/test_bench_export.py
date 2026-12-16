@@ -111,3 +111,41 @@ def test_one_file_only_no_unknown_fields_or_duplicate_keys(tmp_path, capsys):
             bench.main([str(path), "--out", str(out)])
     assert "private-name" not in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_match_synthetic_failure_without_copying_the_original(tmp_path, capsys):
+    source = tmp_path / "report.json"
+    dest = tmp_path / "public.json"
+    data = sample()
+    source.write_text(json.dumps(data))
+    assert bench.main([str(source), "--fixture-ids", "--out", str(dest)]) == 0
+    assert hashlib.sha256(dest.read_bytes()).hexdigest() in capsys.readouterr().out
+    card = json.loads(dest.read_bytes())
+    assert card["summary"]["reproduction"] == "synthetic_fixture_ids"
+    assert card["summary"]["failed_fixture_runs"] == [["search", 2]]
+    check = [str(source), "--fixture-ids", "--match", card["summary_sha256"]]
+    assert bench.main(check) == 0
+    data["args"]["seed"] += 1
+    source.write_text(json.dumps(data))
+    assert bench.main(check) == 1
+    assert set(tmp_path.iterdir()) == {source, dest}
+    assert "report.json" not in capsys.readouterr().out
+
+
+def test_aggregate_cannot_be_mistaken_for_a_fixture_reference(tmp_path):
+    src = tmp_path / "input"
+    src.write_text(json.dumps(sample()))
+    card = bench.derive(src)
+    assert card["summary"]["reproduction"] == "aggregate_only"
+    assert "failed_fixture_runs" not in card["summary"]
+    assert bench.main([str(src), "--fixture-ids", "--match", card["summary_sha256"]]) == 1
+    with pytest.raises(SystemExit):
+        bench.main([str(src), "--match", "not-a-digest"])
+
+
+@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity", "1e500"])
+def test_rejects_nonfinite_numbers_even_in_omitted_fields(tmp_path, invalid):
+    src = tmp_path / "input"
+    src.write_text(json.dumps(sample()).replace('"failure"', invalid))
+    with pytest.raises(ValueError):
+        bench.derive(src)
