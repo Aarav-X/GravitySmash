@@ -80,3 +80,15 @@ Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.
 Linux: `x11rb` 0.13.2, `zbus` 5.13.2 (pure Rust), `jpeg-encoder` 0.6.1 (pure
 Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
+
+## Spoken replies
+
+`say` lines print by default. Pass `--tts system` to speak them locally on
+Windows (SAPI voices) and Linux (`spd-say`, falling back to `espeak-ng`); with
+`--tts off`, no engine installed, or unset, replies stay text-only. Lines
+queue in order and are sent after `--` as one argument, never through a shell.
+Esc twice, a new request, a task stop or exit interrupts the current line and
+discards the queue; speech failures never fail a task. Everything is local OS
+speech, nothing new leaves the machine. The shared seam is
+`core/src/backend.rs` (`Speech`), exercised offline with `fakes::FakeSpeech`
+and stub engines; the Windows worker owns SAPI on its own COM thread.
