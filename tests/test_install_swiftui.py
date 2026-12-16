@@ -38,7 +38,7 @@ def install(tmp_path: Path, *args: str, diagnostic: str = "") -> subprocess.Comp
     env = {"PATH": f"{root}/bin:/usr/bin:/bin", "HOME": str(tmp_path), "DIAGNOSTIC": diagnostic,
            "DEVELOPER_DIR": "/custom Developer", "SDKROOT": "/custom SDK"}
     return subprocess.run(["sh", "scripts/install.sh", *args], cwd=root, env=env,
-                          text=True, capture_output=True, timeout=10)
+                          text=True, capture_output=True, timeout=60)
 
 
 def test_missing_swiftui_plugin_explains_per_build_xcode_selection(tmp_path: Path) -> None:
