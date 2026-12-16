@@ -168,6 +168,8 @@ ollama pull qwen3-vl:4b-instruct
   --decider local --text "Click the search field"
 ```
 
+To try another installed model, copy its full tag from `ollama list`. Run `ollama show <tag>` and look for `vision` under **Capabilities** before using it for screen commands. Pass the tag to the CLI as `--provider ollama:<tag>`.
+
 To try the same request by voice, generate a sample WAV with the built-in macOS `say` command, then pass it to Freefall. You can also use your own 16-bit mono WAV.
 
 ```bash
