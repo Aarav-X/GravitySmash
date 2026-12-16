@@ -7,7 +7,9 @@ import asyncio
 import errno
 import json
 import os
+import shutil
 import sys
+import textwrap
 import time
 from contextlib import aclosing
 from pathlib import Path
@@ -26,6 +28,55 @@ DEFAULT_PING_MODELS = {
 
 
 # --------------------------------------------------------------------- helpers
+# The narrowest terminal the report still reads on. Below this the wrap is
+# tighter than a sentence, and a hanging indent costs more than it gives.
+_REPORT_MIN_WIDTH = 24
+
+
+def report_width() -> int:
+    """How wide to print: COLUMNS when the shell sets it, the terminal's own
+    width when it has one, 80 when there is nothing to ask (a pipe, a log)."""
+    try:
+        columns = shutil.get_terminal_size((80, 24)).columns
+    except (OSError, ValueError):
+        columns = 80
+    return max(_REPORT_MIN_WIDTH, columns)
+
+
+def report_lines(text: str, first: str = "", rest: str | None = None) -> list[str]:
+    """`text` broken into lines that fit the terminal, with the continuation
+    indented under `first`. A numbered fix keeps its number on the first line
+    and its words under each other, instead of running back to the margin and
+    losing the list on a narrow window."""
+    width = report_width()
+    if first.strip() and len(first) > width - 8:
+        # The columns in front of the text are already wider than the window:
+        # put the text under them instead of letting it hang off the edge.
+        indent = "    "
+        return [first.rstrip()] + textwrap.wrap(
+            text,
+            width=width,
+            initial_indent=indent,
+            subsequent_indent=indent,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+    out = textwrap.wrap(
+        text,
+        width=width,
+        initial_indent=first,
+        subsequent_indent=rest if rest is not None else " " * len(first),
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return out or [first]
+
+
+def print_report(text: str, first: str = "", rest: str | None = None) -> None:
+    for line in report_lines(text, first, rest):
+        print(line)
+
+
 def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
     for pair in pairs or []:
         vendor, sep, env = pair.partition("=")
@@ -607,10 +658,10 @@ def _port_open(host: str, port: int) -> bool:
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
-    print("Permissions (granted to the app that runs this terminal):")
+    print_report("Permissions (granted to the app that runs this terminal):")
     perms = _perm_checks()
     for name, status, why in perms:
-        print(f"  {name:<17} {status:<14} {why}")
+        print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
     try:
         from .capture.displays import cursor_position, list_displays
 
@@ -625,7 +676,8 @@ def cmd_doctor(args) -> int:
         print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
         print(f"\nDisplays: error {exc}")
-    print("\nProvider keys (env var names only, values never printed):")
+    print()
+    print_report("Provider keys (env var names only, values never printed):")
     for vendor in (
         "openai",
         "anthropic",
@@ -639,21 +691,22 @@ def cmd_doctor(args) -> int:
     ):
         src = cfg.api_key_source(vendor)
         status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
-        print(f"  {vendor:<18} {status}")
+        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
-        print(f"  {vendor:<18} {status}")
-    print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+    print()
+    print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
     selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):
-        print(line)
+        print_report(line, rest="  ")
     brain_up = _port_open("127.0.0.1", 8765)
     if sys.platform == "win32":
         how = "start with freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
-    print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
+    print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
     failed_pings = []
     if args.ping:
         print("\nPing (tiny text requests, provider charges may apply):")
@@ -664,14 +717,14 @@ def cmd_doctor(args) -> int:
             if not ok:
                 failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
-    print(f"Pointer lane: {point_line}")
+    print_report(f"Pointer lane: {point_line}", rest="  ")
     voice_line, voice_fix = voice_check(cfg)
-    print(f"Voice (speech-to-text): {voice_line}")
+    print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
-    print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
+    print_report(f"ChatGPT plan: {plan_line}", rest="  ")
+    print_report("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
-        print(f"  {line}")
+        print_report(line, first="  ", rest="    ")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
@@ -686,13 +739,14 @@ def cmd_doctor(args) -> int:
     if plan_fix:
         fixes.append(plan_fix)
     for note in doctor_notes(cfg):
-        print(f"\nNote: {note}")
+        print()
+        print_report(f"Note: {note}", rest="  ")
     if not fixes:
         print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
     else:
         print(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):
-            print(f"  {i}. {fix}")
+            print_report(fix, first=f"  {i}. ")
     return 0
 
 
