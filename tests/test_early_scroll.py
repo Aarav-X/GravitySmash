@@ -139,6 +139,11 @@ def test_cancelled_vote_cannot_suppress_the_next_utterance(scroll):
         waiting = asyncio.Event()
         votes = []
         accepted = []
+        started = asyncio.Event()
+
+        def on_intent(value):
+            accepted.append(value)
+            started.set()
 
         async def decide(questions, *, text):
             votes.append(text)
@@ -160,7 +165,9 @@ def test_cancelled_vote_cannot_suppress_the_next_utterance(scroll):
                 if first:
                     await waiting.wait()
                 else:
-                    assert accepted == [text]  # Intent arrived before B's final.
+                    # Streaming backends can schedule the callback on its own task.
+                    await started.wait()
+                    assert accepted == [text]
                 yield bytes(16000), 16000
 
         transcripts = [text] * count + [rejected] + [text] * (count + 1)
@@ -169,7 +176,7 @@ def test_cancelled_vote_cannot_suppress_the_next_utterance(scroll):
             SimpleNamespace(decide=decide),
             partial_every_s=0,
             early_scroll=scroll,
-            on_intent=accepted.append,
+            on_intent=on_intent,
         )
         events = await pipe.run(chunks())
         assert votes == [text, rejected, text]
