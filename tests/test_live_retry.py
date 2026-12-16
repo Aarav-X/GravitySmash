@@ -1,4 +1,7 @@
-"""A previous Live disconnect cannot report an error after a same-provider retry."""
+"""A previous Live disconnect cannot report an error after a same-provider retry.
+
+Regression cases written and posted by @jiangjiangshishi123 in #1374.
+"""
 
 import asyncio
 import json
