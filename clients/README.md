@@ -84,9 +84,11 @@ Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
 ## Spoken replies
 
 `say` lines print by default. Pass `--tts system` to speak them locally on
-Windows (SAPI voices) and Linux (`spd-say`, falling back to `espeak-ng`); with
-`--tts off`, no engine installed, or unset, replies stay text-only. Lines
-queue in order and are sent after `--` as one argument, never through a shell.
+Windows (SAPI voices) and Linux (`speech-dispatcher` with per-client cancel,
+falling back to `espeak-ng`); with `--tts off`, no engine installed, or unset,
+replies stay text-only. Lines queue in order; speech-dispatcher receives
+per-client SSIP messages that `stop` cancels with `CANCEL self`, and
+`espeak-ng` receives the text as one argument after `--`, never via a shell.
 Esc twice, a new request, a task stop or exit interrupts the current line and
 discards the queue; speech failures never fail a task. Everything is local OS
 speech, nothing new leaves the machine. The shared seam is
