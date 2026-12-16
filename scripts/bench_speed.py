@@ -704,7 +704,7 @@ COLUMNS = (
 
 def frames_per_run(runs: list[dict], missing: str = "-") -> str:
     """Older runs did not count frames. Only measured runs contribute to the mean."""
-    counted = [r["model_frames"] for r in runs if "model_frames" in r]
+    counted = [r["model_frames"] for r in runs if r.get("model_frames") is not None]
     return f"{sum(counted) / len(counted):.1f}" if counted else missing
 
 
