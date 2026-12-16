@@ -20,6 +20,7 @@ help:
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
+	@echo "make check-msrv  build the clients with the rust-version the manifests promise"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
 	@echo "make clean       remove .venv and build output"
@@ -74,7 +75,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux check-msrv e2e-linux appimage-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -140,6 +141,17 @@ check-linux:
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(RUST_TOOLCHAIN))" CARGO_TARGET_DIR=clients/target/linux-check \
 		"$$($(RUSTUP) which cargo --toolchain $(RUST_TOOLCHAIN))" check --locked --manifest-path $(CLIENTS) \
 		-p freefall-linux -p freefall-client-core --target $(LINUX_TARGET) --tests
+
+# The clients promise a minimum Rust in clients/Cargo.toml (rust-version) and
+# nothing checked it: the code used let-chains (1.88) while the manifest said
+# 1.85, so that toolchain could not compile what the file promised. The number
+# is read from the manifest, so this checks the promise itself, not a copy.
+MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' $(CLIENTS))
+check-msrv:
+	$(RUSTUP) toolchain install $(MSRV) --profile minimal --no-self-update
+	RUSTC="$$($(RUSTUP) which rustc --toolchain $(MSRV))" CARGO_TARGET_DIR=clients/target/msrv \
+		"$$($(RUSTUP) which cargo --toolchain $(MSRV))" check --locked --manifest-path $(CLIENTS) \
+		--workspace --all-targets
 
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
