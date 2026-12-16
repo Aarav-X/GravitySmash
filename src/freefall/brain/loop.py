@@ -285,6 +285,7 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._dispatched_this_turn = False
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -824,6 +825,7 @@ class Brain:
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
         if cmd.verb in MUTATING:
+            self._dispatched_this_turn = True
             self._last_dispatch_t = timing.dispatched_t
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
@@ -1310,6 +1312,10 @@ class Brain:
 
     async def _settle(self) -> None:
         """Wait (bounded) until the screen shows a reaction to our last action."""
+        # Keep the timestamp for the replan watcher across turns, but only
+        # wait for a new dispatch, including one inside a pointer instruction.
+        if not self._dispatched_this_turn:
+            return
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
 
@@ -1449,6 +1455,7 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
+            self._dispatched_this_turn = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []

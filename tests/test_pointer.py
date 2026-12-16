@@ -5,6 +5,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import msgpack
 import pytest
@@ -353,6 +354,21 @@ def test_planner_point_line_runs_pointer_lines_through_the_gate():
     assert all(t.extra["verdict"] in ("allow", "confirm") for t in result.timings)
     assert [e.kind for e in backend.posted][:4] == ["mouse_move", "mouse_move", "mouse_down", "mouse_up"]
     assert "Pointer lane (available" in provider.calls[0]["messages"][0].content
+
+
+def test_done_waits_for_a_click_inside_a_point_line():
+    pointer = ScriptedPointer(["click 200 150"])
+    brain, _, _ = brain_with(pointer, 'point "Click Search"\ndone "ok"\n')
+    brain.cfg.dry_run = False
+    brain.ring.wait_change_after = AsyncMock(return_value=None)
+
+    result = asyncio.run(brain.run("search"))
+
+    assert result.status == "done" and result.verified_p == 0.9
+    assert result.timings[0].command == "click 200 150  [point 1]"
+    brain.ring.wait_change_after.assert_awaited_once_with(
+        result.timings[0].dispatched_t, brain.cfg.app_response_timeout_s
+    )
 
 
 def test_point_without_a_pointer_feeds_back_and_runs_nothing():

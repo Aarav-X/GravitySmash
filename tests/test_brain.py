@@ -149,6 +149,29 @@ def test_note_and_task_commands_update_store():
     assert brain.tasks.notes() == ["the button is blue"]
 
 
+def test_read_only_turns_do_not_restart_the_response_timeout():
+    scripts = ["click 10 10\n", "wait 1\n", "click 20 20\n", 'done "selected"\n']
+    brain, _, backend, _ = make(scripts, dry_run=False, early_done_threshold=None, max_turns=4)
+    waits = []
+
+    async def run():
+        planner = asyncio.current_task()
+
+        async def wait_change_after(t, timeout):
+            if asyncio.current_task() is planner:  # exclude per-action timing observers
+                waits.append((t, timeout))
+
+        brain.ring.wait_change_after = wait_change_after
+        return await brain.run("select two items")
+
+    result = asyncio.run(run())
+    assert result.status == "done" and result.verified_p == 0.9
+    assert _clicks(backend) == 2
+    clicks = [t.dispatched_t for t in result.timings if t.command.startswith("click ")]
+    assert waits == [(t, brain.cfg.app_response_timeout_s) for t in clicks]
+    assert brain._last_dispatch_t == clicks[-1]  # still available to the replan watcher
+
+
 def test_done_with_low_step_done_is_unverified_in_dry_run():
     brain, provider, backend, _ = make(['done "searched"\n'], decider=FakeDecider({"risk": 0, "step_done": 0.0}))
     result = asyncio.run(brain.run("t"))
