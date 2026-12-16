@@ -632,6 +632,41 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     assert sent == []
 
 
+def test_serve_says_listening_only_after_the_bind(monkeypatch):
+    # Issue 1048: a port already in use must not print listening first.
+    import socket
+    from pathlib import Path
+
+    from freefall import server
+
+    async def run(directory):
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        said = []
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), on_listening=lambda: said.append(True)))
+        try:
+            for _ in range(100):
+                if said:
+                    break
+                await asyncio.sleep(0.05)
+            assert said == [True]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        # The same port held by something else: no listening word at all.
+        held = socket.socket()
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        try:
+            with pytest.raises(OSError):
+                await server.serve("127.0.0.1", held.getsockname()[1], Config(), on_listening=lambda: said.append(True))
+            assert said == [True]
+        finally:
+            held.close()
+
+    with socket_dir() as directory:
+        asyncio.run(run(directory))
+
+
 @pytest.mark.parametrize("display", [{}, 1, {"id": True}, {"id": -1}, {"id": 2**32}])
 def test_session_create_rejects_malformed_displays(display):
     async def run():
