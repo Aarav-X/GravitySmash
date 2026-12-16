@@ -75,6 +75,24 @@ pub fn crop(src: &Bgra, origin: [f64; 2], region: [f64; 4]) -> Result<Bgra, Stri
     })
 }
 
+/// Black out `rects` (global pixels) in `img`, whose top-left pixel is the
+/// top-left of `region`: password fields, before the frame is encoded. Each
+/// rect grows to whole pixels; the part outside the frame is ignored.
+pub fn mask(img: &mut Bgra, region: [f64; 4], rects: &[[f64; 4]]) {
+    for r in rects {
+        let local = [r[0] - region[0], r[1] - region[1], r[2], r[3]];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+}
+
 /// One captured window of the target: its pixels and where they sit
 /// (global pixels, top-left), and the parts of it the plan keeps.
 pub struct Layer<'a> {
@@ -387,6 +405,35 @@ mod tests {
                 "region {region:?}"
             );
         }
+    }
+
+    #[test]
+    fn mask_blacks_out_the_rects_and_nothing_else() {
+        let white = |w: u32, h: u32| Bgra {
+            width: w,
+            height: h,
+            data: vec![255; (w * h * 4) as usize],
+        };
+        // The frame shows the region at (100, 50); the field is at (102.5, 51) .. (104.2, 52).
+        let mut img = white(8, 4);
+        mask(&mut img, [100.0, 50.0, 8.0, 4.0], &[[102.5, 51.0, 1.7, 1.0]]);
+        let black = |img: &Bgra, x: u32, y: u32| {
+            let i = ((y * img.width + x) * 4) as usize;
+            img.data[i..i + 4] == [0, 0, 0, 255]
+        };
+        let masked: Vec<(u32, u32)> = (0..4)
+            .flat_map(|y| (0..8).map(move |x| (x, y)))
+            .filter(|&(x, y)| black(&img, x, y))
+            .collect();
+        assert_eq!(masked, vec![(2, 1), (3, 1), (4, 1)], "whole pixels, outward");
+        // Partly or wholly outside the frame, and an empty rect: no panic.
+        let mut img = white(4, 4);
+        mask(
+            &mut img,
+            [0.0, 0.0, 4.0, 4.0],
+            &[[-5.0, -5.0, 6.0, 6.0], [50.0, 50.0, 5.0, 5.0], [1.0, 1.0, 0.0, 0.0]],
+        );
+        assert!(black(&img, 0, 0) && !black(&img, 1, 1) && !black(&img, 3, 3));
     }
 
     #[test]
