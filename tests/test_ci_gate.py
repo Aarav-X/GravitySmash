@@ -194,6 +194,16 @@ def test_mypy_that_could_not_run_fails_instead_of_reporting_zero(capsys):
     assert "error(s)" not in captured.out  # no clean-looking count for a run that never happened
 
 
+def test_a_mypy_killed_by_a_signal_fails(capsys):
+    """SIGTERM is reported as a negative status, which the old `> 1` check let through."""
+    counter = load_script("mypy_count")
+    code = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"
+    assert counter.main(["--", sys.executable, "-c", code]) == 1
+    captured = capsys.readouterr()
+    assert "did not run (exit -15)" in captured.err
+    assert "error(s)" not in captured.out
+
+
 def test_a_missing_mypy_fails(capsys):
     counter = load_script("mypy_count")
     assert counter.main(["--", str(ROOT / "no-such-mypy-here")]) == 1
