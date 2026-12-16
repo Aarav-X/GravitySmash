@@ -1,5 +1,9 @@
 # Freefall for Windows
 
+For the desktop dry-run preview, see [Windows setup](../../START-WINDOWS.md).
+
+## Rust command-line client
+
 The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
