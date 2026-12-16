@@ -231,8 +231,17 @@ _WIN_SHELL = (
     rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
     rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
 )
+# cmd.exe's start takes an optional title and switches before the program:
+# `start "" /b format c: /q`, `start /wait format c: /q`.
+_START_SWITCH = (
+    r"/(?:b|i|min|max|separate|shared|low|normal|high|realtime|abovenormal|belownormal|wait)\b\s++"
+    r"""|/(?:d|node|affinity)\s++(?:"[^"\r\n]*"|[^\s'"]++)\s++"""
+)
 # Start-Process (also saps and start) starts the program named after it.
-_WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
+_WIN_START = (
+    r"""\b(?:start-process|saps)(?:\s++-f\w*+)?\s++['"]?"""
+    rf"""|\bstart\b\s++(?:(?:{_START_SWITCH}|""\s++|"[^"\r\n]*"\s++|'[^'\r\n]*'\s++))*+['"]?"""
+)
 # PowerShell with an encoded command, which nobody can read before it runs:
 # -EncodedCommand in any shortened form (-e, -ec, -en ... -EncodedC), after
 # other switches and what Start-Process passes on.
