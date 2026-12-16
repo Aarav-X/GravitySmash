@@ -12,7 +12,7 @@ from ws_test_server import APP_OWNER_TOKEN
 
 from freefall.config import Config
 from freefall.server import OWNER_TOKEN_ENV, Hub, take_owner_token
-from freefall.server.session import LiveStartError, Session
+from freefall.server.session import DRIVE_REFUSED, LiveStartError, Session
 
 STRANGERS = [None, "wrong-token-" + "0" * 32, APP_OWNER_TOKEN[:-1], APP_OWNER_TOKEN + "x", 12345, ""]
 
@@ -36,10 +36,14 @@ def test_another_client_cannot_turn_confirmations_off_or_allow_drive(token):
 
 def test_another_client_asking_for_drive_at_session_create_is_refused():
     async def run():
-        # The brain closes the socket: Drive without consent (policy violation).
-        with pytest.raises(ConnectionClosed):
+        # The brain closes the socket: Drive without consent (policy violation),
+        # and says how to allow it.
+        with pytest.raises(ConnectionClosed) as closed:
             async with client("drive", owner_token=None, drive_consent=True):
                 pass
+        assert closed.value.rcvd.code == 1008
+        assert closed.value.rcvd.reason == DRIVE_REFUSED
+        assert len(DRIVE_REFUSED.encode()) <= 123
 
     asyncio.run(run())
 

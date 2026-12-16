@@ -49,6 +49,11 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Asks the person at the computer to approve a risky action the brain
+/// flagged (the summary is the brain's). None: every confirmation is answered
+/// by [`ClientConfig::confirm`].
+pub type Confirmer = Box<dyn FnMut(&str) -> bool>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -77,8 +82,12 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    confirmer: Option<Confirmer>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
+    /// One line per finished command (`cmd_id ok=… line [error]`), for the
+    /// console as the run goes; the runner drains it.
+    pub trace: Vec<String>,
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
@@ -106,7 +115,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
             log: Vec::new(),
+            trace: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
@@ -292,7 +303,12 @@ impl<T: Transport> Client<T> {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
             Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
-            Some(Incoming::Closed) => return Err("brain closed the session".into()),
+            Some(Incoming::Closed(reason)) => {
+                return Err(match reason {
+                    Some(r) => format!("brain closed the session: {r}"),
+                    None => "brain closed the session".into(),
+                });
+            }
             Some(Incoming::Text(t)) => t,
         };
         let event = BrainEvent::parse(&text)?;
@@ -320,7 +336,19 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match self.confirmer.as_mut() {
+                        Some(ask) => {
+                            let yes = ask(&r.summary);
+                            // The keys typed to answer are the person's
+                            // reply, not a takeover: drop them.
+                            if let Some(m) = self.monitor.as_mut() {
+                                m();
+                            }
+                            yes
+                        }
+                        None => self.cfg.confirm == ConfirmPolicy::Approve,
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -377,6 +405,7 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            self.trace_result(&c.line, &result);
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -492,6 +521,20 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Ask the person instead of answering every confirmation by policy.
+    pub fn set_confirmer(&mut self, confirmer: Confirmer) {
+        self.confirmer = Some(confirmer);
+    }
+
+    fn trace_result(&mut self, line: &str, r: &CommandResult) {
+        let mut text = format!("{} ok={} {}", r.cmd_id, r.ok, line);
+        if let Some(e) = &r.error {
+            text.push_str(" -> ");
+            text.push_str(e);
+        }
+        self.trace.push(text);
     }
 
     /// Feed everything the user did since the last poll to the session.
@@ -620,15 +663,20 @@ impl<T: Transport> Client<T> {
         };
         let released = self.release_input();
         self.wake = None;
-        let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
+        let cancelled: Vec<WireCommand> = self.queue.drain(..).collect();
+        let cmd_ids: Vec<String> = cancelled.iter().map(|c| c.cmd_id.clone()).collect();
         let at = self.now();
-        self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
-            cmd_id: id.clone(),
-            ok: false,
-            at,
-            error: Some("bad_command: interrupted by the user".into()),
-            observed: None,
-        }));
+        for c in &cancelled {
+            let r = CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: false,
+                at,
+                error: Some("bad_command: interrupted by the user".into()),
+                observed: None,
+            };
+            self.trace_result(&c.line, &r);
+            self.finished.push(r);
+        }
         let nack = InputNack {
             scope,
             cmd_ids,

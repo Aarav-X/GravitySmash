@@ -1,0 +1,2 @@
+# cmd.exe can miss a goto label in a file with LF line ends.
+*.cmd text eol=crlf

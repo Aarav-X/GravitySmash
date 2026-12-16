@@ -17,7 +17,8 @@ use crate::protocol::SESSION_PATH;
 pub enum Incoming {
     Text(String),
     Binary(Vec<u8>),
-    Closed,
+    /// The brain's close reason, when it gave one.
+    Closed(Option<String>),
 }
 
 pub trait Transport {
@@ -84,13 +85,15 @@ impl Transport for WsTransport {
             return match self.ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
-                Ok(Message::Close(_)) => Ok(Some(Incoming::Closed)),
+                Ok(Message::Close(frame)) => Ok(Some(Incoming::Closed(
+                    frame.map(|f| f.reason.to_string()).filter(|r| !r.is_empty()),
+                ))),
                 Ok(_) => continue, // ping/pong: tungstenite answers on the next write
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     Ok(None)
                 }
                 Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-                    Ok(Some(Incoming::Closed))
+                    Ok(Some(Incoming::Closed(None)))
                 }
                 Err(e) => Err(e.to_string()),
             };
@@ -122,7 +125,7 @@ impl Transport for MemTransport {
         match self.rx.recv_timeout(timeout) {
             Ok(m) => Ok(Some(m)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Ok(Some(Incoming::Closed)),
+            Err(RecvTimeoutError::Disconnected) => Ok(Some(Incoming::Closed(None))),
         }
     }
 }

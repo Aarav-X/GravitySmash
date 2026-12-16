@@ -31,6 +31,7 @@ pub mod winlist;
 pub mod win;
 
 use freefall_client_core::fakes;
+use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
@@ -50,11 +51,47 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// Asked before a drive run: what drive does, how to stop it, and what the
+/// person must type to allow it.
+pub fn drive_prompt(a: &Args) -> String {
+    let on = match &a.private {
+        Some(name) => format!("the windows of {name}"),
+        None => "your whole screen".into(),
+    };
+    format!(
+        "Drive mode: Freefall will move the mouse, click and type on {on}, as the model plans, \
+         for this one task. Keep your hands off the mouse and keyboard while it runs: any key, \
+         click or quick mouse move takes over and stops the batch; Esc twice stops everything. \
+         Risky steps are asked here first.\nType yes to allow this run: "
+    )
+}
+
+/// Only a typed "yes" (any case, surrounding spaces ignored) allows drive.
+pub fn consents(answer: &str) -> bool {
+    answer.trim().eq_ignore_ascii_case("yes")
+}
+
+/// A risky step the brain flagged: y or yes allows it, anything else denies.
+pub fn approves(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn ask(prompt: &str) -> Option<String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line),
+        _ => None,
+    }
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let mut a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -66,6 +103,13 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
+        if a.mode == Mode::Drive && a.text.is_some() {
+            if !ask(&drive_prompt(&a)).is_some_and(|answer| consents(&answer)) {
+                eprintln!("drive not allowed: nothing was run");
+                return 2;
+            }
+            a.drive_consent = true;
+        }
         eprintln!("{}", disclosure(&a));
         real(&a, print)
     };
@@ -76,13 +120,20 @@ pub fn main() -> i32 {
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
+    let acting = matches!(a.mode, Mode::Drive | Mode::Background);
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        // Dry-run and guide never act, so their confirmations stay denied.
+        confirm: acting.then(|| {
+            Box::new(|summary: &str| {
+                ask(&format!("Freefall asks: {summary}\nAllow? [y/N] ")).is_some_and(|answer| approves(&answer))
+            }) as freefall_client_core::session::Confirmer
+        }),
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -92,6 +143,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        confirm: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -111,6 +163,22 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn only_a_typed_yes_allows_drive_and_risky_steps_need_y() {
+        assert!(consents("yes\r\n") && consents(" YES "));
+        assert!(!consents("y\r\n") && !consents("") && !consents("yes please"));
+        assert!(approves("y\n") && approves("Yes"));
+        assert!(!approves("\n") && !approves("n") && !approves("ok"));
+        let drive =
+            runner::parse_args(&["--mode".into(), "drive".into(), "--private".into(), "notepad".into()]).unwrap();
+        let prompt = drive_prompt(&drive);
+        assert!(
+            prompt.contains("the windows of notepad")
+                && prompt.contains("Esc twice")
+                && prompt.ends_with("Type yes to allow this run: ")
+        );
     }
 
     #[test]

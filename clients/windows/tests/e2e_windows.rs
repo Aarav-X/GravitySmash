@@ -367,7 +367,7 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
 }
 
-/// Drive mode is not reachable from the binary yet (runner.rs refuses it);
+/// Drive mode is reachable from the binary only after its consent prompt;
 /// this drives the real input backend directly on the runner's desktop.
 #[test]
 fn drive_holds_are_tracked_released_and_kept_on_the_target() {

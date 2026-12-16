@@ -37,7 +37,7 @@ impl Brain {
                 let (kind, ts, seq, _) = media::decode(&b).unwrap();
                 ("media".into(), json!({"kind": kind as u8, "ts": ts, "seq": seq}))
             }
-            Incoming::Closed => panic!("closed"),
+            Incoming::Closed(_) => panic!("closed"),
         }
     }
     fn expect(&mut self, kind: &str) -> Value {
@@ -712,6 +712,46 @@ fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
         ["key_down shift", "key_up shift"],
         "c2 and c3 never posted, shift let go"
     );
+    assert_eq!(
+        c.trace,
+        [
+            "c1 ok=true hold shift",
+            "c2 ok=false press a -> bad_command: interrupted by the user",
+            "c3 ok=false press b -> bad_command: interrupted by the user",
+        ],
+        "the console sees each line, including the ones the takeover cancelled"
+    );
+}
+
+#[test]
+fn a_confirmer_asks_and_the_keys_typed_to_answer_are_not_a_takeover() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    for (answer, approved) in [(true, true), (false, false)] {
+        let (mut c, mut brain, h) = drive_session();
+        let seen = asked.clone();
+        c.set_confirmer(Box::new(move |summary: &str| {
+            seen.borrow_mut().push(summary.to_string());
+            answer
+        }));
+        // The answer's keys are drained right after the prompt; without that
+        // the click would take over the batch that follows.
+        c.set_user_monitor(monitor(vec![vec![CLICK], vec![], vec![]]));
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": "k1", "approved": approved})
+        );
+        let r = command(&mut brain, &mut c, json!([cmd("c1", "press a")]));
+        assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+        assert!(!h.posted.borrow().is_empty());
+    }
+    assert_eq!(*asked.borrow(), ["press return (send)", "press return (send)"]);
 }
 
 #[test]
