@@ -184,6 +184,22 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def _task_between_quotes(body: str, mark: str) -> bool:
+    # Ignore escapes and word apostrophes only for this check.
+    body = re.sub(r"\\.", "", body)
+    if mark == "“":
+        body = body.replace("”", mark)
+    elif mark == "'":
+        body = re.sub(r"(?<=\w)'(?=\w)", "", body)
+
+    # With the outer quotes removed, only the first and last marks can
+    # separate two values. Searching every gap would split 'Say "yes" and "no"'.
+    _, _, tail = body.partition(mark)
+    gap, _, _ = tail.rpartition(mark)
+    separators = " ,;:!?"
+    return bool(gap and gap[0] in separators and gap.endswith(" ") and _TASKY.match(gap.lstrip(separators)))
+
+
 def match(
     text: str,
     *,
@@ -240,6 +256,8 @@ def match(
     if verb == "type" and rest:
         q = _quoted(rest)
         if q is not None:
+            if _task_between_quotes(q, rest[0]):
+                return None
             body = q
         else:
             # Unquoted: literal text only when it does not read like a task
