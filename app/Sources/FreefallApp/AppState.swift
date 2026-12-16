@@ -1055,7 +1055,7 @@ final class AppState: ObservableObject {
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
             endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError((error as? MicStreamer.StartError)?.message ?? "Microphone unavailable")
             return
         }
         live = true
@@ -1090,7 +1090,7 @@ final class AppState: ObservableObject {
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError((error as? MicStreamer.StartError)?.message ?? "Microphone unavailable")
         }
     }
 
