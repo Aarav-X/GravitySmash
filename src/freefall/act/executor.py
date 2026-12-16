@@ -81,44 +81,54 @@ class Executor:
         count = self.user_event_count if self.live and res.command.verb == "type" else None
         before = count() if count is not None else 0
         posted = 0
-        for index, ev in enumerate(res.events, 1):
-            if self.killswitch.stopped:
-                res.error = "stopped by kill switch"
-                break
-            if ev.kind == "sleep":
-                await asyncio.sleep(ev.ms / 1000.0)
-                continue
-            if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
-                await asyncio.sleep(0.015)  # let the target see hover before the press
-            if self.killswitch.stopped:
-                res.error = "stopped by kill switch"
-                break
-            self.backend.post(ev)
-            posted = index
-            if self.live and ev.kind == "unicode":
-                # Backends pace each chunk synchronously. Let queued stops run
-                # before the next chunk or a following command such as Enter.
-                await asyncio.sleep(0)
+        # Let a backend cache OS facts that hold for one command (Windows
+        # caches the virtual-screen metrics across the events of a line).
+        begin = getattr(self.backend, "begin_command", None)
+        if callable(begin):
+            begin()
+        try:
+            for index, ev in enumerate(res.events, 1):
                 if self.killswitch.stopped:
                     res.error = "stopped by kill switch"
                     break
-                if count is not None and count() != before:
-                    res.error = "typing interrupted by user input"
+                if ev.kind == "sleep":
+                    await asyncio.sleep(ev.ms / 1000.0)
+                    continue
+                if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
+                    await asyncio.sleep(0.015)  # let the target see hover before the press
+                if self.killswitch.stopped:
+                    res.error = "stopped by kill switch"
                     break
-            if ev.kind == "key_down" and ev.key not in self.held.keys:
-                self.held.keys.append(ev.key)
-            elif ev.kind == "key_up" and ev.key in self.held.keys:
-                self.held.keys.remove(ev.key)
-            elif ev.kind == "mouse_down":
-                self.held.button = ev.button
-                # `hold mouse` goes down where the last move left the pointer.
-                self.pressed_at = (ev.x, ev.y) if ev.x is not None and ev.y is not None else self.pointer
-            elif ev.kind == "mouse_up":
-                self.held.button = None
-                self.pressed_at = None
-            if ev.x is not None and ev.y is not None:
-                self.pointer = (ev.x, ev.y)
-            prev = ev
+                self.backend.post(ev)
+                posted = index
+                if self.live and ev.kind == "unicode":
+                    # Backends pace each chunk synchronously. Let queued stops run
+                    # before the next chunk or a following command such as Enter.
+                    await asyncio.sleep(0)
+                    if self.killswitch.stopped:
+                        res.error = "stopped by kill switch"
+                        break
+                    if count is not None and count() != before:
+                        res.error = "typing interrupted by user input"
+                        break
+                if ev.kind == "key_down" and ev.key not in self.held.keys:
+                    self.held.keys.append(ev.key)
+                elif ev.kind == "key_up" and ev.key in self.held.keys:
+                    self.held.keys.remove(ev.key)
+                elif ev.kind == "mouse_down":
+                    self.held.button = ev.button
+                    # `hold mouse` goes down where the last move left the pointer.
+                    self.pressed_at = (ev.x, ev.y) if ev.x is not None and ev.y is not None else self.pointer
+                elif ev.kind == "mouse_up":
+                    self.held.button = None
+                    self.pressed_at = None
+                if ev.x is not None and ev.y is not None:
+                    self.pointer = (ev.x, ev.y)
+                prev = ev
+        finally:
+            end = getattr(self.backend, "end_command", None)
+            if callable(end):
+                end()
         if self.live and res.error:
             # The CLI reports these events as posted. Omit the unsent tail.
             del res.events[posted:]

@@ -169,6 +169,38 @@ def test_backend_factory_selects_by_platform():
     assert isinstance(make_input_backend(True), WindowsBackend)
 
 
+def test_virtual_screen_metrics_are_cached_for_one_command():
+    from freefall.act.windows import WindowsBackend
+    from freefall.act.events import OSEvent
+
+    calls = []
+    screen = [0, 0, 1920, 1080]
+
+    def metrics(index):
+        calls.append(index)
+        return screen.pop(0)
+
+    b = WindowsBackend.__new__(WindowsBackend)
+    b._user32 = SimpleNamespace(GetSystemMetrics=metrics)
+    sent = []
+    b._dispatch = sent.append
+
+    b.begin_command()
+    b.post(OSEvent("mouse_move", 10, 20))
+    b.post(OSEvent("mouse_down", 10, 20, button="left"))
+    assert len(calls) == 4, "one layout query for the whole command"
+    assert len(sent) == 2
+    b.end_command()
+
+    # A later command sees a changed display layout, not the previous cache.
+    screen[:] = [0, 0, 3840, 2160]
+    b.begin_command()
+    b.post(OSEvent("mouse_move", 10, 20))
+    assert len(calls) == 8
+    assert sent[-1][0].mi.dx == round(10 * 65535 / 3839)
+    b.end_command()
+
+
 def test_unicode_newlines_and_tabs_use_virtual_keys(monkeypatch):
     from freefall.act import windows as W
     from freefall.act.events import OSEvent
