@@ -46,10 +46,10 @@ impl Launcher for WinLauncher {
 
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
-pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
+pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new()?),
+        ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
         overlay: None,
