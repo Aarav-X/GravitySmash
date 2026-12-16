@@ -27,11 +27,11 @@ public enum KeyCheck {
 
         public var message: String {
             switch self {
-            case .valid: return "Key checked and saved in the Keychain."
-            case .limited: return "Key accepted and saved, but the company says it is over its limit or out of credit."
-            case .refused: return "The company refused this key. Check it and paste it again."
-            case .unreachable: return "Could not check the key (no connection?). Save it anyway, or try again."
-            case .notVerified: return "Saved in the Keychain, not verified: your custom base URL could not confirm the key."
+            case .valid: return L10n.string("Key checked and saved in the Keychain.")
+            case .limited: return L10n.string("Key accepted and saved, but the company says it is over its limit or out of credit.")
+            case .refused: return L10n.string("The company refused this key. Check it and paste it again.")
+            case .unreachable: return L10n.string("Could not check the key (no connection?). Save it anyway, or try again.")
+            case .notVerified: return L10n.string("Saved in the Keychain, not verified: your custom base URL could not confirm the key.")
             }
         }
     }
@@ -57,6 +57,8 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        // Volcengine Ark has no free key-inspection endpoint: its keys are bound
+        // to a plan or endpoint ID. The key is saved without a check.
         default: return nil
         }
     }

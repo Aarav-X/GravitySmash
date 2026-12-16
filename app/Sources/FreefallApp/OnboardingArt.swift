@@ -79,7 +79,7 @@ struct ShareArt: View {
                     }
                     .padding(10)
                 }
-                Text(privateApp.map { "Only \($0)" } ?? "Your screen")
+                Text(privateApp.map { String(format: L10n.string("Only %@"), $0) } ?? L10n.string("Your screen"))
                     .font(.system(size: 12, weight: .bold)).foregroundStyle(paperInk)
                     .padding(.horizontal, 9).frame(height: 22)
                     .background(Capsule().fill(paper)).overlay(Capsule().stroke(paperLine))
@@ -91,7 +91,7 @@ struct ShareArt: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if recipients.isEmpty {
-                    SkyChip(text: "This Mac only", icon: "desktopcomputer", on: true)
+                    SkyChip(text: L10n.string("This Mac only"), icon: "desktopcomputer", on: true)
                 } else {
                     ForEach(recipients.prefix(3), id: \.self) { SkyChip(text: $0, icon: "building.2.fill") }
                 }
@@ -144,7 +144,7 @@ struct PracticeStage: View {
     static let rest = CGPoint(x: 610, y: 116)
 
     var query: String { phase.rawValue >= GuidePhase.typing.rawValue ? "Jev" : "" }
-    var result: String { phase == .done ? "Results for Jev: Jev Lindqvist" : "No search yet" }
+    var result: String { phase == .done ? L10n.string("Results for Jev: Jev Lindqvist") : L10n.string("No search yet") }
 
     var target: CGPoint {
         switch phase {
@@ -171,12 +171,12 @@ struct PracticeStage: View {
                     ForEach([0xFF5F57, 0xFEBC2E, 0x28C840] as [UInt32], id: \.self) {
                         Circle().fill(Color(nsColor: NSColor(hex: $0))).frame(width: 9, height: 9)
                     }
-                    Text("Practice: Directory").font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk).padding(.leading, 8)
+                    Text(L10n.string("Practice: Directory")).font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk).padding(.leading, 8)
                 }
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(paperInk2)
-                        Text(query.isEmpty ? "Search people" : query).font(.system(size: 13))
+                        Text(query.isEmpty ? L10n.string("Search people") : query).font(.system(size: 13))
                             .foregroundStyle(query.isEmpty ? paperInk2 : paperInk)
                         Spacer()
                     }
@@ -184,7 +184,7 @@ struct PracticeStage: View {
                     .background(RoundedRectangle(cornerRadius: 7).fill(paper))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .clickField || phase == .typing ? orange : paperLine,
                                                                       lineWidth: phase == .clickField || phase == .typing ? 2 : 1))
-                    Text("Search").font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk)
+                    Text(L10n.string("Search")).font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk)
                         .frame(width: 76, height: 28)
                         .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: NSColor(hex: 0xEEF0F3))))
                         .overlay(RoundedRectangle(cornerRadius: 7).stroke(phase == .pressSearch ? orange : paperLine,
