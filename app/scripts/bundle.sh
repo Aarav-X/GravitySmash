@@ -65,6 +65,14 @@ make_app() {
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi
+  # The interface's languages: SwiftUI reads Localizable.strings from the main
+  # bundle, and macOS picks the .lproj by the user's preferred language, so the
+  # folders go next to the binary rather than only in the SPM build folder.
+  if [ "$name" = "Freefall" ]; then
+    for loc in Resources/*.lproj; do
+      [ -d "$loc" ] && cp -R "$loc" "$app/Contents/Resources/"
+    done
+  fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
     sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
