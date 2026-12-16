@@ -5,6 +5,7 @@ moves when a `move` line is sent. Remembering a dropped step as the new
 reference makes every later small step look small too, so slow motion never
 reaches the target.
 """
+
 from freefall.point.gestures import Gesture, Lane
 from freefall.point.wire import Rect
 
@@ -14,8 +15,7 @@ def test_small_moves_accumulate_instead_of_being_lost():
     sent = []
     for i in range(11):  # eleven 2-px steps: 20 px of real motion
         sent += lane.lines(Gesture("move", i * 2 / 300, 0.5))
-    assert sent == ["move 0 100", "move 4 100", "move 8 100",
-                    "move 12 100", "move 16 100", "move 20 100"]
+    assert sent == ["move 0 100", "move 4 100", "move 8 100", "move 12 100", "move 16 100", "move 20 100"]
     assert lane.cursor == (20, 100)
 
 

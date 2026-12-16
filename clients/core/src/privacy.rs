@@ -11,7 +11,7 @@
 //! everything under them are never listed. The OS crates normalize roles
 //! (UI Automation control types, AT-SPI roles) before calling in here.
 
-use crate::protocol::AxElement;
+use crate::protocol::{AxElement, DisplayInfo};
 
 /// One app instance. A pid alone can be reused; the start time pins it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,8 +23,14 @@ pub struct TargetBinding {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CaptureScope {
-    FullScreen { display: u32 },
-    Private { display: u32, binding: TargetBinding, name: String },
+    FullScreen {
+        display: u32,
+    },
+    Private {
+        display: u32,
+        binding: TargetBinding,
+        name: String,
+    },
 }
 
 impl CaptureScope {
@@ -75,11 +81,42 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (x2 > x1 && y2 > y1).then_some([x1, y1, x2 - x1, y2 - y1])
 }
 
+/// Windows lists windows topmost first. For the first visible window of
+/// this app instance, pick the display showing the largest part of it.
+/// On equal areas keep the earlier display (primary first).
+pub(crate) fn private_display(binding: TargetBinding, displays: &[DisplayInfo], windows: &[WindowInfo]) -> Option<u32> {
+    for window in windows.iter().filter(|w| w.owner == binding && w.on_screen) {
+        let mut best = None;
+        let mut area = 0.0;
+        for d in displays {
+            let [x, y] = d.origin;
+            if let Some([_, _, w, h]) = intersect(window.rect, [x, y, d.width_pt, d.height_pt])
+                && w * h > area
+            {
+                area = w * h;
+                best = Some(d.id);
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
+}
+
 /// Decide what one frame may show.
-pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[WindowInfo]) -> Result<CapturePlan, Refusal> {
+pub fn plan_capture(
+    scope: &CaptureScope,
+    display_bounds: [f64; 4],
+    windows: &[WindowInfo],
+) -> Result<CapturePlan, Refusal> {
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
-            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None });
+            return Ok(CapturePlan {
+                region: display_bounds,
+                keep: None,
+                windows: None,
+            });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
@@ -101,7 +138,11 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
     let p = CROP_PADDING_PT;
     let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
         .ok_or(Refusal::NoTargetWindow)?;
-    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine) })
+    Ok(CapturePlan {
+        region,
+        windows: Some(mine.len() as u32),
+        keep: Some(mine),
+    })
 }
 
 /// Answers whether a pid is still the same process.
@@ -120,7 +161,10 @@ pub struct FrameGuard {
 
 impl FrameGuard {
     pub fn new(scope: &CaptureScope) -> Self {
-        FrameGuard { binding: scope.binding(), tripped: None }
+        FrameGuard {
+            binding: scope.binding(),
+            tripped: None,
+        }
     }
     pub fn tripped(&self) -> Option<&str> {
         self.tripped.as_deref()
@@ -166,8 +210,10 @@ pub struct AxNode {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
-const CONTROLS: [&str; 11] =
-    ["button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider"];
+const CONTROLS: [&str; 13] = [
+    "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
+    "terminal",
+];
 const CONTENT: [&str; 2] = ["text", "image"];
 
 /// Build the numbered element table of the bound target: enabled controls,
@@ -236,12 +282,22 @@ pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope
 mod tests {
     use super::*;
 
-    const APP: TargetBinding = TargetBinding { pid: 42, start_time: 1000 };
+    const APP: TargetBinding = TargetBinding {
+        pid: 42,
+        start_time: 1000,
+    };
     const OTHER: TargetBinding = TargetBinding { pid: 7, start_time: 5 };
-    const REUSED: TargetBinding = TargetBinding { pid: 42, start_time: 2000 };
+    const REUSED: TargetBinding = TargetBinding {
+        pid: 42,
+        start_time: 2000,
+    };
 
     fn private() -> CaptureScope {
-        CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() }
+        CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        }
     }
 
     struct Probe(Option<u64>);
@@ -253,8 +309,46 @@ mod tests {
 
     #[test]
     fn full_screen_is_the_default_scope_and_captures_the_display() {
-        let plan = plan_capture(&CaptureScope::FullScreen { display: 1 }, [0.0, 0.0, 1920.0, 1080.0], &[]).unwrap();
-        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None });
+        let plan = plan_capture(
+            &CaptureScope::FullScreen { display: 1 },
+            [0.0, 0.0, 1920.0, 1080.0],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            CapturePlan {
+                region: [0.0, 0.0, 1920.0, 1080.0],
+                keep: None,
+                windows: None
+            }
+        );
+    }
+
+    #[test]
+    fn private_display_follows_the_top_window_of_the_bound_instance() {
+        let display = |id, origin| DisplayInfo {
+            id,
+            origin,
+            width_pt: 1280.0,
+            height_pt: 800.0,
+            scale: 1.0,
+        };
+        let displays = [display(1, [0.0, 0.0]), display(7, [-1280.0, -200.0])];
+        let win = |owner, rect, on_screen| WindowInfo { owner, rect, on_screen };
+        let primary = [50.0, 50.0, 800.0, 500.0];
+        let windows = [
+            win(OTHER, primary, true),
+            win(REUSED, primary, true),
+            win(APP, primary, false),
+            win(APP, [10.0, -150.0, 100.0, 50.0], true), // gap between displays
+            win(APP, [-320.0, 50.0, 400.0, 200.0], true),
+            win(APP, primary, true),
+        ];
+        assert_eq!(private_display(APP, &displays, &windows), Some(7));
+        assert_eq!(private_display(APP, &displays, &windows[..4]), None);
+        let tie = win(APP, [-100.0, 10.0, 200.0, 50.0], true);
+        assert_eq!(private_display(APP, &displays, &[tie]), Some(1));
     }
 
     #[test]
@@ -272,7 +366,10 @@ mod tests {
         assert_eq!(plan.windows, Some(2));
         assert_eq!(plan.keep.unwrap().len(), 2);
         // Only other apps' windows, or the target minimized: nothing at all.
-        assert_eq!(plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]), Err(Refusal::NoTargetWindow));
+        assert_eq!(
+            plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]),
+            Err(Refusal::NoTargetWindow)
+        );
     }
 
     #[test]
@@ -291,7 +388,14 @@ mod tests {
     }
 
     fn node(role: &str, title: &str, owner: TargetBinding, rect: [i64; 4]) -> AxNode {
-        AxNode { role: role.into(), title: Some(title.into()), enabled: true, owner: Some(owner), rect, ..Default::default() }
+        AxNode {
+            role: role.into(),
+            title: Some(title.into()),
+            enabled: true,
+            owner: Some(owner),
+            rect,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -312,7 +416,10 @@ mod tests {
             node("button", "Offscreen", APP, [5000, 5000, 10, 10]),
         ];
         let (table, truncated) = element_table(&[login], APP, [400, 300]);
-        let names: Vec<_> = table.iter().map(|e| (e.n.unwrap(), e.title.clone().unwrap(), e.enabled)).collect();
+        let names: Vec<_> = table
+            .iter()
+            .map(|e| (e.n.unwrap(), e.title.clone().unwrap(), e.enabled))
+            .collect();
         assert_eq!(
             names,
             vec![
@@ -332,6 +439,9 @@ mod tests {
     fn other_apps_names_never_reach_the_wire() {
         assert_eq!(frontmost_for_wire(Some(APP), &private()), Some("FixtureApp".into()));
         assert_eq!(frontmost_for_wire(Some(OTHER), &private()), None);
-        assert_eq!(frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }), None);
+        assert_eq!(
+            frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
+            None
+        );
     }
 }

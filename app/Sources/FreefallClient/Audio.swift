@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import Combine
 import Foundation
@@ -9,6 +10,13 @@ public final class PCMConverter {
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
+        // A discrete microphone layout has no speaker positions for a mono
+        // downmix. Core Audio may return full buffers of zeros in that case.
+        // Take the first input channel, leaving standard layouts unchanged.
+        if input.channelCount > 1,
+           input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
+            c.channelMap = [0]
+        }
         converter = c
     }
 
@@ -135,6 +143,8 @@ public final class MicStreamer {
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public private(set) var running = false
+    /// Core Audio device to open; nil = the system default input.
+    public var deviceID: UInt32?
 
     public init() {}
 
@@ -143,10 +153,22 @@ public final class MicStreamer {
     public func start() throws {
         guard !running else { return }
         let input = engine.inputNode
+        if var id = deviceID, let unit = input.audioUnit {
+            // A device that vanished since Settings listed it: keep the default.
+            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                     &id, UInt32(MemoryLayout<UInt32>.size))
+        }
         let fmt = input.outputFormat(forBus: 0)
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            // Left in place, this tap makes the next start install a second
+            // one on bus 0, and AVAudioEngine raises an uncaught exception.
+            input.removeTap(onBus: 0)
+            throw error
+        }
         running = true
     }
 
