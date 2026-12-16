@@ -11,8 +11,22 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 MARK = "[redacted]"
+_session_secrets: ContextVar[tuple[str, ...]] = ContextVar("session_secrets", default=())
+
+
+@contextmanager
+def redacting(secret: str):
+    """Scrub a desktop entry in this task without exporting it to the process environment."""
+    token = _session_secrets.set((*_session_secrets.get(), secret))
+    try:
+        yield
+    finally:
+        _session_secrets.reset(token)
+
 
 # Env var names that hold keys, beyond the defaults in config.DEFAULT_KEY_ENVS.
 # Config.set_key_env adds names chosen with --key-env or a config file.
@@ -103,7 +117,7 @@ def _secret_env_names() -> set[str]:
 
 def configured_secrets() -> list[str]:
     """Values of every key env var that is set, longest first."""
-    values = {os.environ.get(n, "") for n in _secret_env_names()}
+    values = {os.environ.get(n, "") for n in _secret_env_names()} | set(_session_secrets.get())
     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
 
 

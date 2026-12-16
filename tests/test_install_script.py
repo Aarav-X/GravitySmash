@@ -26,6 +26,18 @@ DMG = "Freefall-macOS.dmg"
 APPIMAGE = "Freefall-linux-x86_64.AppImage"
 
 
+@pytest.fixture(autouse=True)
+def git_for_windows_shell(monkeypatch):
+    """Git for Windows normally puts only its cmd directory on PATH."""
+    if sys.platform != "win32" or shutil.which("sh"):
+        return
+    git = shutil.which("git")
+    if git:
+        root = Path(git).resolve().parents[1]
+        if (root / "bin" / "sh.exe").is_file():
+            monkeypatch.setenv("PATH", os.pathsep.join((str(root / "bin"), str(root / "usr/bin"))), prepend=os.pathsep)
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

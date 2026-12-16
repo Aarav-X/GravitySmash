@@ -255,7 +255,9 @@ def test_the_return_that_lands_just_after_the_prompt_closes_is_absorbed(keycode)
     dispatch(brain, "click 10 10")
     brain.interrupt("user key_down", keycode)
     assert not brain.interrupted.is_set() and brain.takeovers == 0
-    brain._answered_t -= ANSWER_GRACE_S
+    # Go strictly beyond the grace interval even on a coarse Windows clock.
+    # Subtracting exactly the threshold can round to just inside it.
+    brain._answered_t -= ANSWER_GRACE_S + 0.01
     brain.interrupt("user key_down", keycode)
     assert brain.interrupted.is_set() and brain.takeovers == 1
     fresh, *_ = build()

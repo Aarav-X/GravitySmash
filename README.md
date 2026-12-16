@@ -18,11 +18,19 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for macOS with a Windows desktop preview. It works with OpenAI, Anthropic, Google Gemini, OpenRouter and models running on your own machine. The macOS app can stream your screen and voice and start acting while you are still talking. The Windows window accepts typed tasks and supports an offline demo, task previews and opt-in control.
 
 ## Install
 
-macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+### Windows desktop preview
+
+Double-click [Start-Freefall.cmd](Start-Freefall.cmd) in this checkout on Windows 10 or 11 x64. First run needs 64-bit Python 3.11–3.14 with Tcl/Tk and a connection to PyPI. It creates a local `.venv` and shortcuts on the desktop and Start menu. An MSI built from this checkout includes the runtime. The upstream 0.2.0 MSI contains the command-line client only.
+
+Start with **Run demo**. For a real model, select a protocol, enter the base URL and API key, then click **Fetch models**. Choose a vision model, click **Test connection**, enter a task and select **Preview task**. Switch between English and 简体中文 in the upper right. See the [Windows guide](clients/windows/README.md) or [中文使用说明](clients/windows/README.zh-CN.md).
+
+### macOS and Linux
+
+The Mac app requires macOS 14 or later. The Linux preview AppImage is on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -474,7 +482,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** Both are in preview. Follow the [Windows desktop instructions](clients/windows/README.md) for the bilingual app. The upstream [releases page](https://github.com/walidboulanouar/freefall/releases) includes the earlier Windows CLI and a Linux AppImage for X11 and Wayland.
 
 ## Roadmap
 

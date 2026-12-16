@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "freefall"
-version = "0.2.0"
-description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS, with an experimental Windows CLI"
+version = "0.2.1"
+description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS and Windows"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
@@ -105,7 +105,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 # tested_models.json: the providers catalog. update_keys.json: public keys that
 # sign the update manifest (design: src/freefall/update.py).
-freefall = ["tested_models.json", "update_keys.json"]
+freefall = ["tested_models.json", "update_keys.json", "freefall.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
