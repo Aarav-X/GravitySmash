@@ -342,6 +342,47 @@ def test_provider_disconnect_releases_live_session_for_restart():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("text", ["draft notes", "scroll down"])
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect):
+    from freefall.providers.fake import FakeProvider
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider(script="wait 100\n"))
+
+    async def run():
+        s, _ = local_session()
+        sent = asyncio.Event()
+        states = []
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                sent.set()  # Leave the command waiting for its acknowledgement.
+            elif kind == "task.updated":
+                states.append(data["state"])
+
+        s.local = False
+        s.emit = emit
+        try:
+            await s.live_start()
+            agent = s.live
+            await agent.tool_task("delegate", text)
+            await sent.wait()
+            if disconnect:
+                await agent.backend.q.put(LiveEvent("closed"))
+                await agent.loops[0]
+            else:
+                await s.live_stop()
+            await asyncio.wait({s.job})
+            assert s.job.cancelled() and s.tasks.active() is None
+            assert states == ["active", "stopped"]
+            assert s.current is None and not s.turn_busy() and not s.pending
+            assert s.status == "Listening"
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 def test_live_ignores_unchanged_and_unrelated_tables(monkeypatch):
     monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 30)
 
