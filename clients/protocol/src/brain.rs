@@ -65,6 +65,9 @@ pub struct SessionCreate {
     pub platform: Option<Platform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_notes: Option<bool>,
+    /// Below this (0..1) a resolved target is pointed at and asked about instead of acting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_min_confidence: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -512,6 +515,9 @@ pub struct ClockReport {
     pub app: Option<f64>,
     #[serde(default)]
     pub fb: Option<f64>,
+    /// Confidence of the resolved target for this action, when one was resolved.
+    #[serde(default)]
+    pub confidence: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

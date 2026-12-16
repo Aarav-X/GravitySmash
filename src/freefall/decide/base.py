@@ -25,10 +25,12 @@ __all__ = [
     "Frame",
     "addressed_to_agent",
     "target",
+    "target_confident",
     "step_done",
     "risk",
     "needs_replan",
     "MalformedDecision",
+    "answer_confidence",
 ]
 
 
@@ -60,6 +62,24 @@ class Answer:
     latency_ms: float = 0.0
     backend: str = ""
     confidence: float | None = None  # choice confidence when the backend reports it (Decisions API)
+
+
+def answer_confidence(a: Answer) -> float | None:
+    """The confidence the backend reported for this answer, 0..1 when known.
+
+    Decisions API choice answers may carry `confidence` or per-choice
+    `probabilities`; predicate questions carry a `probability` (which is the
+    probability of "yes").
+    """
+    if a.confidence is not None:
+        return float(a.confidence)
+    if a.kind == "choice" or a.choice is not None:
+        if a.choice is not None and a.probabilities and a.choice in a.probabilities:
+            return float(a.probabilities[a.choice])
+        return None
+    if a.kind == "predicate" or a.probability is not None:
+        return None if a.probability is None else float(a.probability)
+    return None
 
 
 @runtime_checkable
@@ -101,6 +121,14 @@ def target(options: list[str]) -> Question:
             "Which candidate element do they most likely mean?"
         ),
         options=options,
+    )
+
+
+def target_confident(label: str, where: str) -> Question:
+    return Question(
+        name="target_confident",
+        kind="predicate",
+        instructions=f"Is the pointer targeting the right element for: {label} ({where})?",
     )
 
 

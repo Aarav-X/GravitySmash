@@ -382,6 +382,40 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
+    def _clarification_can_act(self) -> bool:
+        # The session may have switched to Dry-run or Guide after the question
+        # was asked: those modes never send an action.
+        return super()._clarification_can_act() and self.executor.s.mode in ("background", "drive")
+
+    async def _present_question(self, question, point_cmd, frame):
+        """Ask over the wire without waiting for a command acknowledgement:
+        the `say` event speaks the question and a point command flies the
+        overlay to the candidate."""
+        s = self.executor.s
+        self.print(f'say: "{question}"')
+        self.said.append(question)
+        await s.emit("say", text=question)
+        if point_cmd is None or frame is None:
+            return
+        if point_cmd.verb == "point_at":
+            point_cmd = self._snap(point_cmd)
+        s.serial += 1
+        cmd_id = f"c_{s.serial:012d}"
+        item = dict(
+            cmd_id=cmd_id,
+            line=point_cmd.raw,
+            seq=frame.seq,
+            frame_seq=frame.seq,
+            mode=s.mode,
+        )
+        if point := target(point_cmd, frame):
+            item["target"] = point
+        if point_cmd.verb in ELEMENT_REF_VERBS:
+            if point_cmd.args.get("table") is None:
+                return
+            item["element"] = dict(table=point_cmd.args["table"], n=point_cmd.args["el"])
+        await s.emit("computer.commands", cmds=[item])
+
     def notes_app(self):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""
@@ -509,6 +543,8 @@ class SessionBrain(Brain):
 
     async def report(self, timing):
         c = timing.clocks()
+        if "cmd_id" not in timing.extra:
+            return
         await self.executor.s.emit(
             "clock.report",
             cmd_id=timing.extra["cmd_id"],
@@ -519,17 +555,21 @@ class SessionBrain(Brain):
             disp=c["dispatch"],
             app=c["app_response"],
             fb=c["feedback"],
+            confidence=timing.extra.get("confidence"),
         )
+        timing.extra["reported"] = (timing.app_response_t, timing.feedback_t, timing.extra.get("confidence"))
 
     async def report_updates(self):
-        """Re-send clocks that gained app response or feedback since."""
+        """Re-send clocks that gained app response, feedback or confidence since."""
         for t in self.timings:
-            if t.app_response_t is not None and t.extra.get("reported") != (
-                t.app_response_t,
-                t.feedback_t,
-            ):
+            if "cmd_id" not in t.extra:
+                continue
+            mark = (t.app_response_t, t.feedback_t, t.extra.get("confidence"))
+            if (t.app_response_t is not None or t.extra.get("confidence") is not None) and t.extra.get(
+                "reported"
+            ) != mark:
                 await self.report(t)
-                t.extra["reported"] = (t.app_response_t, t.feedback_t)
+                t.extra["reported"] = mark
 
     async def _turn(self, turn):
         result = await super()._turn(turn)

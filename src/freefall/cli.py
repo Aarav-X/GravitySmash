@@ -714,6 +714,25 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
+async def terminal_clarify(cmd, confidence: float, question: str) -> str:
+    """Ask at the terminal whether the pointed candidate is the right one.
+    The prompt goes to stderr and the answer is read from stdin, like
+    terminal_confirm."""
+    prompt = f"\n[clarify] {question}  ({cmd.raw}). This one? [y/N] "
+    try:
+        print(prompt, end="", file=sys.stderr, flush=True)
+        async with asyncio.timeout(60):
+            answer = await asyncio.to_thread(input)
+    except Exception:
+        return "no"
+    return answer.strip()
+
+
+def clarify_for_run(live: bool):
+    """The clarify hook for a CLI run, or None when stdin cannot answer."""
+    return terminal_clarify if live and sys.stdin.isatty() else None
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
@@ -805,6 +824,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.ax import element_chain
     from .act.focus import make_front_app
 
+    clarify = clarify_for_run(live)
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -821,6 +841,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        clarify=clarify,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -831,6 +852,8 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            # A headless run has no way to answer "This one?", so never ask.
+            act_min_confidence=cfg.act_min_confidence if clarify is not None else 0.0,
         ),
     )
 
