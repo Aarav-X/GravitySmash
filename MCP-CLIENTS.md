@@ -1,6 +1,6 @@
 # Connect a local agent to Freefall
 
-Each client gets the [same nine MCP tools](README.md#use-it-from-other-agents-mcp). Commands go through Freefall's safety gate. Drive requires consent in the app. A dry run can still capture the screen, so only connect clients you trust. Use the checks below to verify discovery without calling a tool.
+Freefall offers [nine MCP tools](README.md#use-it-from-other-agents-mcp). Each client controls which ones its model can call directly. Commands go through Freefall's safety gate. Drive requires consent in the app. A dry run can still capture the screen, so only connect clients you trust. Use the checks below to verify discovery without calling a tool.
 
 These examples were tested on Apple silicon with the client and Freefall on the same Mac. In a cloud agent, `127.0.0.1` points to its cloud computer. Keep the server on loopback.
 
@@ -60,6 +60,8 @@ Prefer stdio to avoid storing a token. For HTTP, replace `<token>` in a private 
 ## Pi Coding Agent 1.10.0
 
 Edit [`~/.pi/agent/mcp.json`](https://docs.pi.dev/latest/mcp) and run `pi mcp list --json`. Both transports listed nine tools. A wrong token produced an authentication error.
+
+Pi uses [`codemode` by default](https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/coding-agent/docs/mcp.md#L218-L259). A tool can appear in this list without being declared directly to the model. Use Pi's `toolExposure` setting if you need direct access to a specific tool.
 
 ```json
 {
