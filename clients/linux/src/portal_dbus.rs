@@ -7,6 +7,7 @@
 //! `pipewire` feature.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -41,6 +42,57 @@ pub struct Portal {
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a Response may take: the user may be looking at a picker.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub const APP_ID: &str = "ai.freefall.Freefall";
+
+fn token_file(private: bool) -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(state.join("freefall").join(if private {
+        "screencast-window.token"
+    } else {
+        "screencast-monitor.token"
+    }))
+}
+
+fn load_token(private: bool) -> Option<String> {
+    let p = token_file(private)?;
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn save_token(private: bool, token: &str) {
+    let Some(p) = token_file(private) else { return };
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if std::fs::write(&p, format!("{token}\n")).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+fn clear_token(private: bool) {
+    if let Some(p) = token_file(private) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn register_app(conn: &Connection) -> Result<(), String> {
+    conn.call_method(
+        Some(DESTINATION),
+        OBJECT,
+        Some("org.freedesktop.host.portal.Registry"),
+        "Register",
+        &(APP_ID, Options::new()),
+    )
+    .map(|_| ())
+    .map_err(e)
+}
 
 impl Portal {
     pub fn connect() -> Result<Portal, String> {
@@ -138,6 +190,7 @@ impl Portal {
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
+        let _ = register_app(&self.conn);
         let session = self.create_session(if remote { RD } else { SC })?;
         let handle = ObjectPath::from(&session);
         if remote {
@@ -147,12 +200,19 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
+        let restore = load_token(private);
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        if !remote {
+            o.insert("persist_mode", Value::from(2u32));
+            if let Some(t) = restore.as_deref() {
+                o.insert("restore_token", Value::from(t));
+            }
+        }
         if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
@@ -160,12 +220,27 @@ impl Portal {
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
             o.insert("multiple", Value::from(false));
+            if !remote {
+                o.insert("persist_mode", Value::from(2u32));
+                if let Some(t) = restore.as_deref() {
+                    o.insert("restore_token", Value::from(t));
+                }
+            }
             self.request(SC, "SelectSources", &token, &(&handle, o))?;
         }
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        if !remote {
+            match results.get("restore_token").map(|v| match &**v {
+                Value::Str(s) => s.to_string(),
+                _ => String::new(),
+            }) {
+                Some(t) if !t.is_empty() => save_token(private, &t),
+                _ => clear_token(private),
+            }
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -474,6 +549,7 @@ impl Input for RemoteInput {
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
+    register_app(&p.conn)?;
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();
@@ -490,7 +566,13 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     )?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound)?;
+    if let Err(err) = monitor::bound_trigger(&bound) {
+        let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+        let registered = bound.iter().any(|(id, _)| id == monitor::STOP_SHORTCUT_ID);
+        if !(hyprland && registered) {
+            return Err(err);
+        }
+    }
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?

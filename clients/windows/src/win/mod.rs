@@ -44,5 +44,6 @@ pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
         ax: Box::new(ax::WinAx::new()?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        overlay: None,
     })
 }

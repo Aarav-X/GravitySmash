@@ -63,6 +63,9 @@ install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/free
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"
+install -d "$APPDIR/usr/share/freefall"
+install -m 0755 "$ROOT/clients/linux/overlay/freefall_overlay.py" "$APPDIR/usr/share/freefall/freefall_overlay.py"
+install -m 0644 "$ROOT/clients/linux/overlay/ff_overlay_shim.c" "$APPDIR/usr/share/freefall/ff_overlay_shim.c"
 
 echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/

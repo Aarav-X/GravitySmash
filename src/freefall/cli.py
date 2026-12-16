@@ -162,9 +162,66 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    import shutil
+    from pathlib import Path
+
+    rows = []
+    wayland = (os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland") or bool(os.environ.get("WAYLAND_DISPLAY"))
+    hyprland = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")) or "Hyprland" in os.environ.get(
+        "XDG_CURRENT_DESKTOP", ""
+    )
+    candidates = [
+        Path(__file__).resolve().parents[2] / "clients" / "linux" / "overlay" / "freefall_overlay.py",
+        Path("/usr/share/freefall/freefall_overlay.py"),
+    ]
+    if os.environ.get("FREEFALL_OVERLAY"):
+        candidates.append(Path(os.environ["FREEFALL_OVERLAY"]))
+    overlay_ready = any(p.is_file() for p in candidates) and Path("/usr/lib/libgtk4-layer-shell.so").is_file()
+    if wayland:
+        rows.append(("Screen capture", "ok", "Wayland portal (pick what to share in the dialog)"))
+        if hyprland:
+            rows.append(("Stop shortcut", "ok", "Hyprland global bind ai.freefall.Freefall:freefall-stop"))
+        else:
+            rows.append(("Stop shortcut", "portal", "GlobalShortcuts portal"))
+        rows.append(
+            (
+                "Screen overlay",
+                "ok" if overlay_ready else "MISSING",
+                "GTK4 layer shell (drawings, Guide, answer card)"
+                if overlay_ready
+                else "install gtk4-layer-shell (pacman -S gtk4-layer-shell)",
+            )
+        )
+        if hyprland:
+            tools = all(shutil.which(name) for name in ("hyprctl", "ydotool", "wtype"))
+            ydotoold = Path("/run/user") / str(os.getuid()) / ".ydotool_socket"
+            if tools and not ydotoold.exists():
+                tools = False
+            rows.append(
+                (
+                    "Drive input",
+                    "ok" if tools else "MISSING",
+                    "Hyprland: hyprctl + ydotool + wtype"
+                    if tools
+                    else "install ydotool and wtype, start ydotoold (systemctl --user enable --now ydotool)",
+                )
+            )
+        else:
+            rows.append(("Drive input", "portal", "RemoteDesktop portal"))
+    else:
+        rows.append(("Screen capture", "ok", "X11 root window"))
+        rows.append(("Stop shortcut", "ok", "Esc twice (XInput2)"))
+        rows.append(("Drive input", "ok", "XTest (refused while a modifier is held)"))
+    rows.append(("Accessibility", "ok", "AT-SPI (at-spi2-core)"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -426,6 +483,12 @@ def doctor_fixes(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
         )
+    elif not usable and sys.platform.startswith("linux"):
+        fixes.append(
+            "No model is reachable: no API key in the environment and no local server running. Pick one: "
+            "export GEMINI_API_KEY=... (with --provider gemini:gemini-3.1-flash-lite), start Ollama "
+            "(ollama serve), or run the offline demo: freefall demo (provider fake:demo)"
+        )
     elif not usable:
         fixes.append(
             "No model is reachable: no API key in the environment and no local server running. Pick one: "
@@ -517,12 +580,18 @@ LOCAL_STT_START = (
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
+    from .audio.local_speech import is_local, problem
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if is_local(cfg.stt):
+        why = problem(cfg.stt)
+        if why is None:
+            return f"{cfg.stt}, audio stays on this computer: ready{lang}", None
+        return f"{cfg.stt}, audio stays on this computer{lang}", why
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
@@ -605,20 +674,26 @@ def cmd_doctor(args) -> int:
     perms = _perm_checks()
     for name, status, why in perms:
         print(f"  {name:<17} {status:<14} {why}")
-    try:
-        from .capture.displays import cursor_position, list_displays
+    if sys.platform.startswith("linux"):
+        wayland = (os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland") or bool(
+            os.environ.get("WAYLAND_DISPLAY")
+        )
+        print("\nDisplays: handled by freefall-linux (" + ("Wayland portal" if wayland else "X11") + ")")
+    else:
+        try:
+            from .capture.displays import cursor_position, list_displays
 
-        print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
-        for d in list_displays():
-            main = " main" if d.is_main else ""
-            print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
-            )
-        cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
-    except Exception as exc:
-        print(f"\nDisplays: error {exc}")
+            print("\nDisplays:")
+            unit = "px" if sys.platform == "win32" else "pt"
+            for d in list_displays():
+                main = " main" if d.is_main else ""
+                print(
+                    f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
+                )
+            cx, cy = cursor_position()
+            print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        except Exception as exc:
+            print(f"\nDisplays: error {exc}")
     print("\nProvider keys (env var names only, values never printed):")
     for vendor in (
         "openai",
@@ -639,12 +714,14 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
+    selection = (None, None) if sys.platform == "win32" or sys.platform.startswith("linux") else app_selection()
     for line in selected_key_report(cfg, *selection):
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
     if sys.platform == "win32":
         how = "start with freefall serve"
+    elif sys.platform.startswith("linux"):
+        how = "the freefall launcher starts one; by hand: freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
@@ -675,14 +752,17 @@ def cmd_doctor(args) -> int:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
         fixes.append(point_fix)
-    if voice_fix:
+    if voice_fix and not sys.platform.startswith("linux"):
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
-        print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
+        if sys.platform.startswith("linux"):
+            print('\nAll good. Try a safe dry run: freefall --mode dry-run --text "show me a dry run"')
+        else:
+            print('\nAll good. Try a safe dry run: freefall run --text "open the Downloads folder"')
     else:
         print(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):

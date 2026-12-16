@@ -13,6 +13,9 @@ HERE="$(dirname "$(readlink -f "$0")")"
 PY="$HERE/python/bin/python3"
 CLIENT="$HERE/usr/bin/freefall-linux"
 export PYTHONNOUSERSITE=1
+if [ -f "$HERE/usr/share/freefall/freefall_overlay.py" ]; then
+  export FREEFALL_OVERLAY="$HERE/usr/share/freefall/freefall_overlay.py"
+fi
 
 brain() {
   exec "$PY" -I -c 'import sys; from freefall.cli import main; sys.argv[0] = "freefall-brain"; sys.exit(main())' serve --host 127.0.0.1 "$@"

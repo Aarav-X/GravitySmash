@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::draw::{self, DrawBoard, DrawPlacement, DrawShape, DrawSpec, PlacedDraw};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -73,6 +74,7 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    board: DrawBoard,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -105,6 +107,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            board: DrawBoard::default(),
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -143,7 +146,13 @@ impl<T: Transport> Client<T> {
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+            capabilities.push(CAPABILITIES[1].to_string());
+        }
+        if let Some(overlay) = &self.b.overlay {
+            capabilities.push("draw".into());
+            if overlay.visible_to_capture() {
+                capabilities.push("draw.visible".into());
+            }
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -415,6 +424,12 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if matches!(
+            &line,
+            Line::Point { .. } | Line::PointElement { .. } | Line::Draw(_) | Line::ClearInk
+        ) {
+            return self.run_overlay(c, &line);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -523,6 +538,132 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
         Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+
+    fn mapping_for(&self, c: &WireCommand) -> Option<Mapping> {
+        if let Some(seq) = c.frame_seq.or(c.seq) {
+            return self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m);
+        }
+        self.frames.back().map(|(_, m)| *m)
+    }
+
+    fn element_for(&self, c: &WireCommand, n: u32) -> Result<([f64; 4], String), String> {
+        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        if r.n != n {
+            return Err("bad_command: element id differs from the table reference".into());
+        }
+        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let role = el.role.to_ascii_lowercase();
+        if role.contains("password") || role.contains("secure") {
+            return Err("draw_secure_field: never drawn over a password field".into());
+        }
+        Ok(([el.x as f64, el.y as f64, el.w as f64, el.h as f64], el.role))
+    }
+
+    fn element_global(&self, rect: [f64; 4], mapping: &Mapping) -> [f64; 4] {
+        let sx = mapping.region[2] / mapping.frame[0] as f64;
+        let sy = mapping.region[3] / mapping.frame[1] as f64;
+        [
+            mapping.region[0] + rect[0] * sx,
+            mapping.region[1] + rect[1] * sy,
+            rect[2] * sx,
+            rect[3] * sy,
+        ]
+    }
+
+    fn run_overlay(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        if self.b.overlay.is_none() {
+            return Ok(json!({ "via": "overlay" }));
+        }
+        let mapping = self.mapping_for(c);
+        match line {
+            Line::Point { x, y, label } => {
+                let m = mapping.ok_or("no_frame_mapping")?;
+                let (gx, gy) = m.to_global(*x, *y)?;
+                self.b
+                    .overlay
+                    .as_mut()
+                    .expect("checked")
+                    .show_point(gx, gy, label.as_deref(), None)?;
+                Ok(json!({ "via": "overlay" }))
+            }
+            Line::PointElement { n, label } => {
+                let m = mapping.ok_or("no_frame_mapping")?;
+                let (frame_rect, _) = self.element_for(c, *n)?;
+                let rect = self.element_global(frame_rect, &m);
+                let center = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+                self.b.overlay.as_mut().expect("checked").show_point(
+                    center.0,
+                    center.1,
+                    label.as_deref(),
+                    Some(rect),
+                )?;
+                Ok(json!({ "via": "overlay" }))
+            }
+            Line::ClearInk => {
+                self.board.clear();
+                self.b.overlay.as_mut().expect("checked").clear()?;
+                Ok(json!({ "via": "overlay" }))
+            }
+            Line::Draw(spec) => self.run_draw(c, spec, mapping),
+            _ => Ok(json!({ "via": "noop" })),
+        }
+    }
+
+    fn run_draw(&mut self, c: &WireCommand, spec: &DrawSpec, mapping: Option<Mapping>) -> Result<Value, String> {
+        if spec.shape == DrawShape::Erase {
+            let ids = if let Some(name) = &spec.id {
+                self.board.erase_name(name)
+            } else {
+                let m = mapping.ok_or("no_frame_mapping")?;
+                let placed = draw::place(spec, Some(&m), None, Some(m.region)).ok_or("no_frame_mapping")?;
+                self.board.erase_rect(placed.rect)
+            };
+            if !ids.is_empty() {
+                self.b.overlay.as_mut().expect("checked").erase(&ids)?;
+            }
+            return Ok(json!({ "via": "overlay" }));
+        }
+        let element_frame = if let Some(n) = spec.element {
+            let m = mapping.ok_or("no_frame_mapping")?;
+            let (frame_rect, _) = self.element_for(c, n)?;
+            Some(self.element_global(frame_rect, &m))
+        } else {
+            if let Some(m) = mapping {
+                draw::check_bounds(spec, m.frame)?;
+            }
+            None
+        };
+        let bounds = mapping.map(|m| m.region);
+        let mut free_card = false;
+        let placement = match draw::place(spec, mapping.as_ref(), element_frame, bounds) {
+            Some(p) => p,
+            None if spec.shape == DrawShape::Answer && spec.nums.is_empty() && spec.element.is_none() => {
+                free_card = true;
+                let region = mapping.map(|m| m.region).unwrap_or([0.0, 0.0, 1280.0, 720.0]);
+                DrawPlacement {
+                    rect: [0.0; 4],
+                    points: vec![],
+                    anchor: [region[0] + region[2] - 16.0, region[1] + 40.0],
+                    on_element: false,
+                }
+            }
+            None => return Err("no_frame_mapping".into()),
+        };
+        let (id, evicted) = self.board.add(spec, &placement)?;
+        let overlay = self.b.overlay.as_mut().expect("checked");
+        if !evicted.is_empty() {
+            overlay.erase(&evicted)?;
+        }
+        let item = PlacedDraw {
+            id,
+            spec: spec.clone(),
+            placement,
+            free_card: free_card.then_some(true),
+        };
+        overlay.show_draw(&item)?;
+        Ok(json!({ "via": "overlay" }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

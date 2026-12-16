@@ -32,13 +32,13 @@ cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text 
 ```
 
 Modes: dry-run (the default), background, guide (explain, point and draw;
-the client refuses every acting command itself) and drive (needs the app's
-consent flow, so the headless binaries refuse it).
+the client refuses every acting command itself) and drive (needs explicit
+consent: the GUI asks with a dialog, the CLI takes `--drive-consent`).
 
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME|pid:N] [--drive-consent]
 ```
 
 | Part | X11 | Wayland |
@@ -47,7 +47,8 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 | Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
-| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
+| Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal, or on Hyprland `hyprctl` + `ydotool` + `wtype` (`--drive-consent`; GUI asks first) |
+| Overlay (Guide, drawings, answer) | GTK4 layer-shell helper, click-through; points, ink, shapes, labels, cards and answer (`draw`, `draw.visible`) | same (Wayland/Hyprland; `gtk4-layer-shell` and a C shim compiled on demand) |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 
 Background mode needs a working stop monitor: without one (no XInput2, or a

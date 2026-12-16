@@ -9,6 +9,7 @@
 //! to build, so it is compiled only where those exist (the Linux CI job).
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -223,6 +224,16 @@ impl PipeWireFrames {
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
         ready_rx.recv().map_err(|_| "pipewire thread ended".to_string())??;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if latest.lock().map(|l| l.is_some()).unwrap_or(false) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("pipewire: no frame from the compositor within 5 s".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         Ok(PipeWireFrames { latest, stop })
     }
 }
