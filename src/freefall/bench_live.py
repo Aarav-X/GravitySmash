@@ -581,6 +581,9 @@ def summary(results: list[RunResult]) -> list[dict]:
         measured = [r for r in rs if r.active_s > 0]
         active = sum(r.active_s for r in measured)
         row["measured_runs"] = len(measured)
+        cost = sum(r.cost_usd for r in measured)
+        row["cost_per_active_min"] = round(60 * cost / active, 4) if active else None
+        row["cost_per_verified_run"] = round(cost / verified, 5) if (verified := sum(r.ok for r in measured)) else None
         row["frames_per_min"] = round(60 * sum(r.frames_to_model for r in measured) / active, 1) if active else None
         for k in keys:
             row[k] = _latency_stats(getattr(r, k) for r in rs)
