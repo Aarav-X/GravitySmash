@@ -54,14 +54,10 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     if sys.platform != "win32":
         raise KeyStoreError("saved keys need Windows (DPAPI)")
     import ctypes
-    from ctypes import wintypes
+    import ctypes.wintypes as wintypes
 
     class Blob(ctypes.Structure):
         _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
-    def blob(b: bytes) -> tuple[Blob, ctypes.Array]:
-        buf = ctypes.create_string_buffer(b, len(b))
-        return Blob(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
 
     crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -78,8 +74,11 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     fn.restype = wintypes.BOOL
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     kernel32.LocalFree.restype = ctypes.c_void_p
-    data_in, keep_in = blob(data)
-    entropy, keep_entropy = blob(ENTROPY)
+    # The buffers stay referenced, so alive, until this function returns.
+    buf_in = ctypes.create_string_buffer(data, len(data))
+    buf_entropy = ctypes.create_string_buffer(ENTROPY, len(ENTROPY))
+    data_in = Blob(len(data), ctypes.cast(buf_in, ctypes.POINTER(ctypes.c_char)))
+    entropy = Blob(len(ENTROPY), ctypes.cast(buf_entropy, ctypes.POINTER(ctypes.c_char)))
     out = Blob()
     CRYPTPROTECT_UI_FORBIDDEN = 0x1
     if not fn(
@@ -92,7 +91,6 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
         kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
-        del keep_in, keep_entropy
 
 
 def protect(data: bytes) -> bytes:
@@ -164,9 +162,9 @@ def forget(environ: dict | None = None) -> int:
     for path in [*(folder / f"{v}{SUFFIX}" for v in SERVICES), folder / PREFERRED_FILE]:
         try:
             path.unlink()
-            n += path.suffix == SUFFIX
         except FileNotFoundError:
-            pass
+            continue  # nothing saved for this one
+        n += path.suffix == SUFFIX
     return n
 
 
