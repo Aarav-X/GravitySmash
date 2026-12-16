@@ -21,6 +21,8 @@ use crate::portal_dbus::{FrameSource, RawFrame};
 
 type Latest = Arc<Mutex<Option<RawFrame>>>;
 
+const TARGET_OBJECT: &str = "target.object";
+
 pub struct PipeWireFrames {
     latest: Latest,
     stop: pw::channel::Sender<()>,
@@ -53,7 +55,7 @@ struct Negotiated {
 }
 
 impl PipeWireFrames {
-    pub fn start(fd: zbus::zvariant::OwnedFd, node: u32) -> Result<PipeWireFrames, String> {
+    pub fn start(fd: zbus::zvariant::OwnedFd, node: u32, serial: Option<u64>) -> Result<PipeWireFrames, String> {
         let fd: std::os::fd::OwnedFd = fd.into();
         let latest: Latest = Arc::new(Mutex::new(None));
         let (stop, stop_rx) = pw::channel::channel::<()>();
@@ -78,15 +80,15 @@ impl PipeWireFrames {
                     Ok(c) => c,
                     Err(e) => return fail(&ready_tx, e),
                 };
-                let stream = match pw::stream::StreamBox::new(
-                    &core,
-                    "freefall-capture",
-                    properties! {
-                        *pw::keys::MEDIA_TYPE => "Video",
-                        *pw::keys::MEDIA_CATEGORY => "Capture",
-                        *pw::keys::MEDIA_ROLE => "Screen",
-                    },
-                ) {
+                let mut props = properties! {
+                    *pw::keys::MEDIA_TYPE => "Video",
+                    *pw::keys::MEDIA_CATEGORY => "Capture",
+                    *pw::keys::MEDIA_ROLE => "Screen",
+                };
+                if let Some(serial) = serial {
+                    props.insert(TARGET_OBJECT, serial.to_string());
+                }
+                let stream = match pw::stream::StreamBox::new(&core, "freefall-capture", props) {
                     Ok(s) => s,
                     Err(e) => return fail(&ready_tx, e),
                 };
@@ -209,7 +211,7 @@ impl PipeWireFrames {
                 let mut params = [pod];
                 if let Err(e) = stream.connect(
                     spa::utils::Direction::Input,
-                    Some(node),
+                    serial.is_none().then_some(node),
                     pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
                     &mut params,
                 ) {
