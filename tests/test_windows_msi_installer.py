@@ -66,10 +66,80 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
 
 
 def test_apps_and_features_lists_it_with_links_and_no_modify():
-    props = {p.get("Id"): p.get("Value") for p in wxs().find(f"{W}Package").findall(f"{W}Property")}
-    assert props["ARPNOMODIFY"] == "1"
+    pkg = wxs().find(f"{W}Package")
+    props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
     assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
     assert props["ARPHELPLINK"].startswith("https://github.com/")
+    # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
+    # set here, see below); check-msi.ps1 sees the result on Windows.
+    assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
+    assert "ARPNOMODIFY" in WIXUI_MINIMAL_502["Property"]
+
+
+# What <ui:WixUI Id="WixUI_Minimal"/> links in from the WiX 5.0.2 UI extension
+# (wixtoolset/wix tag v5.0.2, src/ext/UI/wixlib: WixUI_Minimal.wxs, Common.wxs,
+# Common_Platform.wxi for x64, and the dialogs they reference). A symbol defined
+# both there and in Freefall.wxs fails the link: public msi job on 3008523,
+# "WIX0091: Duplicate Property with identifier ARPNOMODIFY". Taken from the
+# sources by following UIRef, DialogRef, Publish and Show references; update it
+# when build-msi.ps1 moves to another WiX version.
+WIXUI_MINIMAL_VERSION = "5.0.2"
+WIXUI_MINIMAL_502 = {
+    "Property": {
+        "ARPNOMODIFY",
+        "BURNMSIMODIFY",
+        "BURNMSIREPAIR",
+        "BURNMSIUNINSTALL",
+        "DefaultUIFont",
+        "ErrorDialog",
+        "WixUIRMOption",
+    },
+    "Dialog": {
+        "CancelDlg",
+        "ErrorDlg",
+        "ExitDialog",
+        "FatalError",
+        "FilesInUse",
+        "MaintenanceTypeDlg",
+        "MaintenanceWelcomeDlg",
+        "MsiRMFilesInUse",
+        "OutOfDiskDlg",
+        "OutOfRbDiskDlg",
+        "PrepareDlg",
+        "ProgressDlg",
+        "ResumeDlg",
+        "UserExit",
+        "VerifyReadyDlg",
+        "WaitForCostingDlg",
+        "WelcomeDlg",
+        "WelcomeEulaDlg",
+    },
+    "TextStyle": {"WixUI_Font_Bigger", "WixUI_Font_Normal", "WixUI_Font_Title"},
+    "Binary": {
+        "WixUI_Bmp_Banner",
+        "WixUI_Bmp_Dialog",
+        "WixUI_Bmp_New",
+        "WixUI_Bmp_Up",
+        "WixUI_Ico_Exclam",
+        "WixUI_Ico_Info",
+        "WixUiCa_X64",
+    },
+    "CustomAction": {"WixUIPrintEula_X64"},
+    "UI": {"WixUI_Common", "WixUI_Minimal", "WixUI_Minimal_X64"},
+}
+
+
+def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
+    assert f'[string] $WixVersion = "{WIXUI_MINIMAL_VERSION}"' in SCRIPT, "re-read the UI wixlib for the new WiX"
+    ours = {kind: set() for kind in WIXUI_MINIMAL_502}
+    for el in wxs().iter():
+        kind = el.tag.removeprefix(W)
+        if kind in ours and el.get("Id"):
+            ours[kind].add(el.get("Id").split()[-1])
+    # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
+    clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
+    assert not any(clashes.values()), clashes
+    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
 
 
 def test_the_build_pins_the_ui_extension_and_passes_the_license():
@@ -83,8 +153,44 @@ def test_no_new_program_ships_for_the_start_menu():
     # The only program the build copies in is the client; cmd.exe runs the launchers.
     copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
     assert copied == ["clients\\target\\release\\freefall-windows.exe"]
-    assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd"))' in SCRIPT
+    assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
+
+
+def test_freefall_brain_cmd_works_by_name_from_path():
+    """Public #1105: in a new CMD window, `freefall-brain.cmd` was "not
+    recognized". The installer puts only bin\\ on PATH, and the brain launcher
+    sits one folder up. bin\\freefall-brain.cmd runs it, and the install check
+    finds both commands on the new PATH and starts the brain by name."""
+    envs = [e for e in wxs().iter(f"{W}Environment") if e.get("Name") == "PATH"]
+    assert [e.get("Value") for e in envs] == ["[INSTALLFOLDER]bin"], "PATH gets bin\\ and nothing else"
+    # The machine PATH, taken away on uninstall (public #1131).
+    assert envs[0].get("System") == "yes" and envs[0].get("Permanent") == "no"
+    shim = (PKG / "bin" / "freefall-brain.cmd").read_text(encoding="utf-8")
+    assert shim.isascii()
+    code = [ln.strip() for ln in shim.splitlines() if ln.strip() and not ln.strip().lower().startswith("rem")]
+    # The real launcher, one folder up, with every argument (--port and the like).
+    assert code == ["@echo off", '"%~dp0..\\freefall-brain.cmd" %*']
+    brain = (PKG / "freefall-brain.cmd").read_text(encoding="utf-8")
+    assert '"%~dp0brain\\python\\python.exe" -I -B -m' in brain, (
+        "resolves from its own folder, wherever it is called from"
+    )
+    for needle in (
+        '"bin\\freefall-brain.cmd"',
+        '[Environment]::GetEnvironmentVariable("Path", "Machine")',
+        "& where.exe $Name",
+        '@("freefall-brain.cmd", "freefall-windows.exe")',
+        'cmd.exe /d /c "freefall-brain.cmd --help"',
+        "$env:Path = $OldPath",
+        # Public #1131: bin\ is on the machine PATH and gone after uninstall;
+        # by name, from a folder with no launcher, the installed copy answers.
+        "machine PATH is missing $BinDir",
+        "machine PATH still has $BinDir after uninstall",
+        "Push-Location -LiteralPath $env:TEMP",
+        "Pop-Location",
+        "$Want = Join-Path $BinDir $Name",
+    ):
+        assert needle in CHECK, needle
 
 
 def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
