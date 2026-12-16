@@ -265,8 +265,10 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 /// not the request: the planner's own `task done` lines mark tasks done (its
 /// own task among them) long before its last line ran. So a run that showed a
 /// busy label (Thinking) ends at the next idle label (Listening or Paused),
-/// with the state of the request's task. Peers that send no busy label, and
-/// instant commands, end on that task's done or stopped as before. The idle
+/// with the state of the request's task. Instant commands show Working while
+/// their lines run and end the same way. Peers that send no busy label, and an
+/// instant command refused before it acts, end on that task's done or stopped
+/// as before. The idle
 /// label the brain sends on connect, before any busy one, ends nothing.
 struct RunEnd<'a> {
     /// The submitted text: the request's task is the first active one with this title.
@@ -665,6 +667,57 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_after_an_early_done_fails_when_stopped_comes_first() {
+        // After the planner's own early done, a stop or a cancel that
+        // publishes the stopped task before its idle label fails the run.
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            T(1, "stopped", ASK),
+            L("Paused"),
+        ]);
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+        // An early done, the answer, the final done, then Listening: success.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+    }
+
+    #[test]
+    fn an_instant_command_that_shows_working_ends_at_listening() {
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Working"),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Working"),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+    }
+
+    #[test]
     fn a_done_task_without_the_final_idle_is_still_pending() {
         // The run is not over until Listening: frames keep going, then the budget ends it.
         let (outcome, said, frames) = run_events(
@@ -683,7 +736,8 @@ mod tests {
 
     #[test]
     fn an_instant_command_ends_on_its_task() {
-        // Instant commands send no busy label: their task's update ends them.
+        // Without a busy label (an instant command refused before it acts, or
+        // a peer that sends no labels) the task's update ends the run.
         answered(&[L("Listening"), T(1, "active", ASK), Say, T(1, "done", ASK)]);
         stopped(&[L("Listening"), T(1, "active", ASK), T(1, "stopped", ASK)]);
         // Another task's update does not end it.
