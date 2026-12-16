@@ -45,6 +45,17 @@ def test_every_step_has_its_raw_run_and_every_run_is_shown(report):
             assert step.vs is None or step.vs in shown
 
 
+def test_fast_misses_are_not_a_click_speedup(report):
+    step = report.Step("now", "Click", "", watch=(("click", "action_ms"), ("click", "ok")))
+    good = {"results": {"click": [{"ok": True, "action_ms": 120}, {"ok": True, "action_ms": 180}]}}
+    mixed = {"results": {"click": [{"ok": True, "action_ms": 12}, {"ok": False, "action_ms": 1}]}}
+    timing, successes = report.changes(step, mixed, good)
+    assert "150 ms before, none now" in timing
+    assert "2/2 before, 1/2 now" in successes
+    partial = {"results": {"click": [{"ok": True, "action_ms": 12}, {"ok": True, "action_ms": None}]}}
+    assert "none before, 150 ms now" in report.changes(step, good, partial)[0]
+
+
 def test_the_prose_carries_no_number_of_its_own(report):
     """Numbers come from the run files only: the hand-written text (titles,
     what changed, section intros) has no digits."""
@@ -64,3 +75,11 @@ def test_a_run_file_change_shows_on_the_page(report, tmp_path):
     (tmp_path / "speed-baseline.json").write_text(json.dumps(data), encoding="utf-8")
     page = report.render(tmp_path)
     assert "1999-01-01" in page and "| search | " in page and "1234 / 1234" in page
+
+
+def test_fixed_workload_times_are_labeled_and_not_ranked_as_moved_targets(report):
+    runs = report.load("speed-baseline", report.RUNS)["results"]["click"]
+    assert runs and all(r["acted"] == ["click 734 144"] for r in runs)
+    assert not report.comparable("click", "action_ms", runs)
+    assert "fixed-position pipeline" in report.render()
+    assert all(r["action_ms"] is not None for r in runs)
