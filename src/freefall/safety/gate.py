@@ -126,7 +126,7 @@ _BETWEEN = (
     r"|(?:\$\(|<\(|(?<![\w\]])=\()[^)]*+\)|`[^`]*+`)*?"
 )
 _REMOTE_SCRIPT = (
-    rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
+    rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\(|&&|;)\s*+(?:{_TARGET})"
     rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
 )
 DENY_TEXT = re.compile(
