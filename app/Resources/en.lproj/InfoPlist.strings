@@ -1,0 +1,5 @@
+/* English permission text. Matches Freefall-Info.plist. */
+"NSScreenCaptureUsageDescription" = "Freefall looks at your screen so it can see what you ask about and check its own work.";
+"NSMicrophoneUsageDescription" = "Freefall listens while you hold the talk key so you can ask for things with your voice.";
+"NSAppleEventsUsageDescription" = "Freefall uses Apple Events to control apps on your Mac when you ask it to.";
+"NSAccessibilityUsageDescription" = "Freefall uses Accessibility to press buttons and type in apps for you, and to stop the moment you touch the mouse or keyboard.";
