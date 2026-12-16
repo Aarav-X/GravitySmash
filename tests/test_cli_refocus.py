@@ -9,12 +9,14 @@ no pointer moves and nothing is typed into a real app.
 """
 
 import asyncio
+import os
 import subprocess
+import sys
 
 import pytest
 
 from freefall.act import focus
-from freefall.act.focus import MacFrontApp, bring_to_front, make_front_app
+from freefall.act.focus import MacFrontApp, WindowsFrontApp, bring_to_front, make_front_app
 from freefall.brain import loop
 from freefall.brain.loop import TARGET_NOT_IN_FRONT, sends_keys
 from freefall.commands import parse_line
@@ -254,6 +256,8 @@ def test_p1_a_dialog_in_front_with_a_click_pending_asks_and_no_sends_nothing(lin
         "com.apple.coreservices.uiagent",
         "com.apple.UserNotificationCenter",
         "com.apple.LocalAuthentication.UIAgent",
+        "CredentialUIBroker.exe",  # Windows Security's credential prompt
+        "consent.exe",  # User Account Control
         None,  # unreadable
     ],
 )
@@ -840,11 +844,34 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_macos_and_windows_have_a_front_app_reader(monkeypatch):
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
+    monkeypatch.setattr(focus.sys, "platform", "win32")
+    assert isinstance(make_front_app(), WindowsFrontApp)  # loads no DLL until it is used
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="reads the real Windows desktop")
+
+
+@windows_only
+def test_windows_names_a_process_by_its_executable():
+    assert WindowsFrontApp().bundle_id(os.getpid()) == os.path.basename(sys.executable).lower()
+    assert WindowsFrontApp().bundle_id(0) is None  # the idle process cannot be opened
+
+
+@windows_only
+def test_windows_front_pid_is_a_running_process_or_none():
+    pid = WindowsFrontApp().front_pid()  # None on a desktop with no foreground window (a CI runner)
+    assert pid is None or WindowsFrontApp().bundle_id(pid) is not None
+
+
+@windows_only
+def test_windows_refuses_to_activate_a_process_without_a_window():
+    assert WindowsFrontApp().activate(0) is False
+    assert WindowsFrontApp().open_app(os.getpid()) is False  # no bundle id to open by: fails closed
 
 
 # ------------------------------------------------ activation fallback
