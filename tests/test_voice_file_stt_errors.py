@@ -182,9 +182,14 @@ def test_speech_meant_for_someone_else_is_no_utterance_not_a_failure(tmp_path, m
 
 
 def test_a_later_utterance_that_works_still_runs_the_task(tmp_path, monkeypatch, capsys):
+    # One response per final utterance. On a slow Windows run a partial can
+    # otherwise consume the 503 and let the first utterance succeed instead.
+    monkeypatch.setenv("FREEFALL_PARTIAL_EVERY_S", "60")
+    monkeypatch.setenv("FREEFALL_STT_EARLY", "off")
     answers = iter([httpx.Response(503), httpx.Response(200, json={"text": "Open a new tab."})])
-    with mocked(lambda req: next(answers)):
+    with mocked(lambda req: next(answers)) as client:
         code = run(tmp_path, monkeypatch, TWO_UTTERANCES)
     out = capsys.readouterr().out
+    assert client.call_count == 2, out
     assert code == 0, out
     assert "task: Open a new tab." in out and "speech-to-text failed" not in out
