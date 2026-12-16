@@ -423,11 +423,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
-        // Center on the MAIN screen's visible frame, not w.center(): with
-        // multiple displays w.center() uses the key screen, which left
-        // first-run onboarding parked on an upper display (y=-860) while
-        // the user looked at the main one — present, frontmost, invisible.
-        if let screen = NSScreen.main {
+        // Center on the PRIMARY screen's visible frame. Neither w.center()
+        // (key screen) nor NSScreen.main (screen with keyboard focus) is
+        // reliable with multiple displays: both left first-run onboarding
+        // parked on an upper display (y=-860) while the user looked at the
+        // primary one — present, frontmost, invisible. The primary screen
+        // is the one whose frame contains the origin (0,0).
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) }) ?? NSScreen.main {
             let vf = screen.visibleFrame
             let size = w.frame.size
             let origin = NSPoint(

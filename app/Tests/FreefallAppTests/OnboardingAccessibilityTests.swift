@@ -238,7 +238,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
-    #expect(src.contains("NSScreen.main"))
+    #expect(src.contains("NSScreen.screens.first(where: { $0.frame.contains(NSPoint.zero) })"))
     #expect(src.contains("visibleFrame"))
     #expect(src.contains("setFrameOrigin(origin)"))
     #expect(!src.contains("\n        w.center()\n"))
