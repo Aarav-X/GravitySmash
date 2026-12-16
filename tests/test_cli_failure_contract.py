@@ -64,3 +64,42 @@ def test_notes_json_keeps_answering_in_json(tmp_path, capsys):
     out, err = capsys.readouterr()
     assert err == ""
     assert json.loads(out)["ok"] is False
+
+
+def _offline_catalog(monkeypatch):
+    """A catalog fetch that fails with no cached copy, as a 503 would."""
+    from freefall import catalog
+
+    def offline(url, transport=None):
+        raise catalog.CatalogError(
+            "could not fetch the vercel catalog (ConnectError) and there is no cached copy"
+        )
+
+    monkeypatch.setattr(catalog, "fetch", offline)
+
+
+def _empty_data_dir(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('data_dir = "' + str(tmp_path / "data") + '"\n', encoding="utf-8")
+    return str(cfg)
+
+
+def test_models_json_answers_a_catalog_error_in_json(tmp_path, capsys, monkeypatch):
+    """An unreachable catalog with no cache is a JSON answer when --json was asked."""
+    _offline_catalog(monkeypatch)
+    code = main(["models", "--provider", "vercel", "--json", "--refresh", "--config", _empty_data_dir(tmp_path)])
+    assert code == 1
+    out, err = capsys.readouterr()
+    assert err == ""
+    payload = json.loads(out)
+    assert payload["ok"] is False
+    assert "no cached copy" in payload["error"]
+
+
+def test_models_without_json_keeps_the_catalog_error_on_stderr(tmp_path, capsys, monkeypatch):
+    _offline_catalog(monkeypatch)
+    code = main(["models", "--provider", "vercel", "--refresh", "--config", _empty_data_dir(tmp_path)])
+    assert code == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith("error: could not fetch the vercel catalog")
