@@ -245,6 +245,25 @@ def test_live_typing_honours_a_stop_even_during_the_last_chunk(size, stop_at):
     assert backend.posted[-1].key == "shift" and not executor.held.keys
 
 
+def test_windows_paced_typing_checks_stop_between_characters():
+    ks = KillSwitch()
+
+    class OneChar(DryRunBackend):
+        type_chunk = 1
+
+        def post(self, event):
+            super().post(event)
+            if event.kind == "unicode":
+                asyncio.get_running_loop().call_soon(ks.trigger, "stop")
+
+    backend = OneChar()
+    executor = Executor(backend, SessionClock(), ks, live=True)
+    result = asyncio.run(executor.execute(parse_line('type "abcdef"'), None))
+    assert result.error == "stopped by kill switch" and not result.injected
+    assert [(e.kind, e.text) for e in backend.posted] == [("unicode", "a")]
+    assert result.events == backend.posted
+
+
 def test_live_typing_ignores_earlier_input_and_its_own_tagged_events():
     monitor = UserInputMonitor(KillSwitch())
     monitor.handle("mouse_down", None, tagged=False)

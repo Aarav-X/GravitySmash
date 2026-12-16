@@ -11,7 +11,7 @@ from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
 from ..safety.killswitch import KillSwitch
 from ..types import Frame
-from .events import HeldState, OSEvent, plan_events, release_all
+from .events import TYPE_CHUNK, HeldState, OSEvent, plan_events, release_all
 from .mapping import Mapping
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
@@ -61,7 +61,8 @@ class Executor:
             return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            type_chunk = getattr(self.backend, "type_chunk", TYPE_CHUNK)
+            res.events = plan_events(cmd, mapping, deepcopy(self.held), type_chunk)
         except Exception as exc:
             res.error = str(exc)
             return res
