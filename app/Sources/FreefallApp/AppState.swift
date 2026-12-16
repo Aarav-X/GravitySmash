@@ -878,6 +878,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        if shortcutBusy { shortcutResult = "Stopped" }
         session?.userStop()
     }
 
@@ -1100,6 +1101,14 @@ final class AppState: ObservableObject {
         demoProgress(t)
     }
 
+    /// A brain error only ends an in-flight Ask when its own task is running and
+    /// the error is not one of the unrelated insert/audio/bad-event warnings.
+    func shortcutBrainError(_ e: ErrorEvent) {
+        guard shortcutBusy, shortcutTaskID != nil else { return }
+        if ["insert", "bad_event", "audio", "audio_busy", "audio_empty"].contains(e.code) { return }
+        shortcutResult = e.message.isEmpty ? e.code : e.message
+    }
+
     /// Track the task a Shortcut started; its last said text (else final note) is the answer.
     func shortcutTaskUpdated(_ t: TaskUpdated) {
         guard shortcutBusy else { return }
@@ -1118,6 +1127,9 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else { return "Open Freefall and accept the first-run disclosure before using Ask Freefall." }
         guard !shortcutBusy else { return "Freefall is already handling another Shortcut request." }
         guard demo != .running else { return "Freefall is running its first dry run. Try again when it finishes." }
+        // Never tear down a running task or a pending confirmation on the Mac.
+        guard overlay.model.confirm == nil else { return "Freefall is waiting for a confirmation on the Mac." }
+        guard current == nil, pendingText.isEmpty else { return "Freefall is busy with another task." }
         shortcutBusy = true
         let previousForced = forcedMode
         // A session that was already connected/connecting is restored after the request.
