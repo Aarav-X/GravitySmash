@@ -409,6 +409,38 @@ def test_local_observe_uses_capture_settings(monkeypatch):
     asyncio.run(run())
 
 
+def test_local_decide_rejects_a_stale_frame_after_a_failed_grab(monkeypatch):
+    from unittest.mock import Mock
+
+    from freefall.capture.capturer import Capturer
+    from freefall.types import DisplayGeometry
+
+    screen = Image.new("RGB", (64, 40))
+    backend = Mock(grab=Mock(side_effect=[screen, OSError("lost"), screen]))
+    clock = Mock()
+    clock.now.side_effect = [0, 0.25, 0.5]
+    decider = FakeDecider()
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: decider)
+    questions = [dict(name="q", kind="predicate", instructions="Is the menu open?")]
+
+    async def run():
+        s = Session(Config(decider="fake"))
+        s.capture = Capturer(backend, DisplayGeometry(1, 0, 0, 64, 40), clock, s.ring)
+        try:
+            assert s.capture.capture_once() is not None
+            with pytest.raises(OSError):
+                s.capture.capture_once()
+            with pytest.raises(ValueError, match="screen capture failed"):
+                await s.call("decide", questions=questions)
+            assert not decider.calls
+            assert s.capture.capture_once() is None  # same screen, before the heartbeat
+            assert await s.call("decide", questions=questions)
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     from freefall.mcp import Bridge
     from freefall.capture.capturer import Capturer

@@ -50,7 +50,12 @@ class Capturer:
     def capture_once(self) -> Frame | None:
         t = self.clock.now()
         t0 = time.monotonic()
-        img: Image.Image = self.backend.grab(self.display, self.max_edge)
+        try:
+            img: Image.Image = self.backend.grab(self.display, self.max_edge)
+        except Exception:
+            if newest := self.ring.newest():
+                newest.meta["grab_failed"] = True
+            raise
         t1 = time.monotonic()
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
@@ -61,6 +66,7 @@ class Capturer:
             newest = self.ring.newest()
             if newest is not None:
                 newest.meta["verified_t"] = t
+                newest.meta.pop("grab_failed", None)
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)
