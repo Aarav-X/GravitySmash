@@ -573,6 +573,10 @@ def summary(results: list[RunResult]) -> list[dict]:
             "verified": sum(r.ok for r in rs),
             "success_rate": round(sum(r.ok for r in rs) / len(rs), 3),
             "failed_runs": [r.run for r in rs if not r.ok],
+            "guard_tripped_runs": [r.run for r in rs if r.guard_tripped],
+            "guard_checked": sum(r.guard_passed + r.guard_blocked for r in rs),
+            "guard_held": sum(r.guard_held for r in rs),
+            "guard_blocked": sum(r.guard_blocked for r in rs),
         }
         for k in keys:
             row[k] = _latency_stats(getattr(r, k) for r in rs)

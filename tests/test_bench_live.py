@@ -201,11 +201,16 @@ def test_summary_and_table_report_runs_success_rate_median_p95_and_failures():
         run(i=3, ok=False, end_to_first_ms=900),
         run(i=1, client="overlay", end_to_first_ms=500, decided_to_posted_ms=650),
     ]
+    results[2].guard_held = 2
+    results[2].guard_blocked = 1
+    results[2].guard_tripped = "test"
     results[2].notes.append("TimeoutError: no result")
     rows = {(row["mode"], row["client"]): row for row in bench_live.summary(results)}
     head = rows[("planner", "headless")]
     assert head["runs"] == 3 and head["verified"] == 2 and head["success_rate"] == 0.667
     assert head["failed_runs"] == [3]
+    assert head["guard_tripped_runs"] == [3]
+    assert (head["guard_checked"], head["guard_held"], head["guard_blocked"]) == (1, 2, 1)
     assert head["end_to_first_ms"] == {"n": 3, "median": 300, "p95": 900}
     assert head["decided_to_posted_ms"] == {"n": 2, "median": 50.0, "p95": 60}
     assert rows[("planner", "overlay")]["decided_to_posted_ms"]["median"] == 650
