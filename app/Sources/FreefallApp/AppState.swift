@@ -785,6 +785,17 @@ final class AppState: ObservableObject {
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
+        s.events.willMoveCapture = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.pendingText.removeAll()
+            if self.live { self.endLive(notify: false) }
+            if self.listening {
+                // No audio.end: the stop that follows discards the tail too.
+                self.listening = false
+                self.mic.stop()
+                self.overlay.model.setMicLevel(0)
+            }
+        }
         s.events.error = { [weak self] e in
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that

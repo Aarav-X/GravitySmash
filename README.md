@@ -444,6 +444,8 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
+On macOS, if you move all of the shared app’s windows onto a different connected display, Private mode can resume capture there after a short pause. Moving stops the current task and recording. Check the window and repeat your request when you are ready. If the windows span displays, put them on one display or reconnect.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:
