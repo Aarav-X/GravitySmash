@@ -808,6 +808,7 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }

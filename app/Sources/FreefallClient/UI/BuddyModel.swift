@@ -127,8 +127,10 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
-    public func setLabel(_ label: String, detail: String? = nil) {
-        let s = BuddyState(label: label)
+    /// `microphoneOpen`: false shows the brain's resting "Listening" as idle
+    /// (see `BuddyState.init(label:microphoneOpen:)`).
+    public func setLabel(_ label: String, detail: String? = nil, microphoneOpen: Bool = true) {
+        let s = BuddyState(label: label, microphoneOpen: microphoneOpen)
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 

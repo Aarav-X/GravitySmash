@@ -131,6 +131,15 @@ public enum BuddyState: String, CaseIterable, Sendable {
         }
     }
 
+    /// What to show for a label from the brain. "Listening" is the brain's
+    /// resting label: it sends it between tasks whether or not the microphone
+    /// is open. Shown as listening only while the microphone is capturing
+    /// (push to talk held, or Live on); with the microphone closed it is idle.
+    public init(label: String, microphoneOpen: Bool) {
+        let state = BuddyState(label: label)
+        self = state == .listening && !microphoneOpen ? .idle : state
+    }
+
     public var word: String {
         switch self {
         case .idle: return ""
