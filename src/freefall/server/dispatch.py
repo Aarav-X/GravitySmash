@@ -221,7 +221,7 @@ VENDOR_NAMES = {
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
     "vercel": "Vercel AI Gateway",
-    "nexus": "Nexus",
+    "nexus": "Fireworks Nexus",
     "typesafe": "Typesafe",
 }
 
