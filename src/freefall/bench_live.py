@@ -534,10 +534,19 @@ def p95(xs):
     return xs[max(0, math.ceil(0.95 * len(xs)) - 1)] if xs else None
 
 
+def _latency_stats(values) -> dict:
+    xs = sorted(v for v in values if v is not None)
+    n = len(xs)
+    if not n:
+        return {"n": 0, "median": None, "p95": None}
+    middle = xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+    return {"n": n, "median": middle, "p95": xs[math.ceil(0.95 * n) - 1]}
+
+
 def spread(values) -> str:
     """'median / p95 (n)' over the runs that have the value."""
-    vs = [v for v in values if v is not None]
-    return f"{_fmt(median(vs))} / {_fmt(p95(vs))} ({len(vs)})" if vs else "-"
+    stats = _latency_stats(values)
+    return f"{_fmt(stats['median'])} / {_fmt(stats['p95'])} ({stats['n']})" if stats["n"] else "-"
 
 
 def success_rate(rs) -> str:
@@ -566,8 +575,7 @@ def summary(results: list[RunResult]) -> list[dict]:
             "failed_runs": [r.run for r in rs if not r.ok],
         }
         for k in keys:
-            vs = [getattr(r, k) for r in rs if getattr(r, k) is not None]
-            row[k] = {"n": len(vs), "median": median(vs), "p95": p95(vs)}
+            row[k] = _latency_stats(getattr(r, k) for r in rs)
         out.append(row)
     return out
 
