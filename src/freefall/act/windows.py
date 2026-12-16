@@ -186,6 +186,9 @@ TYPE_GAP_MS = 15
 
 class WindowsBackend:
     name = "sendinput"
+    # One unicode event per character so the executor checks the kill switch
+    # and user takeovers between paced SendInput calls.
+    type_chunk = 1
 
     def __init__(self) -> None:
         ensure_dpi_aware()
