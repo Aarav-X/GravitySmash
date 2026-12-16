@@ -197,3 +197,170 @@ def test_a_fallback_reference_cannot_override_a_new_ax_tie(via):
         agent.s.live_act.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("role", "query"), [("AXButton", "Save button"), ("button", "Save"), ("button", "Save button")]
+)
+def test_a_disabled_requested_name_does_not_redirect_to_a_different_control(role, query):
+    async def run():
+        exact = dict(button(), role=role, enabled=False)
+        other = dict(button("Save As", y=80), role=role)
+        for controls in ([other, exact], [exact, other], [exact]):
+            agent = make_agent(controls)
+            assert match_ax(query, controls) is None
+            assert not (await agent.tool_find(query))["found"]
+            assert not (await agent.tool_act(f'click @"{query}"'))["ok"]
+            assert not agent.decider.calls and not agent.refs
+            agent.resolver.grounder.locate.assert_not_awaited()
+            agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field", ["label", "placeholder"])
+@pytest.mark.parametrize(("name", "short"), [("Sign In", "Sign"), ("Log In", "Log"), ("Export List", "Export")])
+def test_visible_words_in_another_field_can_distinguish_controls(field, name, short):
+    wanted = dict(button("↪"), **{field: name})
+    distractor = button(short, y=80)
+    for controls in ([wanted, distractor], [distractor, wanted]):
+        assert match_ax(name + " button", controls)[0] is wanted
+        assert match_ax(short + " button", controls)[0] is distractor
+        assert match_ax(name + " button", [wanted, button(name, y=80)]) is None
+
+
+def test_ordinal_after_clarification_counts_distinct_positions():
+    async def run():
+        controls = [button(id="one"), button(id="proxy"), button(y=80, id="two"), button("Save As", y=2)]
+        agent = make_agent(controls)
+        assert (await agent.tool_find("Save button"))["clarify"]
+        assert (await agent.tool_act('click @"second Save button"'))["ok"]
+        agent.s.live_act.assert_awaited_once_with(["click 50 90"])
+
+    asyncio.run(run())
+
+
+def test_raw_near_a_reference_must_stay_inside_its_current_box():
+    async def run():
+        controls = [button("Close", y=30)]
+        agent = make_agent(controls)
+        await agent.tool_find("Close button")
+        controls[:] = [dict(button("Close", y=35), h=10), dict(button(y=49), h=10), button(y=90)]
+        assert (await agent.tool_act('click @"Save button"'))["clarify"]
+        for line in ("click 50 54", "click 50 45", "click 50 34"):
+            assert not (await agent.tool_act(line))["ok"]
+        agent.s.live_act.assert_not_awaited()
+        assert (await agent.tool_act("click 51 44"))["ok"]
+        agent.s.live_act.assert_awaited_once_with(["click 51 44"])
+
+    asyncio.run(run())
+
+
+def test_choice_rechecks_the_selected_control_when_the_request_is_a_synonym():
+    async def run():
+        controls = [button("Next")]
+        agent = make_agent(controls)
+        assert (await agent.tool_find("Continue"))["via"] == "ax+choice"
+        assert (await agent.tool_act("click @t1"))["ok"]
+        agent.s.live_act.assert_awaited_once_with(["click 50 30"])
+        agent.s.live_act.reset_mock()
+        for changed in ([], [button("Cancel")], [button("Next", enabled=False)], [button("Next", y=90)]):
+            controls[:] = changed
+            assert not (await agent.tool_act("click @t1"))["ok"]
+        controls[:] = [button("Next"), button("Next", y=90)]
+        assert (await agent.tool_act("click @t1"))["clarify"]
+        assert (await agent.tool_act("click 51 31"))["clarify"]
+        assert len(agent.decider.calls) == 1
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", [{"id": "another"}, {"layer": "dialog"}, {"enabled": False}])
+def test_same_center_does_not_make_a_changed_ax_reference_current(change):
+    async def run():
+        controls = [button(id="original")]
+        agent = make_agent(controls)
+        await agent.tool_find("Save button")
+        controls[0].update(change)
+        assert not (await agent.tool_act("click @t1"))["ok"]
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_drag_cannot_use_an_origin_that_became_ambiguous():
+    async def run():
+        initial = [button("Archive"), button("Destination", x=160)]
+        changed = [*initial, button("Archive", y=80)]
+        agent = make_agent(initial)
+        agent.resolver.ax_query.side_effect = [initial, changed, changed, changed]
+        reply = await agent.tool_act('drag @"Archive button" @"Destination button"')
+        assert not reply["ok"] and reply["clarify"]
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_two_proxies_for_one_position_cannot_supply_an_ordinal():
+    async def run():
+        agent = make_agent([button(id="one"), button(id="proxy")])
+        reply = await agent.tool_act('click @"second Save button"')
+        assert not reply["ok"] and not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_inline_click_uses_just_one_fresh_query():
+    async def run():
+        agent = make_agent([button()])
+        assert (await agent.tool_act('click @"Save button"'))["ok"]
+        assert agent.resolver.ax_query.await_count == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("icon_first", [True, False])
+def test_saved_choice_recognizes_duplicate_names_across_ax_fields(icon_first):
+    async def run():
+        icon, plain = button("↪", label="Next"), button("Next", y=80)
+        controls = [icon if icon_first else plain]
+        agent = make_agent(controls)
+        assert (await agent.tool_find("Continue"))["via"] == "ax+choice"
+        controls.append(plain if icon_first else icon)
+        assert (await agent.tool_act("click @t1"))["clarify"]
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phrase", ["{}.", "{}!", "the “{}” button"])
+def test_punctuation_cannot_redirect_a_disabled_name_or_shorten_an_icon_label(phrase):
+    async def run():
+        agent = make_agent([button(enabled=False), button("Save As", y=80)])
+        query = phrase.format("Save")
+        assert not (await agent.tool_find(query))["found"]
+        assert not (await agent.tool_act(f'click @"{query}"'))["ok"]
+        assert not agent.decider.calls
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+        icon = button("↪", label="Sign In")
+        query = phrase.format("Sign In")
+        assert match_ax(query, [button("Sign", y=80), icon])[0] is icon
+        assert match_ax(query, [button("Sign In", y=80), icon]) is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [("C++", "C"), ("C#", "C"), ("A/B", "A B"), ("v1.2", "v1.20"), ("Notes", "Note"), ("Save!", "Save")],
+)
+def test_literal_control_names_survive_sentence_punctuation(name, other):
+    wanted, distractor = button(name, y=80), button(other)
+    for query in (name, f"{name}.", f"the “{name}” button"):
+        assert match_ax(query, [distractor, wanted])[0] is wanted

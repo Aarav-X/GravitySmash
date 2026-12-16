@@ -554,7 +554,7 @@ class LiveAgent:
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
-        checked: set[tuple[int, int]] = set()
+        checked: dict[tuple[int, int], tuple[str, Found]] = {}
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
@@ -572,7 +572,8 @@ class LiveAgent:
                             return None, f"stale ref {m.group(3)}, use find again"
                         return None, f"unknown ref {m.group(3)}"
                     return None, f"could not find {m.group(1) or m.group(2)!r} on screen"
-                checked.add((f.x, f.y))
+                target = m.group(1) or m.group(2) or self.refs[m.group(3)][0]
+                checked[f.x, f.y] = target, f
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -589,12 +590,16 @@ class LiveAgent:
                 if p.verb == "drag"
                 else [(p.args["x"], p.args["y"])]
             )
+            # The destination lookup can outlive the origin. Recheck both
+            # drag endpoints on one fresh reply, without polling single clicks again.
+            snapshot = None
+            if p.verb == "drag" and self.resolver.ax_query is not None:
+                snapshot = await self.resolver.ax_query() or []
             for x, y in pts:
-                if (x, y) in checked:
+                if (x, y) in checked and snapshot is None:
                     continue
-                # Raw coordinates near a saved result need the same check as @tN.
-                near = self._nearby_ref(x, y)
-                current = await self.resolver.recheck(*near) if near else None
+                near = checked.get((x, y)) or self._nearby_ref(x, y)
+                current = await self.resolver.recheck(*near, point=(x, y), candidates=snapshot) if near else None
                 if isinstance(current, Ambiguous):
                     return None, current
                 if current is None:
