@@ -88,6 +88,8 @@ class EnergyVAD:
                 self._steady_samples = 0
                 self._buf = bytearray(b"".join(self._pre))
                 out.append(VADEvent("start", t=self._t))
+                if len(self._buf) / 2 / self.rate >= self.max_utterance_s:
+                    out.append(self._end(bytes(self._buf)))
             return out
         self._buf.extend(pcm)
         if voiced:
@@ -106,13 +108,16 @@ class EnergyVAD:
             or escaped
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
-            out.append(VADEvent("end", bytes(self._buf), self._t))
-            self._active = False
-            self._voiced_samples = 0
-            self._peak_db = -120.0
-            self._buf = bytearray()
-            self._pre = []
+            out.append(self._end(bytes(self._buf)))
         return out
+
+    def _end(self, pcm: bytes) -> VADEvent:
+        self._active = False
+        self._voiced_samples = 0
+        self._peak_db = -120.0
+        self._buf = bytearray()
+        self._pre = []
+        return VADEvent("end", pcm, self._t)
 
     def utterance(self) -> bytes:
         """The open utterance so far (pre-roll included), or b"" between utterances."""

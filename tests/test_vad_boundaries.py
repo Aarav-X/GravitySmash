@@ -12,3 +12,14 @@ def test_partial_sample_cannot_shift_the_rest_of_the_utterance():
         vad.feed(SPEECH + b"x")
     (end,) = vad.flush()
     assert end.pcm == SPEECH and end.t == 0.01
+
+
+def test_limit_reached_by_preroll_needs_no_extra_callback():
+    vad = EnergyVAD(rate=1000, start_ms=20, max_utterance_s=0.02)
+    assert not vad.feed(SPEECH)
+    start, end = vad.feed(SPEECH)
+    assert (start.kind, end.kind) == ("start", "end")
+    assert start.t == end.t == 0.02
+    assert end.pcm == SPEECH * 2
+    assert not vad.flush()
+    assert not vad.feed(SPEECH)
