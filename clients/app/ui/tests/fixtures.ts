@@ -5,7 +5,7 @@ import type { Settings, SettingsView } from '../src/types'
 export const settings = (over: Partial<Settings> = {}): Settings => ({
   language: '', onboarded: true, onboarding_step: 'agent', provider: 'demo', model: '', default_mode: 'dry-run',
   talk_shortcut: 'ctrl+space', voice_on: false, voice_rate: 0.5, stt: '', stt_language: '', auto_start_brain: true,
-  launch_at_login: false, update_daily: false, consent_recipients: [], private_app: '', ...over,
+  launch_at_login: false, update_daily: false, consent_recipients: [], private_app: '', drive_consent: false, ...over,
 })
 
 export const providers = [

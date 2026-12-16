@@ -26,6 +26,7 @@ const noteApp = ref('')
 const noteText = ref('')
 const notesError = ref('')
 const update = ref('')
+const askDrive = ref(false)
 let stopSpeech: (() => void) | undefined
 
 async function set(patch: Record<string, unknown>) {
@@ -36,6 +37,11 @@ async function set(patch: Record<string, unknown>) {
   } catch (e) {
     message.value = `${t('settings.error')}: ${String(e)}`
   }
+}
+
+async function setDrive(on: boolean) {
+  askDrive.value = false
+  await set({ drive_consent: on })
 }
 
 async function pickProvider(id: string) {
@@ -213,6 +219,20 @@ onBeforeUnmount(() => {
     </ul>
     <p v-if="speechError" class="error"><small>{{ speechError }}</small></p>
     <p class="muted">{{ t('stt.restart') }}</p>
+
+    <h2>{{ t('drive.title') }}</h2>
+    <section class="drive" data-testid="drive">
+      <p>{{ t('drive.explain') }}</p>
+      <p>{{ t('drive.takeover') }}</p>
+      <p class="muted">{{ t('drive.confirm') }}</p>
+      <p data-testid="drive-state">{{ s.drive_consent ? t('drive.on') : t('drive.off') }}</p>
+      <button v-if="s.drive_consent" type="button" data-testid="drive-revoke" @click="setDrive(false)">{{ t('drive.revoke') }}</button>
+      <button v-else-if="!askDrive" type="button" data-testid="drive-ask" @click="askDrive = true">{{ t('drive.ask') }}</button>
+      <div v-else class="row2">
+        <button type="button" data-testid="drive-allow" @click="setDrive(true)">{{ t('drive.allow') }}</button>
+        <button type="button" data-testid="drive-cancel" @click="askDrive = false">{{ t('drive.cancel') }}</button>
+      </div>
+    </section>
 
     <h2>{{ t('settings.brain') }}</h2>
     <label class="check"><input type="checkbox" :checked="s.auto_start_brain" @change="set({ auto_start_brain: ($event.target as HTMLInputElement).checked })" /> {{ t('brain.auto') }}</label>

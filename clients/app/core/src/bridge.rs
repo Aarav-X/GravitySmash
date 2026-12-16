@@ -6,8 +6,8 @@
 //! session's user-input monitor, so held input is released and the task ends
 //! exactly as if the user had pressed Esc twice.
 //!
-//! Drive mode is shown in the UI but refused here: it needs the consent flow
-//! (roadmap phase 5), as the headless clients refuse it.
+//! Drive mode runs only with the user's consent (`set_drive_consent`, from
+//! Settings); without it the bridge refuses it, as the headless clients do.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -103,6 +103,8 @@ struct Shared {
     audio: Vec<AudioMsg>,
     /// A voice task is waiting for audio (the key is, or was, held).
     voice: bool,
+    /// The user allowed Drive mode (Settings). Off by default and revocable.
+    drive_consent: bool,
 }
 
 #[derive(Clone)]
@@ -127,12 +129,30 @@ impl Bridge {
                 answers: Vec::new(),
                 audio: Vec::new(),
                 voice: false,
+                drive_consent: false,
             })),
         }
     }
 
     pub fn tasks(&self) -> Vec<TaskInfo> {
         self.shared.lock().unwrap().tasks.clone()
+    }
+
+    /// Drive mode uses the real pointer and keyboard. It runs only while the
+    /// user's consent is on; turning it off stops a Drive task at once.
+    pub fn set_drive_consent(&self, on: bool) {
+        let stop = {
+            let mut s = self.shared.lock().unwrap();
+            s.drive_consent = on;
+            let driving = s
+                .tasks
+                .iter()
+                .any(|t| t.state == TaskState::Running && t.mode == "drive");
+            (!on && driving).then(|| s.stop.clone()).flatten()
+        };
+        if let Some(flag) = stop {
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     pub fn overlay(&self) -> OverlayModel {
@@ -198,7 +218,7 @@ impl Bridge {
             return Err(AppError::with("generic", "request too long"));
         }
         let mode = Mode::parse(mode).ok_or_else(|| AppError::with("generic", "unknown mode"))?;
-        if mode == Mode::Drive {
+        if mode == Mode::Drive && !self.shared.lock().unwrap().drive_consent {
             return Err(AppError::new("drive_gated"));
         }
         let (id, stop) = {
@@ -351,6 +371,7 @@ impl Bridge {
             answers: Some(Box::new(move || {
                 std::mem::take(&mut answers.shared.lock().unwrap().answers)
             })),
+            drive_consent: mode == Mode::Drive && self.shared.lock().unwrap().drive_consent,
             audio: text.is_none().then(|| {
                 let audio = self.clone();
                 Box::new(move || std::mem::take(&mut audio.shared.lock().unwrap().audio)) as _
@@ -428,11 +449,15 @@ mod tests {
     }
 
     #[test]
-    fn drive_is_shown_but_refused() {
+    fn drive_is_refused_until_the_user_consents_and_again_after_revoking() {
         let (b, _) = bridge("ws://127.0.0.1:1/v1/session");
         assert_eq!(b.ask("do it", "drive", None).unwrap_err().code, "drive_gated");
+        b.set_drive_consent(true);
+        let id = b.ask("do it", "drive", None).unwrap();
+        wait_not_running(&b, id);
+        b.set_drive_consent(false);
+        assert_eq!(b.ask("do it", "drive", None).unwrap_err().code, "drive_gated");
         assert!(MODES.contains(&Mode::Drive), "still listed for the UI");
-        assert!(b.tasks().is_empty());
     }
 
     #[test]

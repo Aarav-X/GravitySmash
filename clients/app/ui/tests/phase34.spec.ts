@@ -369,3 +369,37 @@ describe('App shell for phases 3 and 4', () => {
 })
 
 export type _Unused = Api
+
+describe('Drive mode consent', () => {
+  it('is off by default, explains itself, needs an explicit second step and is revocable', async () => {
+    const m = mockApi()
+    const w = mount(SettingsView, { props: { api: m.api, view: view() } })
+    expect(w.get('[data-testid="drive-state"]').text()).toBe('Drive mode is off.')
+    expect(w.get('[data-testid="drive"]').text()).toContain('real mouse and keyboard')
+    expect(w.get('[data-testid="drive"]').text()).toContain('Esc twice')
+    expect(w.get('[data-testid="drive"]').text()).toContain('lets go of any key it holds')
+    await w.get('[data-testid="drive-ask"]').trigger('click')
+    expect(m.api.settingsSet).not.toHaveBeenCalled()
+    await w.get('[data-testid="drive-cancel"]').trigger('click')
+    expect(m.api.settingsSet).not.toHaveBeenCalled()
+    await w.get('[data-testid="drive-ask"]').trigger('click')
+    await w.get('[data-testid="drive-allow"]').trigger('click')
+    expect(m.api.settingsSet).toHaveBeenCalledWith({ drive_consent: true })
+    const on = mount(SettingsView, { props: { api: m.api, view: view({}, { drive_consent: true }) } })
+    await on.get('[data-testid="drive-revoke"]').trigger('click')
+    expect(m.api.settingsSet).toHaveBeenLastCalledWith({ drive_consent: false })
+  })
+
+  it('the mode switch unlocks Drive only with consent, and revoking drops back to Background', async () => {
+    const m = mockApi({ settingsGet: vi.fn(async () => view({}, { drive_consent: true })) })
+    const w = mount(App, { props: { api: m.api } })
+    await flushPromises()
+    expect(w.get('[data-mode="drive"]').attributes('disabled')).toBeUndefined()
+    await w.get('[data-mode="drive"]').trigger('click')
+    expect(m.api.setContext).toHaveBeenLastCalledWith('drive', null)
+    const off = mount(App, { props: { api: mockApi().api } })
+    await flushPromises()
+    expect(off.get('[data-mode="drive"]').attributes('disabled')).toBeDefined()
+    expect(off.get('[data-mode="drive"]').text()).toContain('allow Drive mode in Settings')
+  })
+})

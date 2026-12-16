@@ -12,7 +12,7 @@
   "mode.guide.hint": "Explains and points. Never acts.",
   "mode.drive": "Drive",
   "mode.drive.hint": "Takes over pointer and keyboard.",
-  "mode.drive.locked": "Locked until the consent step exists in this app.",
+  "mode.drive.locked": "Locked until you allow Drive mode in Settings.",
   "tasks.title": "Tasks",
   "tasks.empty": "No tasks yet.",
   "tasks.stop": "Stop",
@@ -232,5 +232,15 @@
   "perm.elevated.title": "Administrator windows",
   "perm.elevated.info": "Windows hides input to elevated windows, so Esc twice may not reach Freefall while an administrator window has focus. Click another window first, or use Stop.",
   "tasks.voice": "Spoken request",
-  "recheck": "Check again"
+  "recheck": "Check again",
+  "drive.title": "Drive mode",
+  "drive.explain": "Drive uses your real mouse and keyboard to work in any app. It can click, type and press keys for you.",
+  "drive.takeover": "If you touch the mouse or keyboard while it works, Freefall stops its current steps and lets go of any key it holds. Press Esc twice at any time to stop everything.",
+  "drive.confirm": "Risky actions still ask you first. You can turn Drive off here at any time; that stops a running Drive task.",
+  "drive.allow": "Allow Drive mode",
+  "drive.ask": "Allow Drive mode...",
+  "drive.cancel": "Keep it off",
+  "drive.revoke": "Turn Drive mode off",
+  "drive.on": "Drive mode is allowed.",
+  "drive.off": "Drive mode is off."
 }

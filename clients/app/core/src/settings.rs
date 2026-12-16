@@ -35,6 +35,9 @@ pub struct Settings {
     pub consent_recipients: Vec<String>,
     /// Private mode scope remembered from the last use.
     pub private_app: String,
+    /// "Allow Drive mode": Drive uses the real pointer and keyboard. Off by
+    /// default; only the user's explicit action in Settings turns it on.
+    pub drive_consent: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +59,7 @@ impl Default for Settings {
             update_daily: false,
             consent_recipients: Vec::new(),
             private_app: String::new(),
+            drive_consent: false,
         }
     }
 }
@@ -219,6 +223,7 @@ mod tests {
         assert_eq!((s.provider.as_str(), s.default_mode.as_str()), ("demo", "dry-run"));
         assert!(!s.voice_on, "spoken replies are off until turned on");
         assert!(!s.onboarded && s.auto_start_brain && !s.launch_at_login && !s.update_daily);
+        assert!(!s.drive_consent, "Drive is off until the user allows it");
         assert_eq!(s.talk_shortcut, "ctrl+space");
     }
 

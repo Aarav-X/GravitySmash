@@ -175,6 +175,9 @@ pub struct UiHooks {
     pub answers: Option<AnswerSource>,
     /// A voice session: no typed request; push-to-talk audio comes from here.
     pub audio: Option<AudioSource>,
+    /// The user's explicit, revocable consent to Drive mode (the app's
+    /// Settings). The bare CLIs never set it and still refuse Drive.
+    pub drive_consent: bool,
 }
 
 /// [`run_with_output`] with a UI attached.
@@ -212,6 +215,7 @@ pub fn run_with_ui(
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    c.cfg.drive_consent = ui.drive_consent;
     c.set_user_monitor(hooks.user_events);
     if let Some(o) = ui.observer {
         c.set_observer(o);

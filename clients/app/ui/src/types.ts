@@ -94,6 +94,7 @@ export interface Settings {
   update_daily: boolean
   consent_recipients: string[]
   private_app: string
+  drive_consent: boolean
 }
 
 export type HotkeySupport = { state: 'global' } | { state: 'wayland' } | { state: 'failed'; detail: string }

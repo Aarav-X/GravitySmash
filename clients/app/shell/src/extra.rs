@@ -93,6 +93,10 @@ fn apply_change(handle: &AppHandle, app: &Arc<App>, before: &Settings, after: &S
     if !after.voice_on {
         app.voice.stop();
     }
+    if before.drive_consent != after.drive_consent {
+        // Revoking stops a Drive task at once.
+        app.bridge.set_drive_consent(after.drive_consent);
+    }
     if before.brain_args().ok() != after.brain_args().ok() || before.auto_start_brain != after.auto_start_brain {
         // The brain this app started restarts with the new model or speech settings.
         let (handle, app) = (handle.clone(), app.clone());

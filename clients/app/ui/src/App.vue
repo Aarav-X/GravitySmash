@@ -71,6 +71,9 @@ async function retry() {
 
 function applyView(v: SettingsView) {
   view.value = v
+  // Drive is listed always, but only usable while the user allows it.
+  gated.value = v.settings.drive_consent ? [] : ['drive']
+  if (!v.settings.drive_consent && mode.value === 'drive') mode.value = 'background'
   if (v.settings.language) setLang(v.settings.language)
 }
 
@@ -85,7 +88,6 @@ onMounted(async () => {
   const boot = await props.api.boot(navigator.language)
   setLang(boot.lang ?? langFromLocale(navigator.language))
   modes.value = boot.modes
-  gated.value = boot.gated
   brain.value = boot.brain
   tasks.value = await props.api.listTasks()
   applyView(await props.api.settingsGet())

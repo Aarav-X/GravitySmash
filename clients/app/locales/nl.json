@@ -12,7 +12,7 @@
   "mode.guide.hint": "Legt uit en wijst aan. Handelt nooit.",
   "mode.drive": "Besturen",
   "mode.drive.hint": "Neemt muis en toetsenbord over.",
-  "mode.drive.locked": "Vergrendeld tot de toestemmingsstap in deze app bestaat.",
+  "mode.drive.locked": "Vergrendeld tot je Besturen toestaat in Instellingen.",
   "tasks.title": "Taken",
   "tasks.empty": "Nog geen taken.",
   "tasks.stop": "Stop",
@@ -232,5 +232,15 @@
   "perm.elevated.title": "Beheerdersvensters",
   "perm.elevated.info": "Windows verbergt invoer naar vensters met beheerdersrechten, dus twee keer Esc bereikt Freefall mogelijk niet zolang zo'n venster focus heeft. Klik eerst op een ander venster of gebruik Stop.",
   "tasks.voice": "Gesproken verzoek",
-  "recheck": "Opnieuw controleren"
+  "recheck": "Opnieuw controleren",
+  "drive.title": "Bestuurmodus",
+  "drive.explain": "Besturen gebruikt je echte muis en toetsenbord om in elke app te werken. Het kan voor je klikken, typen en toetsen indrukken.",
+  "drive.takeover": "Als je de muis of het toetsenbord aanraakt terwijl het werkt, stopt Freefall met de huidige stappen en laat het alle ingedrukte toetsen los. Druk op elk moment twee keer op Esc om alles te stoppen.",
+  "drive.confirm": "Riskante acties vragen je nog steeds eerst. Je kunt Besturen hier op elk moment uitzetten; dat stopt een lopende taak.",
+  "drive.allow": "Besturen toestaan",
+  "drive.ask": "Besturen toestaan...",
+  "drive.cancel": "Uit laten",
+  "drive.revoke": "Besturen uitzetten",
+  "drive.on": "Besturen is toegestaan.",
+  "drive.off": "Besturen staat uit."
 }

@@ -183,7 +183,12 @@ fn boot(app: State<'_, Arc<App>>, locale: Option<String>) -> Boot {
         lang: lang.code(),
         fake: app.fake,
         modes: MODES.iter().map(|m| m.as_str()).collect(),
-        gated: vec!["drive"],
+        // Drive is listed always; it is locked until the user allows it in Settings.
+        gated: if app.settings.get().drive_consent {
+            vec![]
+        } else {
+            vec!["drive"]
+        },
         backend: if app.fake { "fake" } else { OsFactory.label() },
         brain,
     }
@@ -414,6 +419,7 @@ fn main() {
                 flow: Mutex::new(None),
             });
             tauri_app.manage(state.clone());
+            state.bridge.set_drive_consent(state.settings.get().drive_consent);
             extra::register_talk(&handle, &state);
 
             let open = MenuItem::with_id(&handle, "open", i18n::t(lang, "tray.open"), true, None::<&str>)?;
