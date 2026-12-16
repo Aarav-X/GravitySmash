@@ -1,11 +1,11 @@
-"""claude-cli provider: argv, prompt building, stream parsing, errors. Uses a stub binary, no network."""
+"""claude-cli provider: argv, prompt building, stream parsing, errors. Uses a Python stub CLI, no network."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
-import stat
-import textwrap
+import sys
 
 import pytest
 
@@ -14,12 +14,52 @@ from freefall.providers.base import ProviderError
 from freefall.providers.claude_cli import ClaudeCLIProvider, build_argv, build_prompt
 from freefall.types import Message
 
+_STUB = """\
+import sys, time
+data = sys.stdin.buffer.read()
+save = {save!r}
+if save:
+    with open(save, "wb") as f:
+        f.write(data)
+for line in {lines!r}:
+    sys.stdout.write(line + "\\n")
+    sys.stdout.flush()
+if {stderr!r}:
+    sys.stderr.write({stderr!r} + "\\n")
+    sys.stderr.flush()
+time.sleep({sleep!r})
+sys.exit({code!r})
+"""
 
-def _stub(tmp_path, body: str) -> str:
-    path = tmp_path / "claude"
-    path.write_text("#!/bin/sh\n" + textwrap.dedent(body))
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    return str(path)
+
+def _stub(tmp_path, monkeypatch, lines=(), *, stderr="", code=0, sleep=0, save=None) -> str:
+    """A fake claude CLI as a UTF-8 Python script, run through sys.executable
+    so it starts on Windows too (an extensionless #!/bin/sh script cannot).
+    Only the stub's argv is wrapped: other binaries start as they are."""
+    path = tmp_path / "claude_stub.py"
+    src = _STUB.format(lines=list(lines), stderr=stderr, code=code, sleep=sleep, save=str(save) if save else None)
+    path.write_text(src, encoding="utf-8")
+    stub = str(path)
+    from freefall.providers import claude_cli
+
+    real = claude_cli.build_argv
+
+    def argv(binary, model, system):
+        out = real(binary, model, system)
+        return [sys.executable, *out] if binary == stub else out
+
+    monkeypatch.setattr(claude_cli, "build_argv", argv)
+    return stub
+
+
+def _delta(text):
+    return json.dumps(
+        {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}}
+    )
+
+
+def _result(text, *, error=False, **extra):
+    return json.dumps({"type": "result", "is_error": error, "result": text, **extra})
 
 
 def _collect(provider, messages):
@@ -54,12 +94,8 @@ def test_streams_text_deltas_and_usage(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     binary = _stub(
         tmp_path,
-        """
-        cat >/dev/null
-        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"pong "}}}'
-        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}'
-        echo '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":12,"output_tokens":5}}'
-        """,
+        monkeypatch,
+        [_delta("pong "), _delta("ok"), _result("ok", usage={"input_tokens": 12, "output_tokens": 5})],
     )
     p = ClaudeCLIProvider("claude-haiku-5-5", binary)
     assert "".join(_collect(p, [Message("user", "ping")])) == "pong ok"
@@ -67,14 +103,8 @@ def test_streams_text_deltas_and_usage(tmp_path, monkeypatch):
     assert p.timing.done_at is not None
 
 
-def test_auth_failure_raises(tmp_path):
-    binary = _stub(
-        tmp_path,
-        """
-        cat >/dev/null
-        echo '{"type":"result","is_error":true,"result":"Failed to authenticate"}'
-        """,
-    )
+def test_auth_failure_raises(tmp_path, monkeypatch):
+    binary = _stub(tmp_path, monkeypatch, [_result("Failed to authenticate", error=True)])
     with pytest.raises(ProviderError, match="Failed to authenticate"):
         _collect(ClaudeCLIProvider("claude-haiku-5-5", binary), [Message("user", "x")])
 
@@ -102,8 +132,6 @@ def test_claude_cli_needs_no_key_in_the_brain():
 
 
 def test_frames_go_to_stdin_as_image_blocks(tmp_path):
-    import json
-
     from freefall.providers.claude_cli import build_input
     from freefall.types import Frame
 
@@ -118,35 +146,19 @@ def test_frames_go_to_stdin_as_image_blocks(tmp_path):
     assert ClaudeCLIProvider("m", None).supports_images
 
 
-def test_stdin_reaches_the_cli(tmp_path):
+def test_stdin_reaches_the_cli(tmp_path, monkeypatch):
     seen = tmp_path / "stdin.json"
-    binary = _stub(
-        tmp_path,
-        f"""
-        cat > "{seen}"
-        echo '{{"type":"result","is_error":false,"result":"ok"}}'
-        """,
-    )
+    binary = _stub(tmp_path, monkeypatch, [_result("ok")], save=seen)
     _collect(ClaudeCLIProvider("m", binary), [Message("user", "hello")])
-    import json
-
-    assert json.loads(seen.read_text())["message"]["content"][-1]["text"] == "hello"
+    assert json.loads(seen.read_text(encoding="utf-8"))["message"]["content"][-1]["text"] == "hello"
 
 
-def test_slow_exit_after_result_is_not_a_failure(tmp_path):
-    binary = _stub(
-        tmp_path,
-        """
-        cat >/dev/null
-        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}'
-        echo '{"type":"result","is_error":false,"result":"done"}'
-        sleep 10
-        """,
-    )
+def test_slow_exit_after_result_is_not_a_failure(tmp_path, monkeypatch):
+    binary = _stub(tmp_path, monkeypatch, [_delta("done"), _result("done")], sleep=10)
     assert "".join(_collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])) == "done"
 
 
-def test_exit_without_result_is_a_failure(tmp_path):
-    binary = _stub(tmp_path, "cat >/dev/null\necho boom >&2\nexit 3\n")
+def test_exit_without_result_is_a_failure(tmp_path, monkeypatch):
+    binary = _stub(tmp_path, monkeypatch, stderr="boom", code=3)
     with pytest.raises(ProviderError, match="exited with code 3"):
         _collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])
