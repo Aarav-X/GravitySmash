@@ -3,9 +3,11 @@
 
 pub mod ax;
 pub mod capture;
+pub mod host;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod open;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;
@@ -38,10 +40,11 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
-pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+/// `excluded`: programs never shown and never acted on.
+pub fn backends(target: Option<TargetBinding>, background: bool, excluded: Vec<String>) -> Result<Backends, String> {
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new(background)?),
+        capture: Box::new(capture::WinCapture::new(target, excluded.clone())?),
+        ax: Box::new(ax::WinAx::new(background, excluded)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })
