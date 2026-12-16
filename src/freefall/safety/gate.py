@@ -141,6 +141,13 @@ DENY_TEXT = re.compile(
 # The whitespace after a shell name or option is possessive: what follows it
 # never starts with whitespace, and without it `cmd` plus 1,996 spaces took
 # about 0.5 s trying every split between the three runs.
+# The Windows side of `curl ... | sh` and of turning protection off: built-in
+# tools that run or install code straight from the web (mshta, regsvr32 /i:,
+# msiexec /i URL, rundll32, a scriptblock built from text), the ones used to
+# fetch it (certutil -urlcache, bitsadmin /transfer), and Defender, firewall,
+# event log and backup commands that take protection or evidence away. Each
+# names the dangerous use, not the tool: `msiexec /i setup.msi`, `certutil
+# -hashfile` and `Set-MpPreference -DisableRealtimeMonitoring $false` pass.
 WINDOWS_DENY_TEXT = re.compile(
     r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s++(?:[/-]\w+\s++)*)\s*+
         @?(?:(?:[a-z]:)?[^\s;&|(){}<>'":]*[\\/])?
@@ -154,6 +161,19 @@ WINDOWS_DENY_TEXT = re.compile(
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+          | mshta(?:\.exe)?(?=[\s/;"']|$)
+          | (?:msiexec|regsvr32|rundll32|certutil|bitsadmin)(?:\.exe)?\s[^;&|\r\n]*?(?:https?|ftp)://
+          | certutil(?:\.exe)?\s[^;&|\r\n]*?[-/](?:urlcache|verifyctl)\b
+          | bitsadmin(?:\.exe)?\s[^;&|\r\n]*?/(?:transfer|addfile)\b
+          | \[scriptblock\]::create\b
+          | (?:set|add)-mppreference\b[^;&|\r\n]*?
+            -(?:disable\w*+(?!\s*+:?\s*+\$?(?:false|0)\b)|exclusion\w*)
+          | netsh(?:\.exe)?\s+(?:advfirewall\s+set\s+(?:all|current|domain|private|public)profiles?\s+state\s+off|firewall\s+set\s+opmode\s+(?:mode=)?disable)
+          | set-netfirewallprofile\b[^;&|\r\n]*?-enabled\s*+:?\s*+\$?(?:false|0)\b
+          | wevtutil(?:\.exe)?\s+(?:cl|clear-log)\b
+          | clear-eventlog\b
+          | wbadmin(?:\.exe)?\s+delete\b
+          | wmic(?:\.exe)?\s[^;&|\r\n]*?shadowcopy\s+delete\b
         )""",
     re.I | re.X,
 )
