@@ -156,16 +156,40 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let name: String
     public let size: String
     public let note: String
+    public private(set) var languages: Set<String> = []
+    private var tip: String? = nil
+    private static let cohereLanguages: Set<String> = ["ar", "zh", "nl", "en", "fr", "de", "el", "it", "ja", "ko", "pl", "pt", "es", "vi"]
+
+    public var detail: String? {
+        guard !languages.isEmpty else { return tip }
+        let names = BrainLaunch.Voice.languages.filter { languages.contains($0.code) }.map(\.name).sorted()
+        return names.joined(separator: ", ") + "."
+    }
+
+    /// Keep a saved language intact when switching models. The decoder
+    /// falls back to automatic detection among its own languages.
+    public func languageWarning(_ code: String) -> String? {
+        guard !languages.isEmpty, !code.isEmpty, !languages.contains(code),
+              let language = BrainLaunch.Voice.languages.first(where: { $0.code == code }) else { return nil }
+        return "\(name) doesn’t support \(language.name). Try Whisper Small or Turbo for this language."
+    }
 
     public static let all: [LocalSpeechModel] = [
         .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
-              note: "Recommended. Accurate and quick, 25 European languages."),
+              note: "Quick commands in 25 European languages."),
+        .init(id: "cohere:transcribe-2-nano", name: "Cohere Transcribe 2 Nano", size: "482 MB",
+              note: "Fast dictation in 14 languages, including Arabic and Japanese.", languages: cohereLanguages),
+        .init(id: "cohere:transcribe-2", name: "Cohere Transcribe 2", size: "3.46 GB",
+              note: "14 languages. For noisy rooms and accents. Slower than Nano.", languages: cohereLanguages),
         .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
-              note: "Fastest, but misses more words. English, French, German or Spanish. Uses your Mac's language by default."),
+              note: "Quick responses in English, French, German or Spanish.",
+              tip: "Uses your Mac’s language by default. May miss more words."),
         .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
-              note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
+              note: "Smallest download. Covers 99 languages, weaker on single words.",
+              tip: "About 2 seconds per sentence on an Intel Mac."),
         .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
-              note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
+              note: "Accurate across 99 languages. Slow on Intel Macs.",
+              tip: "About 10 seconds per sentence on an Intel Mac. Uses up to 4 GB of memory."),
     ]
 
     /// The saved choice, or nil (cloud) when it names no model here.

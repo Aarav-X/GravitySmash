@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from freefall.audio import write_wav
+from freefall.audio import local_speech, write_wav
 from freefall.audio.stt import (
     LocalURLError,
     LocalWhisper,
@@ -271,7 +271,7 @@ def test_whisper_local_is_the_default_loopback_spec():
     assert stt.base_url == "http://127.0.0.1:8178/v1" and stt.language == "es"
     assert make_stt("whisper-local:Systran/faster-whisper-small", cfg).model == "Systran/faster-whisper-small"
     assert voice_stays_local(cfg) and not voice_stays_local(Config())
-    for spec in ("parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"):
+    for spec in local_speech.MODELS:
         assert voice_stays_local(Config(stt=spec)), spec
 
 
@@ -383,8 +383,6 @@ def test_doctor_prints_the_voice_line(offline, whisper, capsys, monkeypatch):
 
 
 def test_doctor_checks_on_device_stt_models(monkeypatch):
-    from freefall.audio import local_speech
-
     monkeypatch.setattr(local_speech, "problem", lambda spec: f"The speech model {spec} is not downloaded.")
     line, fix = voice_check(Config(stt="parakeet:v3"))
     assert "sent to" not in line
@@ -559,7 +557,8 @@ def test_spanish_request_drives_a_dry_run_session_through_the_scripted_model(off
     assert offline == []
 
 
-def test_live_mode_is_refused_while_voice_stays_on_the_mac():
+@pytest.mark.parametrize("spec", ["whisper-local", *local_speech.MODELS])
+def test_live_mode_is_refused_while_voice_stays_on_the_mac(spec):
     from freefall.server.session import Session
 
     class WS:
@@ -569,7 +568,7 @@ def test_live_mode_is_refused_while_voice_stays_on_the_mac():
             self.sent.append(json.loads(msg))
 
     async def run():
-        s = Session(Config(stt="whisper-local", live_provider="gemini-live:gemini-4-live"), ws=WS())
+        s = Session(Config(stt=spec, live_provider="gemini-live:gemini-4-live"), ws=WS())
         with pytest.raises(ValueError, match="voice stays on this Mac"):
             await s.live_start()
         assert s.live is None
@@ -664,7 +663,7 @@ def test_session_created_reports_whether_voice_stays_local():
     # A speech model the brain runs itself (public #115) keeps the voice here too.
     cases = (
         ("whisper-local", True),
-        ("parakeet:v3", True),
+        *((spec, True) for spec in local_speech.MODELS),
         ("openai:gpt-4o-mini-transcribe", False),
         ("fake:x", False),
     )

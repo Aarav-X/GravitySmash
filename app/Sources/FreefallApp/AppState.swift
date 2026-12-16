@@ -224,7 +224,7 @@ final class AppState: ObservableObject {
     var brainHealth: (Bool) -> Void = { _ in }
     /// The popover's "Download…" on the update note (set by the app delegate).
     var openUpdate: () -> Void = {}
-    /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
+    /// Use the local Whisper server when no downloaded model is selected.
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
@@ -317,7 +317,7 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
-    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
+    /// The downloaded model, or "" for the Whisper server or cloud.
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
@@ -460,12 +460,32 @@ final class AppState: ObservableObject {
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
 
-    /// "Voice stays on this Mac" turned on or off: Live streams the microphone
-    /// to its model, so turning it on ends Live; then restart our brain.
-    func setVoiceLocal(_ on: Bool) {
-        voiceLocal = on
-        if on && live { endLive(notify: true) }
-        brainSettingsChanged()
+    /// Settings affect the brain Freefall starts. A separately managed brain
+    /// may still send audio elsewhere even after choosing a local model here.
+    var localSpeechNote: String? {
+        guard voiceKeptLocal else { return nil }
+        if (session != nil || brainReportsVoiceLocal != nil) && !voiceStaysLocal {
+            return "The connected brain hasn’t confirmed local transcription. Check its speech settings before speaking."
+        }
+        return "Your audio stays on this Mac. Your agent still receives the text. Live mode stays off."
+    }
+
+    /// One picker for the two saved preferences. Switching from a downloaded
+    /// model to a Whisper server should never start a cloud brain in between.
+    var speechSource: String {
+        get { speechModel.isEmpty ? (voiceLocal ? BrainLaunch.Voice.localSTT : "") : speechModel }
+        set {
+            guard newValue != speechSource else { return }
+            if LocalSpeechModel.named(newValue) != nil {
+                speechModel = newValue
+                return
+            }
+            guard newValue.isEmpty || newValue == BrainLaunch.Voice.localSTT else { return }
+            voiceLocal = newValue == BrainLaunch.Voice.localSTT
+            if voiceLocal && live { endLive(notify: true) }
+            if speechModel.isEmpty { brainSettingsChanged() }
+            else { speechModel = "" } // didSet restarts the brain once, with both changes
+        }
     }
 
     // MARK: - What leaves the Mac

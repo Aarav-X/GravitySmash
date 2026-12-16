@@ -47,6 +47,9 @@ enum Shots {
             w.isOpaque = false
             w.backgroundColor = .clear
             w.contentView = host
+        case "settings-voice":
+            w = AppWindows.make("settings", state: state)
+            w.contentViewController = NSHostingController(rootView: SettingsView(state: state, pane: .voice))
         case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
             // onboarding (agent), onboarding-share, -permissions, -voice, -practice (old names still work)
             let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))

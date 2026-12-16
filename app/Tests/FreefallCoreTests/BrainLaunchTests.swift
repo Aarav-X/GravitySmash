@@ -155,13 +155,27 @@ import Testing
         #expect(BrainLaunch.Voice(language: "xx").serveArguments == [])
         #expect(BrainLaunch.Voice.localURL.hasPrefix("http://127.0.0.1:"))
         let codes = BrainLaunch.Voice.languages.map(\.code)
-        for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }
+        for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru", "nl", "el", "it", "pl", "vi"] {
+            #expect(codes.contains(c))
+        }
         let cmd = try BrainLaunch.command(
             install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app, uvCandidates: [],
             host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
             extraArguments: BrainLaunch.Voice(local: true, language: "fr").serveArguments,
             exists: { ["/x/.venv/bin/python", "/x/pyproject.toml"].contains($0) })
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "fr"])
+    }
+
+    @Test func cohereLanguagesAreSelectableAndUnsupportedChoicesAreExplained() throws {
+        let codes = Set(BrainLaunch.Voice.languages.map(\.code))
+        for id in ["cohere:transcribe-2-nano", "cohere:transcribe-2"] {
+            let model = try #require(LocalSpeechModel.named(id))
+            #expect(model.languages.count == 14)
+            #expect(model.languages.isSubset(of: codes))
+            #expect(model.languageWarning("") == nil)
+            #expect(model.languageWarning("vi") == nil)
+            #expect(model.languageWarning("hi")?.contains("Hindi") == true)
+        }
     }
 
     @Test func disclosureSaysVoiceStaysLocalOnlyWhenTheBrainReportsIt() throws {

@@ -1,7 +1,6 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
-ONNX Runtime on the CPU through onnx-asr.
+ONNX Runtime on the CPU.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
@@ -56,10 +55,16 @@ class LocalModel:
     repo: str
     revision: str
     files: dict[str, tuple[str, int, str]]  # saved name: (name in the repo, bytes, sha256)
-    kind: str  # onnx-asr's model type
+    kind: str  # onnx-asr's model type or the local Cohere adapter
     variant: str  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
 
+
+# Both Cohere exports use the same mel filters, Hann window and vocabulary.
+_COHERE_SHARED = {
+    "frontend.f32": ("frontend.f32", 133184, "9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f"),
+    "tokenizer.json": ("tokenizer.json", 1816684, "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"),
+}
 
 MODELS = {
     "parakeet:v3": LocalModel(
@@ -81,6 +86,96 @@ MODELS = {
             ),
         },
         "nemo-conformer-tdt",
+        "int8",
+    ),
+    "cohere:transcribe-2-nano": LocalModel(
+        "cohere-transcribe-2.0-nano-onnx",
+        "melser/cohere-transcribe-2.0-nano-onnx",
+        "8b08c53298bcb9277bd25bdc16f86126a27a9449",
+        {
+            **_COHERE_SHARED,
+            "cache_init/model.onnx": (
+                "cache_init/model.onnx",
+                13286,
+                "32736cb129c7929aa5b2e37ae864981eff86832c7e66c1f39ed1c873d48e0f15",
+            ),
+            "cache_init/model.onnx.data": (
+                "cache_init/model.onnx.data",
+                5734400,
+                "d9b3bc0ec71c2166733d0c6bf0bd11cdbf305ea2d50c0f1c997e2ae6b8d1a438",
+            ),
+            "decoder/model.onnx": (
+                "decoder/model.onnx",
+                81613,
+                "217598cecc5bd27cfea934d73c6985d8e603d95500629db2e4116bbcd30f8ca4",
+            ),
+            "decoder/model.onnx.data": (
+                "decoder/model.onnx.data",
+                103862272,
+                "d920308c540eda9bbd5b704ceb0abfc4bc89c8621c86903418baf24c3a786369",
+            ),
+            "encoder/model.onnx": (
+                "encoder/model.onnx",
+                525638,
+                "843be8dcae072d316b6f6bbe3fe2f11ecf5c61db4d467d23479d3a155478d364",
+            ),
+            "encoder/model.onnx.data": (
+                "encoder/model.onnx.data",
+                369399808,
+                "8447360f0ff3d0996b83f4864ff0e4a01649c5e06225a7fa4a8b222d72f22870",
+            ),
+            "manifest.json": (
+                "manifest.json",
+                19392,
+                "fe3f063d2258a27134566fab12b2c003671ca0dec66fd292781956a0c2a1b14e",
+            ),
+        },
+        "cohere-transcribe-2",
+        "int4",
+    ),
+    "cohere:transcribe-2": LocalModel(
+        "cohere-transcribe-2.0-onnx",
+        "melser/cohere-transcribe-2.0-onnx",
+        "539c00b95887185a1ba1fe95e09bacb42cf3199a",
+        {
+            **_COHERE_SHARED,
+            "cache_init/model.onnx": (
+                "cache_init/model.onnx",
+                24600,
+                "e22061ce13340265b49dc4e97152aa1cb32ee3e0e4af92b3c7b41795f769cd0b",
+            ),
+            "cache_init/model.onnx.data": (
+                "cache_init/model.onnx.data",
+                20348928,
+                "f08190a766a5448017f3ee40e89ef5b19d229a97bd73180fba00d954d574572c",
+            ),
+            "decoder/model.onnx": (
+                "decoder/model.onnx",
+                140118,
+                "382ea80d1cca7bbea1a14d61cceb22fe46fa5d15ceb86c481cac7b24964d7112",
+            ),
+            "decoder/model.onnx.data": (
+                "decoder/model.onnx.data",
+                536973312,
+                "d1a03d71a842e4bbc0ca5cf168f7b78107853c99c6478adc2b99bd775022425d",
+            ),
+            "encoder/model.onnx": (
+                "encoder/model.onnx",
+                1065270,
+                "a57550f7e7a0477ea0f6997fb02ec14b28cdfa7a8c5bb377db4587060807f5c5",
+            ),
+            "encoder/model.onnx.data": (
+                "encoder/model.onnx.data",
+                2904467456,
+                "2fa15e327440a8a666400bac555c781dfb2efebc726bcb829f4ce5015a67da00",
+            ),
+            "manifest.json": (
+                "manifest.json",
+                19312,
+                "22be544ba9790a8795d54dcccd0f3b306b324ccf57e0ffbc5af2e2b85b63c3f1",
+            ),
+        },
+        "cohere-transcribe-2",
         "int8",
     ),
     # The int8 encoder invents text on CPUs without VNNI (Intel Macs), so this
@@ -242,6 +337,8 @@ def install(
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name
+            # Each Cohere graph looks for its own model.onnx.data beside it.
+            target.parent.mkdir(parents=True, exist_ok=True)
 
             # The helper runs within this iteration with these file values.
             def save(chunks: Iterable[bytes], target=target, size=size, sha=sha, done=done) -> bool:
@@ -324,7 +421,6 @@ def language(supported: tuple[str, ...]) -> str:
 class Model:
     def __init__(self, spec: str):
         import numpy as np
-        import onnx_asr
         import onnxruntime as ort
 
         m = MODELS[spec]
@@ -332,6 +428,15 @@ class Model:
         opts.intra_op_num_threads = min(THREADS, os.cpu_count() or 1)
         opts.log_severity_level = 3
         self.np, self.spec = np, spec
+        self.cohere = None
+        if m.kind == "cohere-transcribe-2":
+            from .cohere import CohereTranscribe
+
+            self.cohere = CohereTranscribe(model_dir(spec), opts)
+            return
+
+        import onnx_asr
+
         self.options = {"language": language(m.languages)} if m.languages else {}
         self.asr = onnx_asr.load_model(
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
@@ -345,6 +450,8 @@ class Model:
             wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
         if len(wave) < RATE // 10:
             return ""
+        if self.cohere is not None:
+            return self.cohere.recognize(wave, language_hint)
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()

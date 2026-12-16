@@ -102,7 +102,7 @@ flowchart LR
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
-- **Voice that stays on your Mac.** `--stt whisper-local` (Settings > Voice > "Voice stays on this Mac") turns speech into text on a local Whisper server on 127.0.0.1; other hosts, redirects and proxies are refused. See [Voice that stays on your Mac](#voice-that-stays-on-your-mac).
+- **Voice that stays on your Mac.** Download [an on-device speech model](#on-device-speech) in Settings > Voice, or connect to a [Whisper server on this Mac](#voice-that-stays-on-your-mac).
 - **Speak your language.** `--stt-language es` (or fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) goes to speech-to-text and tells the planner how to read you; commands stay English.
 - **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
@@ -156,7 +156,7 @@ freefall replay runs/                                                  # timing 
 
 ### Voice that stays on your Mac
 
-`--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
+For transcription without a server, [download a local model](#on-device-speech). If you run your own Whisper server, choose **Settings > Voice > Transcribe with > Whisper server on this Mac** or use `--stt whisper-local`. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
 
 ```bash
 git clone --depth 1 --branch v1.9.5 https://github.com/ggml-org/whisper.cpp
@@ -223,7 +223,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
-If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
+If short push-to-talk clips are transcribed in the wrong language, choose **Settings > Voice > Language** or add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`.
 
 ```toml
 stt_language = "fr"
@@ -231,7 +231,7 @@ stt_language = "fr"
 
 Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
-The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
+Both [Cohere models](#on-device-speech) use this setting for their 14 languages. With `auto` or an unsupported code they detect the language among those 14. Canary uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper detect the language themselves.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
@@ -348,16 +348,41 @@ With `run --voice`, Freefall keeps listening if speech-to-text fails or the deci
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+Push to talk uses `openai:gpt-4o-mini-transcribe` by default. You can set `--stt` to `deepseek:asr`, `gemini:<model>` or an on-device model. When DeepSeek is the planner and the default speech service has no key, `freefall serve` and the app use `deepseek:asr`. An on-device selection takes priority.
+
+### On-device speech
+
+Choose **Download** in onboarding or **Settings > Voice**. Freefall selects the model once it verifies the download. Use **Transcribe with** to switch between installed models, the local Whisper server and the cloud. With an on-device model, your audio stays on this computer and Live mode stays off. Your agent still receives the text. If you start the brain separately, set `--stt` there too.
 
 | Model | Download | Notes |
 |---|---|---|
 | `parakeet:v3` | 670 MB | recommended, 25 European languages |
+| `cohere:transcribe-2-nano` | 482 MB | quick dictation in 14 languages, including Arabic and Japanese |
+| `cohere:transcribe-2` | 3.46 GB | the same 14 languages, with [better results on accents and noise](https://cohere.com/blog/transcribe-2) and a longer wait than Nano |
 | `canary:180m-flash` | 580 MB | English, French, German or Spanish, selected with `stt_language` or your system preference |
 | `whisper:small` | 250 MB | 99 languages, weaker on single words |
 | `whisper:turbo` | 1.1 GB | 99 languages, slow on Intel Macs |
 
-In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
+[Cohere Transcribe 2 and Nano](https://docs.cohere.com/changelog/transcribe-2) support Arabic, Mandarin Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. Freefall uses verbatim transcription so spoken corrections and repetitions can reach your agent. For other languages, check Parakeet or Whisper.
+
+<details>
+<summary>See the model picker with Nano selected</summary>
+
+<img src="assets/freefall-app-voice-light.png" alt="The Voice step shows the six local models with their download sizes and Cohere Transcribe 2 Nano in use." width="640">
+
+</details>
+
+To try Nano from the command line, run the following commands. Substitute any model ID from the table to try another one.
+
+```bash
+freefall speech-model install cohere:transcribe-2-nano
+freefall speech-model status
+freefall serve --stt cohere:transcribe-2-nano
+```
+
+Freefall.dmg includes the speech engine (ONNX Runtime, about 121 MB). For a source install use Python 3.12 or 3.13 with `make app` or `pip install -e '.[local-stt]'`. Settings downloads only model files from pinned Hugging Face revisions. Freefall verifies each file by SHA-256 and reuses matching Handy files. Transcription then works offline without an API key or a server.
+
+NVIDIA provides Parakeet and Canary (CC BY 4.0), OpenAI provides Whisper, and Cohere provides Transcribe 2 and Nano (Apache 2.0). The ONNX conversions are by istupakov, onnx-community and melser ([Transcribe 2](https://huggingface.co/melser/cohere-transcribe-2.0-onnx), [Nano](https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx)).
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 

@@ -76,6 +76,7 @@ def _key_vendor(spec: str) -> str | None:
         "chatgpt",
         "codex",
         "parakeet",
+        "cohere",
         "canary",
         "whisper",
     }:
@@ -1250,6 +1251,8 @@ class _ExactArgs(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .audio import local_speech
+
     p = _ExactArgs(
         prog="freefall",
         description="Voice-and-screen computer-use agent for macOS and Windows",
@@ -1280,8 +1283,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
-        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
-        "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
+        help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or an on-device model "
+        "such as parakeet:v3 or cohere:transcribe-2-nano (freefall speech-model status lists them). "
+        "For a local Whisper server, use whisper-local (README: Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     mode = r.add_mutually_exclusive_group()
@@ -1361,8 +1365,8 @@ def build_parser() -> argparse.ArgumentParser:
     speech.add_argument(
         "model",
         nargs="?",
-        default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        default=local_speech.DEFAULT,
+        choices=list(local_speech.MODELS),
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")

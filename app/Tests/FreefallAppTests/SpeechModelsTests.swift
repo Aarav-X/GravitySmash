@@ -28,6 +28,54 @@ import Testing
         for _ in 0..<500 where !done() { try? await Task.sleep(nanoseconds: 20_000_000) }
     }
 
+    @Test func cohereSelectionSurvivesRelaunchAndTakesPriorityOverTheWhisperServer() throws {
+        let suite = "ai.freefall.app.cohere-tests"
+        let store = try #require(UserDefaults(suiteName: suite))
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+        let state = AppState(store: store)
+        state.voiceLocal = true
+        state.voiceLanguage = "vi"
+        for id in ["cohere:transcribe-2-nano", "cohere:transcribe-2"] {
+            let model = try #require(LocalSpeechModel.named(id))
+            #expect(!model.isDefault)
+            #expect(LocalSpeechModel.status(line: "\(id) ready")?.state == .ready)
+            state.speechSource = id
+            let reopened = AppState(store: store)
+            #expect(reopened.speechModel == id)
+            #expect(reopened.speechSource == id)
+            #expect(reopened.brainArguments == ["--stt", id, "--stt-language", "vi"])
+            #expect(reopened.voiceKeptLocal)
+            #expect(!reopened.voiceStaysLocal) // the connected brain still has to confirm it
+            reopened.brainReportsVoiceLocal = false
+            #expect(reopened.localSpeechNote?.contains("hasn’t confirmed") == true)
+            reopened.brainReportsVoiceLocal = true
+            #expect(reopened.localSpeechNote?.contains("audio stays on this Mac") == true)
+        }
+        state.speechSource = "unknown"
+        #expect(state.speechSource == "cohere:transcribe-2")
+        state.speechSource = BrainLaunch.Voice.localSTT
+        #expect(state.speechModel.isEmpty)
+        #expect(state.brainArguments == ["--stt", "whisper-local", "--stt-language", "vi"])
+        state.speechSource = ""
+        #expect(!state.voiceKeptLocal)
+        #expect(state.brainArguments == ["--stt-language", "vi"])
+        state.speechSource = "cohere:transcribe-2-nano"
+        state.speechSource = BrainLaunch.Voice.localSTT
+        #expect(AppState(store: store).speechSource == "whisper-local")
+        #expect(LocalSpeechModel.defaultID == "parakeet:v3")
+    }
+
+    @Test func olderBrainFinishesCheckingEvenWithoutCohere() async throws {
+        let m = try models(#"echo "parakeet:v3 ready"; echo "whisper:turbo missing""#)
+        m.refresh()
+        await wait(m) { m.state("cohere:transcribe-2-nano") == .unavailable }
+        #expect(m.state("cohere:transcribe-2-nano") == .unavailable)
+        #expect(m.state("cohere:transcribe-2") == .unavailable)
+        #expect(m.state("parakeet:v3") == .ready)
+        #expect(m.state("whisper:turbo") == .missing)
+    }
+
     @Test func installReportsProgressAndHandsBackTheReadyModel() async throws {
         let m = try models("""
         case "$2" in
