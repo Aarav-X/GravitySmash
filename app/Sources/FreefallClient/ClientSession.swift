@@ -156,6 +156,7 @@ public final class ClientSession {
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
     var lastRanCmd: String?  // cmd_id of the last command this client finished
+    var seenCmds = SeenCommands()  // each cmd_id runs once per session
     var readingFocus = false
     var stateTimer: Timer?
 
@@ -181,6 +182,21 @@ public final class ClientSession {
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        let browser: () -> URL? = { [weak self] in
+            guard let self, let target = self.config.targetApp else { return nil }
+            let bound = self.capturer?.bound
+            guard !self.config.isPrivate || bound != nil,
+                  let bundle = AXSearch.app(target: target, bound: bound)?.bundleURL?.standardizedFileURL else { return nil }
+            // Only an app registered for both web schemes, never an arbitrary URL handler.
+            for scheme in ["https", "http"] {
+                guard let sample = URL(string: "\(scheme)://example.com"),
+                      NSWorkspace.shared.urlsForApplications(toOpen: sample).contains(where: { $0.standardizedFileURL == bundle })
+                else { return nil }
+            }
+            return bundle
+        }
+        executor.targetBrowser = browser
+        simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
 
@@ -644,6 +660,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -661,13 +678,24 @@ public final class ClientSession {
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
             if let c = try? env.payload(CommandsEvent.self) {
-                queue += c.cmds.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
+                // A command delivered again never runs twice; the brain
+                // already has (or will get) the first run's result.
+                let fresh = c.cmds.filter { cmd in
+                    if seenCmds.take(cmd.cmd_id) { return true }
+                    events.log("cmd \(cmd.cmd_id): delivered again, not run")
+                    return false
+                }
+                queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
             }
         case EventType.safetyStarted, EventType.safetyFinished:
             if let s = try? env.payload(SafetyEvent.self) {
+                if env.type == EventType.safetyStarted { preview(s) }
                 events.safety(s, env.type == EventType.safetyFinished)
-                if s.outcome == "block" { overlay?.model.showError(s.reason.map { String($0.prefix(40)) } ?? "Blocked for safety") }
+                // Blocked, or allowed and then not sent after all (stale target,
+                // repeat guard): no click comes, so the Drop goes back now.
+                if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
+                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
@@ -707,12 +735,32 @@ public final class ClientSession {
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
-                overlay?.model.showError(e.message)
+                // A plain line that fits; the app puts the whole reason in the answer card.
+                overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
                 events.error(e)
             }
         default:
             events.log("unhandled event \(env.type)")
         }
+    }
+
+    /// The gate is deciding a line that acts at a point: fly the Drop there
+    /// now, so the user sees where it will act before the decision lands.
+    /// Feedback only: nothing is posted until the line itself arrives, and
+    /// the preview lands with no click ripple. A block, a declined or timed
+    /// out confirmation, a withdrawn line or Stop takes it back
+    /// (`BuddyModel.cancelPreview`).
+    func preview(_ s: SafetyEvent) {
+        guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay,
+              let p = Self.previewPoint(s, mapping: s.frame_seq.flatMap { frames[$0] } ?? latest) else { return }
+        o.model.preview(to: p)
+    }
+
+    /// The global point a `computer.safety.started` target names, or nil.
+    static func previewPoint(_ s: SafetyEvent, mapping: Mapping?) -> CGPoint? {
+        guard let t = s.target, let m = mapping, t.x.isFinite, t.y.isFinite else { return nil }
+        let g = m.toGlobal(t.x, t.y)
+        return CGPoint(x: g.x, y: g.y)
     }
 
     /// The pill waits the shorter of the brain's countdown and Settings.
@@ -1068,6 +1116,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
