@@ -384,21 +384,45 @@ def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
 
 def test_ark_push_to_talk_requires_selected_planner_and_unconfigured_default(monkeypatch):
     _clear_keys(monkeypatch)
-    cfg = Config(provider="ark:seed")
+    seed = "ark:doubao-seed-2-2-turbo-261215"
+    cfg = Config(provider=seed)
     serve_notes(cfg)
     assert cfg.stt == Config().stt
     monkeypatch.setenv("ARK_API_KEY", "test-key")
-    cfg = Config(provider="ark:seed")
+    cfg = Config(provider=seed)
     serve_notes(cfg)
-    assert cfg.stt == "ark:seed"
+    assert cfg.stt == seed
     for other in ("whisper-local", "whisper-local:custom", "gemini:other", "openai-compatible:custom"):
-        cfg = Config(provider="ark:seed", stt=other)
+        cfg = Config(provider=seed, stt=other)
         serve_notes(cfg)
         assert cfg.stt == other
-    cfg = Config(provider="fake:demo")
+    for planner in ("fake:demo", "ark:deepseek-example", "ark:ep-custom", "ark:doubao-seed-unknown"):
+        cfg = Config(provider=planner)
+        serve_notes(cfg)
+        assert cfg.stt == Config().stt
+    cfg = Config(provider=seed, stt="ark:ep-explicit")
     serve_notes(cfg)
-    assert cfg.stt == Config().stt
+    assert cfg.stt == "ark:ep-explicit"
     monkeypatch.setenv("OPENAI_API_KEY", "test")
-    cfg = Config(provider="ark:seed")
+    cfg = Config(provider=seed)
     serve_notes(cfg)
     assert cfg.stt == Config().stt
+
+
+@pytest.mark.parametrize("source", ["config", "env", "flag"])
+def test_ark_does_not_reroute_an_explicit_default_stt(tmp_path, monkeypatch, source):
+    from freefall.config import load_config
+
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("ARK_API_KEY", "test")
+    monkeypatch.delenv("FREEFALL_STT", raising=False)
+    default = Config().stt
+    path = tmp_path / "voice.toml"
+    path.write_text(f'stt = "{default}"' if source == "config" else "", encoding="utf-8")
+    if source == "env":
+        monkeypatch.setenv("FREEFALL_STT", default)
+    cfg = load_config(
+        path, {"provider": "ark:doubao-seed-2-2-turbo-261215", "stt": default if source == "flag" else None}
+    )
+    serve_notes(cfg)
+    assert cfg.stt == default

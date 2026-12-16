@@ -16,12 +16,14 @@ from typing import TextIO
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
 
+ARK_SEED = "ark:doubao-seed-2-2-turbo-261215"
+
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
     "anthropic": "anthropic:claude-haiku-5-5",
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
-    "ark": "ark:doubao-seed-2-2-turbo-261215",
+    "ark": ARK_SEED,
     "deepseek": "deepseek:deepseek-flash",
 }
 
@@ -1451,13 +1453,14 @@ def serve_notes(cfg: Config) -> list[str]:
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
     if (
-        _key_vendor(cfg.provider) == "ark"
+        cfg.provider == ARK_SEED
         and _vendor_has_key(cfg, cfg.provider)
+        and not cfg.stt_explicit
         and cfg.stt == Config().stt
         and not _vendor_has_key(cfg, cfg.stt)
     ):
-        # A single Ark key can cover push to talk and the screen. Preserve
-        # local Whisper and any other explicitly selected transcription service.
+        # Only this Seed model has been checked for audio input. Never infer
+        # that an arbitrary Ark endpoint accepts voice from its API key alone.
         notes.append(f"speech-to-text {cfg.stt} has no key, using {cfg.provider}")
         cfg.stt = cfg.provider
     from_app = os.environ.get(APP_KEYS_ENV)

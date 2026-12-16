@@ -371,12 +371,16 @@ class ArkTranscription:
         if not model:
             raise ValueError("ark speech-to-text needs a model")
         self.name = f"ark:{model}"
-        if not config.api_key("ark"):
-            raise MissingSTTKey(self.name)
         self.provider = ArkProvider(model, config)
         self.language = normalize_language(language)
 
+    @property
+    def key_missing(self) -> bool:
+        return self.provider.key_missing
+
     async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if self.key_missing:
+            raise MissingSTTKey(self.name)
         if not pcm:
             return ""
         hint = f"The speaker uses {language_name(self.language)}. " if self.language else ""

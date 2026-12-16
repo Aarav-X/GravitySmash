@@ -539,11 +539,15 @@ def test_ark_structured_decider_uses_screenshot(mock, monkeypatch):
 
 
 def test_ark_stt_missing_key_is_reported_before_upload(mock, monkeypatch):
-    from freefall.audio.stt import MissingSTTKey, make_stt
+    from freefall.audio.stt import MissingSTTKey, make_stt, missing_key
 
     seen = mock(lambda r: sse([]))
     monkeypatch.delenv("ARK_API_KEY", raising=False)
+    stt = make_stt("ark:seed", Config())
+    assert missing_key(stt)
     with pytest.raises(MissingSTTKey) as exc:
-        make_stt("ark:seed", Config())
+        asyncio.run(stt.transcribe(bytes(960), 24000))
     assert exc.value.vendor_label == "Doubao"
+    monkeypatch.setenv("ARK_API_KEY", "test")
+    assert not missing_key(make_stt("ark:seed", Config()))
     assert not seen

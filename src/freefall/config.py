@@ -227,6 +227,8 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
+    # Runtime provenance, outside the dataclass fields so it cannot itself be configured.
+    stt_explicit = False
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
@@ -386,6 +388,8 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            if key == "stt":
+                cfg.stt_explicit = True
 
 
 def _coerce(current: Any, raw: str) -> Any:
@@ -450,6 +454,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            if f.name == "stt":
+                cfg.stt_explicit = True
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))

@@ -48,8 +48,12 @@ class ArkProvider:
         self.model = model
         self.name = f"ark:{model}"
         self.base_url = config.base_url("ark")
-        self._key = config.api_key("ark")
+        self._key = (config.api_key("ark") or "").strip()
         self.timing = StreamTiming()
+
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
 
     async def stream(
         self,
@@ -63,7 +67,7 @@ class ArkProvider:
             yield text
 
     async def responses(self, items: list[dict], max_tokens: int, *, transcript: bool = False) -> AsyncIterator[str]:
-        if not self._key:
+        if self.key_missing:
             raise ProviderError("missing ARK_API_KEY for Doubao")
         # The structured decider can have several risk checks in flight.
         timing = self.timing = StreamTiming()
