@@ -214,6 +214,9 @@ def failure_note(result, message: str) -> str:
     return message
 
 
+# How long stop waits for cancelled Live tools to send their "stopped" reply.
+LIVE_TOOL_STOP_WAIT_S = 2.0
+
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
 
@@ -1270,6 +1273,10 @@ class Session:
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
+                b = self.brain(decider=decider, model=NoModel())
+                # Frames held by the app: the newest is from before the hold.
+                if (why := await b._wait_frames()) is not None:
+                    raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
@@ -1278,7 +1285,6 @@ class Session:
                     lines, undo_entry = self.undo_plan()
                 else:
                     lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
-                b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
                 if undo_entry is not None and self.mode != "dry-run":
                     # Once per request: consume before posting, so a lost ack
@@ -1551,12 +1557,13 @@ class Session:
             cancelled = []
             if notify:
                 self.journal.clear()  # a stop ends the undo context too
+            tools = []
             self.drop_audio()
             self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
-                cancelled += self.live.cancel_tools()
+                tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
@@ -1565,7 +1572,13 @@ class Session:
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            await asyncio.gather(*cancelled, return_exceptions=True)
+            waits = [asyncio.gather(*cancelled, return_exceptions=True)]
+            if tools:
+                # A cancelled Live tool lets go of the turn first, then sends
+                # its "stopped by the user" reply. A stalled provider socket can
+                # hold that send for tens of seconds: stop waits for it only briefly.
+                waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
+            await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
