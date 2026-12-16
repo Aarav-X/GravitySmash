@@ -28,3 +28,15 @@ def test_stop_inside_frame_callback():
         assert not cap.stats["errors"]
     finally:
         cap.stop()
+
+
+def test_slow_stop_retains_worker_until_joined():
+    cap = make_capture()
+    worker = SimpleNamespace(join=lambda timeout: None, is_alive=lambda: True)
+    cap._thread = worker
+    cap.stop()
+    cap.start()
+    assert cap._thread is worker
+    worker.is_alive = lambda: False
+    cap.stop()
+    assert cap._thread is None

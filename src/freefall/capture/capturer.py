@@ -107,4 +107,5 @@ class Capturer:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
-            self._thread = None
+            if not thread.is_alive() and self._thread is thread:
+                self._thread = None
