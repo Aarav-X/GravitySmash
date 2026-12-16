@@ -76,12 +76,18 @@ impl Transport for WsTransport {
         self.ws.send(Message::binary(bytes)).map_err(|e| e.to_string())
     }
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
-        self.ws
-            .get_mut()
-            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
-            .map_err(|e| e.to_string())?;
-        loop {
-            return match self.ws.read() {
+        if timeout.is_zero() {
+            // A wait is due. Check for a buffered stop without adding a
+            // socket timeout. Tungstenite may already have the next frame.
+            self.ws.get_mut().set_nonblocking(true).map_err(|e| e.to_string())?;
+        } else {
+            self.ws
+                .get_mut()
+                .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+                .map_err(|e| e.to_string())?;
+        }
+        let incoming = loop {
+            break match self.ws.read() {
                 Ok(Message::Text(t)) => Ok(Some(Incoming::Text(t.as_str().to_string()))),
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
                 Ok(Message::Close(_)) => Ok(Some(Incoming::Closed)),
@@ -94,7 +100,11 @@ impl Transport for WsTransport {
                 }
                 Err(e) => Err(e.to_string()),
             };
+        };
+        if timeout.is_zero() {
+            self.ws.get_mut().set_nonblocking(false).map_err(|e| e.to_string())?;
         }
+        incoming
     }
 }
 
@@ -130,6 +140,33 @@ impl Transport for MemTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_reads_buffered_frames_and_leaves_the_next_read_blocking() {
+        use std::net::TcpListener;
+        use tungstenite::protocol::Role;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let timeout = stream.read_timeout().unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let mut brain = WebSocket::from_raw_socket(peer, Role::Server, None);
+        // An unmasked text frame ("a") already read ahead by Tungstenite.
+        let ws = WebSocket::from_partially_read(stream, vec![0x81, 1, b'a'], Role::Client, None);
+        let mut client = WsTransport { ws };
+        assert_eq!(client.recv(Duration::ZERO).unwrap(), Some(Incoming::Text("a".into())));
+        assert_eq!(client.recv(Duration::ZERO).unwrap(), None);
+        assert_eq!(client.ws.get_ref().read_timeout().unwrap(), timeout);
+
+        let send = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            brain.send(Message::text("b")).unwrap();
+        });
+        let next = client.recv(Duration::from_secs(2)).unwrap();
+        send.join().unwrap();
+        assert_eq!(next, Some(Incoming::Text("b".into())));
+    }
 
     #[test]
     fn only_loopback_brains() {
