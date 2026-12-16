@@ -391,16 +391,25 @@ public final class ClientSession {
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
-    func newCapturer() -> ScreenCapturer {
-        let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
+    func newCapturer(sameProcess: ProcessIdentity? = nil) -> ScreenCapturer {
+        var o = configCapture()
+        if let id = sameProcess { o.targetApp = String(id.pid) }  // by pid: never another instance of the app
+        let c = ScreenCapturer(options: o, clock: clock) { [weak self] f in
             DispatchQueue.main.async { self?.sendFrame(f) }
         }
         c.seq = max(c.seq, lastFrameSeq)
         return c
     }
 
-    func startCapture() {
-        let c = newCapturer()
+    func startCapture(sameProcess: ProcessIdentity? = nil) {
+        let c = newCapturer(sameProcess: sameProcess)
+        c.onDisplayMoved = { [weak self, weak c] id in
+            DispatchQueue.main.async {
+                // Only for the capturer in use, in a session still open.
+                guard let self, let c, self.capturer === c, self.connection.isOpen else { return }
+                self.startCapture(sameProcess: id)
+            }
+        }
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
             DispatchQueue.main.async { self?.heldFrames(why, since: since) }
