@@ -26,6 +26,27 @@ pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 pub const WHEEL_DELTA: i64 = 120;
+/// Screenshot pixels per scroll line: the macOS client's scrollPxPerLine. One
+/// wheel notch (WHEEL_DELTA) is three lines, the brain's NOTCH_PX of 120 px.
+pub const SCROLL_PX_PER_LINE: i64 = 40;
+
+/// Wheel units for a scroll distance in screenshot pixels, the protocol's DX
+/// or DY (DY > 0 scrolls down, DX > 0 right), sign kept: 120 px are one notch
+/// of 120 units. Rounded to whole lines of 40 px like the macOS client, at
+/// least one line for any non-zero distance. None past the signed 16-bit
+/// range a wheel message carries.
+pub fn wheel_units(px: i64) -> Option<i32> {
+    if px == 0 {
+        return Some(0);
+    }
+    // Checked: a huge or i64::MIN distance is refused, never overflowed.
+    let abs = px.checked_abs()?;
+    let lines = (abs.checked_add(SCROLL_PX_PER_LINE / 2)? / SCROLL_PX_PER_LINE).max(1);
+    let units = lines
+        .checked_mul(SCROLL_PX_PER_LINE)
+        .filter(|u| *u <= i16::MAX as i64)?;
+    Some((units * px.signum()) as i32)
+}
 
 /// Left and right Shift, Ctrl, Alt and Windows keys: input must not start
 /// while the user holds one, or plain input would become a different
@@ -549,21 +570,17 @@ pub fn records_with(
                 flags: buttons(*button).1,
             }),
             PlannedEvent::Scroll { dx, dy } => {
-                // Positive wheel deltas scroll up or right; the value is a signed 16-bit count.
-                // Checked: a huge or i64::MIN distance must be refused, not overflow.
-                let reach = dx
-                    .checked_abs()
-                    .zip(dy.checked_abs())
-                    .and_then(|(a, b)| a.max(b).checked_mul(WHEEL_DELTA));
-                if !matches!(reach, Some(r) if r <= 32767) {
+                // DX and DY are screenshot pixels (DY > 0 down, DX > 0 right);
+                // positive wheel deltas scroll up or right, so DY flips sign.
+                let (Some(down), Some(right)) = (wheel_units(*dy), wheel_units(*dx)) else {
                     return Err("scroll distance exceeds the Windows wheel range".into());
-                }
-                for (flags, lines) in [(MOUSEEVENTF_WHEEL, *dy), (MOUSEEVENTF_HWHEEL, -*dx)] {
-                    if lines != 0 {
+                };
+                for (flags, data) in [(MOUSEEVENTF_WHEEL, -down), (MOUSEEVENTF_HWHEEL, right)] {
+                    if data != 0 {
                         out.push(Record::Mouse {
                             dx: 0,
                             dy: 0,
-                            data: (lines * WHEEL_DELTA) as i32,
+                            data,
                             flags,
                         });
                     }
@@ -678,26 +695,27 @@ mod tests {
         );
         let r = records(&ev(PlannedEvent::Unicode { text: "é😀".into() }), screen).unwrap();
         assert_eq!(r.len(), 6, "one BMP unit plus a surrogate pair, down and up each");
-        let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -2 }), screen).unwrap();
+        // DX/DY are screenshot pixels (DY > 0 scrolls down, DX > 0 right); the
+        // wheel's positive deltas scroll up and right.
+        let r = records(&ev(PlannedEvent::Scroll { dx: 40, dy: -80 }), screen).unwrap();
         assert_eq!(
             r,
             vec![
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -240,
+                    data: 80,
                     flags: MOUSEEVENTF_WHEEL
                 },
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -120,
+                    data: 40,
                     flags: MOUSEEVENTF_HWHEEL
                 },
             ]
         );
-        assert!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 300 }), screen).is_err());
-        for (dx, dy) in [(i64::MAX, 0), (0, i64::MIN), (i64::MIN, i64::MIN), (i64::MAX / 100, 1)] {
+        for (dx, dy) in [(i64::MAX, 0), (0, i64::MIN), (i64::MIN, i64::MIN), (0, 40_000)] {
             assert!(
                 records(&ev(PlannedEvent::Scroll { dx, dy }), screen).is_err(),
                 "{dx} {dy}"
@@ -710,6 +728,41 @@ mod tests {
             1
         );
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
+    }
+
+    #[test]
+    fn scroll_pixels_become_wheel_units_in_the_right_direction() {
+        // One notch (120 units, 3 lines) per 120 px, as the brain's NOTCH_PX;
+        // whole lines of 40 px like the macOS client (scrollPxPerLine), at
+        // least one line for any non-zero distance.
+        let screen = [0, 0, 1920, 1080];
+        let wheel = |dx: i64, dy: i64| -> Vec<(u32, i32)> {
+            records(&[PlannedEvent::Scroll { dx, dy }], screen)
+                .unwrap()
+                .into_iter()
+                .map(|r| match r {
+                    Record::Mouse { data, flags, .. } => (flags, data),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        // "scroll down" (3 notches) scrolls down: negative wheel data.
+        assert_eq!(wheel(0, 360), vec![(MOUSEEVENTF_WHEEL, -360)]);
+        assert_eq!(wheel(0, -360), vec![(MOUSEEVENTF_WHEEL, 360)]);
+        assert_eq!(wheel(0, 120), vec![(MOUSEEVENTF_WHEEL, -WHEEL_DELTA as i32)]);
+        // A page of a 1080-line frame is no longer out of range.
+        assert_eq!(wheel(0, 918), vec![(MOUSEEVENTF_WHEEL, -920)]);
+        // Small distances still move one line, the right way.
+        assert_eq!(wheel(0, 3), vec![(MOUSEEVENTF_WHEEL, -40)]);
+        assert_eq!(wheel(0, -59), vec![(MOUSEEVENTF_WHEEL, 40)]);
+        assert_eq!(wheel(0, 60), vec![(MOUSEEVENTF_WHEEL, -80)]);
+        // DX > 0 scrolls right: positive horizontal wheel data.
+        assert_eq!(wheel(120, 0), vec![(MOUSEEVENTF_HWHEEL, 120)]);
+        assert_eq!(wheel(-120, 0), vec![(MOUSEEVENTF_HWHEEL, -120)]);
+        assert!(wheel(0, 0).is_empty());
+        // The largest distance a 16-bit wheel delta carries, and one line past it.
+        assert_eq!(wheel(0, 32_760), vec![(MOUSEEVENTF_WHEEL, -32_760)]);
+        assert!(records(&[PlannedEvent::Scroll { dx: 0, dy: 32_800 }], screen).is_err());
     }
 
     #[test]
