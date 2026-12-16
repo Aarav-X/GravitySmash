@@ -757,3 +757,52 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn a_batch_ahead_of_stop_cannot_resume_an_expired_wait() {
+    for label in ["Paused", "Listening"] {
+        let (mut c, mut brain, h) = drive_session();
+        brain.say(
+            "computer.commands",
+            json!({"cmds": [cmd("c1", "hold shift"), cmd("c2", "wait 1"), cmd("c3", "press a")]}),
+        );
+        c.pump(T).unwrap();
+        brain.expect("computer.command.results");
+        // Both messages are waiting when the client gets back to reading.
+        brain.say("computer.commands", json!({"cmds": [cmd("c4", "press b")]}));
+        brain.say("computer.label.updated", json!({"label": label}));
+        std::thread::sleep(Duration::from_millis(2));
+        c.pump(T).unwrap();
+        c.pump(T).unwrap();
+        c.pump(Duration::ZERO).unwrap();
+        let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+        assert_eq!(posted, ["key_down shift", "key_up shift"], "{label}");
+        assert!(brain.idle(), "the cancelled commands have no results");
+    }
+}
+
+#[test]
+fn takeover_while_waiting_includes_the_incoming_batch() {
+    let (mut c, mut brain, h) = drive_session();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "hold shift"), cmd("c2", "wait 500"), cmd("c3", "press a")]}),
+    );
+    c.pump(T).unwrap();
+    brain.expect("computer.command.results");
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    brain.say("computer.commands", json!({"cmds": [cmd("c4", "press b")]}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "user-input", "cmd_ids": ["c2", "c3", "c4"], "released": ["shift"]})
+    );
+    let results = brain.expect("computer.command.results");
+    let refused = results["results"].as_array().unwrap();
+    assert_eq!(refused.len(), 3);
+    for (r, id) in refused.iter().zip(["c2", "c3", "c4"]) {
+        assert_eq!(r["cmd_id"], id);
+        assert_eq!(r["ok"], json!(false));
+    }
+    assert!(h.held.borrow().is_empty());
+}
