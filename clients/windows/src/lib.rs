@@ -24,6 +24,7 @@ pub mod background;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod speech;
 pub mod uia;
 pub mod winlist;
 

@@ -179,6 +179,8 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        // A new request retires the reply still playing (#161).
+        self.b.speech.stop();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
@@ -313,7 +315,10 @@ impl<T: Transport> Client<T> {
                 }
                 self.labels.push(l.label.clone());
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
+            BrainEvent::Say(s) => {
+                self.b.speech.speak(&s.text);
+                self.said.push(s.text.clone());
+            }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
@@ -615,6 +620,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.b.speech.stop(); // Esc twice silences a reply mid-word (#161)
                 NackScope::Escape
             }
         };
@@ -660,6 +666,7 @@ impl<T: Transport> Client<T> {
 /// Exit, an error or a panic: never leave a key or button down.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
+        self.b.speech.stop();
         let _ = self.release_input();
     }
 }
