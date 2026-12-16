@@ -168,9 +168,10 @@ ollama pull qwen3-vl:4b-instruct
   --decider local --text "Click the search field"
 ```
 
-To try the same request by voice, save it as a 16-bit mono WAV named `request.wav` and run the following commands.
+To try the same request by voice, generate a sample WAV with the built-in macOS `say` command, then pass it to Freefall. You can also use your own 16-bit mono WAV.
 
 ```bash
+say --file-format=WAVE --data-format=LEI16@24000 -o request.wav "Click the search field."
 .venv/bin/freefall speech-model install parakeet:v3
 .venv/bin/freefall run --dry-run --provider ollama:qwen3-vl:4b-instruct \
   --decider local --stt parakeet:v3 --voice-file request.wav
