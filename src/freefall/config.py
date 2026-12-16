@@ -13,6 +13,7 @@ works without the key touching disk.
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import sys
 import tomllib
@@ -77,11 +78,16 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "keys",
         "key_envs",
         "decider",
+        # Which other providers and deciders an MCP caller or a client may
+        # pick (safety/egress.py).
+        "allowed_providers",
+        "allowed_deciders",
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        "drive_allowed",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -90,6 +96,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # another company than the one the user chose.
         "provider",
         "stt",
+        "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -205,9 +212,20 @@ class Config:
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
-    # credentials). False: never ask; deny rules still apply. A client can
-    # turn it off per session (session.create `confirmations: false`).
+    # credentials). False: never ask; deny rules still apply. Only the app
+    # that started this brain can turn it off per session (session.create
+    # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True
+    # Providers and deciders an MCP caller (freefall_run_task) or the client's
+    # live.start may choose besides `provider`, `decider` and `live_provider`
+    # (safety/egress.py). Local ones are always allowed. An entry without a
+    # model ("openrouter") allows any model of that vendor.
+    allowed_providers: list[str] = field(default_factory=list)
+    allowed_deciders: list[str] = field(default_factory=list)
+    # Drive mode (real mouse and keyboard) for clients other than the app
+    # that started this brain. Off: their drive_consent is ignored. The app
+    # that started the brain sets it per session (public #958).
+    drive_allowed: bool = False
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
@@ -230,6 +248,11 @@ class Config:
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
     partial_every_s: float = 1.0
+    # Start transcribing in the pause before push to talk is released (or the
+    # VAD closes an utterance), so the transcript is ready sooner
+    # (audio/early.py). "auto": only when speech-to-text stays on this
+    # computer; "on": any vendor (a cloud service may be called twice); "off".
+    stt_early: str = "auto"
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
@@ -386,13 +409,25 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 
 
-def _coerce(current: Any, raw: str) -> Any:
+def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
         return raw.lower() in {"1", "true", "yes", "on"}
     if isinstance(current, int):
-        return int(raw)
+        try:
+            return int(raw)
+        except ValueError:
+            name = env or "value"
+            raise ConfigError(f"{name} must be an integer, got {raw!r}") from None
     if isinstance(current, float):
-        return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            name = env or "value"
+            raise ConfigError(f"{name} must be a number, got {raw!r}") from None
+        if not math.isfinite(value):
+            name = env or "value"
+            raise ConfigError(f"{name} must be a finite number, got {raw!r}")
+        return value
     if isinstance(current, list):
         return [p for p in raw.split(",") if p]
     return raw
@@ -444,20 +479,14 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
-    # A malformed number in the environment is a ConfigError (a clean exit 2,
-    # JSON for `notes --json`), not a ValueError traceback.
-    env_overrides = [
-        (f"FREEFALL_{f.name.upper()}", f.name, os.environ.get(f"FREEFALL_{f.name.upper()}"))
-        for f in fields(cfg)
-        if not isinstance(getattr(cfg, f.name), dict)
-    ] + [(env, name, os.environ.get(env) or None) for env, name in FREEFALL_ENVS.items()]
-    for env, name, raw in env_overrides:
-        if raw is None:
-            continue
-        try:
-            setattr(cfg, name, _coerce(getattr(cfg, name), raw))
-        except ValueError as exc:
-            raise ConfigError(f"invalid {env}={raw!r}: {exc}") from exc
+    for f in fields(cfg):
+        env = f"FREEFALL_{f.name.upper()}"
+        raw = os.environ.get(env)
+        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+    for env, name in FREEFALL_ENVS.items():
+        if os.environ.get(env):
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     # Path("") is the current directory. Only store notes, tasks or logs
@@ -478,6 +507,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    early = str(cfg.stt_early or "auto").strip().lower()
+    if early not in ("auto", "on", "off"):
+        raise ConfigError(
+            f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
+        )
+    cfg.stt_early = early
     return cfg
 
 
