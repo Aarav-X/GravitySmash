@@ -55,6 +55,15 @@ from ws_test_server import socket_dir, ws_connection
         ("double\tclick", "click", dict(count=2)),
         ("right-click here", "click", dict(button="right")),
         ("right\u00a0click", "click", dict(button="right")),
+        # A run of whitespace between the modifier and "click" is still that
+        # click (#422): pasted text often carries tabs, double spaces or
+        # nonbreaking spaces, and none of them may downgrade the action.
+        ("double  click", "click", dict(count=2)),
+        ("right  click", "click", dict(button="right")),
+        ("double\u00a0\u00a0click", "click", dict(count=2)),
+        ("right \t click", "click", dict(button="right")),
+        ("double \u00a0 click", "click", dict(count=2)),
+        ("right\u2003click", "click", dict(button="right")),
         ("type hello world", "type", dict(text="hello world")),
         ('type "see you at 5, ok"', "type", dict(text="see you at 5, ok")),
         ("open Safari", "open", dict(text="Safari")),
