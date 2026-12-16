@@ -183,8 +183,10 @@ extension OnboardingView {
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
-                            Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
+                            Text("Install Ollama and pull the suggested vision model once. Turn off Ollama cloud features to keep model requests local. Choose on-device speech in Voice settings to keep microphone audio local.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            Text(verbatim: "ollama pull \(chosen.defaultModel)")
+                                .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                         } else {
                             keyRow
                         }

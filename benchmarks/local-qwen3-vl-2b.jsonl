@@ -1,0 +1,17 @@
+{"model": "ollama:qwen3-vl:2b-instruct", "warmup_ms": 3786, "screenshot_source": "https://github.com/saadkamal/opensky/tree/main/docs/benchmarks/screenshots"}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "permissions", "target": "Start listening button", "point": [714, 1081], "hit": true, "ms": 2051}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "connect", "target": "Permissions tab", "point": null, "hit": false, "ms": 2092}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "preferences", "target": "Slower mouse movement checkbox", "point": [858, 677], "hit": true, "ms": 2001}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "gemini", "target": "Get a key link", "point": [796, 476], "hit": true, "ms": 2022}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "openrouter", "target": "Skip for now button", "point": [123, 945], "hit": true, "ms": 1913}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "command", "target": "Settings sliders icon", "point": null, "hit": false, "ms": 1855}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "scene": "listening", "target": "Stop button with the square icon", "point": [781, 88], "hit": true, "ms": 1967}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 1280, "samples": 7, "hits": 5, "median_ms": 2001}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "permissions", "target": "Start listening button", "point": [720, 1071], "hit": true, "ms": 1895}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "connect", "target": "Permissions tab", "point": null, "hit": false, "ms": 1859}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "preferences", "target": "Slower mouse movement checkbox", "point": [851, 681], "hit": true, "ms": 1939}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "gemini", "target": "Get a key link", "point": [808, 475], "hit": true, "ms": 2213}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "openrouter", "target": "Skip for now button", "point": [182, 940], "hit": true, "ms": 2555}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "command", "target": "Settings sliders icon", "point": null, "hit": false, "ms": 2137}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "scene": "listening", "target": "Stop button with the square icon", "point": [778, 88], "hit": true, "ms": 1916}
+{"model": "ollama:qwen3-vl:2b-instruct", "edge": 768, "samples": 7, "hits": 5, "median_ms": 1939}
