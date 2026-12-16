@@ -17,5 +17,6 @@ pub mod runner;
 pub mod safety;
 pub mod session;
 pub mod transport;
+pub mod ui;
 
 pub use session::{Client, ClientConfig};

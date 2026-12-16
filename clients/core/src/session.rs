@@ -19,6 +19,7 @@ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+use crate::ui::{AnswerSource, ConfirmAnswer, DrawOp, UiEvent, UiObserver};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -115,6 +116,11 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// A UI's view of the session (labels, speech, drawings, confirmations).
+    observer: Option<UiObserver>,
+    answers: Option<AnswerSource>,
+    /// Confirmations waiting for the user (policy Ask), with their deadline.
+    pending: Vec<(String, Instant)>,
 }
 
 impl<T: Transport> Client<T> {
@@ -144,6 +150,9 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            observer: None,
+            answers: None,
+            pending: Vec::new(),
         }
     }
 
@@ -320,6 +329,7 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.poll_confirms()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -346,12 +356,36 @@ impl<T: Transport> Client<T> {
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
+                self.notify(UiEvent::Label {
+                    label: l.label.clone(),
+                    detail: l.detail.clone(),
+                });
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.notify(UiEvent::Say { text: s.text.clone() });
+            }
+            BrainEvent::Error(e) => {
+                self.log.push(format!("brain error {}: {}", e.code, e.message));
+                self.notify(UiEvent::Error {
+                    code: e.code.clone(),
+                    message: e.message.clone(),
+                });
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                // The user decides: no reply until answered; no answer is a denial.
+                let wait = Duration::try_from_secs_f64(r.countdown_s.clamp(0.0, 600.0)).unwrap_or(Duration::ZERO);
+                self.pending.push((r.confirm_id.clone(), Instant::now() + wait));
+                self.log.push(format!("confirm asked: {}", r.summary));
+                self.notify(UiEvent::Confirm {
+                    confirm_id: r.confirm_id.clone(),
+                    summary: r.summary.clone(),
+                    countdown_s: r.countdown_s,
+                });
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -387,9 +421,153 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) => self.notify(UiEvent::Task {
+                state: t.state.clone(),
+                title: t.title.clone(),
+            }),
+            BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    /// A UI's view of the session. Events are delivered on the session's thread.
+    pub fn set_observer(&mut self, observer: UiObserver) {
+        self.observer = Some(observer);
+    }
+
+    /// Where the user's answers to confirmations (policy Ask) come from.
+    pub fn set_answer_source(&mut self, source: AnswerSource) {
+        self.answers = Some(source);
+    }
+
+    fn notify(&mut self, e: UiEvent) {
+        if let Some(o) = self.observer.as_mut() {
+            o(e);
+        }
+    }
+
+    /// Reply for a confirmation and tell the UI it is over.
+    fn close_confirm(&mut self, id: &str, approved: bool, reason: &'static str) -> Result<(), String> {
+        self.pending.retain(|(p, _)| p != id);
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_string(),
+                approved,
+            },
+        )?;
+        self.notify(UiEvent::ConfirmClosed {
+            confirm_id: id.to_string(),
+            approved,
+            reason,
+        });
+        Ok(())
+    }
+
+    /// Apply the user's answers; a deadline that passed, or a stop, denies.
+    fn poll_confirms(&mut self) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let answers: Vec<ConfirmAnswer> = self.answers.as_mut().map(|a| a()).unwrap_or_default();
+        for a in answers {
+            // Only a confirmation that is open; an unknown id is ignored.
+            if self.pending.iter().any(|(id, _)| *id == a.confirm_id) {
+                let approved = a.approved && !self.stopped;
+                self.close_confirm(
+                    &a.confirm_id,
+                    approved,
+                    if self.stopped { "stopped" } else { "answered" },
+                )?;
+            }
+        }
+        let now = Instant::now();
+        let late: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, d)| *d <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in late {
+            self.close_confirm(&id, false, "timeout")?;
+        }
+        Ok(())
+    }
+
+    fn deny_pending(&mut self) -> Result<(), String> {
+        let ids: Vec<String> = self.pending.iter().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            self.close_confirm(&id, false, "stopped")?;
+        }
+        Ok(())
+    }
+
+    /// A drawing line in display-local points. The frame the line refers to
+    /// gives the scale; `clear` needs none.
+    fn draw_op(&self, c: &WireCommand, d: &lines::Draw) -> Result<DrawOp, String> {
+        use lines::Draw;
+        if matches!(d, Draw::Clear) {
+            return Ok(DrawOp::Clear);
+        }
+        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+        let m = self
+            .frames
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
+        let origin = self
+            .b
+            .capture
+            .display_bounds(self.cfg.scope.display())
+            .map_or([0.0, 0.0], |b| [b[0], b[1]]);
+        let pt = |x: i64, y: i64| -> Result<(f64, f64), String> {
+            let (gx, gy) = m.to_global(x, y)?;
+            Ok((gx - origin[0], gy - origin[1]))
+        };
+        let (sx, sy) = (m.region[2] / m.frame[0] as f64, m.region[3] / m.frame[1] as f64);
+        Ok(match d {
+            Draw::Circle { x, y, r, label } => {
+                let (x, y) = pt(*x, *y)?;
+                DrawOp::Circle {
+                    x,
+                    y,
+                    r: *r as f64 * sx,
+                    label: label.clone(),
+                }
+            }
+            Draw::Arrow { x1, y1, x2, y2, label } => {
+                let (x1, y1) = pt(*x1, *y1)?;
+                let (x2, y2) = pt(*x2, *y2)?;
+                DrawOp::Arrow {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    label: label.clone(),
+                }
+            }
+            Draw::Highlight { x, y, w, h, label } => {
+                // Top-left of the pixel box, not the centre of its first pixel.
+                let (cx, cy) = pt(*x, *y)?;
+                DrawOp::Highlight {
+                    x: cx - 0.5 * sx,
+                    y: cy - 0.5 * sy,
+                    w: *w as f64 * sx,
+                    h: *h as f64 * sy,
+                    label: label.clone(),
+                }
+            }
+            Draw::Point { x, y, label } => {
+                let (x, y) = pt(*x, *y)?;
+                DrawOp::Point {
+                    x,
+                    y,
+                    label: label.clone(),
+                }
+            }
+            Draw::Clear => DrawOp::Clear,
+        })
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -452,6 +630,18 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Draw(d) = &line {
+            // Drawings are allowed in every mode and never post input.
+            let op = self.draw_op(c, d).map_err(|e| {
+                if e.starts_with("bad_command") {
+                    e
+                } else {
+                    format!("bad_command: {e}")
+                }
+            })?;
+            self.notify(UiEvent::Draw { op });
+            return Ok(json!({ "via": "overlay" }));
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -659,6 +849,8 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.deny_pending()?;
+                self.notify(UiEvent::Stopped);
                 NackScope::Escape
             }
         };

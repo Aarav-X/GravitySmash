@@ -9,13 +9,15 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_app_core::brain::{BrainManager, BrainStatus, START_WAIT};
-use freefall_app_core::bridge::{Bridge, BridgeConfig, NullSink, TaskInfo, TaskState};
+use freefall_app_core::bridge::{Bridge, BridgeConfig, EventSink, NullSink, TaskInfo, TaskState};
 use freefall_app_core::keys::KeyStore;
 use freefall_app_core::os::FakeFactory;
+use freefall_app_core::overlay::OverlayModel;
+use freefall_client_core::ui::{CompanionState, DrawOp};
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -149,7 +151,7 @@ fn a_dry_run_task_finishes_against_the_real_brain() {
     let Some(py) = python() else { return };
     let brain = fake_brain(&py);
     let b = bridge(&brain.url, 20);
-    let id = b.ask("show me a dry run", "dry-run").unwrap();
+    let id = b.ask("show me a dry run", "dry-run", None).unwrap();
     let t = finished(&b, id);
     assert_eq!(t.state, TaskState::Done, "{t:?}");
     assert!(t.lines.iter().any(|l| l.starts_with("session ")), "{:?}", t.lines);
@@ -166,7 +168,7 @@ fn guide_mode_also_runs() {
     let Some(py) = python() else { return };
     let brain = fake_brain(&py);
     let b = bridge(&brain.url, 20);
-    let id = b.ask("show me a dry run", "guide").unwrap();
+    let id = b.ask("show me a dry run", "guide", None).unwrap();
     assert_eq!(finished(&b, id).state, TaskState::Done);
 }
 
@@ -175,14 +177,14 @@ fn stop_ends_a_running_task_as_esc_twice() {
     let Some(py) = python() else { return };
     let brain = silent_brain(&py);
     let b = bridge(&brain.url, 60);
-    let id = b.ask("never finishes", "dry-run").unwrap();
+    let id = b.ask("never finishes", "dry-run", None).unwrap();
     // Wait until the session is up (its first line), then stop.
     let end = Instant::now() + Duration::from_secs(20);
     while !b.tasks()[0].lines.iter().any(|l| l.starts_with("session ")) {
         assert!(Instant::now() < end, "session never started: {:?}", b.tasks());
         std::thread::sleep(Duration::from_millis(30));
     }
-    assert_eq!(b.ask("second", "dry-run").unwrap_err().code, "busy");
+    assert_eq!(b.ask("second", "dry-run", None).unwrap_err().code, "busy");
     assert!(b.stop(id));
     let t = finished(&b, id);
     assert_eq!(t.state, TaskState::Stopped, "{t:?}");
@@ -209,4 +211,155 @@ fn the_launcher_starts_the_brain_on_loopback_and_stops_it_on_shutdown() {
         "brain stopped on quit"
     );
     let _ = std::io::stdout().flush();
+}
+
+/// A brain stand-in that plays one task: label, drawings, a confirmation, and
+/// its outcome depends on the user's answer.
+fn scripted_brain(python: &str) -> Server {
+    let script = r#"
+import asyncio, json, sys
+from websockets.asyncio.server import serve
+def env(kind, data): return json.dumps({"type": kind, "id": "e", "session": "s1", "ts": 0, "data": data})
+async def h(ws):
+    try:
+        async for m in ws:
+            if not isinstance(m, str): continue
+            t = json.loads(m)
+            if t["type"] == "session.create":
+                await ws.send(env("session.created", {"session": "s1", "brain": "stub"}))
+            elif t["type"] == "input.text.append":
+                await ws.send(env("computer.label.updated", {"label": "Thinking"}))
+                await ws.send(env("computer.label.updated", {"label": "Working"}))
+                await ws.send(env("computer.commands", {"cmds": [
+                    {"cmd_id": "c1", "line": "circle 100 200 30 \"here\"", "frame_seq": 1, "mode": "dry-run"},
+                    {"cmd_id": "c2", "line": "arrow 10 10 110 60", "frame_seq": 1, "mode": "dry-run"}]}))
+                await ws.send(env("confirm.request", {"confirm_id": "k1", "cmd_id": "c3", "summary": "press return (send)", "countdown_s": 30}))
+            elif t["type"] == "confirm.reply":
+                ok = t["data"]["approved"]
+                await ws.send(env("say", {"text": "approved" if ok else "denied"}))
+                await ws.send(env("task.updated", {"task_id": 1, "state": "done", "title": "t"}))
+    except Exception:
+        pass
+async def main():
+    async with serve(h, "127.0.0.1", 0, origins=[None]) as s:
+        print("PORT", s.sockets[0].getsockname()[1], flush=True)
+        await asyncio.get_running_loop().run_in_executor(None, sys.stdin.read)
+asyncio.run(main())
+"#;
+    let mut child = Command::new(python)
+        .args(["-I", "-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("start the scripted brain");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = line.trim().strip_prefix("PORT ").unwrap().to_string();
+    Server {
+        child,
+        url: format!("ws://127.0.0.1:{port}/v1/session"),
+    }
+}
+
+#[derive(Default)]
+struct Rec(Mutex<Vec<OverlayModel>>);
+impl EventSink for Rec {
+    fn task_changed(&self, _: &TaskInfo) {}
+    fn overlay_changed(&self, m: &OverlayModel) {
+        self.0.lock().unwrap().push(m.clone());
+    }
+}
+
+fn overlay_bridge(url: &str) -> (Bridge, Arc<Rec>) {
+    let rec = Arc::new(Rec::default());
+    let b = Bridge::new(
+        BridgeConfig {
+            brain_url: url.into(),
+            seconds: 30,
+        },
+        Arc::new(FakeFactory),
+        rec.clone(),
+    );
+    (b, rec)
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+fn the_overlay_shows_states_drawings_and_a_confirmation_the_user_approves() {
+    let Some(py) = python() else { return };
+    let brain = scripted_brain(&py);
+    let (b, rec) = overlay_bridge(&brain.url);
+    let id = b.ask("draw and send", "dry-run", None).unwrap();
+    wait_for("the confirm pill", || b.overlay().confirm.is_some());
+    let m = b.overlay();
+    assert_eq!(m.state, CompanionState::Working);
+    assert_eq!(m.confirm.as_ref().unwrap().summary, "press return (send)");
+    assert!(
+        matches!(&m.drawings[0].op, DrawOp::Circle { x, y, r, label } if (*x, *y, *r) == (100.5, 200.5, 30.0) && label.as_deref() == Some("here"))
+    );
+    assert!(matches!(m.drawings[1].op, DrawOp::Arrow { .. }));
+    b.answer_confirm("k1", true); // "Now"
+    let t = finished(&b, id);
+    assert_eq!(t.state, TaskState::Done, "{t:?}");
+    let end = b.overlay();
+    assert_eq!(end.state, CompanionState::Done);
+    assert_eq!(end.say.as_deref(), Some("approved"));
+    assert!(end.confirm.is_none());
+    assert_eq!(end.drawings.len(), 2, "Done keeps the drawings");
+    let states: Vec<CompanionState> = rec.0.lock().unwrap().iter().map(|m| m.state).collect();
+    assert!(states.contains(&CompanionState::Thinking) && states.contains(&CompanionState::Working));
+}
+
+#[test]
+fn cancel_denies_and_the_brain_hears_it() {
+    let Some(py) = python() else { return };
+    let brain = scripted_brain(&py);
+    let (b, _) = overlay_bridge(&brain.url);
+    let id = b.ask("send it", "guide", None).unwrap();
+    wait_for("the confirm pill", || b.overlay().confirm.is_some());
+    b.answer_confirm("k1", false);
+    assert_eq!(finished(&b, id).state, TaskState::Done);
+    assert_eq!(b.overlay().say.as_deref(), Some("denied"));
+}
+
+#[test]
+fn stop_while_the_pill_is_open_denies_it_and_clears_the_overlay() {
+    let Some(py) = python() else { return };
+    let brain = scripted_brain(&py);
+    let (b, _) = overlay_bridge(&brain.url);
+    let id = b.ask("send it", "dry-run", None).unwrap();
+    wait_for("the confirm pill", || b.overlay().confirm.is_some());
+    assert!(b.stop(id));
+    let t = finished(&b, id);
+    assert_eq!(t.state, TaskState::Stopped, "{t:?}");
+    let m = b.overlay();
+    assert_eq!(m.state, CompanionState::Paused);
+    assert!(m.confirm.is_none() && m.drawings.is_empty());
+}
+
+#[test]
+fn a_private_task_binds_the_picked_app() {
+    let Some(py) = python() else { return };
+    let brain = fake_brain(&py);
+    let (b, _) = overlay_bridge(&brain.url);
+    assert_eq!(b.list_apps().unwrap()[0].name, "FixtureApp");
+    let id = b.ask("show me a dry run", "background", Some("FixtureApp")).unwrap();
+    // The real brain asks before typing into an element it cannot identify:
+    // the pill opens, and "Now" approves.
+    wait_for("the confirm pill", || b.overlay().confirm.is_some());
+    let k = b.overlay().confirm.unwrap().confirm_id;
+    b.answer_confirm(&k, true);
+    let t = finished(&b, id);
+    assert_eq!(t.app.as_deref(), Some("FixtureApp"));
+    assert_eq!(t.state, TaskState::Done, "{t:?}");
 }

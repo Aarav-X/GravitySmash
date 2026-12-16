@@ -18,6 +18,7 @@ use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+use crate::ui::{AnswerSource, UiObserver};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -159,6 +160,28 @@ pub fn run_with_output(
     a: &Args,
     backends: Backends,
     hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_ui(client_name, a, backends, hooks, UiHooks::default(), output)
+}
+
+/// What an app UI adds to a run: a view of the session (labels, speech,
+/// drawings, confirmations) and the user's answers. Without it a run is the
+/// headless one: confirmations are denied.
+#[derive(Default)]
+pub struct UiHooks {
+    pub observer: Option<UiObserver>,
+    /// Set with `answers` to ask the user instead of denying.
+    pub answers: Option<AnswerSource>,
+}
+
+/// [`run_with_output`] with a UI attached.
+pub fn run_with_ui(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    ui: UiHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -188,6 +211,13 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(o) = ui.observer {
+        c.set_observer(o);
+    }
+    if let Some(answers) = ui.answers {
+        c.cfg.confirm = crate::safety::ConfirmPolicy::Ask;
+        c.set_answer_source(answers);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     let sent = c.capture_once()?;

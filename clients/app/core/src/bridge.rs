@@ -14,12 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args};
+use freefall_client_core::runner::{self, Args, UiHooks};
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 use freefall_client_core::session::UserMonitor;
+use freefall_client_core::ui::{CompanionState, ConfirmAnswer, UiEvent};
 use serde::Serialize;
 
-use crate::os::BackendFactory;
+use crate::os::{AppEntry, BackendFactory};
+use crate::overlay::OverlayModel;
 
 pub const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
 const MAX_LINES: usize = 500;
@@ -60,6 +62,8 @@ pub struct TaskInfo {
     pub id: u64,
     pub text: String,
     pub mode: &'static str,
+    /// The app a Private mode task is bound to (as the user typed or picked it).
+    pub app: Option<String>,
     pub state: TaskState,
     pub lines: Vec<String>,
     pub error: Option<String>,
@@ -68,6 +72,8 @@ pub struct TaskInfo {
 /// Where task changes go (the Tauri shell emits them to the window).
 pub trait EventSink: Send + Sync + 'static {
     fn task_changed(&self, task: &TaskInfo);
+    /// The overlay or confirm pill changed (a new snapshot).
+    fn overlay_changed(&self, _model: &OverlayModel) {}
 }
 
 pub struct NullSink;
@@ -86,6 +92,9 @@ struct Shared {
     tasks: Vec<TaskInfo>,
     stop: Option<Arc<AtomicBool>>,
     next_id: u64,
+    overlay: OverlayModel,
+    /// Answers from the pill, drained by the session.
+    answers: Vec<ConfirmAnswer>,
 }
 
 #[derive(Clone)]
@@ -106,6 +115,8 @@ impl Bridge {
                 tasks: Vec::new(),
                 stop: None,
                 next_id: 1,
+                overlay: OverlayModel::default(),
+                answers: Vec::new(),
             })),
         }
     }
@@ -114,8 +125,31 @@ impl Bridge {
         self.shared.lock().unwrap().tasks.clone()
     }
 
+    pub fn overlay(&self) -> OverlayModel {
+        self.shared.lock().unwrap().overlay.clone()
+    }
+
+    /// Running apps for the Private mode picker.
+    pub fn list_apps(&self) -> Result<Vec<AppEntry>, AppError> {
+        self.factory.list_apps().map_err(|e| AppError::with("backend", e))
+    }
+
+    /// The user's answer from the confirm pill. Only an open confirmation
+    /// takes it; the session ignores an id it does not know.
+    pub fn answer_confirm(&self, confirm_id: &str, approved: bool) {
+        self.shared.lock().unwrap().answers.push(ConfirmAnswer {
+            confirm_id: confirm_id.to_string(),
+            approved,
+        });
+    }
+
     /// Start a task. Returns its id at once; progress arrives through the sink.
-    pub fn ask(&self, text: &str, mode: &str) -> Result<u64, AppError> {
+    /// `private` binds the task to one app (Private mode).
+    pub fn ask(&self, text: &str, mode: &str, private: Option<&str>) -> Result<u64, AppError> {
+        let private = private.map(str::trim).filter(|p| !p.is_empty());
+        if private.is_some_and(|p| p.chars().count() > 100 || p.chars().any(char::is_control)) {
+            return Err(AppError::with("generic", "bad app name"));
+        }
         let text = text.trim();
         if text.is_empty() {
             return Err(AppError::new("empty"));
@@ -140,6 +174,7 @@ impl Bridge {
                 id,
                 text: text.to_string(),
                 mode: mode.as_str(),
+                app: private.map(str::to_string),
                 state: TaskState::Running,
                 lines: Vec::new(),
                 error: None,
@@ -147,12 +182,16 @@ impl Bridge {
             if s.tasks.len() > MAX_TASKS {
                 s.tasks.remove(0);
             }
+            s.overlay.begin_task();
+            s.answers.clear();
             (id, stop)
         };
         self.emit(id);
+        self.emit_overlay();
         let this = self.clone();
         let text = text.to_string();
-        std::thread::spawn(move || this.run(id, text, mode, stop));
+        let private = private.map(str::to_string);
+        std::thread::spawn(move || this.run(id, text, mode, private, stop));
         Ok(id)
     }
 
@@ -186,8 +225,8 @@ impl Bridge {
         }
     }
 
-    fn run(&self, id: u64, text: String, mode: Mode, stop: Arc<AtomicBool>) {
-        let result = self.run_session(id, &text, mode, &stop);
+    fn run(&self, id: u64, text: String, mode: Mode, private: Option<String>, stop: Arc<AtomicBool>) {
+        let result = self.run_session(id, &text, mode, private.as_deref(), &stop);
         let stopped = stop.load(Ordering::SeqCst);
         self.update(id, |t| match (&result, stopped) {
             (_, true) => t.state = TaskState::Stopped,
@@ -198,23 +237,57 @@ impl Bridge {
                 t.error = Some(e.clone());
             }
         });
-        self.shared.lock().unwrap().stop = None;
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.stop = None;
+            let (state, error) = match (&result, stopped) {
+                (_, true) => (CompanionState::Paused, None),
+                (Ok(()), _) => (CompanionState::Done, None),
+                (Err(e), _) if e == "task stopped" => (CompanionState::Paused, None),
+                (Err(e), _) => (CompanionState::Error, Some(e.clone())),
+            };
+            s.overlay.end_task(state, error);
+        }
+        self.emit_overlay();
     }
 
-    fn run_session(&self, id: u64, text: &str, mode: Mode, stop: &Arc<AtomicBool>) -> Result<(), String> {
-        let mut prepared = self.factory.build(mode)?;
+    fn emit_overlay(&self) {
+        let m = self.shared.lock().unwrap().overlay.clone();
+        self.sink.overlay_changed(&m);
+    }
+
+    fn run_session(
+        &self,
+        id: u64,
+        text: &str,
+        mode: Mode,
+        private: Option<&str>,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let mut prepared = self.factory.build(mode, private)?;
         prepared.hooks.user_events = with_stop(prepared.hooks.user_events, stop.clone());
         let args = Args {
             brain: self.cfg.brain_url.clone(),
             text: Some(text.to_string()),
             mode,
-            private: None,
+            private: private.map(str::to_string),
             fake: false,
             seconds: self.cfg.seconds,
         };
         let name = self.factory.client_name();
         let this = self.clone();
-        runner::run_with_output(&name, &args, prepared.backends, prepared.hooks, move |line| {
+        let observer = self.clone();
+        let answers = self.clone();
+        let ui = UiHooks {
+            observer: Some(Box::new(move |e: UiEvent| {
+                observer.shared.lock().unwrap().overlay.apply(&e);
+                observer.emit_overlay();
+            })),
+            answers: Some(Box::new(move || {
+                std::mem::take(&mut answers.shared.lock().unwrap().answers)
+            })),
+        };
+        runner::run_with_ui(&name, &args, prepared.backends, prepared.hooks, ui, move |line| {
             this.update(id, |t| {
                 t.lines.push(line);
                 if t.lines.len() > MAX_LINES {
@@ -288,7 +361,7 @@ mod tests {
     #[test]
     fn drive_is_shown_but_refused() {
         let (b, _) = bridge("ws://127.0.0.1:1/v1/session");
-        assert_eq!(b.ask("do it", "drive").unwrap_err().code, "drive_gated");
+        assert_eq!(b.ask("do it", "drive", None).unwrap_err().code, "drive_gated");
         assert!(MODES.contains(&Mode::Drive), "still listed for the UI");
         assert!(b.tasks().is_empty());
     }
@@ -296,9 +369,12 @@ mod tests {
     #[test]
     fn bad_input_is_refused_before_any_session() {
         let (b, _) = bridge("ws://127.0.0.1:1/v1/session");
-        assert_eq!(b.ask("   ", "dry-run").unwrap_err().code, "empty");
-        assert_eq!(b.ask("x", "warp").unwrap_err().code, "generic");
-        assert_eq!(b.ask(&"x".repeat(MAX_TEXT + 1), "dry-run").unwrap_err().code, "generic");
+        assert_eq!(b.ask("   ", "dry-run", None).unwrap_err().code, "empty");
+        assert_eq!(b.ask("x", "warp", None).unwrap_err().code, "generic");
+        assert_eq!(
+            b.ask(&"x".repeat(MAX_TEXT + 1), "dry-run", None).unwrap_err().code,
+            "generic"
+        );
         assert!(b.tasks().is_empty());
     }
 
@@ -306,19 +382,19 @@ mod tests {
     fn a_task_with_no_brain_fails_with_the_reason_and_frees_the_slot() {
         // Port 1 on loopback: nothing listens.
         let (b, rec) = bridge("ws://127.0.0.1:1/v1/session");
-        let id = b.ask("hello", "dry-run").unwrap();
+        let id = b.ask("hello", "dry-run", None).unwrap();
         let t = wait_not_running(&b, id);
         assert_eq!(t.state, TaskState::Failed);
         assert!(t.error.unwrap().contains("cannot reach the brain"));
         assert!(rec.0.lock().unwrap().len() >= 2, "started and finished events");
         // The slot is free again.
-        assert!(b.ask("again", "guide").is_ok());
+        assert!(b.ask("again", "guide", None).is_ok());
     }
 
     #[test]
     fn a_non_loopback_brain_never_connects() {
         let (b, _) = bridge("ws://10.0.0.2:8765/v1/session");
-        let id = b.ask("hello", "dry-run").unwrap();
+        let id = b.ask("hello", "dry-run", None).unwrap();
         let t = wait_not_running(&b, id);
         assert_eq!(t.state, TaskState::Failed);
         assert!(t.error.unwrap().contains("loopback"));
@@ -343,7 +419,7 @@ mod tests {
     fn stopping_an_unknown_or_finished_task_does_nothing() {
         let (b, _) = bridge("ws://127.0.0.1:1/v1/session");
         assert!(!b.stop(99));
-        let id = b.ask("hello", "dry-run").unwrap();
+        let id = b.ask("hello", "dry-run", None).unwrap();
         wait_not_running(&b, id);
         assert!(!b.stop(id));
     }
