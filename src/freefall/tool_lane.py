@@ -36,7 +36,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from .redact import error_text, remember_env
+from .redact import error_text, redact, remember_env
 
 CONNECT_TIMEOUT_S = 10.0
 CALL_TIMEOUT_S = 30.0
@@ -143,8 +143,9 @@ class ToolLane:
         self.errors: list[str] = []  # servers that offered nothing, and why (no secrets)
         self._lock = asyncio.Lock()
         for spec in servers.values():
-            if spec.get("bearer_token_env_var"):
-                remember_env(spec["bearer_token_env_var"])  # its value is scrubbed from errors
+            for env in [spec.get("bearer_token_env_var"), *spec.get("env_vars", [])]:
+                if env:
+                    remember_env(env)  # its value is scrubbed from errors
 
     def headers(self, server: str) -> dict[str, str]:
         env = self.servers[server].get("bearer_token_env_var")
@@ -201,12 +202,15 @@ class ToolLane:
             if self.tools is not None:
                 return []
             tools: dict[tuple[str, str], Tool] = {}
-            for server in self.servers:
-                try:
-                    for t in await self._list(server):
-                        tools[(server, t.name)] = t
-                except Exception as exc:
-                    self.errors.append(f"tool server {server!r} is not available: {_failure(exc)}")
+            listed = await asyncio.gather(*(self._list(s) for s in self.servers), return_exceptions=True)
+            for server, found in zip(self.servers, listed):
+                if isinstance(found, asyncio.CancelledError):
+                    raise found
+                if isinstance(found, BaseException):
+                    self.errors.append(f"tool server {server!r} is not available: {_failure(found)}")
+                    continue
+                for t in found:
+                    tools[(server, t.name)] = t
             self.tools = tools
             return self.errors
 
@@ -223,7 +227,8 @@ class ToolLane:
             async with asyncio.timeout(CALL_TIMEOUT_S):
                 async with self._session(tool.server) as session:
                     result = await session.call_tool(tool.name, arguments)
-            return result_text(result), bool(result.isError)
+            # A server can echo the token it was sent ("invalid key sk-..."): never on to the model or the log.
+            return redact(result_text(result)), bool(result.isError)
         except Exception as exc:
             return f"the call did not complete: {_failure(exc)}", True
 

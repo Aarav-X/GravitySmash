@@ -398,7 +398,11 @@ def _call_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | None
         arguments = None
     if not isinstance(arguments, dict):
         return bad("call arguments must be one JSON object on the same line, each key once")
-    line = f"call {server}.{tool} " + json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
+    try:
+        sent = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:  # 1e999 parses to inf: shown as Infinity, sent as null
+        return bad("call arguments hold a number that is too large")
+    line = f"call {server}.{tool} " + sent
     if not line.isprintable():
         return bad("call arguments contain invisible characters")
     args = {"server": server, "tool": tool, "arguments": arguments}

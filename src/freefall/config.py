@@ -444,6 +444,8 @@ def _checked_mcp_servers(value: Any) -> dict[str, Any]:
             raise ValueError(f"{where}: {', '.join(extra)} does not apply to a {'url' if 'url' in spec else 'command'}")
         if "url" in spec:
             check_base_url(f"mcp_servers.{name}", spec["url"])
+            if "?" in spec["url"] or "#" in spec["url"]:
+                raise ValueError(f"{where}.url must not have a query or fragment (a key goes in bearer_token_env_var)")
         tools = spec.get("enabled_tools")
         if not tools or not all(re.fullmatch(r"[A-Za-z0-9_./-]{1,128}", t) for t in tools):
             raise ValueError(f"{where}.enabled_tools must list the tool names the planner may call (no wildcards)")

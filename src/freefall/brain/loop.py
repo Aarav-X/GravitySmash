@@ -1459,6 +1459,22 @@ class Brain:
         self._finish_timing(timing)
         return True
 
+    async def _unless(self, stopped: Callable[[], bool], coro) -> tuple[bool, object]:
+        """Await `coro` while polling `stopped`. (True, value), or (False, None)
+        when it was cut. However this returns (a stop, or this task itself
+        being cancelled), `coro` is cancelled and its cleanup awaited: no
+        call is left running behind the brain's back."""
+        running = asyncio.ensure_future(coro)
+        try:
+            while not (await asyncio.wait({running}, timeout=0.05))[0]:
+                if stopped():
+                    return False, None
+            return True, running.result()
+        finally:
+            if not running.done():
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+
     async def _call(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Gate and run one tool call (`refuses_call` passed). The gate lets a
         read-only tool through and asks for any other, showing the line: the
@@ -1494,24 +1510,31 @@ class Brain:
             self._skip_stopped(cmd, timing)
             return
         chars = 0
-        if self.cfg.dry_run:
+        if self.cfg.dry_run or verdict.action != "allow":
+            # Only an "allow" runs. A "confirm" nobody answered (dry-run, or a
+            # gate that is not live) is a plan, whatever cfg.dry_run says.
             status = "planned, not run: dry-run" + (", would ask user" if verdict.action == "confirm" else "")
             self.feedback.append(f"{name} was not called (dry-run), so it has no result. Go on with the task.")
         else:
             start = time.monotonic()
-            running = asyncio.ensure_future(self.tools.call(tool, a["arguments"]))
-            while not (await asyncio.wait({running}, timeout=0.05))[0]:
-                if self._stopping():
-                    # Esc twice, a takeover or a stop: drop the call. The
-                    # server may already have acted on it, so say so.
-                    running.cancel()
-                    await asyncio.gather(running, return_exceptions=True)
-                    self._log("tool_call", **record, verdict=verdict.action, status="stopped while running")
-                    self.confirmed.append(f"{cmd.as_written} (stopped while running: it may or may not have happened)")
-                    self.print(f"  STOPPED {cmd.raw}: the call was cut off; its server may still have run it")
-                    self._finish_timing(timing)
-                    return
-            text, failed = running.result()
+            try:
+                # Esc twice or a stop drops the call. An interrupt (a replan,
+                # the user's hand on the mouse) does not: the call touches
+                # nothing on screen, and cutting it leaves "did it happen?".
+                finished, value = await self._unless(
+                    lambda: self.killswitch.stopped, self.tools.call(tool, a["arguments"])
+                )
+            except asyncio.CancelledError:  # Session.stop() cancels the job
+                self._log("tool_call", **record, verdict=verdict.action, status="stopped while running")
+                raise
+            if not finished:
+                # The server may already have acted on it, so say so.
+                self._log("tool_call", **record, verdict=verdict.action, status="stopped while running")
+                self.confirmed.append(f"{cmd.as_written} (stopped while running: it may or may not have happened)")
+                self.print(f"  STOPPED {cmd.raw}: the call was cut off; its server may still have run it")
+                self._finish_timing(timing)
+                return
+            text, failed = value
             timing.extra["tool_ms"] = round(1000 * (time.monotonic() - start), 1)
             chars = len(text)
             self.tool_output.append(wrap(name, text, failed))
@@ -1740,7 +1763,13 @@ class Brain:
             )
         offered: list[str] = []
         if self.tools is not None and not self.cfg.guide:
-            for problem in await self.tools.ready():  # lists each server's allowed tools, once
+            # Lists each server's allowed tools, once. Up to CONNECT_TIMEOUT_S:
+            # a stop or an interrupt must not wait for it, and no frame goes
+            # to the model after one.
+            listed, problems = await self._unless(self._stopping, self.tools.ready())
+            if not listed or self._stopping():
+                return 0, True
+            for problem in problems:
                 self.print(f"tools: {problem}")
                 self._log("tool_server_error", error=problem)
             offered = self.tools.lines()
@@ -1773,7 +1802,7 @@ class Brain:
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
-        self.tool_output = []
+        shown_output, self.tool_output = self.tool_output, []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
@@ -1937,6 +1966,8 @@ class Brain:
                 detail = error_text(exc, limit=500)
                 self.print(f"provider error: {detail[:300]}")
                 self._log("provider_error", error=detail)
+            if n_cmds == 0:
+                self.tool_output = shown_output + self.tool_output  # the turn is planned again (#1060): keep the result
             children = [disp_task, *assessments, *watchers]
             for child in children:
                 child.cancel()
@@ -1970,6 +2001,7 @@ class Brain:
             restarts=guard.restarts,
         )
         if n_cmds == 0:
+            self.tool_output = shown_output + self.tool_output  # no line came of it: show the result again
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
