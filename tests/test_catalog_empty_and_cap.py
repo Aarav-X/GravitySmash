@@ -72,17 +72,20 @@ def test_a_body_over_the_cap_is_refused_while_it_arrives(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "MAX_BYTES", 64)
     sent = []
 
-    class Endless(httpx.SyncByteStream):
-        def __iter__(self):
-            for _ in range(1000):
-                sent.append(1)
-                yield b"x" * 32
+    class OneChunkPastTheCap(httpx.SyncByteStream):
+        """Two 48-byte chunks pass a 64-byte cap; a third means the reader kept
+        going after the cap was passed, which is the bug this pins."""
 
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=Endless()))
+        def __iter__(self):
+            for _ in range(2):
+                sent.append(1)
+                yield b"x" * 48
+            raise AssertionError("the body was read past the cap")
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=OneChunkPastTheCap()))
     with pytest.raises(catalog.CatalogError, match="larger than"):
         catalog.load("openrouter", cfg_for(tmp_path), now=lambda: 100, transport=transport)
-    # 64 bytes is two chunks: it stops there instead of reading the other 998.
-    assert len(sent) <= 3, f"read {len(sent)} chunks before giving up"
+    assert len(sent) == 2, f"read {len(sent)} chunks: the second one already passed the cap"
 
 
 def test_a_body_under_the_cap_still_parses(tmp_path):
