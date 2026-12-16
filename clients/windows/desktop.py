@@ -5,22 +5,52 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+import wave
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from freefall.capture.displays import list_displays
 
 DEMO = "Offline demo"
-CUSTOM = "Use a model"
+CUSTOM = "Text task"
+MIC = "Microphone"
+WAV = "WAV file"
+SPEECH = ("whisper-local", "openai:gpt-4o-mini-transcribe")
+LANGUAGES = {
+    "Automatic": "",
+    "English": "en",
+    "Español": "es",
+    "Français": "fr",
+    "Deutsch": "de",
+    "Português": "pt",
+    "Italiano": "it",
+}
 
 
-def command(provider, task, display):
+def command(provider, task, display, mode=CUSTOM, stt=SPEECH[0], language=""):
     provider, task = provider.strip(), task.strip()
     vendor, _, model = provider.partition(":")
     if not vendor.strip() or not model.strip():
         raise ValueError("Enter a provider and model, such as openai:gpt-4.1.")
-    if not task:
-        raise ValueError("Enter a task to preview.")
+    if mode in (MIC, WAV):
+        if stt not in SPEECH:
+            raise ValueError("Select a transcription service.")
+        source = ["--voice", f"--stt={stt}", f"--stt-language={language}"]
+        if mode == WAV:
+            if not task:
+                raise ValueError("Choose a 16-bit PCM WAV file.")
+            try:
+                with wave.open(task, "rb") as audio:
+                    if audio.getsampwidth() != 2 or not audio.getnframes():
+                        raise ValueError("Choose a non-empty 16-bit PCM WAV file.")
+            except (EOFError, wave.Error) as exc:
+                raise ValueError("Cannot read this WAV file. Choose a 16-bit PCM recording.") from exc
+            source[0] = f"--voice-file={task}"
+    else:
+        if not task:
+            raise ValueError("Enter a task to preview.")
+        source = [f"--text={task}"]
     return [
         sys.executable,
         "-u",
@@ -34,7 +64,7 @@ def command(provider, task, display):
         "local",
         f"--display={display}",
         f"--provider={provider}",
-        f"--text={task}",
+        *source,
     ]
 
 
@@ -56,7 +86,7 @@ class Desktop:
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(1, weight=1)
-        panel.rowconfigure(7, weight=1)
+        panel.rowconfigure(8, weight=1)
 
         def label(text, row):
             ttk.Label(panel, text=text).grid(row=row, column=0, sticky="w", padx=(0, 20), pady=8)
@@ -66,7 +96,7 @@ class Desktop:
             row=0, column=1, sticky="e"
         )
         label("Mode", 1)
-        self.mode = ttk.Combobox(panel, values=(DEMO, CUSTOM), state="readonly")
+        self.mode = ttk.Combobox(panel, values=(DEMO, CUSTOM, MIC, WAV), state="readonly")
         self.mode.current(0)
         self.mode.grid(row=1, column=1, sticky="ew")
         self.mode.bind("<<ComboboxSelected>>", self.refresh)
@@ -79,18 +109,36 @@ class Desktop:
         self.model = ttk.Entry(panel)
         self.model.insert(0, "openai:gpt-4.1")
         self.model.grid(row=3, column=1, sticky="ew")
-        label("Task", 4)
+        self.task_label = ttk.Label(panel, text="Task")
+        self.task_label.grid(row=4, column=0, sticky="w", pady=8)
+        self.file_row = ttk.Frame(panel)
+        self.file_row.columnconfigure(0, weight=1)
+        self.file = ttk.Entry(self.file_row, state="readonly")
+        self.file.grid(row=0, column=0, sticky="ew")
+        self.browse = ttk.Button(self.file_row, text="Browse…", command=self.choose_audio)
+        self.browse.grid(row=0, column=1, padx=(8, 0))
+        self.speech = ttk.Frame(panel)
+        self.speech.columnconfigure(1, weight=1)
+        ttk.Label(self.speech, text="Transcribe with").grid(row=0, column=0, padx=(0, 12))
+        self.stt = ttk.Combobox(self.speech, values=SPEECH, state="readonly", width=31)
+        self.stt.current(0)
+        self.stt.grid(row=0, column=1, sticky="ew")
+        self.stt.bind("<<ComboboxSelected>>", self.refresh)
+        ttk.Label(self.speech, text="Language").grid(row=0, column=2, padx=10)
+        self.language = ttk.Combobox(self.speech, values=tuple(LANGUAGES), state="readonly", width=12)
+        self.language.current(0)
+        self.language.grid(row=0, column=3)
         self.task = ttk.Entry(panel)
         self.task.insert(0, "What can I do in this window?")
         self.task.grid(row=4, column=1, sticky="ew")
         self.notice = ttk.Label(panel, wraplength=545, justify="left")
-        self.notice.grid(row=5, columnspan=2, sticky="w", pady=12)
+        self.notice.grid(row=6, columnspan=2, sticky="w", pady=12)
         self.start = ttk.Button(panel, command=self.run)
-        self.start.grid(row=6, column=0, sticky="w")
+        self.start.grid(row=7, column=0, sticky="w")
         self.stop = ttk.Button(panel, text="Stop", command=self.cancel)
-        self.stop.grid(row=6, column=1, sticky="w")
+        self.stop.grid(row=7, column=1, sticky="w")
         self.status = ttk.Label(panel, text="Ready")
-        self.status.grid(row=6, column=1, sticky="e")
+        self.status.grid(row=7, column=1, sticky="e")
         self.log = ScrolledText(
             panel,
             width=74,
@@ -103,27 +151,73 @@ class Desktop:
             wrap="word",
             state="disabled",
         )
-        self.log.grid(row=7, columnspan=2, sticky="nsew", pady=(14, 0))
+        self.log.grid(row=8, columnspan=2, sticky="nsew", pady=(14, 0))
+        self.save = ttk.Button(panel, text="Save log…", command=self.save_log, state="disabled")
+        self.save.grid(row=7, column=1, sticky="w", padx=(100, 0))
         self.refresh()
+
+    def choose_audio(self):
+        path = filedialog.askopenfilename(parent=self.root, filetypes=[("WAV audio", "*.wav")])
+        if path:
+            self.file.configure(state="normal")
+            self.file.delete(0, "end")
+            self.file.insert(0, path)
+            self.file.xview_moveto(1)
+            self.file.configure(state="readonly")
+
+    def save_log(self):
+        path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".txt", filetypes=[("Text", "*.txt")])
+        if path:
+            try:
+                Path(path).write_text(self.log.get("1.0", "end-1c"), encoding="utf-8")
+            except OSError as exc:
+                messagebox.showerror("Could not save log", str(exc), parent=self.root)
+
+    def sharing(self):
+        mode = self.mode.get()
+        if mode == DEMO:
+            return "The demo captures the selected screen locally and shows scripted actions."
+        details = f"Full images of display {self.display.get()} and your {'transcript' if mode in (MIC, WAV) else 'task'} go to {self.model.get().strip()}."
+        if mode in (MIC, WAV):
+            audio = "Microphone audio" if mode == MIC else "Recorded audio"
+            service = "your local Whisper server" if self.stt.get() == "whisper-local" else "OpenAI"
+            details += f" {audio} goes to {service}."
+        return details
 
     def refresh(self, event=None):
         demo = self.mode.get() == DEMO
         busy = self.process is not None
-        for field in (self.mode, self.display):
+        mode = self.mode.get()
+        for field in (self.mode, self.display, self.stt, self.language):
             field.configure(state="disabled" if busy else "readonly")
-        for field in (self.task, self.model):
-            field.configure(state="disabled" if busy or demo else "normal")
-        self.start.configure(text="Run demo" if demo else "Preview task", state="disabled" if busy else "normal")
+        self.model.configure(state="disabled" if busy or demo else "normal")
+        self.browse.configure(state="disabled" if busy else "normal")
+        self.task.configure(state="disabled" if busy or demo else "normal")
+        self.task.grid_remove()
+        self.file_row.grid_remove()
+        self.speech.grid_remove()
+        self.task_label.grid_remove()
+        if mode != MIC:
+            self.task_label.configure(text="Recording" if mode == WAV else "Task")
+            self.task_label.grid()
+            if mode == WAV:
+                self.file_row.grid(row=4, column=1, sticky="ew")
+            else:
+                self.task.grid()
+        if mode in (MIC, WAV):
+            self.speech.grid(row=5, columnspan=2, sticky="ew", pady=6)
+        action = {DEMO: "Run demo", MIC: "Start listening"}.get(mode, "Preview task")
+        self.start.configure(text=action, state="disabled" if busy else "normal")
         self.stop.configure(state="normal" if busy else "disabled")
+        note = "Freefall saves task history and run logs locally."
+        if mode in (MIC, WAV):
+            note = (
+                "Start your local Whisper server first. "
+                if self.stt.get() == SPEECH[0]
+                else "Audio goes to OpenAI for transcription. "
+            ) + note
         self.notice.configure(
-            text=(
-                "The demo captures the selected screen locally and shows scripted actions. "
-                "It ignores the task and model fields."
-                if demo
-                else "Your task and full screen images go to the selected provider. Close sensitive windows first. "
-                "Set your provider key in the environment before launching."
-            )
-            + " Freefall saves task history and run logs locally."
+            text=("Scripted local preview. " if demo else "Close sensitive windows before sharing your screen. ") + note
         )
 
     def run(self):
@@ -131,14 +225,19 @@ class Desktop:
             return
         demo = self.mode.get() == DEMO
         provider, task = ("fake:demo", "hi") if demo else (self.model.get().strip(), self.task.get())
+        mode = self.mode.get()
+        if mode == WAV:
+            task = self.file.get()
         display = self.display.get()
         try:
             if sys.platform == "win32" and int(display) > len(list_displays()):
                 raise ValueError("Display disconnected. Restart Freefall to refresh the list.")
-            args = command(provider, task, display)
+            args = command(provider, task, display, mode, self.stt.get(), LANGUAGES[self.language.get()])
             if not demo and not messagebox.askokcancel(
-                "Share your screen?",
-                f"Send your task and images of display {display} to {provider}?",
+                "Start preview?",
+                self.sharing()
+                + (" The microphone stays active until the run ends or you press Stop." if mode == MIC else "")
+                + "\n\nContinue?",
                 default="cancel",
                 parent=self.root,
             ):
@@ -155,6 +254,7 @@ class Desktop:
         except (ValueError, OSError) as exc:
             messagebox.showerror("Could not start", str(exc), parent=self.root)
             return
+        self.save.configure(state="disabled")
         self.stopping = False
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -173,6 +273,7 @@ class Desktop:
                 return
             if isinstance(item, int):
                 self.process = None
+                self.save.configure(state="normal" if self.log.get("1.0", "end-1c") else "disabled")
                 result = "Finished" if item == 0 else f"Failed (exit {item})"
                 self.status.configure(text="Stopped" if self.stopping else result)
                 self.refresh()
