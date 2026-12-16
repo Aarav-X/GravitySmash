@@ -275,7 +275,8 @@ struct RunEnd<'a> {
     text: &'a str,
     /// That task's id, once seen.
     ours: Option<serde_json::Value>,
-    /// Its latest state; before it is known, the latest done or stopped of any task.
+    /// Its latest state; before it is known, the latest done or stopped of a
+    /// task with the request's title.
     state: Option<String>,
     /// A busy label came after the last idle one.
     busy: bool,
@@ -313,7 +314,12 @@ impl<'a> RunEnd<'a> {
                     self.ours = Some(t.task_id.clone());
                     self.started = true;
                 }
-                let mine = self.ours.as_ref().is_none_or(|id| *id == t.task_id);
+                // Another job on this session (an MCP run the brain started
+                // in its place) is never this request's result.
+                let mine = match &self.ours {
+                    Some(id) => *id == t.task_id,
+                    None => t.title == self.text,
+                };
                 if mine && (self.ours.is_some() || matches!(t.state.as_str(), "done" | "stopped")) {
                     self.state = Some(t.state.clone());
                 }
@@ -765,6 +771,30 @@ mod tests {
             let (outcome, _, _) = run_events(events, Duration::from_secs(3));
             assert_eq!(outcome, Err(TASK_TIMEOUT.into()));
         }
+    }
+
+    #[test]
+    fn another_tasks_run_is_not_this_requests_result() {
+        // An MCP run_task reached the session first: the brain refuses the
+        // request as busy and runs the other job to its end. Its done and the
+        // final Listening are not this request's; the budget ends the wait.
+        // (Five seconds, so the fake clock reaches the final Listening.)
+        let (outcome, said, _) = run_events(
+            &[
+                L("Listening"),
+                T(1, "active", "other job"),
+                L("Thinking"),
+                E("bad_event", "Invalid event or busy session"),
+                Say,
+                T(1, "done", "other job"),
+                L("Listening"),
+            ],
+            Duration::from_secs(5),
+        );
+        assert_eq!((outcome, said.len()), (Err(TASK_TIMEOUT.into()), 1));
+        // The request's own task still counts before its id is known, as when
+        // its first update is already its done.
+        answered(&[L("Listening"), L("Working"), Say, T(1, "done", ASK), L("Listening")]);
     }
 
     #[test]
