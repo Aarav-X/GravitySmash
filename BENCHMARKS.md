@@ -21,7 +21,7 @@ Clocks, in ms from the end of speech (the last voiced audio of the recording):
 - **frames to model** per run: the screenshots handed to any model call (planner and decider); `-` for runs recorded before frames were counted.
 - **planner calls** per run, and **success**: the simulated app ended in the expected state.
 
-Scenarios: `search` (type into a field, press a button, by element), `answer` (read the screen and answer), `scroll` (an instant command), `find` (open the find bar), `click` (a pixel click that waits for the safety decision).
+Scenarios: `search` (type into a field, press a button, by element), `answer` (read the screen and answer), `scroll` (an instant command), `find` (open the find bar), `click` (a pixel click that waits for the safety decision), and `open` (the simulated client acknowledges an instant Safari launch). Run the launch scenario with `.venv/bin/python scripts/bench_speed.py --scenario open`. It measures the command path, excluding real macOS app startup.
 
 ## Speed: end of speech to what you see
 

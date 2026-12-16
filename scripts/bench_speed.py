@@ -127,7 +127,7 @@ class Scenario:
     name: str
     transcript: str  # what the stand-in speech-to-text returns
     script: str  # the scripted planner's replies (one turn per "---")
-    expect: str  # how success is checked: "search", "answer", "scroll", "find"
+    expect: str  # which simulated outcome counts as success
 
 
 SCENARIOS = {
@@ -153,6 +153,7 @@ SCENARIOS = {
             f'click {(BUTTON[0] + BUTTON[2]) // 2} {(BUTTON[1] + BUTTON[3]) // 2}\n---\ndone "clicked Search"\n',
             "click",
         ),
+        Scenario("open", "Open Safari.", 'done "nothing to do"\n', "open"),
     )
 }
 
@@ -168,13 +169,14 @@ class BenchFixture:
         self.focused = False
         self.find_open = False
         self.scrolled = 0
+        self.safari_open = False
         self.busy = False  # --busy-screen
         self.tick = 0
 
     def render(self) -> bytes:
         im = Image.new("RGB", (W, H), (236, 236, 236))
         d = ImageDraw.Draw(im)
-        d.text((40, 60), "Fixture", fill=(0, 0, 0))
+        d.text((40, 60), "Safari" if self.safari_open else "Fixture", fill=(0, 0, 0))
         d.rectangle(FIELD, fill=(255, 255, 255), outline=(60, 120, 255) if self.focused else (180, 180, 180), width=2)
         d.text((FIELD[0] + 8, FIELD[1] + 16), self.query or "Search", fill=(0, 0, 0) if self.query else (150, 150, 150))
         d.rectangle(BUTTON, fill=(60, 120, 255))
@@ -222,6 +224,10 @@ class BenchFixture:
         if parts[0] == "scroll":
             self.scrolled += 1
             return True
+        if line == 'open "Safari"':
+            changed = not self.safari_open
+            self.safari_open = True
+            return changed
         before = (self.query, self.result, self.focused)
         if len(parts) > 1 and parts[1].startswith("#"):  # element command: press #N, type #N "...", focus #N
             n = int(parts[1][1:])
@@ -540,9 +546,8 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                         for c in data["cmds"]:
                             await asyncio.sleep(args.exec_ms / 1000)
                             verb = c["line"].split()[0]
-                            if verb == "open":
-                                # The simulated Mac has no app or folder by any name, as
-                                # the real client answers for one it cannot find.
+                            if verb == "open" and (sc.expect != "open" or c["line"] != 'open "Safari"'):
+                                # Only the app-launch scenario has a simulated installed app.
                                 result = dict(cmd_id=c["cmd_id"], ok=False, error="open_not_found")
                                 changed = False
                             else:
@@ -579,6 +584,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
             "answer": any("No search yet" in s for s in said),
             "scroll": fx.scrolled > 0,
             "find": fx.find_open,
+            "open": fx.safari_open,
             "click": fx.result != "No search yet",
         }[sc.expect]
     )
