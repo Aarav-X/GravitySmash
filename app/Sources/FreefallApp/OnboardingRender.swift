@@ -65,6 +65,30 @@ enum OnboardingRender {
         Shot(name: "1-agent-checking", step: .agent) { s in
             s.agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
         },
+        Shot(name: "1-agent-copilot-available", step: .agent, manualOpen: false) { s in
+            s.copilotSignIn = .signedIn
+        },
+        Shot(name: "1-agent-copilot", step: .agent, manualOpen: false) { s in
+            s.copilotSignIn = .signedIn
+            s.provider = GitHubCopilot.providerName
+            s.model = "gpt-4.1"
+        },
+        Shot(name: "1-agent-copilot-signed-out", step: .agent, manualOpen: false) { s in
+            s.copilotSignIn = .signedOut
+        },
+        Shot(name: "1-agent-copilot-missing", step: .agent, manualOpen: false) { s in
+            s.copilotSignIn = .missing
+        },
+        Shot(name: "1-agent-copilot-unknown", step: .agent, manualOpen: false) { s in
+            s.copilotSignIn = .unknown
+        },
+        Shot(name: "1-agent-copilot-checking", step: .agent, manualOpen: false) { s in
+            s.copilotSignIn = .checking
+        },
+        Shot(name: "1-share-copilot", step: .share) { s in
+            s.provider = GitHubCopilot.providerName
+            s.model = "gpt-4.1"
+        },
         Shot(name: "1-share", step: .share),
         Shot(name: "1-share-private", step: .share) { s in s.captureMode = .app; s.privateApp = "Safari" },
         Shot(name: "2-permissions", step: .permissions),
@@ -89,6 +113,7 @@ enum OnboardingRender {
         s.provider = "OpenAI"
         s.model = "gpt-6-luna"
         s.chatgptSignIn = .missing
+        s.copilotSignIn = .missing
         s.agentAccounts = accounts([])
         s.speechModel = ""
         s.captureMode = .screen

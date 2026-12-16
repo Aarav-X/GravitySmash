@@ -75,6 +75,7 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "github-copilot",
         "parakeet",
         "canary",
         "whisper",
@@ -604,6 +605,13 @@ def _port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+def cmd_copilot_status(args) -> int:
+    from .providers.github_copilot import status
+
+    print(asyncio.run(status()))
+    return 0
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
@@ -676,6 +684,15 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if split_spec(cfg.provider)[0] == "github-copilot":
+        from .providers.github_copilot import status
+
+        copilot = asyncio.run(status())
+        print(f"GitHub Copilot: {copilot}")
+        if copilot == "signed-in":
+            up.add("github-copilot")
+        else:
+            plan_fix = "Install or update GitHub Copilot CLI and run copilot login."
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
@@ -1272,6 +1289,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
+
+    sub.add_parser("copilot-status", help="check Copilot CLI sign-in without a model request").set_defaults(
+        func=cmd_copilot_status
+    )
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)
