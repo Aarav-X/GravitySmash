@@ -346,9 +346,10 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.endLive(notify: false)
 }
 
-/// PCM keeps the local watch alive. Only chunks arriving after this run's
-/// live.state acknowledgement belong to Doubao, even on a quick restart.
-@MainActor @Test func doubaoWaitsForThisRunsAcknowledgement() async throws {
+/// The brain answers starts and stops in order, but the user can toggle
+/// Live again before the first run's acknowledgement or stop comes back.
+@MainActor @Test(arguments: [false, true])
+func doubaoWaitsForThisRunsAcknowledgement(firstReady: Bool) async throws {
     let mic = FakeMic()
     let state = watchState(mic)
     state.provider = "Doubao"
@@ -360,9 +361,9 @@ private func runOverlayErrorReset(_ state: AppState) {
     var now: TimeInterval = 0
     state.audioClock = { now }
 
-    func ready() {
+    func report(_ on: Bool) {
         session.handle(Envelope(type: EventType.liveState, ts: now, data: [
-            "on": true, "provider": .string(LiveProviders.doubao)
+            "on": .bool(on), "provider": .string(LiveProviders.doubao)
         ]))
     }
     func drain() async {
@@ -372,28 +373,29 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.setLive(true)
     defer { state.setLive(false) }
     try #require(state.live && state.usesDoubaoLive)
+    if firstReady { report(true) }
+    let oldCallback = mic.onChunk
+    mic.emit() // even a queued chunk must not cross the restart
+    state.setLive(false)
+    state.setLive(true)
+
+    if !firstReady { report(true) } // previous start
     for _ in 0..<13 {
         now += 1
         mic.emit()
         state.checkMicrophoneAudio()
     }
+    await drain()
     #expect(state.live && state.overlay.model.state == .listening)
-    ready()
+    #expect(session.connection.sentFrames == 0)
+    report(false) // previous stop
+    #expect(state.live)
+    mic.emit() // just before the current start is acknowledged
+    report(true)
+    oldCallback?(Data([0, 0]))
     await drain()
     #expect(session.connection.sentFrames == 0)
     mic.emit()
     await drain()
     #expect(session.connection.sentFrames == 1)
-
-    let oldCallback = mic.onChunk
-    state.setLive(false)
-    state.setLive(true)
-    oldCallback?(Data([0, 0]))
-    mic.emit()
-    ready()
-    await drain()
-    #expect(session.connection.sentFrames == 1)
-    mic.emit()
-    await drain()
-    #expect(session.connection.sentFrames == 2)
 }
