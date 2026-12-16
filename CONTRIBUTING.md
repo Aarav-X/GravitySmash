@@ -67,8 +67,7 @@ rule's list in the same pull request. To run them before you push (Docker, no
 network needed):
 
 ```bash
-docker run --rm --network none -v "$PWD:/src" -w /src \
-  semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
+docker run --rm --network none -v "$PWD:/src:ro" -w /src "$(sed -n 's/^FROM //p' .semgrep/Dockerfile)" \
   semgrep scan --metrics=off --disable-version-check --error --config .semgrep/freefall.yml .
 ```
 
