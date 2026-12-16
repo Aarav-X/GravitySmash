@@ -22,6 +22,8 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
+[简体中文安装指南](docs/install.zh-CN.md)
+
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
