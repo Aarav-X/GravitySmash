@@ -75,6 +75,7 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "cursor",
         "parakeet",
         "canary",
         "whisper",
@@ -588,6 +589,28 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def cursor_plan_check(cfg: Config, find=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for provider cursor:. Looks up a trusted
+    binary and reports that planning is refused. Does not run `agent`, and
+    does not open Cursor credential files."""
+    from .providers import cursor
+
+    selected = split_spec(cfg.provider)[0] == "cursor"
+    if cursor.ownership_issue():
+        line = "Cursor CLI lookup skipped (file ownership checks unavailable on this platform)"
+        fix = "Freefall cannot verify Cursor CLI file ownership. Choose another provider."
+        return line, fix if selected else None
+    path = (find or cursor.find_agent)(cfg)
+    if not path:
+        line = (
+            "Cursor CLI not found (optional: provider cursor:). "
+            "Planning stays refused until tool lockdown can be proven."
+        )
+        return line, cursor.REFUSAL if selected else None
+    line = f"Cursor CLI at {path}; planning is refused until tool lockdown can be proven"
+    return line, cursor.REFUSAL if selected else None
+
+
 def agent_accounts_check(detect=None) -> list[str]:
     """`codex login status`, `claude auth status` and `agy login --status`, at
     once, each with a deadline; categories only, no credential file opened."""
@@ -669,6 +692,8 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    cursor_line, cursor_fix = cursor_plan_check(cfg)
+    print(f"Cursor plan: {cursor_line}")
     print("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
@@ -685,6 +710,8 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if cursor_fix:
+        fixes.append(cursor_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
