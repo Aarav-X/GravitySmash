@@ -170,4 +170,44 @@ import Testing
         // Every mask rect stays inside the cropped frame.
         for r in rects { #expect(r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= 872 && r[1] + r[3] <= 576) }
     }
+
+    // #1051: where an opened app's window is, seen from the captured display.
+    // Main display 0,0 1440x900; a second display to its right.
+    static let mainDisplay = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
+    static func win(_ x: Double, _ y: Double, _ w: Double, _ h: Double, app: Bool) -> StackedWindow {
+        StackedWindow(x: x, y: y, w: w, h: h, isTarget: app)
+    }
+
+    @Test func aWindowInFrontOnTheCapturedDisplayIsShown() {
+        let stack = [Self.win(0, 0, 1440, 24, app: false), Self.win(100, 100, 1000, 700, app: true)]
+        #expect(WindowPlacement.of(stack: stack, display: Self.mainDisplay) == nil)
+    }
+
+    @Test func aWindowOnTheOtherDisplayIsReported() {
+        let stack = [Self.win(100, 100, 1000, 700, app: false), Self.win(1600, 100, 1000, 700, app: true)]
+        #expect(WindowPlacement.of(stack: stack, display: Self.mainDisplay) == .otherDisplay)
+        // Mostly across the edge counts too; mostly on this display does not.
+        #expect(WindowPlacement.of(stack: [Self.win(1100, 100, 1000, 700, app: true)], display: Self.mainDisplay) == .otherDisplay)
+        #expect(WindowPlacement.of(stack: [Self.win(700, 100, 1000, 700, app: true)], display: Self.mainDisplay) == nil)
+    }
+
+    @Test func aWindowBehindAnotherAppsWindowIsCovered() {
+        let stack = [Self.win(0, 0, 1440, 900, app: false), Self.win(100, 100, 1000, 700, app: true)]
+        #expect(WindowPlacement.of(stack: stack, display: Self.mainDisplay) == .covered)
+        // Half uncovered is still something the frame shows.
+        let half = [Self.win(0, 0, 600, 900, app: false), Self.win(100, 100, 1000, 700, app: true)]
+        #expect(WindowPlacement.of(stack: half, display: Self.mainDisplay) == nil)
+        // Covered by the app's own window (a sheet, a second window) is shown.
+        let own = [Self.win(0, 0, 1440, 900, app: true), Self.win(100, 100, 1000, 700, app: true)]
+        #expect(WindowPlacement.of(stack: own, display: Self.mainDisplay) == nil)
+    }
+
+    /// No window yet (launching, minimized, another Space) is unknown, not
+    /// hidden; a menu bar extra is not the window the planner works in.
+    @Test func noUsableWindowIsUnknown() {
+        #expect(WindowPlacement.of(stack: [Self.win(0, 0, 1440, 900, app: false)], display: Self.mainDisplay) == nil)
+        let extra = [Self.win(1200, 0, 24, 24, app: true), Self.win(1600, 100, 1000, 700, app: false)]
+        #expect(WindowPlacement.of(stack: extra, display: Self.mainDisplay) == nil)
+        #expect(WindowPlacement.otherDisplay.rawValue == "other_display" && WindowPlacement.covered.rawValue == "covered")
+    }
 }

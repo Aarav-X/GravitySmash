@@ -136,6 +136,20 @@ public final class Executor {
         return (Double(p.x), Double(p.y))
     }
 
+    /// Whole-screen capture: the display the frames show (the session sets
+    /// it). Nil in Private mode, where the frames follow the target's windows.
+    public var capturedDisplayID: CGDirectDisplayID?
+    /// Where the opened app's window is, seen from the captured display; nil
+    /// when the frame shows it or nothing is known. Replaceable in tests.
+    public lazy var openedWindowPlacement: (pid_t) -> WindowPlacement? = { [unowned self] pid in
+        guard let id = self.capturedDisplayID,
+              let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        let own = OwnWindows.snapshot()
+        let stack = Self.clickStack(info, target: pid, own: self.ownPID, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+        return WindowPlacement.of(stack: stack, display: Displays.geometry(for: id))
+    }
+
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// How long drive mode waits for the target to come forward after a click.
@@ -674,6 +688,14 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
+        // The frame cannot show the app's window (public #1051): say so, or
+        // its shortcuts return ok while the frame never changes. Drive brings
+        // the app forward, so there only another display counts; the window
+        // list may not show it in front yet.
+        if case .app(let path) = target, let pid = runningPID(path), let placement = openedWindowPlacement(pid),
+           mode == .background || placement == .otherDisplay {
+            observed["window"] = placement.rawValue
+        }
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName

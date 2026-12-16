@@ -397,6 +397,8 @@ public final class ClientSession {
         o.mode = config.captureMode
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        // `open` reports a window the frame cannot show (another display, covered).
+        executor.capturedDisplayID = o.mode == .screen && !config.isPrivate ? o.displayID : nil
         return o
     }
 
