@@ -266,17 +266,20 @@ impl Accessibility for WinAx {
         // first element of another process (the desktop, a Store app's frame).
         unsafe {
             let own = |e: &IUIAutomationElement| e.CurrentProcessId().is_ok_and(|p| p as u32 == target.pid);
+            let flag = |e: &IUIAutomationElement, id: i32| {
+                e.GetCurrentPropertyValue(UIA_PROPERTY_ID(id))
+                    .ok()
+                    .and_then(|v| bool::try_from(&v).ok())
+                    .unwrap_or(false)
+            };
             let node = |e: &IUIAutomationElement| FocusNode {
                 control_type: e.CurrentControlType().map(|c| c.0).unwrap_or(0),
                 name: e.CurrentName().map(|s| s.to_string()).unwrap_or_default(),
                 help_text: e.CurrentHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 class_name: e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_password: e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true), // unknown: treat as secret
-                is_dialog: e
-                    .GetCurrentPropertyValue(UIA_PROPERTY_ID(uia::IS_DIALOG))
-                    .ok()
-                    .and_then(|v| bool::try_from(&v).ok())
-                    .unwrap_or(false),
+                is_dialog: flag(e, uia::IS_DIALOG),
+                has_text_pattern: flag(e, uia::IS_TEXT_PATTERN_AVAILABLE),
             };
             let focused = self.uia.GetFocusedElement().ok()?;
             if !own(&focused) {

@@ -282,6 +282,8 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 
 /// UIA_IsDialogPropertyId (Windows 10 1809 and later).
 pub const IS_DIALOG: i32 = 30174;
+/// UIA_IsTextPatternAvailablePropertyId.
+pub const IS_TEXT_PATTERN_AVAILABLE: i32 = 30040;
 /// The window class of a classic Win32 dialog box (MessageBox, DialogBox).
 pub const DIALOG_CLASS: &str = "#32770";
 /// Limits of a focus report, as on macOS (ElementContext.swift).
@@ -302,6 +304,9 @@ pub struct FocusNode {
     pub is_password: bool,
     /// UIA_IsDialogPropertyId.
     pub is_dialog: bool,
+    /// UIA_IsTextPatternAvailablePropertyId: the element holds text a
+    /// caret moves through, whatever its control type says.
+    pub has_text_pattern: bool,
 }
 
 /// The dialog around the focused element: the nearest window above it that
@@ -334,7 +339,12 @@ pub fn dialog_text(title: &str, texts: &[String]) -> String {
 /// `client.state` `ax_focus` for the focused element: what Space or Return
 /// would press, for the brain's safety gate. The same rules as the macOS
 /// client (AXSearch.focus):
-/// - role: the table's role, "securefield" for a password field;
+/// - role: the table's role, "securefield" for a password field, and
+///   "document" for a focused Text control with a TextPattern. A Text
+///   control is a label in the table, but one that takes the keyboard
+///   focus and has a TextPattern is a text area: Windows Terminal's
+///   is one, and Return in it runs a command. macOS reports a
+///   terminal as a text area, which the gate asks about;
 /// - title: its name, else its help text, else the name of the nearest named
 ///   element above it that is not a window;
 /// - context: the title and text of the dialog around it (`dialog_around`,
@@ -354,6 +364,8 @@ pub fn focus_report(focused: &FocusNode, ancestors: &[FocusNode], dialog_texts: 
     Focus {
         role: if focused.is_password {
             "securefield".into()
+        } else if focused.control_type == control::TEXT && focused.has_text_pattern {
+            "document".into()
         } else {
             role(focused.control_type).into()
         },
@@ -440,6 +452,31 @@ mod tests {
             NAME_LIMIT
         );
         assert_eq!(dialog_text(&long, &[]).len(), DIALOG_LIMIT);
+    }
+
+    #[test]
+    fn a_focused_text_control_with_a_text_pattern_is_a_document() {
+        // Windows Terminal's text area: control type Text, TextPattern.
+        let terminal = FocusNode {
+            has_text_pattern: true,
+            ..node(control::TEXT, "PowerShell")
+        };
+        assert_eq!(focus_report(&terminal, &[], &[]).role, "document");
+        // A plain label that somehow has the focus stays a label, and the
+        // pattern changes no other control's role.
+        assert_eq!(focus_report(&node(control::TEXT, "Ready"), &[], &[]).role, "text");
+        let button = FocusNode {
+            has_text_pattern: true,
+            ..node(control::BUTTON, "Send")
+        };
+        assert_eq!(focus_report(&button, &[], &[]).role, "button");
+        // A password field is secret whatever else it is.
+        let secret = FocusNode {
+            has_text_pattern: true,
+            is_password: true,
+            ..node(control::TEXT, "PIN")
+        };
+        assert_eq!(focus_report(&secret, &[], &[]).role, "securefield");
     }
 
     #[test]
