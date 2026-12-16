@@ -317,6 +317,33 @@ def test_live_wakes_on_a_matching_table_but_uses_fresh_coordinates(monkeypatch, 
     asyncio.run(run())
 
 
+def test_live_start_keeps_a_command_started_during_connect(monkeypatch):
+    async def run():
+        s, _ = local_session()
+        s.local = False
+        pending = asyncio.Event()
+
+        async def emit(kind, **data):
+            if kind == "computer.commands":
+                pending.set()
+
+        s.emit = emit
+        monkeypatch.setattr(FakeLiveBackend, "connect", lambda *_: asyncio.wait_for(pending.wait(), 2))
+        action = asyncio.create_task(s.call("act", lines=["hold shift"]))
+        try:
+            await s.live_start()
+            assert s.live is not None and s.status == "Working"
+            assert s.held == {"shift"}
+            s.resolve(s.cmd_id, {"ok": True})
+            assert "(ok" in (await asyncio.wait_for(action, 2))[-1]
+            assert s.status == "Listening" and not s.held
+        finally:
+            await s.close()
+            await asyncio.gather(action, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 def test_provider_disconnect_releases_live_session_for_restart():
     async def run():
         s, _ = local_session()

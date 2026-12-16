@@ -1071,7 +1071,9 @@ class Session:
         self.audio.clear()
         self.audio_overflow = False
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
-        await self.label("Listening")
+        # Listening tells clients to drop pending commands and release held input.
+        if not self.turn_busy():
+            await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
