@@ -267,6 +267,81 @@ rules:
       - pattern-not: 'self.hints.append(f"User most likely means: {...}{...}")'
       - pattern-not: $B.hints.extend(self.draw_notes)
 
+  # 4b. App text reaches a prompt only with a label. Rule 4 looks at planner
+  # hints by shape; this one follows the text itself, from the calls that
+  # return what an app wrote (accessibility names, values, element state) to
+  # every list or call that ends up in a model's input: the planner's hints,
+  # feedback and confirmed lines, a message, a decider question, a Live tool
+  # result. Semgrep follows a value inside one function only. Not covered,
+  # because the text crosses a function, a container or the wire first:
+  #   - the element table (ElementTable.lines -> prompt.build_context), which
+  #     gets one "app text is untrusted" heading for the whole table;
+  #   - a client's error text and observed values (res.error in loop.py),
+  #     and the pointer lane's result.detail;
+  #   - labels collected in a list and used later (Brain.ground_target, the
+  #     options of a decider question in live/resolve.py).
+  - id: freefall-app-text-in-prompt
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Text from an app (an accessibility name, a value, an element's state)
+      goes into a model's input here without a label. A window title or a
+      button name can be written by whoever made the page on screen, so it
+      must not pass for instructions: say `untrusted` in the same string
+      (`f"Target element (untrusted app text): {what}"`, safety/gate.py), or
+      fence it the way memory_hint and history_hint do (server/session.py).
+    paths:
+      include:
+        - src/freefall/
+    mode: taint
+    pattern-sources:
+      - pattern: element_describe(...)
+      - pattern: element_name(...)
+      - pattern: element_names(...)
+      - pattern: element_text(...)
+      - pattern: describe_command(...)
+      - pattern: $TABLE.state_text(...)
+      - pattern: $ELEMENT.label()
+      - pattern: $S.ax_chain(...)
+      - pattern: $EL.get("value")
+      - pattern: $EL.get("name")
+      - pattern: $EL.get("title")
+      - pattern: $EL["value"]
+      - pattern: $EL["name"]
+      - pattern: $EL["title"]
+    pattern-sanitizers:
+      # Labelled in the same string, or fenced by a helper.
+      # Any expression that says so, not an f-string pattern: in a file
+      # with a match statement (server/session.py) Semgrep reads strings
+      # another way and a pattern like f"...untrusted..." stops matching.
+      - patterns:
+          - pattern: $TEXT
+          - metavariable-regex:
+              metavariable: $TEXT
+              regex: (?s).*untrusted.*
+      - pattern: memory_hint(...)
+      - pattern: history_hint(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $B.hints.append(...)
+              - pattern: $B.hints.extend(...)
+              - pattern: $B.private_hints.append(...)
+              - pattern: $B.feedback.append(...)
+              - pattern: $B.feedback.extend(...)
+              - pattern: $B.confirmed.append(...)
+              - pattern: $B.notes.append(...)
+              - pattern: Message(...)
+              - pattern: $D.decide(...)
+              - pattern: $B._decide(...)
+              - pattern: $L.send_tool_result(...)
+              - pattern: $L.send_text(...)
+          # On main when this rule was written, kept as it is (not reviewed
+          # here): `inspect` answers with accessibility labels, no label.
+          - pattern-not: '$B.feedback.append(f"AX at inspect {...} center: " + ...)'
+
   # 5. New processes start from a short list of modules, never through a shell.
   - id: freefall-subprocess-outside-allowlist
     languages: [python]
@@ -323,9 +398,9 @@ rules:
   # The clients (clients/ in Rust, app/ in Swift) have their own executors:
   # the brain decides, the client posts the input. The same three promises,
   # one rule per language. Semgrep's Swift parser is experimental: it reads
-  # every file under app/Sources (two statements with `nonisolated(unsafe)`
-  # are skipped), but not the Swift Testing macros, so the Swift rules look
-  # at app/Sources only.
+  # every file under app/Sources (five statements in three files are
+  # skipped, four of them `nonisolated(unsafe)`), but not the Swift Testing
+  # macros, so the Swift rules look at app/Sources only.
 
   # 6a. Rust clients: input is posted by the input backends only.
   - id: freefall-client-os-input

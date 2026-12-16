@@ -265,7 +265,7 @@ jobs:
 
   # Freefall's own static rules (.semgrep/freefall.yml). In the brain: input
   # that skips the safety gate, keys in logs, new network clients, unfenced
-  # prompt hints, new processes. In the Rust and Swift clients: input posted
+  # prompt hints, app text in a prompt without a label, new processes. In the Rust and Swift clients: input posted
   # outside the input backends, new sockets, new processes. The pull request's
   # code is read, never run. Semgrep comes from its own image, pinned by
   # digest, so its dependencies stay out of the tools lock (dependabot does

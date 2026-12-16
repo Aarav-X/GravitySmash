@@ -196,6 +196,42 @@ def hints(self, b, labels, ocr_text, tool_result, routine, routines, state, json
     self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
 
 
+# ---------------------------------------------------------------- 4b. app text in a prompt
+async def app_text(self, b, cmd, el, table, live, ev, chain, memory):
+    what = element_describe(el)
+    # ruleid: freefall-app-text-in-prompt
+    self.feedback.append(f"{cmd.raw} pressed {what}")
+    # ruleid: freefall-app-text-in-prompt
+    self.confirmed.append(cmd.raw + " on " + element_name(el))
+    # ruleid: freefall-app-text-in-prompt, freefall-unfenced-hint
+    b.hints.append("Focused field holds " + el.get("value"))
+    # ruleid: freefall-app-text-in-prompt
+    self.feedback.append("AX: " + " < ".join(e.label() for e in chain[:3]))
+    state = table.state_text()
+    # ruleid: freefall-app-text-in-prompt
+    answers = await self.decider.decide([question], text=f"App state: {state}", images=[])
+    # ruleid: freefall-app-text-in-prompt
+    messages = [Message("system", PROMPT), Message("user", describe_command(cmd))]
+    # ruleid: freefall-app-text-in-prompt
+    await live.send_tool_result(ev.call_id, ev.name, {"ok": True, "title": el["title"]})
+
+    # ok: freefall-app-text-in-prompt
+    self.feedback.append(f"{cmd.raw} pressed its target (untrusted app text): {what}")
+    # ok: freefall-app-text-in-prompt
+    answers = await self.decider.decide([question], text=f"App state (untrusted app text): {state}", images=[])
+    # ok: freefall-app-text-in-prompt
+    self.feedback.append(f"{cmd.raw} failed: the element has {len(what)} characters")
+    # ok: freefall-app-text-in-prompt
+    self.feedback.append(f"{cmd.raw} refused: Guide mode never acts.")
+    # ok: freefall-app-text-in-prompt
+    self.feedback.append("Target (untrusted app text): " + what)
+    # ok: freefall-app-text-in-prompt
+    self.print(f"  pressed {what}")
+    hint = memory_hint(memory)
+    # ok: freefall-app-text-in-prompt
+    b.hints.append(hint)
+
+
 # ---------------------------------------------------------------- 5. new processes, shells
 async def processes(argv, title):
     # ruleid: freefall-subprocess-outside-allowlist

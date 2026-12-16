@@ -59,7 +59,8 @@ issue, never the whole job.
 CI also runs Freefall's own Semgrep rules (`.semgrep/freefall.yml`, job
 `semgrep`). In the brain: input that skips the safety gate, keys in a log, a
 network client or a new process in a module that had none, a prompt hint
-without a fence. In the Rust clients and the Swift app: input posted from
+without a fence, text from an app in a model's input without an `untrusted`
+label. In the Rust clients and the Swift app: input posted from
 outside the input backends, a new socket, a new process. A finding is a
 question for the review: if the new code is right, add its module to the
 rule's list in the same pull request. To run them before you push (Docker, no
