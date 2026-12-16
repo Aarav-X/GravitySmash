@@ -410,7 +410,7 @@ struct NoteCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 11, weight: .semibold))
-                Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Text(L10n.tr("Freefall")).font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
             }
             .frame(height: DrawMetrics.cardHeader - 4)
             Text(text).font(Font(DrawMetrics.cardFont)).foregroundStyle(Theme.Palette.ink)
@@ -440,15 +440,15 @@ struct AnswerCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 12, weight: .semibold))
-                Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Text(L10n.tr("Freefall")).font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
                 Spacer()
                 // Plain SwiftUI taps (no AppKit buttons): the same in the panel and in offscreen renders.
-                CardButton(title: copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
+                CardButton(title: copied ? L10n.tr("Copied") : L10n.tr("Copy"), symbol: copied ? "checkmark" : "doc.on.doc", help: L10n.tr("Copy the answer")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AnswerBlock.plain(text), forType: .string)
                     copied = true
                 }
-                CardButton(title: nil, symbol: "xmark", help: "Dismiss the answer (Esc)", action: onClose)
+                CardButton(title: nil, symbol: "xmark", help: L10n.tr("Dismiss the answer (Esc)"), action: onClose)
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -466,7 +466,7 @@ struct AnswerCard: View {
         // Belt and braces with attributed(): no URL ever opens from the card.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall's answer")
+        .accessibilityLabel(L10n.tr("Freefall's answer"))
     }
 
     var blocks: some View {

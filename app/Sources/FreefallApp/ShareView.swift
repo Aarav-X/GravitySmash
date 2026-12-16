@@ -21,13 +21,13 @@ struct ShareConsent: View {
             }
             if state.captureMode == .app {
                 HStack(spacing: 8) {
-                    Text("App to share").font(T.callout).foregroundStyle(P.ink2)
+                    Text(L10n.tr("App to share")).font(T.callout).foregroundStyle(P.ink2)
                     Picker("", selection: $state.privateApp) {
-                        Text("Pick an app").tag("")
+                        Text(L10n.tr("Pick an app")).tag("")
                         ForEach(apps, id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden().frame(width: 200)
-                    .accessibilityLabel("App to share in Private mode")
+                    .accessibilityLabel(L10n.tr("App to share in Private mode"))
                 }
                 .padding(.bottom, 6)
                 Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
@@ -35,13 +35,13 @@ struct ShareConsent: View {
                 Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
             }
             HStack(spacing: 10) {
-                Button("I understand") {
+                Button(L10n.tr("I understand")) {
                     state.acceptDisclosure()
                     accepted()
                 }
                 .buttonStyle(PrimaryButton())
                 .disabled(state.captureMode == .app && state.sharedApp == nil)
-                Button(state.captureMode == .screen ? "Use Private mode instead" : "Share the whole screen") {
+                Button(state.captureMode == .screen ? L10n.tr("Use Private mode instead") : L10n.tr("Share the whole screen")) {
                     state.captureMode = state.captureMode == .screen ? .app : .screen
                 }
                 .buttonStyle(LinkButton())
@@ -61,7 +61,7 @@ struct DisclosureView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 DropMark(size: 28)
-                Text("Before Freefall starts").font(T.title).foregroundStyle(P.ink)
+                Text(L10n.tr("Before Freefall starts")).font(T.title).foregroundStyle(P.ink)
             }
             .padding(.bottom, 14)
             ShareConsent(state: state, accepted: done)

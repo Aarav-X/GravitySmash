@@ -38,6 +38,8 @@ let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFramewor
 
 let package = Package(
     name: "Freefall",
+    // .lproj string tables, not .xcstrings: Command Line Tools do not compile String Catalogs.
+    defaultLocalization: "en",
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "FreefallCore", targets: ["FreefallCore"]),
@@ -48,11 +50,12 @@ let package = Package(
     ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
-        .target(name: "FreefallCore", swiftSettings: v5),
+        .target(name: "FreefallCore", resources: [.process("Resources")], swiftSettings: v5),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "FreefallClient",
             dependencies: ["FreefallCore"],
+            resources: [.process("Resources")],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -68,6 +71,7 @@ let package = Package(
         .executableTarget(
             name: "FreefallApp",
             dependencies: ["FreefallCore", "FreefallClient"],
+            resources: [.process("Resources")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
         ),

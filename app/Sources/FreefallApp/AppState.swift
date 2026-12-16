@@ -575,7 +575,7 @@ final class AppState: ObservableObject {
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
-        return "\(p.name) needs a key. Paste it in Settings > Models."
+        return L10n.format("%@ needs a key. Paste it in Settings > Models.", p.name)
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
@@ -602,7 +602,7 @@ final class AppState: ObservableObject {
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            let why = L10n.tr("Enter a valid ws:// or wss:// address in Settings > Brain.")
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -615,7 +615,7 @@ final class AppState: ObservableObject {
             openSession(at: url)
             return
         }
-        brainNote = brain.running ? nil : "Starting the brain"
+        brainNote = brain.running ? nil : L10n.tr("Starting the brain")
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
@@ -800,7 +800,7 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            self.liveDetail = l.error ?? l.provider.map { L10n.format("%@ · %d fps", String($0.split(separator: ":").last ?? ""), Int((l.fps ?? 1).rounded())) }
             if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in
@@ -855,7 +855,7 @@ final class AppState: ObservableObject {
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
         if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
+            demo = .failed(missing + " " + L10n.tr("Or go back and pick the Demo model."))
             return
         }
         demo = .running
@@ -891,7 +891,7 @@ final class AppState: ObservableObject {
         let key = TaskBook.run(session: brainSession, task: t.task_id)
         let planned = tasks.first { $0.run == key }?.steps.count ?? 0
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
+            : .failed(t.notes?.last ?? L10n.tr("The dry run stopped before it finished."))
         forcedMode = nil
         connect()
     }
@@ -932,11 +932,11 @@ final class AppState: ObservableObject {
         }
         mic.deviceID = chosenMicrophone
         do { try mic.start() } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError(L10n.tr("Microphone unavailable"))
             return
         }
         live = true
-        liveDetail = "Starting"
+        liveDetail = L10n.tr("Starting")
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
@@ -970,7 +970,7 @@ final class AppState: ObservableObject {
             listening = true
             overlay.model.set(state: .listening)
         } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError(L10n.tr("Microphone unavailable"))
         }
     }
 
@@ -1133,24 +1133,24 @@ extension Step {
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
-        case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
-        case .done(let t): return t.isEmpty ? "Done" : t
-        case .inspect: return "Looked closer"
-        case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
-        case .focusElement: return "Focused"
-        case .open(let name): return "Opened \(name)"
-        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
+        case .type(let t): return L10n.format("Typed \"%@\"", t)
+        case .click: return L10n.tr("Clicked")
+        case .double: return L10n.tr("Double-clicked")
+        case .press(let k): return L10n.format("Pressed %@", k.joined(separator: "+"))
+        case .scroll: return L10n.tr("Scrolled")
+        case .drag: return L10n.tr("Dragged")
+        case .move: return L10n.tr("Moved")
+        case .wait(let ms): return L10n.format("Waited %d ms", ms)
+        case .say(let t): return L10n.format("Said \"%@\"", t)
+        case .done(let t): return t.isEmpty ? L10n.tr("Done") : t
+        case .inspect: return L10n.tr("Looked closer")
+        case .pressElement: return L10n.tr("Pressed")
+        case .typeElement(_, let t): return L10n.format("Typed \"%@\"", t)
+        case .focusElement: return L10n.tr("Focused")
+        case .open(let name): return L10n.format("Opened %@", name)
+        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? L10n.tr("Pointed") : L10n.format("Pointed at \"%@\"", l)
         case .draw(let d): return DrawWords.done(d)
-        case .clearInk: return "Cleared the drawings"
+        case .clearInk: return L10n.tr("Cleared the drawings")
         default: return line
         }
     }

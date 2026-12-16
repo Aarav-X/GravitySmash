@@ -81,12 +81,12 @@ final class UpdateController: NSObject {
 
     var menuTitle: String {
         switch phase {
-        case .idle: return "Check for Updates…"
-        case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
-        case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
-        case .installing: return "Installing…"
+        case .idle: return L10n.tr("Check for Updates…")
+        case .checking: return L10n.tr("Checking for Updates…")
+        case .available(let o): return L10n.format("Download Freefall %@…", o.version)
+        case .downloading(let o, let pct): return L10n.format("Downloading Freefall %@… %d%%", o.version, pct)
+        case .ready(let o, _): return L10n.format("Restart to Install Freefall %@…", o.version)
+        case .installing: return L10n.tr("Installing…")
         }
     }
 

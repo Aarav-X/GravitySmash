@@ -129,7 +129,8 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        let shown = s == .working ? String((detail ?? s.word).prefix(28)) : (s == .idle ? "" : s.word)
+        set(state: s, text: shown)
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
@@ -138,7 +139,8 @@ public final class BuddyModel: ObservableObject {
         labelText = text ?? s.word
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
+            let name = labelText.isEmpty ? L10n.tr("idle") : labelText
+            Announcer.shared.announce(L10n.format("Freefall is %@", name))
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -160,8 +162,8 @@ public final class BuddyModel: ObservableObject {
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
-        set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        set(state: .waiting, text: BuddyState.waiting.word)
+        Announcer.shared.announce(L10n.format("Freefall wants to %@ in %d seconds", summary.lowercased(), Int(countdown)), high: true)
     }
 
     public func answerConfirm(_ approved: Bool) {

@@ -49,6 +49,25 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
+# Resource bundles are nested code. SwiftPM's plist has no bundle id, which
+# codesign --strict rejects, so give the copy one before signing it.
+sign_resource_bundle() {
+  b="$1"
+  plist="$b/Info.plist"
+  id="ai.freefall.$(basename "$b" .bundle)"
+  if [ -f "$plist" ]; then
+    plutil -insert CFBundleIdentifier -string "$id" "$plist" 2>/dev/null || \
+      plutil -replace CFBundleIdentifier -string "$id" "$plist"
+    plutil -insert CFBundlePackageType -string BNDL "$plist" 2>/dev/null || true
+    plutil -insert CFBundleName -string "$(basename "$b" .bundle)" "$plist" 2>/dev/null || true
+  fi
+  if [ -n "$SIGN_ID" ]; then
+    sign --force --sign "$SIGN_ID" "$b"
+  else
+    codesign --force --sign - "$b"
+  fi
+}
+
 echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
 swift build -c "$CONFIG" --product FreefallApp
 swift build -c "$CONFIG" --product FixtureApp
@@ -65,6 +84,19 @@ make_app() {
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi
+  # SwiftPM puts localized strings in a sibling bundle. The app finds it
+  # through Bundle.main.resourceURL (Contents/Resources).
+  if [ "$name" = "Freefall" ]; then
+    for b in "$BIN"/Freefall_*.bundle; do
+      [ -d "$b" ] || continue
+      cp -R "$b" "$app/Contents/Resources/"
+      sign_resource_bundle "$app/Contents/Resources/$(basename "$b")"
+    done
+    for loc in Resources/*.lproj; do
+      [ -d "$loc" ] || continue
+      cp -R "$loc" "$app/Contents/Resources/"
+    done
+  fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
     sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
@@ -80,6 +112,12 @@ make_app "Freefall" FreefallApp Resources/Freefall-Info.plist Resources/Freefall
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/freefall-client" "$OUT/freefall-client"
+for b in "$BIN"/Freefall_*.bundle; do
+  [ -d "$b" ] || continue
+  rm -rf "$OUT/$(basename "$b")"
+  cp -R "$b" "$OUT/"
+  sign_resource_bundle "$OUT/$(basename "$b")"
+done
 if [ -n "$SIGN_ID" ]; then
   sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/freefall-client"
 else
