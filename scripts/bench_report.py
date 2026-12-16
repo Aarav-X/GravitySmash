@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_speed import pct, replay_table, table  # noqa: E402
+from bench_speed import comparable, pct, replay_table, table  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "benchmarks"
@@ -223,7 +223,7 @@ def changes(step: Step, data: dict, before: dict) -> list[str]:
             a, b = (sum(r.get(key, 0) for r in rs) / max(1, len(rs)) for rs in (old, new))
             out.append(f"- `{name}` frames to model per run: {a:.1f} before, {b:.1f} now.")
             continue
-        a, b = _p50(old, key), _p50(new, key)
+        a, b = (_p50(rs, key) if comparable(name, key, rs) else None for rs in (old, new))
         fmt = lambda v: "none" if v is None else f"{v:.0f} ms"  # noqa: E731
         out.append(f"- `{name}` {NAMES[key]} p50: {fmt(a)} before, {fmt(b)} now.")
     return out
