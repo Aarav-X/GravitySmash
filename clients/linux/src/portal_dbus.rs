@@ -295,6 +295,7 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
                 (Value::Str(k), v) if k.as_str() == "position" => stream.position = pair(v),
                 (Value::Str(k), v) if k.as_str() == "size" => stream.size = pair(v),
                 (Value::Str(k), Value::U32(t)) if k.as_str() == "source_type" => stream.source_type = Some(*t),
+                (Value::Str(k), Value::Str(s)) if k.as_str() == "mapping_id" => stream.mapping_id = Some(s.to_string()),
                 _ => {}
             }
         }
@@ -385,19 +386,42 @@ pub trait FrameSource {
 }
 
 /// Capture over a portal stream.
+fn hypr_logical_bounds(stream: &Stream, monitors: &[crate::hypr_input::Monitor]) -> Option<[f64; 4]> {
+    if stream.source_type == Some(portal::SOURCE_WINDOW) {
+        return None;
+    }
+    let monitor = stream
+        .mapping_id
+        .as_deref()
+        .and_then(|id| monitors.iter().find(|m| m.name == id))
+        .or_else(|| {
+            let [x, y] = stream.position?;
+            monitors.iter().find(|m| m.x == x as f64 && m.y == y as f64)
+        })
+        .or_else(|| {
+            let [w, h] = stream.size?;
+            monitors.iter().find(|m| m.width == w as f64 && m.height == h as f64)
+        })?;
+    Some(monitor.logical_bounds())
+}
+
 pub struct PortalCapture {
     session: Rc<PortalSession>,
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    logical_bounds: Option<[f64; 4]>,
 }
 
 impl PortalCapture {
     pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
+        let logical_bounds =
+            crate::hypr_input::monitors().and_then(|monitors| hypr_logical_bounds(&session.stream, &monitors));
         PortalCapture {
             session,
             frames,
             target,
+            logical_bounds,
         }
     }
 
@@ -406,6 +430,9 @@ impl PortalCapture {
     }
 
     fn bounds(&self) -> Option<[f64; 4]> {
+        if let Some(bounds) = self.logical_bounds {
+            return Some(bounds);
+        }
         let b = self.session.stream.bounds(self.frame_size())?;
         // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
@@ -607,4 +634,51 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         })
         .map_err(|err| format!("shortcut thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(name: &str, x: f64, width: f64, scale: f64) -> crate::hypr_input::Monitor {
+        crate::hypr_input::Monitor {
+            name: name.into(),
+            x,
+            y: 0.0,
+            width,
+            height: width * 9.0 / 16.0,
+            scale,
+        }
+    }
+
+    #[test]
+    fn hyprland_stream_bounds_use_logical_monitor_size() {
+        let monitors = vec![
+            monitor("eDP-1", 0.0, 1920.0, 1.5),
+            monitor("HDMI-A-1", 1280.0, 2560.0, 2.0),
+        ];
+        let stream = Stream {
+            node: 1,
+            position: Some([0, 0]),
+            size: Some([1920, 1080]),
+            source_type: Some(portal::SOURCE_MONITOR),
+            mapping_id: Some("eDP-1".into()),
+        };
+        assert_eq!(hypr_logical_bounds(&stream, &monitors), Some([0.0, 0.0, 1280.0, 720.0]));
+        let second = Stream {
+            position: Some([1280, 0]),
+            size: Some([2560, 1440]),
+            mapping_id: Some("HDMI-A-1".into()),
+            ..stream.clone()
+        };
+        assert_eq!(
+            hypr_logical_bounds(&second, &monitors),
+            Some([1280.0, 0.0, 1280.0, 720.0])
+        );
+        let window = Stream {
+            source_type: Some(portal::SOURCE_WINDOW),
+            ..stream
+        };
+        assert_eq!(hypr_logical_bounds(&window, &monitors), None);
+    }
 }

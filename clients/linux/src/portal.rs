@@ -50,6 +50,7 @@ pub struct Stream {
     pub position: Option<[i32; 2]>,
     pub size: Option<[i32; 2]>,
     pub source_type: Option<u32>,
+    pub mapping_id: Option<String>,
 }
 
 impl Stream {
@@ -99,6 +100,7 @@ mod tests {
             position: Some([1920, 0]),
             size: Some([2560, 1440]),
             source_type: Some(SOURCE_MONITOR),
+            mapping_id: None,
         };
         assert_eq!(monitor.bounds(None), Some([1920.0, 0.0, 2560.0, 1440.0]));
         let t = TargetBinding { pid: 5, start_time: 6 };
@@ -111,6 +113,7 @@ mod tests {
             position: None,
             size: None,
             source_type: Some(SOURCE_WINDOW),
+            mapping_id: None,
         };
         assert_eq!(window.bounds(None), None);
         let w = private_window(&window, t, Some([800, 600]));

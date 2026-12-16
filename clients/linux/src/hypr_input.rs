@@ -24,6 +24,70 @@ pub fn available() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Monitor {
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
+impl Monitor {
+    pub fn logical_bounds(&self) -> [f64; 4] {
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        [
+            self.x,
+            self.y,
+            (self.width / scale).round().max(1.0),
+            (self.height / scale).round().max(1.0),
+        ]
+    }
+}
+
+pub fn parse_monitors(text: &str) -> Option<Vec<Monitor>> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let items = value.as_array()?;
+    let mut out = Vec::new();
+    for item in items {
+        if item.get("disabled").and_then(serde_json::Value::as_bool) == Some(true) {
+            continue;
+        }
+        let name = item.get("name").and_then(serde_json::Value::as_str)?.to_string();
+        let num = |key: &str| item.get(key).and_then(serde_json::Value::as_f64);
+        let (Some(x), Some(y), Some(width), Some(height), Some(scale)) =
+            (num("x"), num("y"), num("width"), num("height"), num("scale"))
+        else {
+            continue;
+        };
+        out.push(Monitor {
+            name,
+            x,
+            y,
+            width,
+            height,
+            scale,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub fn monitors() -> Option<Vec<Monitor>> {
+    if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return None;
+    }
+    let output = Command::new("hyprctl")
+        .args(["monitors", "-j"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_monitors(&String::from_utf8_lossy(&output.stdout))
+}
+
 pub fn keycode(sym: u32) -> Option<u32> {
     let code = match sym {
         0x61 => 30,
@@ -282,6 +346,20 @@ impl Input for HyprInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_hyprland_monitors_and_logical_bounds() {
+        let monitors = parse_monitors(
+            r#"[{"name":"eDP-1","x":0,"y":0,"width":1920,"height":1080,"scale":1.5,"disabled":false},
+                {"name":"HDMI-A-1","x":1280,"y":0,"width":2560,"height":1440,"scale":2.0,"disabled":false},
+                {"name":"DP-1","x":0,"y":0,"width":3840,"height":2160,"scale":1.0,"disabled":true}]"#,
+        )
+        .unwrap();
+        assert_eq!(monitors.len(), 2);
+        assert_eq!(monitors[0].logical_bounds(), [0.0, 0.0, 1280.0, 720.0]);
+        assert_eq!(monitors[1].logical_bounds(), [1280.0, 0.0, 1280.0, 720.0]);
+        assert!(parse_monitors("not json").is_none());
+    }
 
     #[test]
     fn maps_keysyms_to_evdev_codes() {
