@@ -68,6 +68,13 @@ pub struct SessionCreate {
     /// Below this (0..1) a resolved target is pointed at and asked about instead of acting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act_min_confidence: Option<f64>,
+    /// The app that started the brain proves its owner token with a fresh
+    /// nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce); the
+    /// token itself never crosses the socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -164,6 +171,12 @@ pub struct ClientState {
     pub drive_consent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax_focus: Option<AxFocus>,
+    /// While the client holds frames (a password field it cannot hide, or
+    /// no Accessibility access): the reason, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_held: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_held_since: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
