@@ -7,7 +7,8 @@
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
                                                    pinned by commit, read-only token by default,
-                                                   a timeout on every job, no continue-on-error
+                                                   a timeout on every job, no continue-on-error;
+                                                   and every part of `make ci` runs in a job
 
 Exit code 0 when the check passes, 1 with one line per problem otherwise.
 """
@@ -172,6 +173,111 @@ def workflow_problems(path: Path) -> list[str]:
     return problems
 
 
+# ---------------------------------------------------------------- gate coverage
+# A part of `make ci` that no workflow job runs is a check nobody runs on a pull
+# request: it passes CI green and only ever runs on the contributor's machine.
+# The Makefile's prerequisites say what each target stands for (ci-lint runs
+# ci-style and ci-types); the workflows say what runs there.
+MAKE_TARGET = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(?!=)")
+MAKE_CALL = re.compile(r"(?:^|[\s;&|(])(?:\$\(MAKE\)|\bmake\b)([^\n]*)")
+MAKE_WORD = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+RUN_STEP = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
+
+
+def make_prerequisites(path: Path) -> dict[str, set[str]]:
+    """Each target's prerequisites, from a Makefile. Recipes and variables are not targets."""
+    text = path.read_text().replace("\\\n", " ")  # a wrapped prerequisite line is one line
+    prereqs: dict[str, set[str]] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("\t") or line.lstrip().startswith("#"):
+            continue
+        m = MAKE_TARGET.match(line)
+        if not m:
+            continue
+        words = line.split("#", 1)[0].split()[1:]
+        prereqs.setdefault(m.group(1), set()).update(w for w in words if MAKE_WORD.match(w))
+    return prereqs
+
+
+def _run_commands(text: str) -> list[str]:
+    """The shell a workflow's `run:` steps execute, block scalars included."""
+    commands: list[str] = []
+    block_indent: int | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+        if block_indent is not None:
+            if stripped and indent > block_indent:
+                if not stripped.startswith("#"):  # a shell comment runs nothing
+                    commands.append(stripped.split(" #", 1)[0])
+                continue
+            block_indent = None
+        m = RUN_STEP.match(line)
+        if not m:
+            continue
+        command = m.group(2).strip()
+        if command in ("|", ">", "|-", ">-", "|+", ">+"):
+            block_indent = len(m.group(1))
+        elif command and not command.startswith("#"):
+            commands.append(command.split(" #", 1)[0])
+    return commands
+
+
+def workflow_make_targets(root: Path | None = None) -> set[str]:
+    """Every make target the workflows run. A comment that says `make ci` runs nothing."""
+    root = ROOT if root is None else root
+    runs: set[str] = set()
+    for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+        for command in _run_commands(path.read_text()):
+            for call in MAKE_CALL.findall(command):
+                for word in call.split():
+                    if word.startswith("-") or "=" in word or "$" in word:
+                        continue  # a flag, a variable assignment or $(abspath ...)
+                    if MAKE_WORD.match(word):
+                        runs.add(word)
+    return runs
+
+
+def uncovered_gate_targets(root: Path | None = None) -> list[str]:
+    """Parts of `make ci` that no workflow job runs, directly or through a target it runs."""
+    root = ROOT if root is None else root
+    makefile = root / "Makefile"
+    if not makefile.is_file():
+        return ["Makefile: missing, so nothing checks that make ci runs in CI"]
+    prereqs = make_prerequisites(makefile)
+    gate = sorted(prereqs.get("ci", ()))
+    if not gate:
+        return ["Makefile: the ci target has no prerequisites to check"]
+    covered: set[str] = set()
+
+    def cover(name: str) -> None:
+        for dep in prereqs.get(name, ()):
+            if dep not in covered:
+                covered.add(dep)
+                cover(dep)
+
+    for name in workflow_make_targets(root):
+        if name in prereqs:
+            covered.add(name)
+            cover(name)
+
+    problems: list[str] = []
+
+    def walk(name: str, seen: tuple[str, ...] = ()) -> None:
+        if name in covered or name in seen:
+            return
+        parts = sorted(d for d in prereqs.get(name, ()) if d.startswith("ci") and d not in seen)
+        if parts:  # an umbrella target stands for the parts it runs
+            for part in parts:
+                walk(part, (*seen, name))
+            return
+        problems.append(f"Makefile: {name} is part of make ci but no workflow job runs it")
+
+    for part in gate:
+        walk(part)
+    return problems
+
+
 def workflows() -> list[str]:
     files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
     if not files:
@@ -179,6 +285,7 @@ def workflows() -> list[str]:
     problems = []
     for f in files:
         problems += workflow_problems(f)
+    problems += uncovered_gate_targets()
     return problems
 
 
