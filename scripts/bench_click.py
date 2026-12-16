@@ -18,6 +18,7 @@ import re
 import statistics
 import sys
 import time
+from collections import defaultdict
 from io import BytesIO
 from pathlib import Path
 
@@ -197,10 +198,33 @@ async def measure(provider, frame: Frame, case: dict, timeout: float, *, repeat=
     return result
 
 
-def summary(runs: list[dict]) -> dict:
+def position_groups(cases):
+    """Keep like-for-like layouts that a single point cannot solve."""
+    layouts = defaultdict(list)
+    for case in cases:
+        if type(case["target"]) is not int:
+            continue
+        kind, label, *box = case["controls"][case["target"]]
+        key = case["family"], case["task"], tuple(case["size"]), kind, label
+        layouts[key].append((case["id"], box))
+    groups = []
+    for variants in layouts.values():
+        # Half-open rectangles. If the intersection is nonempty, repeating
+        # a point in it could pass every trial regardless of the image.
+        if any(max(b[i] for _, b in variants) >= min(b[i + 2] for _, b in variants) for i in (0, 1)):
+            groups.append(tuple(sorted(key for key, _ in variants)))
+    return sorted(groups)
+
+
+def summary(runs: list[dict], groups=()) -> dict:
     positives = [r for r in runs if r["intent"] == "click"]
-    hits = [r for r in positives if r["first_correct"]]
-    times = [r["first_hit_ms"] for r in hits]
+    hits = [r for r in positives if r["first_correct"] and r["status"] == "passed"]
+    matched = {(r["case_id"], r["repeat"]) for r in hits}
+    repeats = {r["repeat"] for r in runs}
+    checks = len(groups) * len(repeats)
+    passes = sum(all((case_id, n) in matched for case_id in group) for n in repeats for group in groups)
+    latency_status = "observed" if passes else "no_passed_position_check" if checks else "no_position_check"
+    times = [r["first_hit_ms"] for r in hits] if passes else []
     negatives = [r for r in runs if r["intent"] != "click"]
     return dict(
         trials=len(runs),
@@ -208,8 +232,10 @@ def summary(runs: list[dict]) -> dict:
         positives=len(positives),
         first_hits=len(hits),
         first_hit_rate=len(hits) / len(positives) if positives else None,
-        within_1s=sum(t <= 1000 for t in times),
-        within_2s=sum(t <= 2000 for t in times),
+        within_1s=sum(r["first_hit_ms"] <= 1000 for r in hits),
+        within_2s=sum(r["first_hit_ms"] <= 2000 for r in hits),
+        position_checks={"groups": checks, "passed": passes},
+        latency_status=latency_status,
         p50_ms=statistics.median(times) if times else None,
         p95_ms=round(statistics.quantiles(times, n=100, method="inclusive")[94], 3)
         if len(times) > 1
@@ -271,6 +297,7 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=30.0, help="seconds per stream")
     p.add_argument("--allow-models", action="store_true", help="send synthetic images and prompts to named providers")
     p.add_argument("--max-requests", type=int, default=0, help="maximum non-scripted planner streams")
+    p.add_argument("--plan", action="store_true", help="check cases and count streams without creating any provider")
     args = p.parse_args(argv)
     args.provider = args.provider or [CONTROLS[0]]
     if args.runs < 1 or args.timeout <= 0 or not math.isfinite(args.timeout) or args.max_requests < 0:
@@ -287,14 +314,29 @@ def main(argv=None):
     except (OSError, ValueError, TypeError, KeyError):
         p.error("invalid or unreadable case file")
     count = sum(name not in CONTROLS for name in args.provider) * (len(cases) * args.runs + args.warmup)
+    groups = position_groups(cases)
+    digest = hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest()
+    if args.plan:
+        print(
+            json.dumps(
+                dict(
+                    cases=len(cases),
+                    suite_sha256=digest,
+                    position_groups=len(groups),
+                    planned_trials=len(cases) * args.runs * len(args.provider),
+                    non_fake_streams=count,
+                ),
+                indent=2,
+            )
+        )
+        return 0
     if count and (not args.allow_models or count > args.max_requests):
         p.error(f"{count} planner calls require --allow-models and sufficient --max-requests")
     try:
         rows = asyncio.run(run(args, cases))
     except (ValueError, RuntimeError, OSError):
         p.error("could not prepare provider or suite, check configuration")
-    reports = {name: summary([r for r in rows if r["provider"] == name]) for name in args.provider}
-    digest = hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest()
+    reports = {name: summary([r for r in rows if r["provider"] == name], groups) for name in args.provider}
     print(
         json.dumps(
             dict(

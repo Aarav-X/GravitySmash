@@ -29,6 +29,12 @@ def test_matched_inputs_and_fixed_pointer_control(monkeypatch, capsys):
     best, fixed = data["summary"].values()
     assert (best["passed"], best["positives"], best["first_hits"]) == (24, 16, 16)
     assert fixed["first_hits"] == 2 and fixed["negative_clicks"] == 8
+    assert best["position_checks"] == {"groups": 2, "passed": 2}
+    assert best["p50_ms"] is not None and best["latency_status"] == "observed"
+    assert fixed["position_checks"] == {"groups": 2, "passed": 0}
+    assert fixed["latency_status"] == "no_passed_position_check"
+    assert fixed["p50_ms"] is fixed["p95_ms"] is None
+    assert any(r["first_hit_ms"] is not None for r in data["trials"] if r["provider"] == "fake:fixed")
     assert len(fixed["failures"]) == 22
     assert len(data["trials"]) == 48
     for a, b in zip(data["trials"][::2], data["trials"][1::2]):
@@ -36,6 +42,84 @@ def test_matched_inputs_and_fixed_pointer_control(monkeypatch, capsys):
         for key in ("frame_sha256", "case_id", "repeat"):
             assert a[key] == b[key]
     assert data["trials"][0]["provider"] != data["trials"][2]["provider"]
+
+
+def test_plan_counts_warmups_without_loading_config_or_constructing_a_model(monkeypatch, capsys):
+    monkeypatch.setattr(bench, "get_provider", lambda *a: pytest.fail("constructed provider"))
+    monkeypatch.setattr(bench, "load_config", lambda: pytest.fail("read settings"))
+    assert (
+        bench.main(
+            [
+                "--plan",
+                "--provider",
+                "ollama:one",
+                "--provider",
+                "vllm:two",
+                "--provider",
+                "fake:fixed",
+                "--runs",
+                "3",
+                "--warmup",
+            ]
+        )
+        == 0
+    )
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["planned_trials"] == 108 and plan["non_fake_streams"] == 74
+    assert plan["position_groups"] == 1 and plan["cases"] == 12
+    assert "trials" not in plan
+
+
+def test_unchanged_layout_and_overlapping_targets_are_not_position_checks(cases):
+    one, two = cases[:2]
+    assert bench.position_groups([one, two]) == [("C01", "C02")]
+    for change in ({"task": "Another task"}, {"family": "other"}, {"size": [900, 580]}, {"target": 1}):
+        assert not bench.position_groups([one, dict(two, **change)])
+    other = dict(one, id="copy")
+    assert not bench.position_groups([one, other])
+    assert not bench.position_groups(
+        [one, dict(other, controls=[one["controls"][0], ["button", "Search", 799, 120, 871, 168]])]
+    )
+
+
+def test_two_hits_in_different_repeats_do_not_prove_the_button_was_tracked(cases):
+    a = score(cases[0], "click 734 144")
+    b = score(cases[1], "click 114 144")
+    rows = [a, dict(b, status="timeout"), dict(a, repeat=2, status="miss"), dict(b, repeat=2)]
+    result = bench.summary(rows, bench.position_groups(cases))
+    assert result["position_checks"] == {"groups": 2, "passed": 0}
+    assert result["p50_ms"] is None
+    assert result["first_hits"] == 2
+
+
+def test_single_static_case_keeps_diagnostic_clock_only(cases):
+    row = score(cases[0], "click 734 144")
+    s = bench.summary([row], [])
+    assert row["first_hit_ms"] is not None
+    assert s["latency_status"] == "no_position_check" and s["p50_ms"] is None
+
+
+def test_preview_matches_the_same_input_and_seed(tmp_path, cases, capsys):
+    path = tmp_path / "paired.json"
+    path.write_text(json.dumps(cases[:2]))
+    args = ["--suite", str(path), "--runs", "2", "--seed", "7", "--warmup"]
+    assert bench.main([*args, "--plan"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert bench.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert plan["non_fake_streams"] == 0
+    assert plan["planned_trials"] == len(result["trials"]) == 4
+    assert plan["suite_sha256"] == result["suite_sha256"]
+    assert result["summary"]["fake:scripted"]["position_checks"] == {"groups": 2, "passed": 2}
+
+
+def test_timeout_after_a_correct_first_click_cannot_unlock_latency(cases):
+    a = score(cases[0], "click 734 144")
+    b = score(cases[1], "click 114 144")
+    assert a["first_correct"] and b["first_correct"]
+    s = bench.summary([a, dict(b, status="timeout")], bench.position_groups(cases))
+    assert s["first_hits"] == 1 and s["p95_ms"] is None
+    assert s["position_checks"]["passed"] == 0
 
 
 def test_answer_is_not_in_the_jpeg_or_prompt(cases):

@@ -17,6 +17,22 @@ about the quality or speed of a model.
 
 ## Compare planners
 
+Preview the workload from the checkout without loading credentials or
+constructing a provider. The preview counts calls, not tokens or costs.
+It does not check whether the named endpoint or model exists.
+
+```sh
+python scripts/bench_click.py --provider ollama:MODEL_A --provider vllm:MODEL_B \
+    --runs 3 --warmup --plan
+```
+
+Expect 12 cases, one moved-target group, 72 scored trials and a budget
+of 74 non-fake streams. A handoff from the dataset generator (#839) can
+replace the built-in list via `--suite path/to/starter.json`. Use the same
+file, seed and warm-up for the preview and actual run. The preview's
+`suite_sha256` should equal the run's digest. Neither the generator nor
+a provider is required for the default check.
+
 Use only models and endpoints you intend to contact. Each non-fake provider
 receives the task, a short command prompt and a synthetic JPEG. This can
 incur charges. Freefall loads its usual configuration and credentials only
@@ -49,9 +65,20 @@ The JSON includes provider names. Inspect it before sharing.
   StreamGuard handles positioned chunks. A gap or conflicting replay
   reports incomplete or diverged without flushing a partial command.
 - Divide `first_hits`, `within_1s` and `within_2s` by `positives`, including
-  misses, unsupported inputs and timeouts. The p50 and linearly interpolated
-  p95 in ms use correct first clicks only. Null means no sample. This smoke
-  set is far too small to infer tail latency or publish a ranking.
+  misses, unsupported inputs and timeouts. Only a passed trial earns speed
+  credit. A hit followed by a timeout is still visible in the raw events.
+- A position check groups the same family, instruction, frame size, target
+  kind and visible label across layouts with no common target pixel. Each
+  repeat counts separately. For example C01 and C02 both ask for Search.
+  A click at (734, 144) hits one and misses the other. A group passes only
+  if every member passes in the same repeat.
+- Without any such group, `latency_status` is `no_position_check`. With
+  no complete passing group, it is `no_passed_position_check`. In either
+  case p50 and p95 are null. Counts and per-trial clocks are preserved.
+  Once a group passes, the median and linearly interpolated p95 use all
+  passed first clicks. Passing one group rules out a single constant
+  point on it. It cannot prove visual understanding, rule out memorization
+  or establish a reliable model ranking.
 - For an absent or ambiguous target the expected response is a single
   `say "TARGET_ABSENT"` or `say "NEEDS_CLARIFICATION"` with no mutating
   command. Silence, exceptions and timeouts cannot pass.
