@@ -74,7 +74,16 @@ pub fn main() -> i32 {
         eprintln!("{}", disclosure(&a));
         real(&a, print)
     };
-    runner::exit_code(result)
+    runner::exit_code(result.map_err(|error| {
+        if error.starts_with("cannot reach the brain:") {
+            format!(
+                "{error}\nTo start the MSI's brain, run freefall-brain.cmd from the Freefall installation folder \
+                 in a separate terminal, then retry. If you changed --brain, use the same port for both."
+            )
+        } else {
+            error
+        }
+    }))
 }
 
 #[cfg(windows)]
