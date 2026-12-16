@@ -196,6 +196,9 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # Most accessibility element rows in each planner prompt; over it the
+    # rows are ranked by relevance and the rest are hidden (ids stay).
+    element_budget: int = 150
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -491,6 +494,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if type(cfg.element_budget) is not int or cfg.element_budget < 1:
+        raise ConfigError(f"config 'element_budget' must be an integer >= 1, got {cfg.element_budget!r}")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(

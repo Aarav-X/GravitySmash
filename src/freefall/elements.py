@@ -16,9 +16,11 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import difflib
+import re
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -56,6 +58,132 @@ ACTIONABLE = {
     "AXIncrementor",
     "AXColorWell",
 }
+
+# Ranking words for trimming a large table to the task (below). Stopwords
+# carry no target name; the rest score exact, prefix, substring and fuzzy
+# matches against an element's role and text.
+_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "has",
+        "have",
+        "i",
+        "in",
+        "is",
+        "it",
+        "its",
+        "me",
+        "my",
+        "of",
+        "on",
+        "or",
+        "our",
+        "please",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "was",
+        "we",
+        "were",
+        "will",
+        "with",
+        "you",
+        "your",
+    }
+)
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NAME_KEYS = ("title", "label", "placeholder", "help", "id", "value", "ancestor")
+
+
+def _words(text: str) -> list[str]:
+    return [w.lower() for w in _WORD.findall(_CAMEL.sub(" ", text))]
+
+
+def _query_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for word in _words(text or ""):
+        if word in _STOPWORDS or word in seen:
+            continue
+        seen.add(word)
+        out.append(word)
+    return out
+
+
+def _element_words(el: dict) -> set[str]:
+    parts = [element_role(el), str(el.get("role") or "")]
+    parts.extend(el[k] for k in TEXT_KEYS if isinstance(el.get(k), str))
+    words: set[str] = set()
+    for part in parts:
+        words.update(_words(part))
+    return words
+
+
+def _name_words(el: dict) -> set[str]:
+    """Words in the element's own names/values, not its generic role."""
+    words: set[str] = set()
+    for key in _NAME_KEYS:
+        value = el.get(key)
+        if isinstance(value, str):
+            words.update(_words(value))
+    return words
+
+
+def _match_score(el: dict, tokens: list[str]) -> tuple[int, bool]:
+    """Lexical relevance and whether any query word names the element."""
+    if not tokens:
+        return 0, False
+    words = _element_words(el)
+    named = _name_words(el)
+    total, direct = 0, False
+    for query in tokens:
+        best = 0
+        for word in words:
+            if query == word:
+                best = max(best, 4)
+            elif len(query) >= 2 and len(word) >= 2 and (word.startswith(query) or query.startswith(word)):
+                best = max(best, 2)
+            elif len(query) >= 3 and (query in word or word in query):
+                best = max(best, 1)
+            elif (
+                len(query) >= 3
+                and len(word) >= 3
+                and query[0] == word[0]
+                and abs(len(query) - len(word)) <= 2
+                and difflib.SequenceMatcher(None, query, word).ratio() >= 0.8
+            ):
+                best = max(best, 1)
+        if query in named:
+            direct = True
+        total += best
+    return total, direct
+
+
+def _norm_role(value: Any) -> str:
+    s = str(value or "").strip().lower()
+    return s[2:] if s.startswith("ax") else s
+
+
+def _norm_title(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
 
 
 def _printable_chars(text: str) -> Iterator[str]:
@@ -103,14 +231,101 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
+    def _focused_ids(self, focused: dict | int | None) -> set[int]:
+        ids = {n for n, el in self.elements.items() if el.get("focused") is True}
+        if type(focused) is int:
+            if focused in self.elements:
+                ids.add(focused)
+        elif isinstance(focused, dict):
+            role, title = _norm_role(focused.get("role")), _norm_title(focused.get("title"))
+            if title:
+                for n, el in self.elements.items():
+                    if role and _norm_role(el.get("role")) != role:
+                        continue
+                    titles = {_norm_title(el.get(k)) for k in TEXT_KEYS if isinstance(el.get(k), str)}
+                    titles.add(_norm_title(element_name(el)))
+                    if title in titles:
+                        ids.add(n)
+            elif role:
+                # An untitled focus report identifies one element only when
+                # exactly one untitled element has that role.
+                untitled = [
+                    n
+                    for n, el in self.elements.items()
+                    if _norm_role(el.get("role")) == role and not _norm_title(element_name(el))
+                ]
+                if len(untitled) == 1:
+                    ids.add(untitled[0])
+        return ids
+
+    def select(
+        self,
+        query: str = "",
+        *,
+        budget: int = MAX_ELEMENTS,
+        focused: dict | int | None = None,
+        recent: Collection[int] = (),
+    ) -> tuple[list[tuple[int, dict]], int]:
+        """Rows for the prompt and how many were hidden by the budget.
+
+        Under the budget the rows keep their exact table order. Over it,
+        focused, directly named and recently used rows are kept first, then
+        the rest by relevance; selected rows sort by score with on-screen
+        reading order as the tie-break. Original `#N` ids never change.
+        """
+        items = list(self.elements.items())
+        if budget <= 0:
+            return [], len(items)
+        if len(items) <= budget:
+            return items, 0
+        tokens = _query_tokens(query)
+        focused_ids = self._focused_ids(focused)
+        recent_order = {n: idx for idx, n in enumerate(recent) if type(n) is int}
+        ranked = []
+        for n, el in items:
+            score, direct = _match_score(el, tokens)
+            order = (el.get("y", 0) // 8, el.get("x", 0), n)
+            ranked.append((n, el, score, direct, order))
+
+        def keep_key(row):
+            n, _el, score, direct, order = row
+            if n in focused_ids:
+                return (0, -score, 0, order)
+            if direct:
+                return (1, -score, 0, order)
+            if n in recent_order:
+                return (2, -score, -recent_order[n], order)
+            return (3, -score, 0, order)
+
+        chosen = sorted(ranked, key=keep_key)[:budget]
+        chosen.sort(key=lambda row: (-row[2], row[4]))
+        return [(n, el) for n, el, *_ in chosen], len(items) - len(chosen)
+
+    def visible(self, items: Iterable[tuple[int, dict]]) -> ElementTable:
+        """A parser view holding only `items`, with the same table id and ids.
+
+        The model may act only on rows it was shown; the safety gate and
+        point snap still use the full table.
+        """
+        wanted = {n for n, _ in items}
+        return ElementTable(
+            self.table,
+            self.frame_seq,
+            self.width,
+            self.height,
+            {n: el for n, el in self.elements.items() if n in wanted},
+            self.truncated,
+            self.t,
+        )
+
+    def format_lines(self, items: Iterable[tuple[int, dict]], space: str = "pixels") -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
         """
         out = []
-        for n, el in list(self.elements.items())[:limit]:
+        for n, el in items:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
@@ -127,6 +342,20 @@ class ElementTable:
                 line += f" (in open {el['layer']})"
             out.append(f"{line} @{cx},{cy}")
         return out
+
+    def lines(
+        self,
+        space: str = "pixels",
+        limit: int = MAX_ELEMENTS,
+        *,
+        query: str = "",
+        focused: dict | int | None = None,
+        recent: Collection[int] = (),
+    ) -> list[str]:
+        if query or focused is not None or recent:
+            selected, _ = self.select(query, budget=limit, focused=focused, recent=recent)
+            return self.format_lines(selected, space)
+        return self.format_lines(list(self.elements.items())[:limit], space)
 
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""

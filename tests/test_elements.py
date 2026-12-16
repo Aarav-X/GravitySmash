@@ -421,3 +421,181 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+# --------------------------------------------------------- ranking and budget
+def _big_table(count=200, patches=None):
+    els = {
+        i: {"role": "AXButton", "title": f"Item {i}", "x": 10, "y": (i - 1) * 10, "w": 20, "h": 10}
+        for i in range(1, count + 1)
+    }
+    for n, patch in (patches or {}).items():
+        els[n].update(patch)
+    return ElementTable("tbig", 1, W, H, els)
+
+
+def test_select_enforces_budget_keeps_ids_and_mandatory_rows():
+    t = _big_table(
+        200,
+        {
+            17: {"title": "Rare"},
+            123: {"title": "Archive", "y": 900},
+            124: {"title": "Email", "y": 910},
+        },
+    )
+    selected, dropped = t.select(
+        "archive this email", budget=5, focused={"role": "AXButton", "title": "Rare"}, recent=[150]
+    )
+    ids = [n for n, _ in selected]
+    assert len(selected) == 5 and dropped == 195
+    assert len(ids) == len(set(ids)) and {17, 150, 123, 124} <= set(ids)
+    assert all(el is t.get(n) for n, el in selected)
+    lines = t.format_lines(selected)
+    assert any(line.startswith('#123 button "Archive"') for line in lines)
+    assert [line.split()[0] for line in lines] == [f"#{n}" for n in ids]
+    # A hidden row cannot be pressed; a shown row still resolves with its id.
+    shown = t.visible(selected)
+    assert isinstance(parse_line("press #2", elements=shown), Rejected)
+    assert parse_line("press #123", elements=shown).args["el"] == 123
+    untouched, zero = t.select("archive email", budget=200, focused=17, recent=[150])
+    assert untouched == list(t.elements.items()) and zero == 0
+
+
+def test_select_under_budget_keeps_the_exact_table_order():
+    t = table(FIELD, SEARCH, SEND, RESULT)
+    selected, dropped = t.select("send", budget=150, focused=FIELD, recent=[4])
+    assert dropped == 0 and selected == list(t.elements.items())
+    assert t.format_lines(selected) == t.lines()
+    assert t.select("send", budget=150)[0] == list(t.elements.items())
+
+
+def test_select_keeps_focused_and_recent_without_a_match():
+    t = _big_table(20, {7: {"title": "Zed", "y": 500}, 8: {"title": "Recent", "y": 500}})
+    selected, dropped = t.select(
+        "completely unrelated", budget=2, focused={"role": "AXButton", "title": "Zed"}, recent=[8]
+    )
+    assert [n for n, _ in selected] == [7, 8] and dropped == 18
+    one, dropped = t.select("completely unrelated", budget=1, focused={"role": "AXButton", "title": "Zed"}, recent=[8])
+    assert [n for n, _ in one] == [7] and dropped == 19
+    assert t.select("unrelated", budget=2, focused={"role": "AXButton", "title": ""})[1] == 18
+
+
+def test_select_tie_break_is_on_screen_reading_order():
+    t = ElementTable(
+        "t1",
+        1,
+        W,
+        H,
+        {
+            1: {"role": "AXButton", "title": "Save", "x": 50, "y": 40, "w": 10, "h": 10},
+            2: {"role": "AXButton", "title": "Save", "x": 10, "y": 40, "w": 10, "h": 10},
+            3: {"role": "AXButton", "title": "Save", "x": 10, "y": 0, "w": 10, "h": 10},
+            4: {"role": "AXButton", "title": "Save", "x": 10, "y": 300, "w": 10, "h": 10},
+        },
+    )
+    selected, dropped = t.select("save", budget=2)
+    assert [n for n, _ in selected] == [3, 2] and dropped == 2
+
+
+def test_select_scores_prefix_substring_and_fuzzy_matches():
+    t = _big_table(20, {8: {"title": "Archive"}, 9: {"title": "Search"}})
+    assert [n for n, _ in t.select("arch", budget=1)[0]] == [8]
+    assert [n for n, _ in t.select("serach", budget=1)[0]] == [9]  # typo
+    u = _big_table(20, {12: {"title": "Email settings"}})
+    assert [n for n, _ in u.select("mail", budget=1)[0]] == [12]
+
+
+def test_element_budget_config_and_validation(tmp_path):
+    from freefall.config import load_config
+
+    path = tmp_path / "freefall.toml"
+    path.write_text("element_budget = 40\n", encoding="utf-8")
+    assert load_config(path).element_budget == 40
+    assert Config().element_budget == 150
+    for bad in ('element_budget = "40"\n', "element_budget = true\n", "element_budget = 0\n", "element_budget = -3\n"):
+        path.write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError, match="element_budget"):
+            load_config(path)
+
+
+class _OKElementSink:
+    def __init__(self, clock):
+        from freefall.act.events import HeldState
+        from freefall.safety.killswitch import KillSwitch
+
+        self.clock = clock
+        self.held = HeldState()
+        self.killswitch = KillSwitch()
+        self.commands = []
+
+    async def execute(self, cmd, frame):
+        from freefall.act.executor import ExecResult
+
+        self.commands.append(cmd)
+        return ExecResult(cmd, posted_t=self.clock.now())
+
+    def release_all(self):
+        return []
+
+
+def _run_brain_with_table(table, script, *, task="archive email", budget=150, telemetry_dir=None):
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.decide.fake import FakeDecider
+    from freefall.telemetry import Telemetry
+
+    clock = SessionClock()
+    telemetry = Telemetry(telemetry_dir, clock) if telemetry_dir else None
+    ring = FrameRing()
+    frame_obj = Frame(b"", table.width, table.height, clock.now())
+    ring.push(frame_obj)
+    store = ElementStore()
+    store.put(table)
+    sink = _OKElementSink(clock)
+    provider = FakeProvider(script=script)
+    brain = Brain(
+        provider=provider,
+        decider=FakeDecider({"risk": 0, "step_done": 1.0}),
+        ring=ring,
+        executor=sink,
+        gate=SafetyGate(FakeDecider({"risk": 0}), platform="macos"),
+        clock=clock,
+        killswitch=sink.killswitch,
+        telemetry=telemetry,
+        config=BrainConfig(max_turns=2, element_budget=budget, verify_done=False),
+        printer=lambda _msg: None,
+        elements=store,
+    )
+    result = asyncio.run(brain.run(task))
+    if telemetry:
+        telemetry.close()
+    return brain, provider, result, frame_obj, telemetry
+
+
+def test_brain_prompt_unchanged_under_the_element_budget():
+    t = table(FIELD, SEARCH, SEND, RESULT)
+    brain, provider, result, _, _ = _run_brain_with_table(t, ['done "ok"\n'], task="send the form", budget=150)
+    assert result.status == "done"
+    prompt = provider.calls[0]["messages"][1].content
+    for line in t.lines():
+        assert line in prompt
+    assert "more not listed" not in prompt
+
+
+def test_brain_prompt_trims_over_budget_keeps_ids_and_logs_counts(tmp_path):
+    from freefall.telemetry import read_run
+
+    t = _big_table(200, {17: {"title": "Rare"}, 123: {"title": "Archive", "y": 900}})
+    brain, provider, result, _, telemetry = _run_brain_with_table(
+        t, ['done "ok"\n'], task="click archive", budget=5, telemetry_dir=tmp_path
+    )
+    assert result.status == "done"
+    prompt = provider.calls[0]["messages"][1].content
+    element_lines = [line for line in prompt.splitlines() if line.startswith("#") and " @" in line]
+    assert len(element_lines) == 5
+    assert any(line.startswith('#123 button "Archive"') for line in element_lines)
+    assert all(not line.startswith("#6 ") for line in element_lines)  # not renumbered
+    assert "more not listed" in prompt
+    turns = [e for e in read_run(telemetry.path) if e["type"] == "turn"]
+    assert turns[0]["elements"] == 200 and turns[0]["elements_kept"] == 5 and turns[0]["elements_dropped"] == 195

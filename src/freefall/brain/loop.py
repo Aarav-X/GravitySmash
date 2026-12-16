@@ -22,6 +22,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    ELEMENT_REF_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -38,6 +39,7 @@ from ..commands import (
     quote,
 )
 from ..decide import base as dq
+from ..elements import MAX_ELEMENTS
 from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider
@@ -108,6 +110,9 @@ class BrainConfig:
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
     coordinate_space: str = "auto"
+    # Most accessibility element rows in each planner prompt; rows over the
+    # budget are ranked by relevance and the rest are hidden.
+    element_budget: int = MAX_ELEMENTS
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
     language: str = ""
@@ -132,6 +137,10 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError(f"element_budget must be an integer >= 1, got {self.element_budget!r}")
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -263,6 +272,7 @@ class Brain:
         # None = no tables here, coordinates only.
         self.elements = elements
         self.table = None  # the table shown to the model this turn
+        self.recent_elements: list[int] = []  # element ids used recently, oldest first
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -1028,6 +1038,10 @@ class Brain:
                     self._skip_stopped(cmd, timing, held)
                     return
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
+        if res.error is None and cmd.verb in ELEMENT_REF_VERBS and type(n := cmd.args.get("el")) is int:
+            if n in self.recent_elements:
+                self.recent_elements.remove(n)
+            self.recent_elements.append(n)
         if moves_focus(cmd):
             self._note_focus_moved()
         if mouse and res.error is None:
@@ -1260,6 +1274,18 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        notes = self.tasks.notes(a.id) if a and a.status != "done" else []  # notes(None) includes every task
+        kept = dropped = 0
+        selected = []
+        if table:
+            query = self.task + ("\n" + notes[-1] if notes else "")
+            selected, dropped = table.select(
+                query, budget=self.cfg.element_budget, focused=self.client_focus(), recent=self.recent_elements
+            )
+            element_lines = table.format_lines(selected, self.space)
+            kept = len(selected)
+        else:
+            element_lines = None
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1269,14 +1295,14 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+            notes=notes,
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=element_lines,
+            elements_truncated=bool(table and (table.truncated or dropped > 0)),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
@@ -1312,9 +1338,12 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            elements_kept=kept,
+            elements_dropped=dropped,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        visible = table.visible(selected) if table else None
+        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=visible)
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
