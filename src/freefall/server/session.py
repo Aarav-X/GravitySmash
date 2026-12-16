@@ -934,6 +934,18 @@ class Session:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
+    async def _cancelled_job(self, t):
+        # Closing Live can cancel a job through its delegate watcher.
+        # Explicit Stop and session shutdown already finish it in stop().
+        if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
+            return
+        self.stopped.add(t.id)
+        self.tasks.done(t.id)
+        self.current = None
+        with suppress(Exception):  # a disconnected client must not mask cancellation
+            await self.label("Listening")
+            await self.publish_tasks()
+
     async def plan(self, b, t, routine=None):
         candidate = None
         try:
@@ -989,6 +1001,9 @@ class Session:
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
         except Exception as exc:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
@@ -1074,6 +1089,9 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
         except Exception as exc:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
