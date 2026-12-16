@@ -20,6 +20,7 @@ public enum EventType {
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
     public static let memorySet = "memory.set"
+    public static let routinesSet = "routines.set"
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
@@ -267,10 +268,13 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var ancestor: String?
     /// The title and text of the sheet, dialog or alert it sits in.
     public var dialog: String?
+    /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
+    public var layer: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
         self.n = n
+        self.layer = layer
         self.enabled = enabled
         self.help = help
         self.ancestor = ancestor
@@ -369,6 +373,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
+    public var routine_only: Bool? = nil
     public init(text: String, replay: Bool? = nil) {
         self.text = text
         self.replay = replay
@@ -418,6 +423,10 @@ public struct ClientState: Codable, Equatable, Sendable {
     public var frontmost_app: String?
     public var pointer: Point
     public var ax_focus: Focus?
+    /// While the app holds every frame (a password field it cannot hide,
+    /// or no Accessibility access): the reason, and since when (session clock).
+    public var frames_held: String? = nil
+    public var frames_held_since: Double? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
                 focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held
@@ -441,8 +450,12 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// Target-app capture: the number of the app's windows in the frame. A
     /// change (a dialog or sheet opened) always matters, however small.
     public var windows: Int?
+    /// When the pixels were captured (session clock, never after the frame's
+    /// ts). The brain counts a frame captured after a command's `at` as
+    /// showing it, even when the frame arrives before the acknowledgement.
+    public var captured: Double?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil) {
+                windows: Int? = nil, captured: Double? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -451,18 +464,23 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.changed_rect = changedRect
         self.region = region
         self.windows = windows
+        self.captured = captured
     }
 }
 
 // MARK: - Typed payloads (brain -> client)
 
 public struct SessionCreated: Codable, Equatable, Sendable {
+    public var routines: Bool? = nil
     public var session: String
     public var brain: String?
     public var provider: String?
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
+    /// to the app that started it. Absent from any other brain.
+    public var owner_proof: String? = nil
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -549,6 +567,13 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     public var risk: Double?
     public var outcome: String?
     public var reason: String?
+    /// `computer.safety.started` for a line that acts at a point: where, in
+    /// pixels of frame `frame_seq`. Feedback only (the overlay flies there).
+    public var target: WireCommand.Target?
+    public var frame_seq: UInt32?
+    /// A second `computer.safety.finished` for a line that showed a target
+    /// but was not sent after all (stale target, repeat guard, declined).
+    public var withdrawn: Bool?
 }
 
 public struct ConfirmRequest: Codable, Equatable, Sendable {
@@ -579,7 +604,31 @@ public struct InkDraw: Codable, Equatable, Sendable {
 
 public struct SayEvent: Codable, Equatable, Sendable { public var text: String }
 
+public struct RoutineStep: Codable, Equatable, Sendable {
+    public var action: String
+    public var role: String?
+    public var label: String?
+    public var word: Int?
+}
+
+public struct RoutinePlan: Codable, Equatable, Sendable {
+    public var request: String
+    public var target: String
+    public var steps: [RoutineStep]
+}
+
+public struct NamedRoutine: Codable, Equatable, Sendable {
+    public var name: String
+    public var plan: RoutinePlan
+
+    public init(name: String, plan: RoutinePlan) {
+        self.name = name
+        self.plan = plan
+    }
+}
+
 public struct TaskUpdated: Codable, Equatable, Sendable {
+    public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
     public var title: String
@@ -615,6 +664,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }
 

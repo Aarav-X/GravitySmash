@@ -221,3 +221,128 @@ def test_interrupted_attempts_do_not_count_as_repeated_clicks():
     result = asyncio.run(brain.run("click the field"))
     assert [t.turn for t in result.timings] == [3]
     assert [e.kind for e in backend.posted].count("mouse_down") == 1
+
+
+def test_a_line_that_ran_keeps_its_timing_when_a_later_batch_line_is_skipped():
+    # A takeover while the second line of a client batch waited for the gate
+    # discards that line (no timing, its check closed as blocked) and keeps
+    # the timing of the first line, which did run.
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    async def run():
+        session = Session(Config(provider="fake", decider="fake"))
+        session.ring.push(Frame(b"test", 80, 60, 0))
+        events = []
+
+        async def emit(kind, **fields):
+            events.append((kind, fields))
+
+        session.emit = emit
+        brain = session.brain()
+        assess = brain.gate.assess
+
+        async def interrupted(cmd, *args, **kwargs):
+            verdict = await assess(cmd, *args, **kwargs)
+            if cmd.verb == "click":
+                brain.interrupt("user input")
+            return verdict
+
+        brain.gate.assess = interrupted
+        await brain.raw(["move 10 10", "click 20 20"])
+        assert [t.command for t in brain.timings] == ["move 10 10"]
+        assert [e.kind for e in brain.executor.backend.posted] == ["mouse_move"]
+        kinds = [kind for kind, _ in events]
+        assert kinds.count("computer.safety.started") == 2
+        assert kinds.count("computer.safety.finished") == 2
+        assert kinds.count("clock.report") == 1  # only the line that ran
+        assert events[-1][1]["outcome"] == "block"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("verify_done", [False, True])
+def test_takeover_during_done_check_replans(verify_done):
+    async def run():
+        brain, provider, backend, _ = make(['done "old"\n', 'done "fresh"\n'], verify_done=verify_done)
+        finalize = brain.gate.finalize
+
+        async def interrupted(cmd, verdict):
+            result = await finalize(cmd, verdict)
+            if cmd.verb == "done" and cmd.args["text"] == "old":
+                brain.interrupt("user mouse_down")
+                frame = brain.ring.newest()
+                brain.ring.push(Frame(b"new", frame.width, frame.height, brain.clock.now(), display=frame.display))
+            return result
+
+        brain.gate.finalize = interrupted
+        result = await asyncio.wait_for(brain.run("check the result"), 2)
+        assert (result.status, result.summary) == ("done", "fresh")
+        assert len(provider.calls) == 2 and not backend.posted
+        assert [t.command for t in result.timings] == ['done "fresh"']
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phase", ["started", "finished"])
+@pytest.mark.parametrize("drawing", ["@existing keep", "@new keep", "keep"])
+def test_interrupted_drawing_returns_only_its_own_slot(phase, drawing):
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    async def run():
+        session = Session(Config(provider="fake", decider="fake"))
+        session.ring.push(Frame(b"test", 80, 60, 0))
+        brain = session.brain()
+        brain.cfg.draw = True
+        brain.draw_budget.kept.add("existing")
+        brain.draw_budget.kept_anonymous = 1
+
+        async def emit(kind, **fields):
+            if kind == "computer.safety." + phase:
+                brain.interrupt("user input")
+
+        session.emit = emit
+        try:
+            await brain.raw([f"box 1 1 5 5 {drawing}"])
+            assert brain.draw_budget.kept == {"existing"}
+            assert brain.draw_budget.kept_anonymous == 1
+            assert not brain.timings
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_queued_client_line_after_takeover_cannot_trigger_early_done():
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    from test_brain import DryRunBackend, FakeProvider
+
+    async def run():
+        session = Session(Config(provider="fake", decider="fake"))
+        session.ring.push(Frame(b"old", 80, 60, 0))
+        model = FakeProvider(script=['wait 1\npress tab\ndone "old"\n', 'done "fresh"\n'], chunk=1000)
+        brain = session.brain(model=model)
+        assert session.local and type(brain.executor.backend) is DryRunBackend
+        brain.cfg.dry_run = False  # enable the early completion judge, keeping the fake sink
+        brain.cfg.app_response_timeout_s = 0.01
+        brain.decider = FakeDecider({"risk": 0, "step_done": 0.99})
+        dispatch = brain._dispatch
+
+        async def interrupt_between_lines(cmd, *args, **kwargs):
+            await dispatch(cmd, *args, **kwargs)
+            if cmd.verb == "wait":
+                brain.interrupt("user input")
+                session.ring.push(Frame(b"new", 80, 60, brain.clock.now()))
+
+        brain._dispatch = interrupt_between_lines
+        try:
+            result = await asyncio.wait_for(brain.run("check the result"), 2)
+            assert not brain.executor.backend.posted
+            assert (result.status, result.summary) == ("done", "fresh")
+        finally:
+            await session.close()
+
+    asyncio.run(run())
