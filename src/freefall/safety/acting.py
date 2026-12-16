@@ -105,8 +105,14 @@ def _try_lock(fd: int) -> bool:
         os.lseek(fd, 0, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
+        except OSError as exc:
+            # EACCES is the C runtime's "another process holds this byte".
+            # Anything else (a handle that cannot be locked at all) is not
+            # another agent acting, and saying so would send the user to
+            # stop a run that is not there.
+            if exc.errno == errno.EACCES:
+                return False
+            raise LockNotTaken(exc) from None
         return True
     return True  # no lock call on this system
 

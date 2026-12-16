@@ -256,3 +256,84 @@ def test_the_mcp_control_endpoint_says_another_agent_is_acting():
         return answer
 
     assert asyncio.run(run()) == {"error": acting.MESSAGE}
+
+
+class FakeMsvcrt:
+    """The Windows lock calls, modelled: `locking` locks nbytes from the file
+    position and leaves the position after them, unlocking a region that is
+    not locked is an error as it is on Windows, and a region another process
+    holds is EACCES. `refuse` makes the call fail some other way."""
+
+    LK_NBLCK = 2
+    LK_UNLCK = 0
+
+    def __init__(self, refuse: OSError | None = None):
+        self.locked: set[int] = set()
+        self.calls: list[tuple[int, int]] = []  # (file position, mode)
+        self.refuse = refuse
+
+    def locking(self, fd: int, mode: int, nbytes: int) -> None:
+        pos = os.lseek(fd, 0, os.SEEK_CUR)
+        self.calls.append((pos, mode))
+        if mode != self.LK_UNLCK and self.refuse is not None:
+            raise self.refuse
+        region = set(range(pos, pos + nbytes))
+        if mode == self.LK_UNLCK:
+            if not region <= self.locked:
+                raise OSError(errno.EACCES, "the region is not locked")
+            self.locked -= region
+            return
+        if region & self.locked:
+            raise OSError(errno.EACCES, "the region is already locked")
+        self.locked |= region
+        os.lseek(fd, pos + nbytes, os.SEEK_SET)  # the position follows the lock
+
+
+def test_windows_lock_is_taken_and_let_go_at_the_same_byte(monkeypatch):
+    # msvcrt.locking locks from the file position, so the unlock has to seek
+    # back to the byte the lock was taken at: the lock moved the position on,
+    # and a second run would find the first one's byte still locked.
+    fake = FakeMsvcrt()
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", fake)
+    for _ in range(3):
+        with acting.acting():
+            assert fake.locked == {0}
+    assert fake.locked == set()
+    assert {pos for pos, _ in fake.calls} == {0}, fake.calls
+    assert [mode for _, mode in fake.calls] == [fake.LK_NBLCK, fake.LK_UNLCK] * 3
+
+
+def test_windows_refuses_while_another_run_holds_it(monkeypatch):
+    fake = FakeMsvcrt()
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", fake)
+    with acting.acting():
+        with pytest.raises(AgentActing, match="Another Freefall agent is acting"):
+            with acting.acting():
+                pass
+    assert fake.locked == set()
+
+
+def test_a_windows_handle_that_cannot_be_locked_says_so(monkeypatch, capsys):
+    # Only EACCES means another run holds the byte. A handle the system will
+    # not lock at all used to be reported as another agent acting, which
+    # sends the user to stop a run that is not there.
+    fake = FakeMsvcrt(refuse=OSError(errno.EBADF, "Bad file descriptor"))
+    monkeypatch.setattr(acting, "fcntl", None)
+    monkeypatch.setattr(acting, "msvcrt", fake)
+    acted = []
+    with pytest.raises(acting.LockUnavailable, match="cannot lock its acting file"):
+        with acting.acting():
+            acted.append(True)
+    assert acted == []
+
+    async def refused(args, cfg):
+        with acting.acting():
+            pass
+
+    monkeypatch.setattr(cli, "_run_async", refused)
+    args = cli.build_parser().parse_args(["run", "--text", "x", "--provider", "fake:s"])
+    assert cli.cmd_run(args) == 2
+    err = capsys.readouterr().err
+    assert "can hold file locks" in err and "Traceback" not in err
