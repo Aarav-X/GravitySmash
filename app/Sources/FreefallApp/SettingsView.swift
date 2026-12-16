@@ -23,6 +23,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @ViewState var pane: Pane? = .general
     @StateObject var mic = MicrophonePermission()
+    @StateObject var permissions = PermissionsModel()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
@@ -272,10 +273,10 @@ struct SettingsView: View {
             memorySection
             appNotesSection
             Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
+                permissionRow("Screen Recording", permissions.screen) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
-                permissionRow("Accessibility", AXIsProcessTrusted()) {
+                permissionRow("Accessibility", permissions.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
                 permissionRow("Microphone", mic.status == .authorized,
@@ -283,12 +284,17 @@ struct SettingsView: View {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    mic.refresh()
-                }
+            }
+            .onAppear { refreshPermissions() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refreshPermissions()
             }
         }
+    }
+
+    private func refreshPermissions() {
+        permissions.refresh()
+        mic.refresh()
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.
