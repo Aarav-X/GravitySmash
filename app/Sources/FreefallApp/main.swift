@@ -120,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc func showMicPanel() {
         if micPanel == nil {
             micPanel = FloatingMicPanel(state: state, openCommands: { [weak self] in self?.openCommandBox() },
+                                        openSettings: { [weak self] in self?.show("settings") },
                                         hide: { [weak self] in self?.hideMicPanel() })
         }
         popover.performClose(nil)

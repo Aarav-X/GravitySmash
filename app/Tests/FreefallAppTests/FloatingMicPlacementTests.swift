@@ -19,7 +19,8 @@ import Testing
 
 @MainActor @Test func draggingFromTheMicButtonDoesNotToggleIt() throws {
     let state = onboardingState()
-    let panel = FloatingMicPanel(state: state, openCommands: {}, hide: {})
+    var settingsOpened = 0
+    let panel = FloatingMicPanel(state: state, openCommands: {}, openSettings: { settingsOpened += 1 }, hide: {})
     state.showDisclosure = {}
     state.consent = .init()
     panel.setFrameOrigin(NSPoint(x: 80, y: 80))
@@ -29,6 +30,10 @@ import Testing
         panel.sendEvent(event)
     }
     let mic = NSPoint(x: 20, y: 20)
+    let gear = NSPoint(x: FloatingMicPanel.size.width - 15, y: 20)
+    try mouse(.leftMouseDown, gear)
+    try mouse(.leftMouseUp, gear)
+    #expect(settingsOpened == 1 && !state.needsDisclosure && !state.floatingRequested)
     try mouse(.leftMouseDown, mic)
     try mouse(.leftMouseDragged, NSPoint(x: 58, y: 40))
     #expect(panel.frame.origin == NSPoint(x: 118, y: 100))

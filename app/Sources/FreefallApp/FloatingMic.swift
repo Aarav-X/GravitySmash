@@ -6,16 +6,19 @@ import SwiftUI
 final class FloatingMicPanel: NSPanel {
     private let defaults: UserDefaults
     private let toggleMic: () -> Void
+    private let openSettings: () -> Void
     private var displayTimer: Timer?
     private var activeDisplay: CGDirectDisplayID?
     private var visibleArea = NSRect.zero
     private var pressedAt: NSPoint?
     private var pressedOrigin = NSPoint.zero
     private var dragged = false
-    static let size = NSSize(width: 118, height: 42)
+    static let size = NSSize(width: 150, height: 42)
+    static let settingsWidth: CGFloat = 32
 
-    init(state: AppState, openCommands: @escaping () -> Void, hide: @escaping () -> Void) {
+    init(state: AppState, openCommands: @escaping () -> Void, openSettings: @escaping () -> Void, hide: @escaping () -> Void) {
         defaults = state.defaults
+        self.openSettings = openSettings
         toggleMic = { state.toggleFloatingMic() }
         super.init(contentRect: NSRect(origin: .zero, size: Self.size),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -29,7 +32,7 @@ final class FloatingMicPanel: NSPanel {
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .none
-        contentView = MicHost(rootView: FloatingMicView(state: state, openCommands: openCommands, hide: hide))
+        contentView = MicHost(rootView: FloatingMicView(state: state, openCommands: openCommands, openSettings: openSettings, hide: hide))
     }
 
     static func origin(in area: NSRect, saved: [Double]?) -> NSPoint {
@@ -93,7 +96,11 @@ final class FloatingMicPanel: NSPanel {
             if event.type == .leftMouseUp {
                 pressedAt = nil
                 if dragged { placeOnDisplay(at: point, saveDrag: true) }
-                else if frame.contains(point) { toggleMic() }
+                else if frame.contains(point) {
+                    let gearEdge = frame.maxX - 3 - Self.settingsWidth
+                    if start.x >= gearEdge && point.x >= gearEdge { openSettings() }
+                    else if start.x < gearEdge && point.x < gearEdge { toggleMic() }
+                }
             }
         default:
             super.sendEvent(event)
@@ -111,6 +118,7 @@ private final class MicHost: NSHostingView<FloatingMicView> {
 struct FloatingMicView: View {
     @ObservedObject var state: AppState
     let openCommands: () -> Void
+    let openSettings: () -> Void
     let hide: () -> Void
     @ViewState private var level = 0.0
 
@@ -136,10 +144,16 @@ struct FloatingMicView: View {
             .accessibilityLabel(state.floatingMicAction)
             .accessibilityValue(state.floatingMicLabel)
             .help(state.floatingMicHelp)
-            Image(systemName: "circle.grid.2x3.fill")
-                .foregroundStyle(.secondary)
-                .frame(width: 19).padding(.trailing, 4)
-                .accessibilityHidden(true)
+            Button(action: openSettings) {
+                Image(systemName: "gearshape")
+                    .foregroundStyle(.secondary)
+                    .frame(width: FloatingMicPanel.settingsWidth)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Freefall Settings")
+            .help("Open Freefall Settings")
         }
         .padding(3)
         .background(.regularMaterial, in: Capsule())
@@ -150,6 +164,7 @@ struct FloatingMicView: View {
         }
         .frame(width: FloatingMicPanel.size.width, height: FloatingMicPanel.size.height)
         .contextMenu {
+            Button("Settings…", action: openSettings)
             Button("Open command window", action: openCommands)
             Button("Hide floating mic", action: hide)
         }
