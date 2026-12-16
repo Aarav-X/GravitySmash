@@ -556,8 +556,7 @@ def summary(results: list[RunResult]) -> list[dict]:
         "decided_to_posted_ms",
         "posted_to_acked_ms",
     )
-    for col in _columns(results):
-        rs = [r for r in results if _col(r) == col]
+    for rs in _groups(results).values():
         row = {
             "mode": rs[0].mode,
             "client": rs[0].client,
@@ -577,9 +576,12 @@ def _col(r: RunResult) -> str:
     return r.mode if r.client == "headless" else f"{r.mode} ({r.client})"
 
 
-def _columns(results: list[RunResult]) -> list[str]:
-    seen = list(dict.fromkeys(_col(r) for r in results))
-    return sorted(seen, key=lambda c: (not c.startswith("live"), "(" in c, c))
+def _groups(results: list[RunResult]) -> dict[str, list[RunResult]]:
+    groups: dict[str, list[RunResult]] = {}
+    for result in results:
+        groups.setdefault(_col(result), []).append(result)
+    order = sorted(groups, key=lambda c: (not c.startswith("live"), "(" in c, c))
+    return {col: groups[col] for col in order}
 
 
 def table(results: list[RunResult]) -> str:
@@ -601,12 +603,12 @@ def table(results: list[RunResult]) -> str:
         ("Frames held by the guard, new size (total)", lambda rs: str(sum(r.guard_held for r in rs))),
         ("Frames blocked by the guard (total)", lambda rs: str(sum(r.guard_blocked for r in rs))),
     ]
-    cols = _columns(results)
+    cols = _groups(results)
     head = "| Over runs (median unless stated) | " + " | ".join(cols) + " |"
     sep = "|---|" + "---:|" * len(cols)
     lines = [head, sep]
     for name, fn in rows:
-        lines.append(f"| {name} | " + " | ".join(fn([r for r in results if _col(r) == c]) for c in cols) + " |")
+        lines.append(f"| {name} | " + " | ".join(fn(rs) for rs in cols.values()) + " |")
     failed = [f"{_col(r)} run {r.run}: {'; '.join(r.notes)[:160] or 'not verified'}" for r in results if not r.ok]
     if failed:
         lines += ["", "Failed runs (all kept in results.json):"] + [f"  {f}" for f in failed]
