@@ -14,7 +14,7 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("Local", "Ollama"), ("Claude CLI", "Claude CLI"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -184,6 +184,9 @@ extension OnboardingView {
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
                         if state.provider == "Local" {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
+                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                        } else if state.provider == "Claude CLI" {
+                            Text("Uses the Claude CLI you are signed in to (claude auth login). No API key. Text only: screen images are not sent on this route.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
                             keyRow

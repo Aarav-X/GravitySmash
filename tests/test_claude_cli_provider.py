@@ -1,0 +1,100 @@
+"""claude-cli provider: argv, prompt building, stream parsing, errors. Uses a stub binary, no network."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+import textwrap
+
+import pytest
+
+from freefall.providers import get_provider
+from freefall.providers.base import ProviderError
+from freefall.providers.claude_cli import ClaudeCLIProvider, build_argv, build_prompt
+from freefall.types import Message
+
+
+def _stub(tmp_path, body: str) -> str:
+    path = tmp_path / "claude"
+    path.write_text("#!/bin/sh\n" + textwrap.dedent(body))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return str(path)
+
+
+def _collect(provider, messages):
+    async def run():
+        return [d async for d in provider.stream(messages)]
+
+    return asyncio.run(run())
+
+
+def test_registry_maps_both_names():
+    assert isinstance(get_provider("claude-cli:claude-haiku-5-5"), ClaudeCLIProvider)
+    assert get_provider("claude-code:claude-haiku-5-5").name == "claude-cli:claude-haiku-5-5"
+
+
+def test_argv_disables_tools_and_settings():
+    argv = build_argv("/bin/claude", "claude-haiku-5-5", "SYS")
+    assert argv[:4] == ["/bin/claude", "-p", "--model", "claude-haiku-5-5"]
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert "--no-session-persistence" in argv
+    assert argv[argv.index("--system-prompt") + 1] == "SYS"
+
+
+def test_prompt_single_turn_and_transcript():
+    assert build_prompt([Message("system", "S"), Message("user", "hi")]) == ("S", "hi")
+    _, body = build_prompt([Message("user", "a"), Message("assistant", "b"), Message("user", "c")])
+    assert body == "User: a\n\nAssistant: b\n\nUser: c"
+
+
+def test_streams_text_deltas_and_usage(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    binary = _stub(
+        tmp_path,
+        """
+        cat >/dev/null
+        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"pong "}}}'
+        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}'
+        echo '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":12,"output_tokens":5}}'
+        """,
+    )
+    p = ClaudeCLIProvider("claude-haiku-5-5", binary)
+    assert "".join(_collect(p, [Message("user", "ping")])) == "pong ok"
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (12, 5)
+    assert p.timing.done_at is not None
+
+
+def test_auth_failure_raises(tmp_path):
+    binary = _stub(
+        tmp_path,
+        """
+        cat >/dev/null
+        echo '{"type":"result","is_error":true,"result":"Failed to authenticate"}'
+        """,
+    )
+    with pytest.raises(ProviderError, match="Failed to authenticate"):
+        _collect(ClaudeCLIProvider("claude-haiku-5-5", binary), [Message("user", "x")])
+
+
+def test_missing_binary_raises(tmp_path):
+    with pytest.raises(ProviderError, match="could not start"):
+        _collect(ClaudeCLIProvider("m", str(tmp_path / "nope")), [Message("user", "x")])
+
+
+def test_api_key_is_not_passed_to_child(tmp_path, monkeypatch):
+    from freefall.providers.claude_cli import _child_env
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
+    assert "ANTHROPIC_API_KEY" not in _child_env()
+    assert os.environ["ANTHROPIC_API_KEY"] == "secret-value"
+
+
+def test_claude_cli_needs_no_key_in_the_brain():
+    from freefall.cli import _key_vendor, _vendor_has_key
+    from freefall.config import Config
+
+    assert _key_vendor("claude-cli:claude-haiku-5-5") is None
+    assert _vendor_has_key(Config(), "claude-cli:claude-haiku-5-5")
+    assert _key_vendor("anthropic:claude-haiku-5-5") == "anthropic"
