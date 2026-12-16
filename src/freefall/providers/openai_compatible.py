@@ -83,6 +83,14 @@ class OpenAICompatibleProvider:
             p["reasoning_effort"] = self.reasoning_effort
         return p
 
+    def _choice_delta(self, choice: dict) -> dict:
+        # Text and its finish reason can arrive in separate events.
+        if choice.get("index", 0) != 0:
+            return {}
+        if choice.get("finish_reason") == "length":
+            self.timing.truncated = True
+        return choice.get("delta") or {}
+
     async def stream(
         self,
         messages: list[Message],
@@ -106,7 +114,7 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                text = self._choice_delta(choice).get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
