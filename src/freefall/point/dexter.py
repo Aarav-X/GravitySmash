@@ -30,6 +30,8 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw
 
+from ..capture.gate import as_rgb
+
 from . import wire
 from .gestures import Lane, classify, presses_twice, to_px
 from .wire import Rect
@@ -203,7 +205,7 @@ class DexterPointer:
             self.guard(frame.jpeg)
         with Image.open(BytesIO(frame.jpeg), formats=["JPEG"]) as im:
             im.load()
-            return im.convert("RGB")
+            return as_rgb(im)
 
     def _encode(self, img: Image.Image, capture: Rect, cursor: tuple[int, int] | None) -> bytes:
         crop = img.crop((capture.x, capture.y, capture.x + capture.w, capture.y + capture.h))
