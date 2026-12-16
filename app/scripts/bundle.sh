@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build Freefall.app and FixtureApp.app into app/build/.
 #
-#   scripts/bundle.sh                  release build, ad-hoc signature
+#   scripts/bundle.sh                  release build, reuse local signing if set up
+#   FREEFALL_LOCAL_SIGN=0 scripts/bundle.sh force ad-hoc signing without a Developer ID
 #   FREEFALL_CONFIG=debug scripts/bundle.sh debug build (faster, smaller disk use)
 #   FREEFALL_SIGN_ID="Developer ID Application: Name (TEAMID)" scripts/bundle.sh
 #                                      Developer ID signature with hardened runtime
@@ -33,13 +34,15 @@ set_keychains() {
   done
   security list-keychains -d user -s "$@"
 }
-if [ -z "$SIGN_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
+LOCAL_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
+if [ -z "$SIGN_ID" ] && { [ "${FREEFALL_LOCAL_SIGN:-}" = 1 ] ||
+  { [ -z "${FREEFALL_LOCAL_SIGN:-}" ] && [ -f "$LOCAL_KC" ]; }; }; then
   # Read before local-identity.sh: creating its keychain adds it to the list.
   OLD_KCS="$(keychains)"
   trap 'printf "%s\n" "$OLD_KCS" | set_keychains' EXIT
   SIGN_ID="$(scripts/local-identity.sh)"
   TIMESTAMP="--timestamp=none"
-  SIGN_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
+  SIGN_KC="$LOCAL_KC"
   # codesign only finds identities on the user's keychain search list, so add
   # the signing keychain while this script runs; the trap puts the list back.
   printf '%s\n%s\n' "$OLD_KCS" "$SIGN_KC" | set_keychains
