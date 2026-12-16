@@ -220,6 +220,8 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        self.screen_reads: set[asyncio.Task] = set()
+        self.closing = False
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -1286,10 +1288,15 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        self.closing = True
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)
+            if self.screen_reads:
+                for read in self.screen_reads:
+                    read.cancel()
+                cleanup.push_async_callback(asyncio.gather, *self.screen_reads, return_exceptions=True)
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
@@ -1300,6 +1307,32 @@ class Session:
             await self.stop(False)
 
     async def call(self, op, **args):
+        if self.local or op not in ("observe", "decide"):
+            return await self._call(op, **args)
+        if self.closing:
+            raise ValueError("app disconnected")
+        if op == "observe" and self.ring.newest() is not None:
+            return await self._call(op, **args)
+
+        # Control requests run independently of the app socket. Cancel the
+        # screen read on disconnect, leaving its caller free to send the error.
+        read = asyncio.create_task(self._call(op, **args))
+        self.screen_reads.add(read)
+        try:
+            result = await read
+        except asyncio.CancelledError:
+            if not self.closing or asyncio.current_task().cancelling():
+                raise
+        else:
+            # A completed read may still be waiting for its caller to resume.
+            # Only discard a late result if close actually cancelled the read.
+            if not self.closing or not read.cancelling():
+                return result
+        finally:
+            self.screen_reads.discard(read)
+        raise ValueError("app disconnected")
+
+    async def _call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
@@ -1378,7 +1411,7 @@ class Session:
                         images=self.ring.latest(),
                     )
                 finally:
-                    if thinking and self.status == "Thinking":
+                    if thinking and self.status == "Thinking" and not self.closing:
                         await self.label(before)
                 return [asdict(a) for a in answers]
             case _:
