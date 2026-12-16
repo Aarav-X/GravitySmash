@@ -170,7 +170,7 @@ OpenRouter and the Vercel AI Gateway each carry hundreds of models. `freefall mo
 
 ```bash
 freefall models --provider vercel --vision --tools     # the ones that read images and call tools
-freefall models --provider openrouter --json           # the same list the app's model picker uses
+freefall models --provider openrouter --json           # the same list, as JSON
 ```
 
 ### Voice that stays on your Mac
