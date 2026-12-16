@@ -190,7 +190,9 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
-    c.capture_once()?;
+    if !first_frame(&mut c, FIRST_FRAME, Instant::now())? {
+        output("note: no frame yet; the brain starts without seeing the app".into());
+    }
     let outcome = match &a.text {
         None => Ok(()), // a connection check
         Some(text) => {
@@ -220,6 +222,29 @@ pub fn run_with_output(
         output(format!("released: {}", released.join(", ")));
     }
     outcome
+}
+
+/// How long a run waits for its first frame before it sends the task. Private
+/// mode sends no frame until the target has repainted since it was redirected.
+const FIRST_FRAME: Duration = Duration::from_secs(3);
+
+/// Send the first frame, and its element table, before the task.
+///
+/// The brain starts the first turn on the first frame after the task, and
+/// waits briefly for that frame's element table only once it has had a table.
+/// A task sent before any frame would plan from the screenshot alone:
+/// coordinates, which background mode on Linux refuses.
+fn first_frame<T: Transport>(c: &mut Client<T>, budget: Duration, start: Instant) -> Result<bool, String> {
+    loop {
+        if c.capture_once()? {
+            return Ok(true);
+        }
+        let left = budget.saturating_sub(start.elapsed());
+        if c.stopped() || left.is_zero() {
+            return Ok(false);
+        }
+        c.pump(left.min(Duration::from_millis(100)))?;
+    }
 }
 
 /// Answer the brain until the task ends. `Ok` when it is done or the user
@@ -313,6 +338,80 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    /// A Private-mode target that has not repainted yet: no window for the
+    /// first `hidden` listings, then the fake's.
+    struct Late {
+        inner: fakes::FakeCapture,
+        hidden: std::cell::Cell<u32>,
+    }
+
+    impl crate::backend::Capture for Late {
+        fn displays(&self) -> Vec<crate::protocol::DisplayInfo> {
+            self.inner.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.inner.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<crate::privacy::WindowInfo> {
+            if self.hidden.get() > 0 {
+                self.hidden.set(self.hidden.get() - 1);
+                return Vec::new();
+            }
+            self.inner.windows()
+        }
+        fn grab(&mut self, display: u32, plan: &crate::privacy::CapturePlan) -> Result<crate::backend::Frame, String> {
+            self.inner.grab(display, plan)
+        }
+    }
+
+    #[test]
+    fn the_first_frame_and_its_table_go_out_before_the_task() {
+        use crate::privacy::AxNode;
+        use crate::transport::mem_pair;
+
+        let late = |hidden| {
+            let (mut backends, h) = fakes::backends(Some(FAKE_TARGET));
+            let mut inner = fakes::FakeCapture::new();
+            inner.owner = Some(FAKE_TARGET);
+            inner.windows = backends.capture.windows();
+            backends.capture = Box::new(Late {
+                inner,
+                hidden: std::cell::Cell::new(hidden),
+            });
+            h.tree.borrow_mut().push(AxNode {
+                role: "button".into(),
+                title: Some("Press me".into()),
+                owner: Some(FAKE_TARGET),
+                rect: [10, 10, 80, 30],
+                ..AxNode::default()
+            });
+            let (transport, brain) = mem_pair();
+            let mut cfg = ClientConfig::new("test");
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
+            (Client::new(cfg, transport, backends), brain)
+        };
+
+        let (mut c, mut brain) = late(2);
+        assert_eq!(first_frame(&mut c, Duration::from_secs(3), Instant::now()), Ok(true));
+        let mut kinds = Vec::new();
+        while let Ok(Some(msg)) = brain.recv(Duration::ZERO) {
+            if let crate::transport::Incoming::Text(t) = msg {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                kinds.push(v["type"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(kinds, ["media.frame.meta", "ax.elements"]);
+
+        let (mut c, _brain) = late(u32::MAX);
+        let start = Instant::now();
+        assert_eq!(first_frame(&mut c, Duration::from_millis(300), start), Ok(false));
+        assert!(start.elapsed() < Duration::from_secs(2), "gives up after the budget");
     }
 
     #[test]
