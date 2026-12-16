@@ -114,6 +114,8 @@ public final class ClientSession {
     /// in Settings silences the session that is already open.
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
     public var events = SessionEvents()
+    /// Overlay shows Listening only while the microphone is open.
+    public var microphoneOpen: () -> Bool = { true }
     public let clock = SessionClock()
     public let executor: Executor
     public let connection: BrainConnection
@@ -802,7 +804,11 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(l.label, detail: l.detail)
+                if l.label == "Listening", !microphoneOpen() {
+                    overlay?.model.set(state: .idle)
+                } else {
+                    overlay?.model.setLabel(l.label, detail: l.detail)
+                }
                 events.label(l)
             }
         case EventType.commands:

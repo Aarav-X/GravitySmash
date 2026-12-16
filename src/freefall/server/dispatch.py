@@ -221,6 +221,7 @@ VENDOR_NAMES = {
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
     "vercel": "Vercel AI Gateway",
+    "nexus": "Fireworks Nexus",
     "typesafe": "Typesafe",
 }
 
@@ -234,7 +235,8 @@ class MissingKey(ValueError):
     def __init__(self, vendor: str, env: str):
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
-        super().__init__(f"No key for {name}. Add it in Settings > Models, or set {env}.")
+        fix = "Run nexus login" if vendor == "nexus" else "Add it in Settings > Models"
+        super().__init__(f"No key for {name}. {fix}, or set {env}.")
 
 
 SCRIPTED_VENDORS = {"fake"}
