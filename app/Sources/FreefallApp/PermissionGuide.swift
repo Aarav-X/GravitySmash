@@ -46,8 +46,8 @@ enum PermissionKind: String, CaseIterable {
         }
     }
 
-    /// Have macOS list Freefall itself (switched off), with its own alert. Only for
-    /// when no Settings window turned up to drop on.
+    /// Have macOS list Freefall itself (switched off), with its own alert: the fallback
+    /// when a drop does not land, no Settings window turns up, or the guide closes first.
     func registerWithSystem() {
         switch self {
         case .microphone:
@@ -68,6 +68,11 @@ final class PermissionGuideModel: ObservableObject {
     @Published var ghostFrom = CGPoint.zero
     @Published var ghostTo = CGPoint.zero
     @Published var pill = CGPoint.zero
+    /// Settings refused a drop on its window, so macOS was asked to list Freefall instead.
+    @Published var dropRefused = false
+
+    /// Whether the card offers the drag, or points at Freefall's switch.
+    var dragsIn: Bool { kind.takesDrop && !dropRefused }
 }
 
 /// Walks the user through one privacy setting the way the pane alone cannot. System
@@ -75,7 +80,8 @@ final class PermissionGuideModel: ObservableObject {
 /// Freefall as a chip to drag into the list, and a short loop shows the move. Dropping
 /// the app on the list adds it switched on, so nobody hunts for an empty list or the
 /// + button. The card follows the window, hides while another app is in front, and
-/// closes itself once macOS reports the permission.
+/// closes itself once macOS reports the permission. When a drop does not land, or the
+/// guide ends without the permission, macOS's own request lists Freefall as before.
 final class PermissionGuide {
     static let shared = PermissionGuide()
     static let settingsBundle = "com.apple.systempreferences"
@@ -88,14 +94,19 @@ final class PermissionGuide {
     private var lastSeen: Date?
     private var grantedAt: Date?
     private var lastCheck = Date.distantPast
+    private var lastLook = Date.distantPast
+    private var askedSystem = false
     /// The Settings window as last seen, in AppKit screen coordinates.
     private(set) var settingsFrame: CGRect?
 
     func start(_ kind: PermissionKind) {
         model.kind = kind
         model.phase = kind.granted ? .granted : .waiting
+        model.dropRefused = false
         started = Date()
         lastSeen = nil
+        lastLook = .distantPast
+        askedSystem = false
         grantedAt = model.phase == .granted ? started : nil
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(kind.rawValue)") {
             NSWorkspace.shared.open(u)
@@ -114,6 +125,21 @@ final class PermissionGuide {
         card?.orderOut(nil)
         overlay?.orderOut(nil)
         settingsFrame = nil
+    }
+
+    /// The guide ends without the permission (closed, or Settings gone): make sure
+    /// macOS lists Freefall, as it did before the card.
+    private func dismiss() {
+        stop()
+        fallBack()
+    }
+
+    /// macOS's own request, at most once per guide, and never once a drop put Freefall
+    /// in the list or the permission came through.
+    private func fallBack() {
+        guard !askedSystem, model.phase != .dropped, model.phase != .granted, !model.kind.granted else { return }
+        askedSystem = true
+        model.kind.registerWithSystem()
     }
 
     /// True over the Settings window: a drop anywhere else (the Desktop, Finder) would
@@ -136,13 +162,16 @@ final class PermissionGuide {
             NSApp.activate(ignoringOtherApps: true)  // back to onboarding or Settings
             return
         }
+        // Out of sight (Settings behind another app, or not open yet): look twice a second.
+        let shown = card?.isVisible ?? false
+        if !shown, model.phase != .dragging, now.timeIntervalSince(lastLook) < 0.5 { return }
+        lastLook = now
         guard let window = Self.findSettingsWindow() else {
             hide()
             if let seen = lastSeen {
-                if now.timeIntervalSince(seen) > 1.5 { stop() }  // Settings closed
+                if now.timeIntervalSince(seen) > 1.5 { dismiss() }  // Settings closed
             } else if now.timeIntervalSince(started) > 8 {
-                stop()
-                model.kind.registerWithSystem()  // nothing to drop on: let macOS list the app
+                dismiss()  // nothing to drop on
             }
             return
         }
@@ -187,12 +216,18 @@ final class PermissionGuide {
             model: model,
             canDrop: { [weak self] p in self?.canDrop(at: p) ?? false },
             began: { [weak self] in self?.model.phase = .dragging },
-            ended: { [weak self] dropped in
+            ended: { [weak self] dropped, point in
                 guard let self, self.model.phase == .dragging else { return }
                 self.model.phase = dropped ? .dropped : .waiting
                 self.lastCheck = .distantPast  // look for the grant on the next tick
+                if !dropped, self.canDrop(at: point) {
+                    // Let go over Settings and refused (another layout, an older macOS):
+                    // have macOS list Freefall and point at its switch instead.
+                    self.model.dropRefused = true
+                    self.fallBack()
+                }
             },
-            close: { [weak self] in self?.stop() }))
+            close: { [weak self] in self?.dismiss() }))
         card = c
     }
 
@@ -290,7 +325,7 @@ struct PermissionGuideCard: View {
     @ObservedObject var model: PermissionGuideModel
     let canDrop: (NSPoint) -> Bool
     let began: () -> Void
-    let ended: (Bool) -> Void
+    let ended: (Bool, NSPoint) -> Void
     let close: () -> Void
 
     static let card = CGSize(width: 272, height: 106)
@@ -304,7 +339,7 @@ struct PermissionGuideCard: View {
         case .granted: return model.kind.done
         case .dragging: return "Drop it anywhere in the list"
         case .dropped: return "Freefall is in the list"
-        case .waiting: return model.kind.takesDrop ? "Drag this into the list above" : "Switch Freefall on in the list above"
+        case .waiting: return model.dragsIn ? "Drag this into the list above" : "Switch Freefall on in the list above"
         }
     }
 
@@ -347,7 +382,7 @@ struct PermissionGuideCard: View {
     @ViewBuilder var chipSlot: some View {
         if model.phase == .granted {
             GuideChip(granted: true)
-        } else if !model.kind.takesDrop {
+        } else if !model.dragsIn {
             GuideChip(grip: false)
         } else {
             // One drag source throughout: it must outlive the drag it started.
@@ -406,7 +441,7 @@ struct PermissionGuideOverlay: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
-            if model.phase == .waiting && model.kind.takesDrop && !Theme.Motion.reduce {
+            if model.phase == .waiting && model.dragsIn && !Theme.Motion.reduce {
                 TimelineView(.animation) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
                     ghost(at: t)
@@ -459,13 +494,13 @@ struct PermissionGuideOverlay: View {
     }
 }
 
-/// Starts an AppKit drag of a file URL from a SwiftUI view, and says when it starts
-/// and whether something took the drop.
+/// Starts an AppKit drag of a file URL from a SwiftUI view, and says when it starts,
+/// whether something took the drop, and where it was let go.
 struct DragSource<Content: View>: NSViewRepresentable {
     let url: URL
     let canDrop: (NSPoint) -> Bool
     let began: () -> Void
-    let ended: (Bool) -> Void
+    let ended: (Bool, NSPoint) -> Void
     @ViewBuilder let content: () -> Content
 
     func makeNSView(context: Context) -> DragSourceView {
@@ -488,7 +523,7 @@ final class DragSourceView: NSView, NSDraggingSource {
     var url = Bundle.main.bundleURL
     var canDrop: (NSPoint) -> Bool = { _ in false }
     var began: () -> Void = {}
-    var ended: (Bool) -> Void = { _ in }
+    var ended: (Bool, NSPoint) -> Void = { _, _ in }
     private var down: NSEvent?
 
     init(root: AnyView) {
@@ -533,6 +568,6 @@ final class DragSourceView: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) { began() }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        ended(operation != [])
+        ended(operation != [], screenPoint)
     }
 }
