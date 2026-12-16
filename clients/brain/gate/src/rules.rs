@@ -115,6 +115,10 @@ pub const CLOSE_REASON: &str = "quits or closes";
 // Cmd+Shift+D; Windows and Linux: Ctrl+Enter and Alt+S.
 const SEND_COMBOS: &[&[&str]] = &[&["cmd", "return"], &["cmd", "shift", "d"]];
 const WINDOWS_SEND_COMBOS: &[&[&str]] = &[&["control", "return"], &["option", "s"]];
+// Windows only (the Win key is `cmd`): Win+R opens the Run box, which starts
+// any command typed into it, and Win+L locks the PC. Both ask, like a send.
+const WINDOWS_SYSTEM_COMBOS: &[&[&str]] = &[&["cmd", "r"], &["cmd", "l"]];
+pub const SYSTEM_REASON: &str = "opens Run or locks the PC";
 // Navigation, clipboard and view combos that cannot send, delete or buy.
 const SAFE_COMBOS: &[&[&str]] = &[
     &["cmd", "l"],
@@ -281,6 +285,14 @@ impl Rules {
         if self.pc() { WINDOWS_SEND_COMBOS } else { SEND_COMBOS }
     }
 
+    fn system_combos(&self) -> &'static [&'static [&'static str]] {
+        if self.platform == Platform::Windows {
+            WINDOWS_SYSTEM_COMBOS
+        } else {
+            &[]
+        }
+    }
+
     fn safe_combos(&self) -> &'static [&'static [&'static str]] {
         match self.platform {
             Platform::Macos => SAFE_COMBOS,
@@ -321,6 +333,9 @@ impl Rules {
         }
         if self.send_combos().iter().any(|c| subset(c, keys)) {
             return Some(Verdict::new(Action::Confirm, format!("sends: {combo}")));
+        }
+        if self.system_combos().iter().any(|c| subset(c, keys)) {
+            return Some(Verdict::new(Action::Confirm, format!("{SYSTEM_REASON}: {combo}")));
         }
         None
     }
@@ -477,6 +492,19 @@ mod tests {
         let v = win.rule_check(&press(&["rightcontrol", "return"]), &[]).unwrap();
         assert_eq!(v.reason, "sends: control+return");
         assert!(win.rule_check(&press(&["shift", "forwarddelete"]), &[]).is_some());
+        // Win+R and Win+L ask on Windows only.
+        let v = win.rule_check(&press(&["rightcmd", "r"]), &[]).unwrap();
+        assert_eq!(
+            (v.action, v.reason.as_str()),
+            (Action::Confirm, "opens Run or locks the PC: cmd+r")
+        );
+        assert!(win.rule_check(&press(&["cmd", "shift", "l"]), &[]).is_some());
+        assert!(mac.rule_check(&press(&["cmd", "l"]), &[]).is_none());
+        assert!(
+            Rules::new(Platform::Linux)
+                .rule_check(&press(&["cmd", "r"]), &[])
+                .is_none()
+        );
         // Ctrl+Z skips the risk check on Linux only.
         let control_z = press(&["control", "z"]);
         assert!(mac.needs_risk_check(&control_z, &[]));
