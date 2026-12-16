@@ -170,6 +170,149 @@ def test_redirected_windows_listing_keeps_rows_after_unicode(server, monkeypatch
     assert "ollama:next" in buffer.getvalue().decode("cp1252")
 
 
+@pytest.mark.parametrize("suffix", ["/models", "/chat/completions/", ""])
+def test_pasted_endpoints_keep_the_api_prefix(server, suffix):
+    seen = server(lambda _: httpx.Response(200, json={"data": []}))
+    assert main(["local-model", "--url", "http://localhost:8080/prefix/v1" + suffix, "--list"]) == 0
+    assert seen[0].url.path == "/prefix/v1/models"
+
+
+def test_discovery_failure_in_json_is_actionable(server, capsys):
+    def unavailable(request):
+        raise httpx.ConnectError("private detail", request=request)
+
+    server(unavailable)
+    assert main(["local-model", "--list", "--json"]) == 2
+    error = json.loads(capsys.readouterr().out)
+    assert error["passed"] is False
+    assert "server" in error["error"] and "private detail" not in error["error"]
+
+
+def test_selection_can_retry_invalid_choice_then_cancel(server, monkeypatch, tmp_path):
+    seen = server(lambda _: httpx.Response(200, json={"data": [{"id": "model"}]}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    answers = iter(["9", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    target = tmp_path / "local.toml"
+    assert main(["local-model", "--save", str(target)]) == 0
+    assert len(seen) == 1 and not target.exists()
+
+
+@pytest.mark.parametrize("catalog", [[], [{"id": "one"}]])
+def test_interactive_manual_id_when_model_is_unlisted(server, monkeypatch, catalog):
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": catalog})
+        assert json.loads(request.content)["model"] == "manual:7b"
+        return stream("4456")
+
+    seen = server(respond)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    answers = iter(["manual:7b", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert main(["local-model", "--url", "http://localhost:8099"]) == 0
+    assert [r.method for r in seen] == ["GET", "POST", "POST"]
+
+
+def test_stalled_text_request_does_not_start_another_wait(server, capsys):
+    def timeout(request):
+        raise httpx.ReadTimeout("stalled", request=request)
+
+    seen = server(timeout)
+    assert main(["local-model", "--model", "m", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["text"]["status"] == "timeout"
+    assert report["vision"]["status"] == "skipped"
+    assert len(seen) == 1
+
+
+def test_connection_refusal_is_distinct_from_an_image_mismatch(server, capsys):
+    def fail(request):
+        raise httpx.ConnectError("connection refused", request=request)
+
+    seen = server(fail)
+    assert main(["local-model", "--model", "m", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["text"]["status"] == "unreachable"
+    assert report["vision"]["status"] == "skipped"
+    assert len(seen) == 1
+
+
+def test_a_complete_answer_with_trailing_junk_is_not_a_pass(server, capsys):
+    def invalid_response(request):
+        chunks = ["4456" + " " * 520, "later text"]
+        data = [json.dumps({"choices": [{"delta": {"content": part}}]}) for part in chunks]
+        return httpx.Response(200, text="".join(f"data: {event}\n\n" for event in data))
+
+    server(invalid_response)
+    assert main(["local-model", "--model", "m", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["text"]["status"] == "mismatch"
+
+
+def test_check_can_be_interrupted_without_creating_a_profile(server, monkeypatch, tmp_path, capsys):
+    async def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(local_model, "check_pair", interrupt)
+    target = tmp_path / "cancel.toml"
+    assert main(["local-model", "--model", "m", "--json", "--save", str(target)]) == 130
+    assert json.loads(capsys.readouterr().out)["error"] == "cancelled"
+    assert not target.exists()
+
+
+def test_server_without_listing_can_still_check_a_typed_id(server, monkeypatch):
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(404)
+        assert json.loads(request.content)["model"] == "manual"
+        return stream("4456")
+
+    seen = server(respond)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: "manual")
+    assert main(["local-model", "--url", "http://localhost:8020/models"]) == 0
+    assert [r.url.path for r in seen] == ["/v1/models", "/v1/chat/completions", "/v1/chat/completions"]
+
+
+def test_model_index_takes_priority_over_numeric_ids(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _: "2")
+    assert local_model.select_model(["2", "chosen"]) == "chosen"
+
+
+def test_interactive_recheck_preserves_selection_and_only_saves_success(server, monkeypatch, tmp_path):
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "chosen"}]})
+        if len(seen) == 2:
+            raise httpx.ConnectError("model loading", request=request)
+        assert json.loads(request.content)["model"] == "chosen"
+        return stream("4456")
+
+    seen = server(respond)
+    target = tmp_path / "retried.toml"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    answers = iter(["1", "r"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert main(["local-model", "--save", str(target)]) == 0
+    assert load_config(target).provider == "ollama:chosen"
+    assert [r.method for r in seen] == ["GET", "POST", "POST", "POST"]
+
+
+def test_declining_a_recheck_keeps_the_failed_exit_code(server, monkeypatch, tmp_path):
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "m"}]})
+        return stream("wrong")
+
+    server(respond)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    answers = iter(["1", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    target = tmp_path / "not-saved.toml"
+    assert main(["local-model", "--save", str(target)]) == 1
+    assert not target.exists()
+
+
 def test_timeout_stops_a_stalled_stream(monkeypatch):
     async def stall(*args, **kwargs):
         await asyncio.Event().wait()

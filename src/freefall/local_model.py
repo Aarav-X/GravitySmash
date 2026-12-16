@@ -8,6 +8,7 @@ import json
 import secrets
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from io import BytesIO
 from pathlib import Path
@@ -37,9 +38,13 @@ def local_url(value: str) -> str:
         or (url.port is not None and not 1 <= url.port <= 65535)
     ):
         raise ValueError("Use a loopback HTTP(S) base URL without credentials, query or fragment")
-    if not url.path.strip("/"):
-        url = url.copy_with(path="/v1")
-    return str(url).rstrip("/")
+    # Accept a copied endpoint as well as an API base. Preserve reverse-proxy prefixes.
+    base = str(url).rstrip("/")
+    for suffix in ("/chat/completions", "/models"):
+        if base.endswith(suffix):
+            base = base.removesuffix(suffix)
+            break
+    return base if httpx.URL(base).path.strip("/") else base + "/v1"
 
 
 def discover(base_url: str) -> list[str]:
@@ -106,12 +111,14 @@ async def check(cfg: Config, *, vision: bool, timeout: float = 60) -> Result:
             async for part in provider.stream([Message("user", prompt)], images=images, max_tokens=64):
                 reply += part
                 if len(reply) > 512:
-                    break
+                    return Result("mismatch", round((time.monotonic() - started) * 1000))
         status = "passed" if reply.strip() == expected else "mismatch"
         if not reply.strip():
             status = "empty"
     except (TimeoutError, httpx.TimeoutException):
         status = "timeout"
+    except httpx.ConnectError:
+        status = "unreachable"
     except (ProviderError, httpx.HTTPError, ValueError, TypeError, AttributeError):
         status = "request failed"
     return Result(status, round((time.monotonic() - started) * 1000))
@@ -144,18 +151,41 @@ def _show(text: str) -> None:
         print(text.encode(encoding, errors="backslashreplace").decode(encoding))
 
 
-def select_model(models: list[str]) -> str:
+def select_model(models: list[str]) -> str | None:
     for index, model in enumerate(models, 1):
         _show(f"  {index}. {model}")
     if not models:
-        raise ValueError("No models available. Load a model on the server first.")
-    try:
-        choice = int(input("Choose a model number to test with text and a generated image: "))
-    except (EOFError, ValueError):
-        raise ValueError("Enter a model number") from None
-    if not 1 <= choice <= len(models):
-        raise ValueError("Model number out of range")
-    return models[choice - 1]
+        print("No IDs were listed. Load a model first or enter its exact ID.")
+    while True:
+        try:
+            choice = input("Model number or ID to check (blank to cancel): ").strip()
+        except EOFError:
+            return None
+        if not choice:
+            return None
+        if not models or not choice.isdecimal():
+            return choice
+        if len(choice) <= 10 and 1 <= int(choice) <= len(models):
+            return models[int(choice) - 1]
+        print("Number out of range. Choose a listed number or enter a model ID.")
+
+
+async def check_pair(cfg: Config, report: Callable[[str, Result], None] | None = None) -> dict[str, Result]:
+    """Skip a second connection attempt if the first never reached the model."""
+    results: dict[str, Result] = {}
+    for kind in ("text", "vision"):
+        if kind == "vision" and results["text"].status in {"unreachable", "timeout"}:
+            result = Result("skipped", 0)
+        else:
+            result = await check(cfg, vision=kind == "vision")
+        results[kind] = result
+        if report:
+            report(kind, result)
+    return results
+
+
+def _report(kind: str, result: Result) -> None:
+    print(f"{kind}: {result.status} ({result.elapsed_ms} ms)", flush=True)
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -165,7 +195,13 @@ async def run(args: argparse.Namespace) -> int:
     if not args.list and args.model is None and (args.json or not sys.stdin.isatty()):
         raise ValueError("Use --list to enumerate models or --model ID to check one")
     if args.list or args.model is None:
-        ids = await asyncio.to_thread(discover, base)
+        try:
+            ids = await asyncio.to_thread(discover, base)
+        except ValueError as exc:
+            if args.list:
+                raise
+            print(f"{exc} You can still enter a model ID.", file=sys.stderr)
+            ids = []
         if args.list:
             if args.json:
                 print(json.dumps({**output, "models": ids}))
@@ -176,19 +212,26 @@ async def run(args: argparse.Namespace) -> int:
             return 0
         print(base)
         model = select_model(ids)
+        if model is None:
+            return 0
     else:
         model = args.model
     cfg = planner(server, base, model)
-    passed = True
     try:
-        for kind in ("text", "vision"):
-            result = await check(cfg, vision=kind == "vision")
-            passed = passed and result.status == "passed"
-            output[kind] = asdict(result)
-            if not args.json:
-                print(f"{kind}: {result.status} ({result.elapsed_ms} ms)", flush=True)
+        while True:
+            results = await check_pair(cfg, None if args.json else _report)
+            passed = all(result.status == "passed" for result in results.values())
+            if passed or args.model is not None:
+                break
+            try:
+                retry = input("Check the server and model, then enter R to retry or press Enter to finish: ")
+            except EOFError:
+                break
+            if retry.strip().lower() != "r":
+                break
     finally:
         await aclose_all()
+    output.update({kind: asdict(result) for kind, result in results.items()})
     if passed and args.save:
         content = profile(cfg)
         stream = args.save.open("x", encoding="utf-8")
@@ -205,8 +248,12 @@ async def run(args: argparse.Namespace) -> int:
             _show(f'Saved. Start with freefall serve --config "{args.save}"')
         else:
             _show(profile(cfg).rstrip())
+    elif results["text"].status in {"unreachable", "timeout"}:
+        print(f"Check the server at {base} and wait for the model to load before retrying.")
+    elif results["text"].status == "passed":
+        print("Text passed. Check that the model reads images and replies with just the digits.")
     else:
-        print("Check failed. Confirm that the model accepts images and streams Chat Completions.")
+        print("Check the model ID and streaming Chat Completions support, then retry.")
     return 0 if passed else 1
 
 
@@ -217,8 +264,17 @@ def main(args: argparse.Namespace) -> int:
         if args.save and args.save.exists():
             raise ValueError("The profile already exists. Choose a new file for --save.")
         return asyncio.run(run(args))
+    except KeyboardInterrupt:
+        if args.json:
+            print(json.dumps({"passed": False, "error": "cancelled"}))
+        else:
+            print("Model check cancelled.", file=sys.stderr)
+        return 130
     except (ValueError, OSError) as exc:
-        print(f"local-model: {exc}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"passed": False, "error": str(exc)}))
+        else:
+            print(f"local-model: {exc}", file=sys.stderr)
         return 2
 
 
