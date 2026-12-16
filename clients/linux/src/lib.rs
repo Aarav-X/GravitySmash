@@ -78,6 +78,9 @@ pub struct Real {
     pub backends: Backends,
     pub target: Option<TargetBinding>,
     pub monitor: Option<ChannelMonitor>,
+    /// Why no monitor started; folded into the "needs a way to stop" refusal
+    /// so a portal error (for example "An app id is required") is visible.
+    pub monitor_error: Option<String>,
 }
 
 /// Acting modes need a way for the user to stop the agent.
@@ -95,7 +98,8 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
-    let monitor = require_monitor(a.mode, real.monitor)?;
+    let monitor = require_monitor(a.mode, real.monitor)
+        .map_err(|why| real.monitor_error.map(|e| format!("{why} ({e})")).unwrap_or(why))?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
@@ -202,7 +206,10 @@ mod linux {
                 } else {
                     Box::new(input::ElementsOnly)
                 };
-                let monitor = x11::start_monitor(tx).ok().map(|_| monitor);
+                let (monitor, monitor_error) = match x11::start_monitor(tx) {
+                    Ok(()) => (Some(monitor), None),
+                    Err(err) => (None, Some(err)),
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -212,6 +219,7 @@ mod linux {
                     },
                     target,
                     monitor,
+                    monitor_error,
                 })
             }
             DisplayServer::Wayland => {
@@ -229,7 +237,10 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
+                    Ok(()) => (Some(monitor), None),
+                    Err(err) => (None, Some(err)),
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
@@ -239,6 +250,7 @@ mod linux {
                     },
                     target,
                     monitor,
+                    monitor_error,
                 })
             }
         }
