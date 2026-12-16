@@ -70,12 +70,33 @@ ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
 Shift+Delete and checks other combos for risk, and typed text goes through
 the Windows shell deny rules.
 
-Coordinates: the client is per-monitor DPI aware (v2), so global points are
-physical pixels and every display reports scale 1. Full-screen capture uses
-the primary monitor (display 1). At startup, `--private APP` picks the monitor
+## Choosing a monitor
+
+Full-screen capture uses the primary monitor by default. To share a different
+screen, list the current monitors and use the number on the left.
+
+```powershell
+freefall-windows --list-displays
+# 1 (primary)  1920x1080 at (0, 0)
+# 2  1280x1024 at (-1280, -200)
+freefall-windows --display 2 --mode guide --text "Explain this chart"
+```
+
+Listing runs locally without starting the brain or capturing a frame. The
+numbers are Freefall's current order, primary first, then by horizontal and
+vertical position. List them again if the layout changes between runs.
+An explicit selection shares the entire chosen screen. The session follows
+that monitor if it moves and stops if it disappears. An unavailable number
+is an error. `--fake` has only display 1.
+
+For a single app, use `--private APP` on its own without `--display`.
+At startup, `--private APP` picks the monitor
 showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
+
+The client is per-monitor DPI aware (v2), so global points are physical
+pixels and every display reports scale 1.
 
 ## Tests
 
