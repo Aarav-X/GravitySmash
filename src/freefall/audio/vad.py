@@ -96,8 +96,9 @@ class EnergyVAD:
             self._peak_db = max(self._peak_db, db)
         self._silent_samples = 0 if voiced else self._silent_samples + samples
         self._steady(db, voiced, samples)
-        if emit_speech:
-            out.append(VADEvent("speech", bytes(self._buf), self._t))
+        snapshot = bytes(self._buf) if emit_speech else None
+        if snapshot is not None:
+            out.append(VADEvent("speech", snapshot, self._t))
         escaped = self.noise_escape_ms > 0 and self._steady_samples * 1000 >= self.noise_escape_ms * self.rate
         if escaped:
             # That steady sound is the room now: the next request has to rise
@@ -108,7 +109,7 @@ class EnergyVAD:
             or escaped
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
-            out.append(self._end(bytes(self._buf)))
+            out.append(self._end(snapshot if snapshot is not None else bytes(self._buf)))
         return out
 
     def _end(self, pcm: bytes) -> VADEvent:
