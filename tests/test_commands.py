@@ -102,6 +102,8 @@ def test_a_second_command_on_the_same_line_is_rejected():
     # Balanced bracket/parenthesis notes the brain appends are not commands.
     assert cmd("move 10 72 [release where pressed]").args == {"x": 10, "y": 72}
     assert cmd('drag 10 16 70 74 (button "Delete selected")').args["y2"] == 74
+    assert cmd('drag 10 16 70 74 (button "Open (PDF)" in dialog "Save")').args["y2"] == 74
+    assert cmd("move 10 72 [release where pressed, click is noted]").args["x"] == 10
     assert cmd("hold shift  [keep held]").args["key"] == "shift"
     assert cmd("release mouse left  [release where pressed]").args["button"] == "left"
     assert cmd("inspect 1 2 3 4  [box]").args == {"x": 1, "y": 2, "w": 3, "h": 4}

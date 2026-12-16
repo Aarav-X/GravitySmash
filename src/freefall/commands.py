@@ -267,6 +267,44 @@ def _clean(line: str) -> str:
     return s
 
 
+def _strip_notes(text: str) -> str:
+    """Remove balanced [bracket] and (parenthesis) notes, respecting nested
+    brackets and quotes (an element name may itself contain parentheses)."""
+    out: list[str] = []
+    stack: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        if quote is not None:
+            if not stack:
+                out.append(ch)
+            if quote == '"' and escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if stack:
+            if ch in "\"'":
+                quote = ch
+            elif ch in "([":
+                stack.append(ch)
+            elif ch == ")" and stack[-1] == "(":
+                stack.pop()
+            elif ch == "]" and stack[-1] == "[":
+                stack.pop()
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+        elif ch in "([":
+            stack.append(ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _trailing_command(tokens: list[str]) -> bool:
     """True when tokens after a verb's own arguments include another command
     word ("scroll 10 20 0 -5 click 30 40"), so the line is rejected instead of
@@ -276,7 +314,7 @@ def _trailing_command(tokens: list[str]) -> bool:
     """
     if not tokens:
         return False
-    text = re.sub(r"\[[^\[\]]*\]|\([^()]*\)", " ", " ".join(tokens))
+    text = _strip_notes(" ".join(tokens))
     return any(word[:1].isalpha() and VERB_ALIASES.get(word.lower(), word.lower()) in VERBS for word in text.split())
 
 
