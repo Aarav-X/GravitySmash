@@ -916,7 +916,10 @@ class Session:
         except Exception:
             self.mode = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        t = self.tasks.activate(key) if key is not None else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -924,6 +927,7 @@ class Session:
         self.stopped.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+            assert self.target_app is not None  # private_capture requires a target app
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)

@@ -54,6 +54,7 @@ struct HistoryView: View {
             }
         }
         .tint(P.canopy)
+        .toolbar { RoutineMenu(state: state) }
         .frame(width: 780, height: 520)
         .onAppear {
             if selection == nil { selection = Self.detailTask(from: state.tasks, matching: query, selection: nil)?.id }
@@ -96,6 +97,9 @@ struct HistoryView: View {
                     }
                 }
                 HStack(spacing: 8) {
+                    if t.landed, let plan = t.routine {
+                        SaveRoutineButton(state: state, plan: plan)
+                    }
                     Button("Replay in Dry-run") {
                         state.mode = .dryRun
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text

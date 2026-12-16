@@ -292,6 +292,14 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
 
+### Saved routines on Mac
+
+Use the local brain started by Freefall and share one app in **Private mode**. After a successful task, open **History** and choose **Save as routine**. Review the steps and give it a name like “weekly report”. Only eligible tasks have this button. Dictation, free typing and sensitive fields are excluded. A search can reuse a single plain word from your original request.
+
+With the same app shared, say or type “run weekly report”, or open **Routines** in the popover. Freefall finds each control by its current label and role. Your mode, confirmations and double Esc still apply. A clean match skips the planner. If a control has changed or a step needs planning, your configured planner gets the original request and progress so far. Guide never acts.
+
+Choose **Routines → View, rename or delete** to inspect a plan as plain text. The files live under `~/.freefall/routines/` and only your user can read or write them. Deleting a routine leaves the original task in History.
+
 ## Use it from other agents (MCP)
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
