@@ -255,6 +255,14 @@ class Session:
         self.current = None
         self.stopping = False
         self.stopped = set()
+        # How each finished task ended: the run's status ("done", "asked",
+        # "unverified", "max_turns", "timeout", "stopped", "stuck" or
+        # "error"). A task's state cannot tell a question the model asked the
+        # user ("asked", which ends the turn and is not a failure) from a
+        # finished task: both read "done", so an MCP client had to guess from
+        # the wording of the notes (public #1164). In memory on purpose: a
+        # session's task ids do not outlive it.
+        self.outcomes: dict[int, str] = {}
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -819,6 +827,18 @@ class Session:
             origin="user" if t.id in self.user_tasks else "model",
         )
 
+    def describe_for_mcp(self, t):
+        """describe() plus how the run ended (public #1164). A state cannot
+        tell a question the model asked the user ("asked": the turn ended on
+        a say line and is not a failure) from a finished task, so an MCP
+        client had to guess from the wording of the notes. The app's own
+        task.updated frame is unchanged: its state and notes are what it
+        shows, and this field is not in the wire protocol."""
+        out = self.describe(t)
+        if (outcome := self.outcomes.get(t.id)) is not None:
+            out["outcome"] = outcome
+        return out
+
     async def publish_tasks(self, completed=None, candidate=None):
         if self.ws is None:
             return
@@ -1009,6 +1029,7 @@ class Session:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        self.outcomes.pop(t.id, None)  # a re-run ends on its own outcome, not the last one's
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1046,6 +1067,7 @@ class Session:
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
         self.stopped.add(t.id)
+        self.outcomes[t.id] = "stopped"
         self.tasks.done(t.id)
         self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
@@ -1075,6 +1097,10 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            # The outcome the state cannot carry (public #1164): "asked" ends
+            # the turn with a question and is not a failure, "unverified" is a
+            # model claim the check disagreed with, and so on.
+            self.outcomes[t.id] = result.status
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1104,6 +1130,7 @@ class Session:
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
+            self.outcomes[t.id] = "timeout"
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
@@ -1113,6 +1140,7 @@ class Session:
         except AgentActing as exc:
             # Another run acts on this computer (safety/acting.py).
             self.stopped.add(t.id)
+            self.outcomes[t.id] = "stopped"  # refused before it ran: no run status of its own
             self.tasks.note(str(exc), t.id)
             log(f"task {t.id} refused: {acting_code(exc)}")
             await self.emit("error", code=acting_code(exc), message=str(exc))
@@ -1127,6 +1155,7 @@ class Session:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
         message = f"Task failed: {error_text(exc)}"[:300]
         self.stopped.add(t.id)
+        self.outcomes[t.id] = "error"
         self.tasks.note(message, t.id)
         log(f"task {t.id} failed: {message}")
         await self.emit("error", code="task", message=message)
@@ -1222,6 +1251,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        self.outcomes[t.id] = status
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1464,6 +1494,7 @@ class Session:
             await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
+                self.outcomes[self.current] = "stopped"
                 self.tasks.done(self.current)
                 self.current = None
         finally:
@@ -1525,14 +1556,14 @@ class Session:
                     tasks=await self.call("tasks"),
                 )
             case "tasks":
-                return [self.describe(t) for t in self.tasks.list()]
+                return [self.describe_for_mcp(t) for t in self.tasks.list()]
             case "task_status":
                 t = self.tasks.get(args["id"])
                 if t is None:
                     # Ids are unique per brain, so this is an id from an
                     # earlier app session (or none at all): never another task.
                     raise ValueError("unknown task: not started in this app session")
-                return self.describe(t)
+                return self.describe_for_mcp(t)
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
