@@ -278,6 +278,10 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        # Bumped for every Live start attempt. A previous attempt whose close
+        # completes late must not emit a stale off/error after a newer attempt
+        # has started, stopped or failed (#1374).
+        self.live_gen = 0
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -1255,6 +1259,7 @@ class Session:
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
+        self.live_gen += 1
         # The app that started the brain sends the user's Live choice; any
         # other client picks only what the brain's config allows (#957/#958).
         if provider and not self.owner:
@@ -1312,11 +1317,13 @@ class Session:
         agent, self.live = self.live, None
         if agent is None:
             return
+        gen = self.live_gen
         try:
             await agent.close()
         finally:
-            # A replacement may have started while the old backend was closing.
-            if notify and self.live is None:
+            # A replacement may have started and stopped (or failed) while the
+            # old backend was closing: only the current attempt may report off.
+            if notify and self.live is None and self.live_gen == gen:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
