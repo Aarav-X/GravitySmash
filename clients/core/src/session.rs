@@ -279,7 +279,18 @@ impl<T: Transport> Client<T> {
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+        // A failed accessibility read is not fatal: the frame is already out,
+        // and the macOS client publishes the (empty) table it managed to read
+        // and carries on, so the planner falls back to coordinates. Ending the
+        // run here killed a task on any UIA or AT-SPI hiccup (a busy or hung
+        // target app).
+        let tree = match self.b.ax.tree(target, region, size) {
+            Ok(tree) => tree,
+            Err(why) => {
+                self.log.push(format!("no table: {why}"));
+                return Ok(());
+            }
+        };
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()

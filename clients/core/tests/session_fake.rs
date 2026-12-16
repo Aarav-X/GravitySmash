@@ -1042,3 +1042,80 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn a_failed_accessibility_read_keeps_the_frame_and_the_run() {
+    // The macOS client publishes the table it could read (often empty) and
+    // carries on when an accessibility read fails; the Rust clients ended the
+    // whole run instead, so one UIA or AT-SPI hiccup in a busy target app
+    // killed the task even though the frame had gone out.
+    use freefall_client_core::backend::Accessibility;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Failing {
+        inner: fakes::FakeAccessibility,
+        fails: Rc<Cell<bool>>,
+    }
+
+    impl Accessibility for Failing {
+        fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+            if self.fails.get() {
+                return Err("uia: the target app did not answer".into());
+            }
+            self.inner.tree(target, region, frame)
+        }
+        fn act(
+            &mut self,
+            target: TargetBinding,
+            element: &AxElement,
+            action: &AxAction,
+        ) -> Result<&'static str, String> {
+            self.inner.act(target, element, action)
+        }
+    }
+
+    let fails = Rc::new(Cell::new(true));
+    let tree = Rc::new(std::cell::RefCell::new(vec![button("Send", [600, 300, 80, 30], true)]));
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    let (mut backends, _h) = fakes::backends(Some(APP));
+    backends.ax = Box::new(Failing {
+        inner: fakes::FakeAccessibility {
+            tree: tree.clone(),
+            ..Default::default()
+        },
+        fails: fails.clone(),
+    });
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Background;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+
+    assert!(c.capture_once().unwrap(), "the frame still goes out");
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert!(brain.idle(), "no table when the read failed");
+    assert!(
+        c.log
+            .iter()
+            .any(|l| l == "no table: uia: the target app did not answer"),
+        "{:?}",
+        c.log
+    );
+
+    // The app answers again: the next cycle sends its table.
+    fails.set(false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    assert_eq!(table["elements"][0]["title"], json!("Send"));
+}
