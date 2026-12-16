@@ -73,7 +73,9 @@ enum WindowFocus {
             let root = AXNode.application(pid: app.processIdentifier)
             AXUIElementSetMessagingTimeout(root.element, 0.2)
             var accessible: [String] = []
-            for window in root.allWindows where window.subrole == kAXStandardWindowSubrole {
+            for window in root.allWindows {
+                guard isCurrent() else { return ExecOutcome(ok: false, error: "stopped", via: "none") }
+                guard window.subrole == kAXStandardWindowSubrole else { continue }
                 let title = window.title
                 guard !title.isEmpty else { continue }
                 accessible.append(title)
@@ -102,7 +104,9 @@ enum WindowFocus {
         guard matches.count == 1 else { return ExecOutcome(ok: false, error: "window_ambiguous", via: "none") }
         if mode == .dryRun { return ExecOutcome(ok: true, via: "dry-run", observed: ["open": "window"]) }
         guard isCurrent() else { return ExecOutcome(ok: false, error: "stopped", via: "none") }
-        guard mode == .drive, matches[0].0.raise(isCurrent) else { return ExecOutcome(ok: false, error: "window_focus_failed", via: "none") }
+        let raised = mode == .drive && matches[0].0.raise(isCurrent)
+        guard isCurrent() else { return ExecOutcome(ok: false, error: "stopped", via: "none") }
+        guard raised else { return ExecOutcome(ok: false, error: "window_focus_failed", via: "none") }
         return ExecOutcome(ok: true, via: "ax-focus", postedAt: clock.now(), observed: ["open": "window"])
     }
 
@@ -113,13 +117,20 @@ enum WindowFocus {
               let menu = item.children.first(where: { $0.role == kAXMenuRole }) else { return false }
         let entries = menu.children.filter { $0.role == kAXMenuItemRole && $0.title == title && $0.enabled }
         guard entries.count == 1, isCurrent(), app.activate(), isCurrent(), entries[0].perform(kAXPressAction) else { return false }
-        return waitForFocus(app, root: root) { $0.title == title }
+        return waitForFocus(isCurrent: isCurrent) { focusedWindow(in: app, root: root)?.title == title }
     }
 
-    private static func waitForFocus(_ app: NSRunningApplication, root: AXNode, matches: (AXNode) -> Bool) -> Bool {
-        for _ in 0..<50 {
-            if AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid == app.processIdentifier,
-               let focused = root.node(kAXFocusedWindowAttribute), matches(focused) { return true }
+    private static func focusedWindow(in app: NSRunningApplication, root: AXNode) -> AXNode? {
+        guard AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid == app.processIdentifier else { return nil }
+        return root.node(kAXFocusedWindowAttribute)
+    }
+
+    // Stop waits for the input queue. Leave it as soon as the generation changes,
+    // even if the target window is still moving between Spaces.
+    static func waitForFocus(isCurrent: () -> Bool, matches: () -> Bool) -> Bool {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while isCurrent(), ContinuousClock.now < deadline {
+            if matches() { return isCurrent() }
             Thread.sleep(forTimeInterval: 0.02)
         }
         return false
@@ -130,7 +141,10 @@ enum WindowFocus {
         if (window.attr(kAXMinimizedAttribute) as? Bool) == true && !window.set(kAXMinimizedAttribute, kCFBooleanFalse) { return false }
         guard isCurrent(), app.activate(), isCurrent(), window.perform(kAXRaiseAction) else { return false }
         if window.isSettable(kAXMainAttribute), isCurrent() { _ = window.set(kAXMainAttribute, kCFBooleanTrue) }
-        return waitForFocus(app, root: root) { CFEqual($0.element, window.element) }
+        return waitForFocus(isCurrent: isCurrent) {
+            guard let focused = focusedWindow(in: app, root: root) else { return false }
+            return CFEqual(focused.element, window.element)
+        }
     }
 }
 

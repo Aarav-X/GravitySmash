@@ -27,6 +27,21 @@ import Testing
         #expect(out.error == "stopped" && !raised)
     }
 
+    @Test func stopDuringFocusVerificationEndsTheWait() {
+        var current = true
+        var reads = 0
+        let item = WindowFocus.Candidate(title: "Summer notes") { isCurrent in
+            WindowFocus.waitForFocus(isCurrent: isCurrent) {
+                reads += 1
+                current = false
+                return false
+            }
+        }
+        let out = WindowFocus.choose(["summer"], from: [item], mode: .drive, clock: SessionClock(), isCurrent: { current })
+        #expect(reads == 1)
+        #expect(out.error == "stopped" && !out.ok)
+    }
+
     @Test func applicationHintsAreSeparateFromTitleWords() {
         let editor = ["visual", "studio", "code"]
         for phrase in ["reports VS Code", "reports in VSCode", "reports in Visual Studio Code"] {
