@@ -156,6 +156,29 @@ pub fn app_name(image_path: &str) -> String {
         .to_string()
 }
 
+/// The app icon, drawn in code (no resource compiler): a Freefall-blue disc
+/// with a white dot, edges smoothed. `size`x`size` BGRA pixels, top row first.
+pub fn icon_pixels(size: u32) -> Vec<u32> {
+    let c = size as f64 / 2.0;
+    let cover = |d: f64, r: f64| (r - d + 0.5).clamp(0.0, 1.0);
+    let mut px = Vec::with_capacity((size * size) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let d = ((x as f64 + 0.5 - c).powi(2) + (y as f64 + 0.5 - c).powi(2)).sqrt();
+            let disc = cover(d, c - 1.0);
+            let dot = cover(d, c * 0.32);
+            let (r, g, b) = (
+                0x3B as f64 + (255.0 - 0x3B as f64) * dot,
+                0x8A as f64 + (255.0 - 0x8A as f64) * dot,
+                0xF5 as f64 + (255.0 - 0xF5 as f64) * dot,
+            );
+            let a = (disc * 255.0).round() as u32;
+            px.push(a << 24 | (r.round() as u32) << 16 | (g.round() as u32) << 8 | b.round() as u32);
+        }
+    }
+    px
+}
+
 pub fn provider_name(model: &str) -> String {
     match model.split(':').next().unwrap_or_default() {
         "openai" | "openai-realtime" => "OpenAI".into(),
@@ -400,6 +423,17 @@ mod tests {
         );
         assert_eq!(app_name(r"C:\Windows\System32\notepad.exe"), "notepad");
         assert_eq!(app_name("Calc.EXE"), "Calc");
+    }
+
+    #[test]
+    fn the_icon_is_a_round_opaque_disc_on_a_clear_square() {
+        let px = icon_pixels(32);
+        assert_eq!(px.len(), 32 * 32);
+        let alpha = |x: usize, y: usize| px[y * 32 + x] >> 24;
+        assert_eq!(alpha(0, 0), 0, "corners are clear");
+        assert_eq!(alpha(16, 16), 255);
+        assert_eq!(px[16 * 32 + 16] & 0x00FF_FFFF, 0x00FF_FFFF, "a white dot in the middle");
+        assert_eq!(px[16 * 32 + 4] & 0x00FF_FFFF, 0x003B_8AF5, "Freefall blue around it");
     }
 
     #[test]

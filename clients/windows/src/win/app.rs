@@ -19,8 +19,9 @@ use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, COLOR_BTNFACE, CreateSolidBrush, DEFAULT_GUI_FONT, DeleteObject, Ellipse, EndPaint, FillRect,
-    GetStockObject, HBRUSH, InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLOR_BTNFACE, CreateBitmap, CreateDIBSection, CreateSolidBrush,
+    DEFAULT_GUI_FONT, DIB_RGB_COLORS, DeleteObject, Ellipse, EndPaint, FillRect, GetStockObject, HBRUSH,
+    InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -1166,6 +1167,42 @@ extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     LRESULT(0)
 }
 
+/// `app::icon_pixels` as an icon (32-bit with alpha).
+fn freefall_icon(size: i32) -> HICON {
+    let px = app::icon_pixels(size as u32);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size, // top row first
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: a DIB of size*size 32-bit pixels filled from `px`; both bitmaps
+    // are copied into the icon and deleted here.
+    unsafe {
+        let mut bits = std::ptr::null_mut();
+        let Ok(color) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            return LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        };
+        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
+        let mask = CreateBitmap(size, size, 1, 1, None);
+        let icon = CreateIconIndirect(&ICONINFO {
+            fIcon: true.into(),
+            hbmMask: mask,
+            hbmColor: color,
+            ..Default::default()
+        });
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        icon.unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
+    }
+}
+
 fn register(name: PCWSTR, proc_: WNDPROC, background: HBRUSH) -> Result<(), String> {
     // SAFETY: a class for this module's windows.
     unsafe {
@@ -1313,6 +1350,21 @@ fn run_inner() -> Result<(), String> {
         }
     };
     build_main(main, &settings, talk_keys);
+    // SAFETY: our own window; the icons live as long as the process.
+    unsafe {
+        SendMessageW(
+            main,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(freefall_icon(32).0 as isize)),
+        );
+        SendMessageW(
+            main,
+            WM_SETICON,
+            Some(WPARAM(ICON_SMALL as usize)),
+            Some(LPARAM(freefall_icon(16).0 as isize)),
+        );
+    }
 
     let (to_worker, worker_rx) = mpsc::channel();
     let (to_ui, ui_rx) = mpsc::channel::<ToUi>();
@@ -1351,7 +1403,7 @@ fn run_inner() -> Result<(), String> {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: freefall_icon(GetSystemMetrics(SM_CXSMICON)),
             ..Default::default()
         };
         let tip: Vec<u16> = "Freefall".encode_utf16().collect();
