@@ -42,6 +42,8 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+pub mod mic;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
@@ -105,6 +107,10 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        audio: a.mic.then(|| -> Box<dyn freefall_client_core::backend::AudioCapture> {
+            Box::new(mic::PwCatCapture::new(a.talk_seconds, a.mic_target.clone()))
+        }),
+        voice_out: a.mic.then(mic::voice_playback),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }

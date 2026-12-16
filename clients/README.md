@@ -38,8 +38,16 @@ consent flow, so the headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT | --mic [--mic-target NODE] [--talk-seconds N]] [--mode dry-run|background|guide] [--private NAME|pid:N]
 ```
+
+With `--mic` the request is spoken instead of typed: the client records
+PCM16 24 kHz mono with PipeWire's `pw-cat` for the talk window (default
+5 s; `--mic-target` names a non-default source node), streams it to the
+brain as AudioIn frames, and ends with `input.audio.end` so the brain's
+configured STT transcribes it. The brain's spoken replies play back
+through `pw-cat --playback`. No audio dependency is added: a missing
+`pw-cat` is a named error.
 
 | Part | X11 | Wayland |
 |---|---|---|
