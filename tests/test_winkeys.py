@@ -126,9 +126,7 @@ def test_planner_falls_back_to_the_service_that_has_a_key(env, plain_dpapi, monk
 def test_the_launcher_asks_for_a_key_only_before_starting_a_brain():
     raw = (ROOT / "clients/windows/packaging/freefall.cmd").read_bytes()
     assert raw.isascii() and raw.count(b"\n") == raw.count(b"\r\n"), "cmd.exe needs CRLF"
-    body = "\n".join(
-        ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))
-    )
+    body = "\n".join(ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo")))
     # Only on the path that starts a brain: a running brain is never asked again.
     assert body.index("goto ready") < body.index("freefall.winkeys status") < body.index('start "Freefall brain"')
     assert '"%PY%" -I -B -m freefall.winkeys status >nul 2>&1\nif not errorlevel 1 goto startbrain' in body

@@ -82,9 +82,12 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     entropy, keep_entropy = blob(ENTROPY)
     out = Blob()
     CRYPTPROTECT_UI_FORBIDDEN = 0x1
-    if not fn(ctypes.byref(data_in), None, ctypes.byref(entropy), None, None, CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
-        raise KeyStoreError(f"Windows could not {'encrypt' if protect else 'decrypt'} the key "
-                            f"(error {ctypes.get_last_error()})")
+    if not fn(
+        ctypes.byref(data_in), None, ctypes.byref(entropy), None, None, CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)
+    ):
+        raise KeyStoreError(
+            f"Windows could not {'encrypt' if protect else 'decrypt'} the key (error {ctypes.get_last_error()})"
+        )
     try:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:

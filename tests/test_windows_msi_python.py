@@ -191,7 +191,7 @@ def test_the_arm64_package_leaves_out_the_x64_only_runtime_dll():
     only after no staged binary names it, and only when it is that x64 DLL."""
     block = SCRIPT[SCRIPT.index('if ($Arch -eq "arm64") {\n  $Fh4') : SCRIPT.index("$Foreign = @(")]
     assert '$Fh4 = "vcruntime140_1.dll"' in block
-    assert block.index("throw \"these ARM64 files name $Fh4") < block.index("Remove-Item -LiteralPath $X64Only")
+    assert block.index('throw "these ARM64 files name $Fh4') < block.index("Remove-Item -LiteralPath $X64Only")
     assert "(Get-PeMachine $X64Only) -ne 0x8664" in block
     # The x64 package keeps it: x64 code does use it.
     assert SCRIPT.count("Remove-Item -LiteralPath $X64Only") == 1
