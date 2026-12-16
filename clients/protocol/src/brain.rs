@@ -472,6 +472,10 @@ pub struct SafetyEvent {
     pub outcome: Option<SafetyOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Only on `computer.safety.finished`: the line the gate decided on, so a
+    /// blocked line can be recorded in History though it never ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     /// Only on `computer.safety.started` for a line that acts at a point:
     /// where it will act, in pixels of frame `frame_seq` (feedback only).
     #[serde(default, skip_serializing_if = "Option::is_none")]

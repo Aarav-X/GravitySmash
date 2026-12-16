@@ -560,6 +560,9 @@ public struct SafetyEvent: Codable, Equatable, Sendable {
     public var risk: Double?
     public var outcome: String?
     public var reason: String?
+    /// Only on `computer.safety.finished`: the line the gate decided on, so a
+    /// blocked line can be recorded in History though it never ran.
+    public var line: String?
     /// `computer.safety.started` for a line that acts at a point: where, in
     /// pixels of frame `frame_seq`. Feedback only (the overlay flies there).
     public var target: WireCommand.Target?
