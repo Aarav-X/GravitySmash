@@ -88,6 +88,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var willMoveCapture: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -313,21 +314,50 @@ public final class ClientSession {
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
     }
 
-    func startCapture() {
-        let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+    private var captureID = UUID()
+    private var checkingDisplay = false
+
+    private var displayWatch: (id: UInt32, since: Double)?
+
+    func makeCapturer(moving target: ProcessIdentity? = nil) -> ScreenCapturer {
+        let attempt = UUID()
+        captureID = attempt
+        var options = configCapture()
+        if let target { options.targetApp = String(target.pid) }
+        let c = ScreenCapturer(options: options, clock: clock) { [weak self] f in
+            DispatchQueue.main.async {
+                guard let self, self.captureID == attempt, self.capturer?.stopped == false else { return }
+                self.sendFrame(f)
+            }
         }
+        c.bound = target
+        // A later retry after a move is still in the same wire session.
+        c.seq = history.latest?.seq ?? 0
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
+                guard self?.captureID == attempt else { return }
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
             }
         }
+        return c
+    }
+
+    func startCapture(moving target: ProcessIdentity? = nil) {
+        let c = makeCapturer(moving: target)
+        displayWatch = nil
         capturer = c
         capturing = true
         Task {
-            do { try await c.start() } catch {
+            do {
+                try await c.start()
+                await MainActor.run {
+                    guard self.capturer === c, !c.stopped, c.bound != nil else { return }
+                    // The window can move again before this stream's first frame.
+                    self.displayWatch = (c.fullDisplay.id, self.clock.now())
+                }
+            } catch {
                 await MainActor.run {
                     self.captureStartFailed(c, error: error, permitted: ScreenCapturer.hasPermission)
                 }
@@ -402,8 +432,13 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        let resuming = stopped
         stopped = false
         tap?.resetKillSwitch()
+        // A frame can arrive while paused, when we skip reading controls.
+        if resuming, config.isPrivate, lastTable == nil, let latest, let frame = history.latest {
+            refreshElements(seq: frame.seq, mapping: latest)
+        }
     }
 
     /// `replay: true` (History's replay) asks the brain to start it as a
@@ -468,8 +503,7 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
+        resumeInput()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
 
@@ -567,6 +601,7 @@ public final class ClientSession {
             return
         }
         readingElements = true
+        let attempt = captureID
         let target = config.targetApp
         axWork.async { [weak self] in
             let t0 = Date()
@@ -578,7 +613,9 @@ public final class ClientSession {
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                if self.captureID == attempt {
+                    self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                }
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -609,7 +646,50 @@ public final class ClientSession {
         return name
     }
 
+    // A stream can go completely quiet when its last window leaves the
+    // display. Use the existing state timer, independent of frame callbacks.
+    private func checkTargetDisplay() {
+        guard config.isPrivate, !checkingDisplay, let source = capturer, !source.stopped,
+              let target = source.bound, let watch = displayWatch else { return }
+        let last = history.latest
+        let idle = clock.now() - max(watch.since, last?.ts ?? 0)
+        guard idle > max(1.5, source.options.heartbeat + 0.5) else { return }
+        checkingDisplay = true
+        axWork.async { [weak self] in
+            let screens = Displays.all()
+            let moved = screens.count > 1 && ScreenCapturer.movedDisplay(
+                from: watch.id, displays: screens, windows: ScreenCapturer.windowBounds(pid: target.pid)
+            ) != nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingDisplay = false
+                guard moved, self.connection.isOpen,
+                      self.retireDisplay(source, target: target, seq: last?.seq, current: ProcessIdentity.of(target.pid))
+                else { return }
+                self.startCapture(moving: target)
+            }
+        }
+    }
+
+    /// Ignore a late lookup after a new frame, a restart or a process change.
+    func retireDisplay(_ source: ScreenCapturer, target: ProcessIdentity, seq: UInt32?, current: ProcessIdentity?) -> Bool {
+        guard config.isPrivate, source === capturer, !source.stopped, source.bound == target,
+              ProcessIdentity.stillBound(target, current: current), history.latest?.seq == seq else { return false }
+        events.willMoveCapture()  // stop the microphone before discarding pending audio
+        userStop()
+        source.stop()
+        frames.removeAll()
+        latest = nil
+        tables.removeAll()
+        lastTable = nil
+        pendingElements = nil
+        events.log("capture: following the same app to another display")
+        overlay?.model.showError("Window moved. Ask again on this display.")
+        return true
+    }
+
     func publishState() {
+        checkTargetDisplay()
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy else { return }

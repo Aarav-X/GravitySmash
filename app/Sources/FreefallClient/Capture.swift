@@ -153,6 +153,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // Bind to this process instance (pid + start time) for the whole
             // capture; a later owner of the same pid is never captured.
             guard let app = targetApp, let id = ProcessIdentity.of(app.processID) else { throw Self.stoppedError }
+            // A move across displays may replace the stream, never the process.
+            if let bound, id != bound { throw Self.stoppedError }
             filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
             bound = id
             // Crop only here, to the process matched and bound above.
@@ -218,6 +220,24 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// while the mask still blacked those windows out.
     public static func appRegion(pid: pid_t, in display: DisplayGeometry, pad: Double = 8) -> DisplayGeometry? {
         CaptureSource.cropRegion(windows: windowBounds(pid: pid), display: display, pad: pad)
+    }
+
+    /// Move only when all normal windows have left the original display
+    /// and fit on one other display. A hidden or straddling window is not a move.
+    static func movedDisplay(from original: UInt32, displays: [DisplayGeometry],
+                             windows: [(x: Double, y: Double, w: Double, h: Double)]) -> UInt32? {
+        let rects = windows.filter { $0.w >= 8 && $0.h >= 8 }.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
+        guard !rects.isEmpty else { return nil }
+        var destination: UInt32?
+        for display in displays {
+            let area = CGRect(x: display.x, y: display.y, width: display.widthPt, height: display.heightPt)
+            if display.id == original && rects.contains(where: { area.intersects($0) }) { return nil }
+            if rects.allSatisfy({ area.contains($0) }) {
+                guard destination == nil else { return nil }
+                destination = display.id
+            }
+        }
+        return destination
     }
 
     /// Follow the target app's windows (moved, resized, a dialog opened).
