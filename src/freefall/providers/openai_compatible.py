@@ -105,7 +105,12 @@ class OpenAICompatibleProvider:
                 err = ev["error"]
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
+            choices = ev.get("choices")
+            if choices is None:
+                choices = []
+            if not isinstance(choices, list) or not all(isinstance(c, dict) for c in choices):
+                raise ProviderError(f"{self.vendor} sent invalid stream choices")
+            for choice in choices:
                 text = (choice.get("delta") or {}).get("content")
                 if text:
                     self.timing.mark_token()

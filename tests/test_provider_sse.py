@@ -1,9 +1,10 @@
 import asyncio
 
 import httpx
+import pytest
 
 from freefall.providers import _http
-from freefall.providers.base import Message
+from freefall.providers.base import Message, ProviderError
 from freefall.providers.openai_compatible import OpenAICompatibleProvider
 
 
@@ -48,3 +49,9 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+@pytest.mark.parametrize("choices", ['"bad"', '[{"delta":{"content":"partial"}},null]'])
+def test_bad_choices(monkeypatch, choices):
+    with pytest.raises(ProviderError, match="invalid stream choices"):
+        collect(monkeypatch, 'data: {"choices":' + choices + "}")
