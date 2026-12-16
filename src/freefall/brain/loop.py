@@ -252,6 +252,7 @@ def clarification_reply(text: str) -> str:
         return "yes"
     return "new"
 
+
 # macOS chords loginwindow handles even when posted to one app's process
 # (verified: control+cmd+q sent to a single pid locks the screen): lock,
 # log out, Force Quit, sleep, restart and shut down. Never sent in Background
@@ -1550,7 +1551,6 @@ class Brain:
         )
         self.feedback.append(self._no_feedback(text))
         return True
-
 
     async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
         """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
