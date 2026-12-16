@@ -416,3 +416,234 @@ fn the_brains_own_tools_answer_for_speech_models_and_notes() {
     let notes = cli.notes(NotesAction::List).unwrap();
     assert!(notes.ok, "{notes:?}");
 }
+
+mod drive {
+    use super::*;
+    use freefall_app_core::os::{BackendFactory, Prepared};
+    use freefall_app_core::owner::OwnerToken;
+    use freefall_client_core::backend::Input;
+    use freefall_client_core::plan::PlannedEvent;
+    use freefall_client_core::privacy::TargetBinding;
+    use freefall_client_core::protocol::Mode;
+    use freefall_client_core::runner::RunHooks;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The fake backends with an input that counts what it was asked to post.
+    struct Counting {
+        posts: Arc<AtomicUsize>,
+    }
+
+    struct CountInput {
+        inner: Box<dyn Input>,
+        posts: Arc<AtomicUsize>,
+    }
+
+    impl Input for CountInput {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+        fn post(
+            &mut self,
+            events: &[PlannedEvent],
+            mode: Mode,
+            target: Option<TargetBinding>,
+        ) -> Result<&'static str, String> {
+            self.posts.fetch_add(events.len(), Ordering::SeqCst);
+            self.inner.post(events, mode, target)
+        }
+        fn held(&self) -> Vec<String> {
+            self.inner.held()
+        }
+        fn release_all(&mut self) -> Result<Vec<String>, String> {
+            self.inner.release_all()
+        }
+    }
+
+    impl BackendFactory for Counting {
+        fn client_name(&self) -> String {
+            FakeFactory.client_name()
+        }
+        fn label(&self) -> &'static str {
+            "fake"
+        }
+        fn build(&self, mode: Mode, private: Option<&str>) -> Result<Prepared, String> {
+            let mut p = FakeFactory.build(mode, private)?;
+            let posts = self.posts.clone();
+            let inner = std::mem::replace(
+                &mut p.backends.input,
+                Box::new(freefall_client_core::fakes::FakeInput::default()),
+            );
+            p.backends.input = Box::new(CountInput { inner, posts });
+            p.hooks = RunHooks {
+                target: p.hooks.target,
+                user_events: p.hooks.user_events,
+            };
+            Ok(p)
+        }
+        fn list_apps(&self) -> Result<Vec<freefall_app_core::os::AppEntry>, String> {
+            Ok(vec![])
+        }
+    }
+
+    /// The real brain, started the way the app starts it (owner token in its
+    /// environment), with the scripted Demo model.
+    fn owned_brain(py: &str) -> (BrainManager, String) {
+        let mut tries = 0;
+        loop {
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let url = format!("ws://127.0.0.1:{port}/v1/session");
+            let mut m = BrainManager::new(&url).unwrap();
+            let extra = ["--provider".to_string(), "fake:demo".to_string()];
+            let status = m.ensure(Some(std::path::Path::new(py)), || Ok(vec![]), &extra, START_WAIT);
+            tries += 1;
+            if status == BrainStatus::Started {
+                return (m, url);
+            }
+            assert!(tries < 5 && status == BrainStatus::Connected, "{status:?}");
+        }
+    }
+
+    fn run(consent: bool, mode: &str, with_owner: bool) -> (Result<u64, String>, usize, Option<TaskInfo>) {
+        let py = python().unwrap();
+        let (m, url) = owned_brain(&py);
+        let posts = Arc::new(AtomicUsize::new(0));
+        let b = Bridge::new(
+            BridgeConfig {
+                brain_url: url,
+                seconds: 30,
+            },
+            Arc::new(Counting { posts: posts.clone() }),
+            Arc::new(NullSink),
+        );
+        b.set_drive_consent(consent);
+        if with_owner {
+            b.set_owner(m.owner());
+        }
+        let out = match b.ask("show me a dry run", mode, None) {
+            Err(e) => (Err(e.code.to_string()), 0, None),
+            Ok(id) => {
+                let t = finished(&b, id);
+                (Ok(id), posts.load(Ordering::SeqCst), Some(t))
+            }
+        };
+        drop(m);
+        out
+    }
+
+    #[test]
+    fn without_consent_drive_is_refused_and_nothing_is_posted() {
+        if python().is_none() {
+            return;
+        }
+        let (r, posts, _) = run(false, "drive", true);
+        assert_eq!(r.unwrap_err(), "drive_gated");
+        assert_eq!(posts, 0);
+    }
+
+    #[test]
+    fn consent_without_the_brain_the_app_started_is_not_enough() {
+        if python().is_none() {
+            return;
+        }
+        let (r, posts, _) = run(true, "drive", false);
+        assert_eq!(r.unwrap_err(), "drive_owner");
+        assert_eq!(posts, 0);
+    }
+
+    /// The stand-in brain that verifies the owner proof with the brain's own HMAC.
+    fn owner_stand_in(py: &str, token: &OwnerToken) -> super::Server {
+        let mut child = Command::new(py)
+            .args([
+                "-I",
+                std::concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/owner_brain.py"),
+            ])
+            .env("FREEFALL_OWNER_TOKEN", token.expose())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start the owner stand-in");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port = line
+            .trim()
+            .strip_prefix("PORT ")
+            .unwrap_or_else(|| panic!("said {line:?}"))
+            .to_string();
+        super::Server {
+            child,
+            url: format!("ws://127.0.0.1:{port}/v1/session"),
+        }
+    }
+
+    fn drive_run(consent: bool) -> (usize, TaskInfo) {
+        let py = python().unwrap();
+        let token = OwnerToken::new().unwrap();
+        let brain = owner_stand_in(&py, &token);
+        let posts = Arc::new(AtomicUsize::new(0));
+        let b = Bridge::new(
+            BridgeConfig {
+                brain_url: brain.url.clone(),
+                seconds: 30,
+            },
+            Arc::new(Counting { posts: posts.clone() }),
+            Arc::new(NullSink),
+        );
+        b.set_owner(Some(token));
+        b.set_drive_consent(consent);
+        let mode = if consent { "drive" } else { "dry-run" };
+        let id = b.ask("click", mode, None).unwrap();
+        let t = finished(&b, id);
+        (posts.load(Ordering::SeqCst), t)
+    }
+
+    #[test]
+    fn with_consent_and_the_owner_proof_drive_posts_real_input_through_the_backend() {
+        if python().is_none() {
+            return;
+        }
+        let (posts, t) = drive_run(true);
+        assert_eq!(t.state, TaskState::Done, "{t:?}");
+        assert!(
+            posts >= 2,
+            "a click and a key went through the input backend: {posts} {t:?}"
+        );
+    }
+
+    #[test]
+    fn the_same_task_without_drive_posts_nothing() {
+        if python().is_none() {
+            return;
+        }
+        let (posts, t) = drive_run(false);
+        assert_eq!(t.state, TaskState::Done, "{t:?}");
+        assert_eq!(posts, 0);
+    }
+
+    #[test]
+    fn dry_run_still_posts_nothing_even_with_consent() {
+        if python().is_none() {
+            return;
+        }
+        let (_, posts, t) = run(true, "dry-run", true);
+        assert_eq!(t.unwrap().state, TaskState::Done);
+        assert_eq!(posts, 0);
+    }
+
+    #[test]
+    fn a_brain_the_app_started_serves_only_the_app() {
+        let Some(py) = python() else { return };
+        let (m, url) = owned_brain(&py);
+        // A session with no proof (another local program) gets no session at all.
+        let b = bridge(&url, 10);
+        let id = b.ask("show me a dry run", "dry-run", None).unwrap();
+        let t = finished(&b, id);
+        assert_eq!(t.state, TaskState::Failed, "{t:?}");
+        assert!(t.error.unwrap().contains("closed the session"));
+        drop(m);
+    }
+}

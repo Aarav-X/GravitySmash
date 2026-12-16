@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::fakes;
+use crate::owner::OwnerAuth;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
@@ -178,6 +179,8 @@ pub struct UiHooks {
     /// The user's explicit, revocable consent to Drive mode (the app's
     /// Settings). The bare CLIs never set it and still refuse Drive.
     pub drive_consent: bool,
+    /// The owner proof of the brain this app started.
+    pub owner: Option<Box<dyn OwnerAuth>>,
 }
 
 /// [`run_with_output`] with a UI attached.
@@ -216,6 +219,9 @@ pub fn run_with_ui(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.cfg.drive_consent = ui.drive_consent;
+    if let Some(o) = ui.owner {
+        c.set_owner(o);
+    }
     c.set_user_monitor(hooks.user_events);
     if let Some(o) = ui.observer {
         c.set_observer(o);

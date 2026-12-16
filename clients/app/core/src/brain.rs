@@ -17,6 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::keys::Secret;
+use crate::owner::{OwnerToken, TOKEN_ENV};
 
 pub const START_WAIT: Duration = Duration::from_secs(60);
 const KEEP_LINES: usize = 200;
@@ -47,7 +48,13 @@ pub fn find_python(exe: &Path, get: &dyn Fn(&str) -> Option<String>) -> Option<P
 
 /// The brain command on `addr`, with `env` as its provider keys and `extra`
 /// validated arguments (provider, speech model; see `Settings::brain_args`).
-pub fn command(python: &Path, addr: SocketAddr, env: &[(String, Secret)], extra: &[String]) -> Command {
+pub fn command(
+    python: &Path,
+    addr: SocketAddr,
+    env: &[(String, Secret)],
+    extra: &[String],
+    owner: Option<&OwnerToken>,
+) -> Command {
     let mut cmd = Command::new(python);
     // -I: isolated, so user site-packages and PYTHONPATH cannot load code into the brain.
     cmd.args(["-I", "-B", "-m", "freefall.cli", "serve", "--host"])
@@ -55,8 +62,13 @@ pub fn command(python: &Path, addr: SocketAddr, env: &[(String, Secret)], extra:
         .arg("--port")
         .arg(addr.port().to_string())
         .args(extra)
-        .env("FREEFALL_EXIT_WITH_APP", "1")
-        .env_remove("FREEFALL_OWNER_TOKEN");
+        .env("FREEFALL_EXIT_WITH_APP", "1");
+    // The brain this app starts serves this app only, and the proof of this
+    // token is what lets it honour the user's Drive consent. Environment only.
+    match owner {
+        Some(t) => cmd.env(TOKEN_ENV, t.expose()),
+        None => cmd.env_remove(TOKEN_ENV),
+    };
     for (k, v) in env {
         cmd.env(k, v.expose());
     }
@@ -200,6 +212,8 @@ pub struct BrainManager {
     addr: SocketAddr,
     started: Option<StartedBrain>,
     last_error: Option<String>,
+    /// The token of the brain this app started, None for a brain someone else runs.
+    owner: Option<OwnerToken>,
 }
 
 impl BrainManager {
@@ -210,7 +224,13 @@ impl BrainManager {
             addr,
             started: None,
             last_error: None,
+            owner: None,
         })
+    }
+
+    /// The owner token, while the brain this app started is the one answering.
+    pub fn owner(&self) -> Option<OwnerToken> {
+        self.started.as_ref().and(self.owner.clone())
     }
 
     pub fn url(&self) -> &str {
@@ -248,9 +268,14 @@ impl BrainManager {
             Ok(e) => e,
             Err(e) => return self.down(&format!("cannot read the stored keys: {e}")),
         };
-        match StartedBrain::start(command(python, self.addr, &env, extra), self.addr, wait) {
+        let token = match OwnerToken::new() {
+            Ok(t) => t,
+            Err(e) => return self.down(&e),
+        };
+        match StartedBrain::start(command(python, self.addr, &env, extra, Some(&token)), self.addr, wait) {
             Ok(b) => {
                 self.started = Some(b);
+                self.owner = Some(token);
                 self.last_error = None;
                 BrainStatus::Started
             }
@@ -289,6 +314,7 @@ impl BrainManager {
     /// Stop the brain this app started. A brain the user started is left alone.
     pub fn shutdown(&mut self) {
         self.started = None; // Drop stops it
+        self.owner = None;
     }
 }
 
@@ -329,7 +355,7 @@ mod tests {
     fn the_command_is_loopback_isolated_and_carries_keys_only_as_env() {
         let addr: SocketAddr = "127.0.0.1:8799".parse().unwrap();
         let env = vec![("OPENAI_API_KEY".to_string(), Secret::new("<KEY>"))];
-        let cmd = command(Path::new("python"), addr, &env, &[]);
+        let cmd = command(Path::new("python"), addr, &env, &[], None);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(
             args,
@@ -349,7 +375,21 @@ mod tests {
         let envs: Vec<_> = cmd.get_envs().collect();
         assert!(envs.contains(&("OPENAI_API_KEY".as_ref(), Some("<KEY>".as_ref()))));
         assert!(envs.contains(&("FREEFALL_EXIT_WITH_APP".as_ref(), Some("1".as_ref()))));
-        assert!(envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)));
+        assert!(
+            envs.contains(&("FREEFALL_OWNER_TOKEN".as_ref(), None)),
+            "no token unless this app owns the brain"
+        );
+        let t = OwnerToken::from_string("<TOKEN>");
+        let cmd = command(Path::new("python"), addr, &env, &[], Some(&t));
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(
+            !args.iter().any(|a| a.contains("TOKEN")),
+            "the token is never an argument"
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|e| e == ("FREEFALL_OWNER_TOKEN".as_ref(), Some("<TOKEN>".as_ref())))
+        );
     }
 
     #[test]
@@ -386,7 +426,7 @@ mod tests {
     #[test]
     fn a_missing_program_names_only_the_program() {
         let env = vec![("OPENAI_API_KEY".to_string(), Secret::new("<KEY>"))];
-        let cmd = command(Path::new("freefall-no-such-python"), free_addr(), &env, &[]);
+        let cmd = command(Path::new("freefall-no-such-python"), free_addr(), &env, &[], None);
         let err = StartedBrain::start(cmd, free_addr(), START_WAIT).err().unwrap();
         assert!(
             err.starts_with("cannot start the brain (freefall-no-such-python):"),

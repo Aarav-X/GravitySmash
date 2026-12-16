@@ -242,5 +242,6 @@
   "drive.cancel": "Keep it off",
   "drive.revoke": "Turn Drive mode off",
   "drive.on": "Drive mode is allowed.",
-  "drive.off": "Drive mode is off."
+  "drive.off": "Drive mode is off.",
+  "error.drive_owner": "Drive mode needs the brain Freefall started itself. Turn on Start the brain automatically in Settings."
 }

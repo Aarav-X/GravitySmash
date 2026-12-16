@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::owner::OwnerAuth;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
@@ -121,6 +122,8 @@ pub struct Client<T: Transport> {
     answers: Option<AnswerSource>,
     /// Confirmations waiting for the user (policy Ask), with their deadline.
     pending: Vec<(String, Instant)>,
+    /// Proves this app started the brain (only then may the brain allow Drive).
+    owner: Option<Box<dyn OwnerAuth>>,
     /// Push-to-talk audio from the app (voice sessions).
     audio: Option<AudioSource>,
     audio_seq: u32,
@@ -158,6 +161,7 @@ impl<T: Transport> Client<T> {
             observer: None,
             answers: None,
             pending: Vec::new(),
+            owner: None,
             audio: None,
             audio_seq: 0,
             audio_error: None,
@@ -218,11 +222,26 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            owner_nonce: None,
+            owner_proof: None,
         };
+        let mut create = create;
+        let nonce = self.owner.as_mut().map(|o| o.nonce());
+        if let (Some(o), Some(n)) = (self.owner.as_ref(), nonce.as_ref()) {
+            create.owner_proof = Some(o.app_proof(n));
+            create.owner_nonce = Some(n.clone());
+        }
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+                // A brain that cannot prove it holds the token is not the one this app
+                // started: nothing is sent to it.
+                if let (Some(o), Some(n)) = (self.owner.as_ref(), nonce.as_ref())
+                    && !c.owner_proof.as_deref().is_some_and(|p| o.brain_proof_ok(n, p))
+                {
+                    return Err("the brain did not prove it is the one this app started".into());
+                }
                 return Ok(c);
             }
         }
@@ -450,6 +469,11 @@ impl<T: Transport> Client<T> {
     /// Where the user's answers to confirmations (policy Ask) come from.
     pub fn set_answer_source(&mut self, source: AnswerSource) {
         self.answers = Some(source);
+    }
+
+    /// Present the owner proof in `session.create` and require the brain's.
+    pub fn set_owner(&mut self, owner: Box<dyn OwnerAuth>) {
+        self.owner = Some(owner);
     }
 
     /// Where push-to-talk audio comes from (a voice session).

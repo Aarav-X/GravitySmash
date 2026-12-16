@@ -22,6 +22,7 @@ use serde::Serialize;
 
 use crate::os::{AppEntry, BackendFactory};
 use crate::overlay::OverlayModel;
+use crate::owner::{OwnerToken, TokenAuth};
 
 pub const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
 const MAX_LINES: usize = 500;
@@ -105,6 +106,8 @@ struct Shared {
     voice: bool,
     /// The user allowed Drive mode (Settings). Off by default and revocable.
     drive_consent: bool,
+    /// The token of the brain this app started (None: someone else's brain).
+    owner: Option<OwnerToken>,
 }
 
 #[derive(Clone)]
@@ -130,6 +133,7 @@ impl Bridge {
                 audio: Vec::new(),
                 voice: false,
                 drive_consent: false,
+                owner: None,
             })),
         }
     }
@@ -153,6 +157,13 @@ impl Bridge {
         if let Some(flag) = stop {
             flag.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// The owner token of the brain this app started. Sessions present its
+    /// proof; Drive mode needs it (the brain honours Drive consent only from
+    /// the app that started it).
+    pub fn set_owner(&self, token: Option<OwnerToken>) {
+        self.shared.lock().unwrap().owner = token;
     }
 
     pub fn overlay(&self) -> OverlayModel {
@@ -218,8 +229,14 @@ impl Bridge {
             return Err(AppError::with("generic", "request too long"));
         }
         let mode = Mode::parse(mode).ok_or_else(|| AppError::with("generic", "unknown mode"))?;
-        if mode == Mode::Drive && !self.shared.lock().unwrap().drive_consent {
-            return Err(AppError::new("drive_gated"));
+        if mode == Mode::Drive {
+            let s = self.shared.lock().unwrap();
+            if !s.drive_consent {
+                return Err(AppError::new("drive_gated"));
+            }
+            if s.owner.is_none() {
+                return Err(AppError::new("drive_owner"));
+            }
         }
         let (id, stop) = {
             let mut s = self.shared.lock().unwrap();
@@ -372,6 +389,13 @@ impl Bridge {
                 std::mem::take(&mut answers.shared.lock().unwrap().answers)
             })),
             drive_consent: mode == Mode::Drive && self.shared.lock().unwrap().drive_consent,
+            owner: self
+                .shared
+                .lock()
+                .unwrap()
+                .owner
+                .clone()
+                .map(|t| Box::new(TokenAuth(t)) as Box<dyn freefall_client_core::owner::OwnerAuth>),
             audio: text.is_none().then(|| {
                 let audio = self.clone();
                 Box::new(move || std::mem::take(&mut audio.shared.lock().unwrap().audio)) as _
@@ -453,6 +477,12 @@ mod tests {
         let (b, _) = bridge("ws://127.0.0.1:1/v1/session");
         assert_eq!(b.ask("do it", "drive", None).unwrap_err().code, "drive_gated");
         b.set_drive_consent(true);
+        assert_eq!(
+            b.ask("do it", "drive", None).unwrap_err().code,
+            "drive_owner",
+            "the brain honours Drive only from the app that started it"
+        );
+        b.set_owner(Some(OwnerToken::from_string("t")));
         let id = b.ask("do it", "drive", None).unwrap();
         wait_not_running(&b, id);
         b.set_drive_consent(false);

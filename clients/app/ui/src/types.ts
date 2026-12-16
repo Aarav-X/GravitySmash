@@ -29,7 +29,7 @@ export interface Boot {
 
 /** A refusal from the Rust side: a stable code the UI translates. */
 export interface AppError {
-  code: 'drive_gated' | 'busy' | 'empty' | 'backend' | 'brain' | 'generic' | 'pick_app' | 'no_apps' | 'consent' | 'mic'
+  code: 'drive_gated' | 'busy' | 'empty' | 'backend' | 'brain' | 'generic' | 'pick_app' | 'no_apps' | 'consent' | 'mic' | 'drive_owner'
   detail: string | null
 }
 

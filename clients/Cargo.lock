@@ -1371,9 +1371,12 @@ dependencies = [
  "freefall-client-core",
  "freefall-linux",
  "freefall-windows",
+ "getrandom 0.2.17",
+ "hmac",
  "keyring",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tts",
  "zbus 5.13.2",
 ]

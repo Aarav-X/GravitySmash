@@ -273,7 +273,9 @@ fn key_remove(app: State<'_, Arc<App>>, name: String) -> Result<(), String> {
 fn ensure_brain(app: &App, start: bool) -> BrainStatus {
     let mut brain = app.brain.lock().unwrap();
     if !start {
-        return brain.status();
+        let status = brain.status();
+        app.bridge.set_owner(brain.owner());
+        return status;
     }
     let exe = std::env::current_exe().unwrap_or_default();
     let python = brain::find_python(&exe, &|k| std::env::var(k).ok());
@@ -286,7 +288,10 @@ fn ensure_brain(app: &App, start: bool) -> BrainStatus {
         Ok(a) => a,
         Err(e) => return BrainStatus::Disconnected { detail: e },
     };
-    brain.ensure(python.as_deref(), || keys.brain_env(), &extra, brain::START_WAIT)
+    let status = brain.ensure(python.as_deref(), || keys.brain_env(), &extra, brain::START_WAIT);
+    // Sessions present this brain's owner proof; Drive needs it.
+    app.bridge.set_owner(brain.owner());
+    status
 }
 
 fn show_popover(app: &AppHandle) {

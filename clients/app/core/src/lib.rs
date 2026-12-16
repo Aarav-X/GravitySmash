@@ -24,6 +24,7 @@ pub mod models;
 pub mod onboarding;
 pub mod os;
 pub mod overlay;
+pub mod owner;
 pub mod permissions;
 pub mod settings;
 pub mod speech;
