@@ -5,10 +5,11 @@ import SwiftUI
 /// The model as a menu of priced models that can see the screen (setup and
 /// Settings), over `ModelCatalog`. "Type another model id…" reveals the
 /// host's typed field; picking a listed model hides it again. Hosts only use
-/// it for a provider with catalog entries, and dress the control and the
-/// field in their own style and accessibility labels.
+/// it for a provider with catalog entries (`ModelEntries` hands them over),
+/// and dress the control and the field in their own style and accessibility labels.
 struct ModelMenu<Control: View, Field: View>: View {
     let provider: String
+    let entries: [ModelCatalog.Entry]
     @Binding var model: String
     /// After a listed model replaced the current one: a running brain picks it up.
     let picked: () -> Void
@@ -19,9 +20,10 @@ struct ModelMenu<Control: View, Field: View>: View {
     @ViewState private var typing = false
     @FocusState private var fieldFocused: Bool
 
-    init(provider: String, model: Binding<String>, picked: @escaping () -> Void,
+    init(provider: String, entries: [ModelCatalog.Entry], model: Binding<String>, picked: @escaping () -> Void,
          @ViewBuilder control: @escaping (ModelPopUp) -> Control, @ViewBuilder field: @escaping () -> Field) {
         self.provider = provider
+        self.entries = entries
         _model = model
         self.picked = picked
         self.control = control
@@ -30,8 +32,7 @@ struct ModelMenu<Control: View, Field: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            control(ModelPopUp(entries: ModelCatalog.entries(for: provider),
-                               current: ModelCatalog.current(provider: provider, model: model),
+            control(ModelPopUp(entries: entries, current: ModelCatalog.current(in: entries, model: model),
                                pick: choose, typeAnother: reveal))
             if typing { field().focused($fieldFocused) }
         }
@@ -48,6 +49,54 @@ struct ModelMenu<Control: View, Field: View>: View {
     func reveal() {
         typing = true
         DispatchQueue.main.async { fieldFocused = true }
+    }
+}
+
+/// Hands a host the menu's models for a provider: the catalog's, or for
+/// Local the vision models Ollama has installed on this Mac. Ollama is asked
+/// only while Local is picked and this view shows, and only the server the
+/// brain uses; until it answers, or when it never does, the default alone.
+struct ModelEntries<Content: View>: View {
+    let provider: String
+    /// The brain's Ollama base URL (`AppState.localBaseURL`); nil is Ollama's default.
+    let localBaseURL: String?
+    /// False for static renders: nothing is asked.
+    var discover = true
+    @ViewBuilder let content: ([ModelCatalog.Entry]) -> Content
+    @ViewState private var local: [ModelCatalog.Entry]?
+    @Environment(\.localModelsPreview) private var preview
+
+    var body: some View {
+        content(ModelCatalog.entries(for: provider, local: preview ?? local))
+            .task(id: "\(provider)|\(localBaseURL ?? "")") {
+                guard discover, preview == nil, provider == ModelCatalog.localProvider else { return }
+                let found = await OllamaModels.discover(baseURL: localBaseURL, send: Self.send)
+                if !Task.isCancelled { local = found }
+            }
+    }
+
+    /// Ollama's network: an ephemeral session (no cookies, no cache); the
+    /// body of a 2xx answer, else nil.
+    static func send(_ request: URLRequest) async -> Data? {
+        var request = request
+        request.timeoutInterval = 2
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, response) = try? await session.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return nil }
+        return data
+    }
+}
+
+/// Stands in for what Ollama would report, in renders: no server is asked.
+struct LocalModelsPreviewKey: EnvironmentKey {
+    static let defaultValue: [ModelCatalog.Entry]? = nil
+}
+
+extension EnvironmentValues {
+    var localModelsPreview: [ModelCatalog.Entry]? {
+        get { self[LocalModelsPreviewKey.self] }
+        set { self[LocalModelsPreviewKey.self] = newValue }
     }
 }
 
@@ -95,7 +144,7 @@ struct ModelPopUp: NSViewRepresentable {
         let c = context.coordinator
         c.pick = pick
         c.typeAnother = typeAnother
-        let key = entries.map(\.id) + [current.id]
+        let key = entries.flatMap { [$0.id, $0.price, $0.tag ?? ""] } + [current.id]
         if key != c.built {
             c.built = key
             let (menu, selected) = Self.menu(entries: entries, current: current, target: c)
@@ -163,13 +212,18 @@ struct ModelPopUp: NSViewRepresentable {
 /// The open menu drawn in SwiftUI, for PNGs only: ImageRenderer cannot
 /// capture a pop-up while it is open. Same rows, same order, same words.
 struct ModelMenuPreview: View {
-    let provider: String
+    let entries: [ModelCatalog.Entry]
     let model: String
 
+    init(provider: String, model: String, local: [ModelCatalog.Entry]? = nil) {
+        entries = ModelCatalog.entries(for: provider, local: local)
+        self.model = model
+    }
+
     var body: some View {
-        let current = ModelCatalog.current(provider: provider, model: model)
+        let current = ModelCatalog.current(in: entries, model: model)
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(ModelCatalog.entries(for: provider)) { e in
+            ForEach(entries) { e in
                 row(checked: e.id == current.id) {
                     HStack(spacing: 6) {
                         Text(e.name).font(.system(size: 13, weight: .semibold))

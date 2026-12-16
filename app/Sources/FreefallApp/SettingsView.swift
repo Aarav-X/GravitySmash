@@ -185,18 +185,23 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    if ModelCatalog.entries(for: state.provider).isEmpty {
-                        modelField.frame(width: 130)
-                    } else {
-                        let current = ModelCatalog.current(provider: state.provider, model: state.model)
-                        // As the field's Return: a running brain picks up a new pick.
-                        ModelMenu(provider: state.provider, model: $state.model, picked: { state.applyBrainSettings() }) {
-                            $0.frame(width: 200)
-                                .accessibilityLabel("Model")
-                                .accessibilityValue([current.title, current.price].compactMap { $0 }.joined(separator: ", "))
-                                .accessibilityHint("Models that can see your screen, with their price. The first is the best value.")
-                        } field: {
-                            modelField.frame(width: 200)
+                    ModelEntries(provider: state.provider, localBaseURL: state.localBaseURL) { entries in
+                        if entries.isEmpty {
+                            modelField.frame(width: 130)
+                        } else {
+                            let current = ModelCatalog.current(in: entries, model: state.model)
+                            // As the field's Return: a running brain picks up a new pick.
+                            ModelMenu(provider: state.provider, entries: entries, model: $state.model,
+                                      picked: { state.applyBrainSettings() }) {
+                                $0.frame(width: 200)
+                                    .accessibilityLabel("Model")
+                                    .accessibilityValue([current.title, current.price].compactMap { $0 }.joined(separator: ", "))
+                                    .accessibilityHint(state.provider == ModelCatalog.localProvider
+                                        ? "Models installed in Ollama on this Mac that can see your screen. They are free."
+                                        : "Models that can see your screen, with their price. The first is the best value.")
+                            } field: {
+                                modelField.frame(width: 200)
+                            }
                         }
                     }
                 }

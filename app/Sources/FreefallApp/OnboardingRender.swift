@@ -19,6 +19,8 @@ enum OnboardingRender {
         var speech: SpeechInstall = OnboardingRender.speech()
         var keyCheck: KeyCheckPhase = .idle
         var manualOpen: Bool?
+        /// What Ollama reports for Local; nil = no answer (the default alone).
+        var local: [ModelCatalog.Entry]?
         var setup: (AppState) -> Void = { _ in }
     }
 
@@ -72,6 +74,9 @@ enum OnboardingRender {
             s.provider = "OpenRouter"
             s.model = "x-ai/grok-5"
         },
+        // Every provider's priced menu, closed; Local with what Ollama reports, and with no answer.
+        provider("OpenAI"), provider("Anthropic"), provider("Gemini"), provider("DeepSeek"),
+        provider("Local", local: localFound), provider("Local", suffix: "-no-answer"),
         Shot(name: "1-agent-checking", step: .agent) { s in
             s.agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
         },
@@ -91,6 +96,18 @@ enum OnboardingRender {
         Shot(name: "4-practice-typing", step: .practice, guide: .typing),
         Shot(name: "4-practice-done", step: .practice, guide: .done),
     ]
+
+    /// Vision models a Mac might have pulled, as Ollama would report them.
+    static let localFound = OllamaModels.entries(vision: ["gemma4:26b", "qwen2.5vl:7b", "gemma3:4b"])
+
+    /// The agent page with a manual provider picked on its default model, no key saved.
+    static func provider(_ name: String, suffix: String = "", local: [ModelCatalog.Entry]? = nil) -> Shot {
+        Shot(name: "1-agent-\(name.lowercased())\(suffix)", step: .agent, local: local) { s in
+            s.agentAccounts = accounts([])
+            s.provider = name
+            s.model = BrainLaunch.provider(named: name).defaultModel
+        }
+    }
 
     /// A fresh state shaped like a first launch: OpenAI picked, no key, Live
     /// off, consent given (so the later steps show their normal state).
@@ -136,6 +153,7 @@ enum OnboardingRender {
                                           previewGrants: shot.grants, speechPreview: shot.speech,
                                           keyCheck: shot.keyCheck, manualOpen: shot.manualOpen)
                     .environment(\.onboardingStatic, true)
+                    .environment(\.localModelsPreview, shot.local)
                     .environment(\.colorScheme, scheme)
                 let r = ImageRenderer(content: view)
                 r.scale = 2
@@ -145,12 +163,23 @@ enum OnboardingRender {
             }
         }
         // The model menu's rows, open, as a static list (a pop-up cannot be captured while open).
-        let openRouter = BrainLaunch.provider(named: "OpenRouter").defaultModel
-        for (name, model) in [("1-agent-model-menu", openRouter), ("1-agent-model-menu-saved-id", "x-ai/grok-5")] {
+        func first(_ p: String) -> String { BrainLaunch.provider(named: p).defaultModel }
+        let menus: [(name: String, provider: String, model: String, local: [ModelCatalog.Entry]?)] = [
+            ("1-agent-model-menu", "OpenRouter", first("OpenRouter"), nil),
+            ("1-agent-model-menu-saved-id", "OpenRouter", "x-ai/grok-5", nil),
+            ("1-agent-model-menu-openai", "OpenAI", first("OpenAI"), nil),
+            ("1-agent-model-menu-anthropic", "Anthropic", first("Anthropic"), nil),
+            ("1-agent-model-menu-gemini", "Gemini", first("Gemini"), nil),
+            ("1-agent-model-menu-deepseek", "DeepSeek", first("DeepSeek"), nil),
+            ("1-agent-model-menu-local", "Local", first("Local"), localFound),
+            ("1-agent-model-menu-local-no-answer", "Local", first("Local"), nil),
+            ("1-agent-model-menu-local-saved-id", "Local", "llava:13b", localFound),
+        ]
+        for (name, provider, model, local) in menus {
             for scheme in [ColorScheme.light, .dark] {
                 let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                 app.appearance = appearance
-                let r = ImageRenderer(content: ModelMenuPreview(provider: "OpenRouter", model: model)
+                let r = ImageRenderer(content: ModelMenuPreview(provider: provider, model: model, local: local)
                     .environment(\.colorScheme, scheme))
                 r.scale = 2
                 var image: CGImage?

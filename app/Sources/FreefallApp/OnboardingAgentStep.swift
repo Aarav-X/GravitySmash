@@ -251,16 +251,29 @@ extension OnboardingView {
         }
     }
 
-    /// A menu of priced models when the provider has a catalog, else the typed id.
-    @ViewBuilder var modelRow: some View {
-        if ModelCatalog.entries(for: state.provider).isEmpty {
+    /// A menu of priced models when the provider has a catalog (Local: the
+    /// vision models Ollama has installed), else the typed id.
+    var modelRow: some View {
+        ModelEntries(provider: state.provider, localBaseURL: state.localBaseURL, discover: !isStatic) { entries in
+            modelRow(entries)
+        }
+    }
+
+    static func modelHint(provider: String) -> String {
+        provider == ModelCatalog.localProvider
+            ? "Models installed in Ollama on this Mac that can see your screen. They are free."
+            : "Models from \(provider) that can see your screen, with their price. The first is the best value."
+    }
+
+    @ViewBuilder func modelRow(_ entries: [ModelCatalog.Entry]) -> some View {
+        if entries.isEmpty {
             HStack(spacing: 10) {
                 Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
                 modelField()
             }
         } else {
-            let current = ModelCatalog.current(provider: state.provider, model: state.model)
-            let hint = "Models from \(chosen.name) that can see your screen, with their price. The first is the best value."
+            let current = ModelCatalog.current(in: entries, model: state.model)
+            let hint = Self.modelHint(provider: chosen.name)
             let value = [current.title, current.price].compactMap { $0 }.joined(separator: ", ")
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
@@ -269,7 +282,8 @@ extension OnboardingView {
                         .obControl("Model", hint: hint, value: value)
                 } else {
                     // As the typed field: a running brain picks up a new pick.
-                    ModelMenu(provider: state.provider, model: $state.model, picked: { state.applyBrainSettings() }) {
+                    ModelMenu(provider: state.provider, entries: entries, model: $state.model,
+                              picked: { state.applyBrainSettings() }) {
                         $0.frame(width: 220).obControl("Model", hint: hint, value: value)
                     } field: {
                         modelField(hint: "Any model id from \(chosen.name). Return applies it.")
