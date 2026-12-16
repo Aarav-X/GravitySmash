@@ -118,6 +118,16 @@ impl FrameSlot {
         self.changed.notify_all();
     }
 
+    /// Dimensions of the newest frame without cloning its pixel buffer, or the
+    /// terminal stream error if the stream failed.
+    pub fn latest_size(&self) -> Result<Option<[u32; 2]>, String> {
+        let s = self.state.lock().map_err(|_| "frame slot poisoned".to_string())?;
+        if let Some(err) = &s.error {
+            return Err(err.clone());
+        }
+        Ok(s.frame.as_ref().map(|f| [f.width, f.height]))
+    }
+
     /// A copy of the newest frame, or the terminal stream error if the stream failed.
     pub fn latest(&self) -> Result<Option<RawFrame>, String> {
         let s = self.state.lock().map_err(|_| "frame slot poisoned".to_string())?;
@@ -183,6 +193,7 @@ mod tests {
         let got = slot.wait_frame(Duration::from_secs(5)).unwrap();
         assert_eq!(got, sample_frame(2, 1));
         assert_eq!(slot.latest().unwrap(), Some(sample_frame(2, 1)));
+        assert_eq!(slot.latest_size().unwrap(), Some([2, 1]));
         t.join().unwrap();
     }
 
@@ -254,6 +265,7 @@ mod tests {
         slot.fail("compositor ended stream");
         slot.fail("loop ended");
         assert_eq!(slot.latest().unwrap_err(), "compositor ended stream");
+        assert_eq!(slot.latest_size().unwrap_err(), "compositor ended stream");
         assert_eq!(slot.wait_frame(Duration::ZERO).unwrap_err(), "compositor ended stream");
     }
 }
