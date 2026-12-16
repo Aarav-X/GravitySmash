@@ -358,16 +358,17 @@ def test_planner_point_line_runs_pointer_lines_through_the_gate():
 
 def test_done_waits_for_a_click_inside_a_point_line():
     pointer = ScriptedPointer(["click 200 150"])
-    brain, _, _ = brain_with(pointer, 'point "Click Search"\ndone "ok"\n')
+    brain, _, provider = brain_with(pointer, ['point "Click Search"\ndone "ok"\n', 'done "checked"\n'])
     brain.cfg.dry_run = False
     brain.ring.wait_change_after = AsyncMock(return_value=None)
 
     result = asyncio.run(brain.run("search"))
 
-    assert result.status == "done" and result.verified_p == 0.9
+    assert result.status == "done" and result.summary == "checked"
+    assert "No visible screen change" in provider.calls[1]["messages"][1].content
     assert result.timings[0].command == "click 200 150  [point 1]"
     brain.ring.wait_change_after.assert_awaited_once_with(
-        result.timings[0].dispatched_t, brain.cfg.app_response_timeout_s
+        result.timings[0].dispatched_t, brain.cfg.app_response_timeout_s, client_t=None
     )
 
 
