@@ -699,6 +699,10 @@ async def bench_live(args, cfg: Config) -> int:
                     break
                 if i < args.runs or index + 1 < len(combinations):
                     await asyncio.sleep(args.pause)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        if results:
+            _write_report(out_dir / "partial-results.json", results)
+        raise
     finally:
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
         bench.server.close()

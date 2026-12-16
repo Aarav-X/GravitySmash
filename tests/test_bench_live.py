@@ -289,6 +289,13 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
     ]
     assert len(data["runs"]) == 4 and {r["client"] for r in data["runs"]} == {"headless", "overlay"}
 
+    pause.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(bench_live.bench_live(args, Config()))
+    partial = json.loads((tmp_path / "partial-results.json").read_text())
+    assert partial["runs"] == data["runs"][:1]
+    assert json.loads((tmp_path / "results.json").read_text()) == data
+
 
 def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
     from freefall.cli import build_parser
