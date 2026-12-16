@@ -22,7 +22,7 @@ from freefall import update  # noqa: E402
 from freefall.cli import build_parser, main  # noqa: E402
 from freefall.update import Feed, UpdateError  # noqa: E402
 
-DMG = b"fake dmg bytes " * 1000
+SETUP = b"fake setup bytes " * 1000
 
 
 @pytest.fixture
@@ -51,35 +51,34 @@ def feed(gh, keys) -> Feed:
 
 
 def release(feed_dir, version, priv, **kw):
-    return write_release(feed_dir, version, {"macos-arm64": DMG}, priv, **kw)
+    return write_release(feed_dir, version, {"windows-x64": SETUP}, priv, **kw)
 
 
 # ---------------------------------------------------------------- choosing
 def test_newer_release_found(gh, feed_dir, key):
     priv, keys = key
     release(feed_dir, "0.2.0", priv)
-    release(feed_dir, "0.3.0", priv, team_id="ABCDE12345")
-    out = update.check("0.2.0", "macos-arm64", feed(gh, keys))
+    release(feed_dir, "0.3.0", priv)
+    out = update.check("0.2.0", "windows-x64", feed(gh, keys))
     assert out["status"] == "available"
     assert out["version"] == "0.3.0" and out["tag"] == "v0.3.0"
     assert out["asset"] == {
-        "name": "Freefall-macOS.dmg",
-        "size": len(DMG),
-        "sha256": hashlib.sha256(DMG).hexdigest(),
-        "team_id": "ABCDE12345",
+        "name": "Freefall-windows-x64-setup.exe",
+        "size": len(SETUP),
+        "sha256": hashlib.sha256(SETUP).hexdigest(),
         "publisher": None,
     }
     assert out["notes_url"].endswith("/releases/tag/v0.3.0")
 
 
-def test_windows_on_arm_gets_the_arm64_msi(gh, feed_dir, key):
+def test_windows_on_arm_gets_the_arm64_setup(gh, feed_dir, key):
     # A release with both Windows builds: each PC gets its own.
     priv, keys = key
-    x64, arm64 = b"x64 msi " * 500, b"arm64 msi " * 500
+    x64, arm64 = b"x64 setup " * 500, b"arm64 setup " * 500
     write_release(feed_dir, "0.3.0", {"windows-x64": x64, "windows-arm64": arm64}, priv)
     for platform, data, name in (
-        ("windows-arm64", arm64, "Freefall-windows-arm64.msi"),
-        ("windows-x64", x64, "Freefall-windows-x64.msi"),
+        ("windows-arm64", arm64, "Freefall-windows-arm64-setup.exe"),
+        ("windows-x64", x64, "Freefall-windows-x64-setup.exe"),
     ):
         out = update.check("0.2.0", platform, feed(gh, keys))
         assert out["status"] == "available"
@@ -91,14 +90,14 @@ def test_windows_on_arm_gets_the_arm64_msi(gh, feed_dir, key):
 def test_draft_and_prerelease_ignored(gh, feed_dir, key, kw):
     priv, keys = key
     release(feed_dir, "0.9.0", priv, **kw)
-    assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["status"] == "up_to_date"
+    assert update.check("0.2.0", "windows-x64", feed(gh, keys))["status"] == "up_to_date"
 
 
 @pytest.mark.parametrize("version", ["0.2.0", "0.1.9", "0.0.1"])
 def test_same_and_older_ignored(gh, feed_dir, key, version):
     priv, keys = key
     release(feed_dir, version, priv)
-    assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["status"] == "up_to_date"
+    assert update.check("0.2.0", "windows-x64", feed(gh, keys))["status"] == "up_to_date"
 
 
 def test_newest_of_several_picked_and_bad_tags_skipped(gh, feed_dir, key):
@@ -116,17 +115,17 @@ def test_newest_of_several_picked_and_bad_tags_skipped(gh, feed_dir, key):
     )
     listing.append({"tag_name": "v8.0.0", "draft": False, "prerelease": False, "assets": []})  # no manifest
     (feed_dir / "releases.json").write_text(json.dumps(listing))
-    assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["version"] == "0.10.0"
+    assert update.check("0.2.0", "windows-x64", feed(gh, keys))["version"] == "0.10.0"
 
 
 def test_signed_manifest_cannot_downgrade(gh, feed_dir, key):
     """A release tagged newer whose signed manifest names an older version."""
     priv, keys = key
-    old = (json.dumps(manifest_for("0.1.0", {"macos-arm64": DMG})) + "\n").encode()
+    old = (json.dumps(manifest_for("0.1.0", {"windows-x64": SETUP})) + "\n").encode()
     d = release(feed_dir, "0.3.0", priv, manifest=old)
     assert d.exists()
     with pytest.raises(UpdateError, match="v0.1.0, not v0.3.0"):
-        update.check("0.2.0", "macos-arm64", feed(gh, keys))
+        update.check("0.2.0", "windows-x64", feed(gh, keys))
 
 
 def test_no_build_for_platform(gh, feed_dir, key):
@@ -141,16 +140,16 @@ def test_invalid_signature_refused(gh, feed_dir, key):
     priv, keys = key
     release(feed_dir, "0.3.0", priv, signature=b"bm90IGEgc2lnbmF0dXJl\n")
     with pytest.raises(UpdateError, match="signature is not readable"):
-        update.check("0.2.0", "macos-arm64", feed(gh, keys))
+        update.check("0.2.0", "windows-x64", feed(gh, keys))
 
 
 def test_tampered_manifest_refused(gh, feed_dir, key):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
     m = (d / "freefall-update.json").read_bytes()
-    (d / "freefall-update.json").write_bytes(m.replace(hashlib.sha256(DMG).hexdigest().encode(), b"0" * 64))
+    (d / "freefall-update.json").write_bytes(m.replace(hashlib.sha256(SETUP).hexdigest().encode(), b"0" * 64))
     with pytest.raises(UpdateError, match="not signed by Freefall"):
-        update.check("0.2.0", "macos-arm64", feed(gh, keys))
+        update.check("0.2.0", "windows-x64", feed(gh, keys))
 
 
 def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
@@ -160,7 +159,7 @@ def test_wrong_key_refused(gh, feed_dir, key, tmp_path):
     other.write_text(keys_json(other_pub))
     release(feed_dir, "0.3.0", priv)
     with pytest.raises(UpdateError, match="not signed by Freefall"):
-        update.check("0.2.0", "macos-arm64", feed(gh, other))
+        update.check("0.2.0", "windows-x64", feed(gh, other))
 
 
 def test_rotated_keys_any_listed_key_verifies(gh, feed_dir, tmp_path):
@@ -169,7 +168,7 @@ def test_rotated_keys_any_listed_key_verifies(gh, feed_dir, tmp_path):
     keys = tmp_path / "k.json"
     keys.write_text(keys_json(new_pub, old_pub))
     release(feed_dir, "0.3.0", old_priv)
-    assert update.check("0.2.0", "macos-arm64", feed(gh, keys))["status"] == "available"
+    assert update.check("0.2.0", "windows-x64", feed(gh, keys))["status"] == "available"
 
 
 @pytest.mark.parametrize("content", [None, json.dumps({"schema": 1, "keys": []})])
@@ -179,11 +178,11 @@ def test_empty_or_missing_key_list_means_no_verified_updates_and_no_request(gh, 
     keys = tmp_path / "none.json"
     if content is not None:
         keys.write_text(content)
-    out = update.check("0.2.0", "macos-arm64", feed(gh, keys))
+    out = update.check("0.2.0", "windows-x64", feed(gh, keys))
     assert out["status"] == "no_key"
     assert gh.requests == []  # nothing could be verified, so nothing was asked
     with pytest.raises(UpdateError, match="no update key"):
-        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
+        update.download("0.2.0", tmp_path / "dl", "windows-x64", feed(gh, keys))
 
 
 def test_shipped_key_file_is_valid():
@@ -199,7 +198,7 @@ def test_damaged_key_file_refused(tmp_path):
 
 # ----------------------------------------------------------------- manifest
 def _m(**changes):
-    m = manifest_for("0.3.0", {"macos-arm64": DMG})
+    m = manifest_for("0.3.0", {"windows-x64": SETUP})
     m.update(changes)
     return json.dumps(m).encode()
 
@@ -211,10 +210,10 @@ def _m(**changes):
         _m(version="0.3"),
         _m(tag="v0.3.1"),
         _m(extra=1),
-        _m(assets={"macos-arm64": {"name": "../x.dmg", "sha256": "0" * 64, "size": 1, "team_id": None}}),
-        _m(assets={"macos-arm64": {"name": "a.dmg", "sha256": "0" * 64, "size": 1, "team_id": None, "url": "x"}}),
-        _m(assets={"macos-arm64": {"name": "a.dmg", "sha256": "0" * 64, "size": 0, "team_id": None}}),
-        _m(assets={"macos-arm64": {"name": "a.dmg", "sha256": "0" * 64, "size": 1, "team_id": "bad"}}),
+        _m(assets={"windows-x64": {"name": "../x.exe", "sha256": "0" * 64, "size": 1, "publisher": None}}),
+        _m(assets={"windows-x64": {"name": "a.exe", "sha256": "0" * 64, "size": 1, "publisher": None, "url": "x"}}),
+        _m(assets={"windows-x64": {"name": "a.exe", "sha256": "0" * 64, "size": 0, "publisher": None}}),
+        _m(assets={"windows-x64": {"name": "a.exe", "sha256": "0" * 64, "size": 1, "publisher": ""}}),
         _m(assets={"plan9": {"name": "a", "sha256": "0" * 64, "size": 1}}),
         b"not json",
     ],
@@ -231,64 +230,64 @@ def test_download_verifies_and_writes_only_into_folder(gh, feed_dir, key, tmp_pa
     out_dir = tmp_path / "profile" / "updates"
     before = set(tmp_path.rglob("*"))
     seen = []
-    out = update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys), progress=lambda g, t: seen.append(g))
+    out = update.download("0.2.0", out_dir, "windows-x64", feed(gh, keys), progress=lambda g, t: seen.append(g))
     assert out["status"] == "downloaded"
-    assert Path(out["path"]) == out_dir / "Freefall-macOS.dmg"
-    assert Path(out["path"]).read_bytes() == DMG
-    assert seen[-1] == len(DMG)
+    assert Path(out["path"]) == out_dir / "Freefall-windows-x64-setup.exe"
+    assert Path(out["path"]).read_bytes() == SETUP
+    assert seen[-1] == len(SETUP)
     if sys.platform != "win32":  # POSIX modes; Windows reports 0o777 for any folder
         assert oct(out_dir.stat().st_mode & 0o777) == "0o700"
     new = set(tmp_path.rglob("*")) - before
     assert all(p == out_dir.parent or out_dir in p.parents or p == out_dir for p in new), new
-    assert sorted(p.name for p in out_dir.iterdir()) == ["Freefall-macOS.dmg"]
+    assert sorted(p.name for p in out_dir.iterdir()) == ["Freefall-windows-x64-setup.exe"]
 
 
 def test_sha256_mismatch_refused_and_deleted(gh, feed_dir, key, tmp_path):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
-    (d / "Freefall-macOS.dmg").write_bytes(b"X" * len(DMG))  # same size, other bytes
+    (d / "Freefall-windows-x64-setup.exe").write_bytes(b"X" * len(SETUP))  # same size, other bytes
     out_dir = tmp_path / "dl"
     with pytest.raises(UpdateError, match="SHA-256"):
-        update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+        update.download("0.2.0", out_dir, "windows-x64", feed(gh, keys))
     assert list(out_dir.iterdir()) == []
 
 
 def test_size_over_cap_refused_and_deleted(gh, feed_dir, key, tmp_path):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
-    (d / "Freefall-macOS.dmg").write_bytes(DMG + b"more")
+    (d / "Freefall-windows-x64-setup.exe").write_bytes(SETUP + b"more")
     out_dir = tmp_path / "dl"
     with pytest.raises(UpdateError, match="larger than the signed manifest"):
-        update.download("0.2.0", out_dir, "macos-arm64", feed(gh, keys))
+        update.download("0.2.0", out_dir, "windows-x64", feed(gh, keys))
     assert list(out_dir.iterdir()) == []
 
 
 def test_short_download_refused(gh, feed_dir, key, tmp_path):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
-    (d / "Freefall-macOS.dmg").write_bytes(DMG[:-10])
+    (d / "Freefall-windows-x64-setup.exe").write_bytes(SETUP[:-10])
     with pytest.raises(UpdateError, match="stopped early"):
-        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
+        update.download("0.2.0", tmp_path / "dl", "windows-x64", feed(gh, keys))
 
 
 def test_redirect_to_foreign_host_refused(gh, feed_dir, key, tmp_path):
     priv, keys = key
     release(feed_dir, "0.3.0", priv)
-    gh.redirects["Freefall-macOS.dmg"] = "http://127.0.0.2:9/evil.dmg"
+    gh.redirects["Freefall-windows-x64-setup.exe"] = "http://127.0.0.2:9/evil.exe"
     with pytest.raises(UpdateError, match="Refused a download from http://127.0.0.2:9"):
-        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
-    gh.redirects["Freefall-macOS.dmg"] = "https://evil.example.com/x.dmg"
+        update.download("0.2.0", tmp_path / "dl", "windows-x64", feed(gh, keys))
+    gh.redirects["Freefall-windows-x64-setup.exe"] = "https://evil.example.com/x.exe"
     with pytest.raises(UpdateError, match="evil.example.com"):
-        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
+        update.download("0.2.0", tmp_path / "dl", "windows-x64", feed(gh, keys))
     assert list((tmp_path / "dl").iterdir()) == []
 
 
 def test_redirect_within_allowed_host_followed(gh, feed_dir, key, tmp_path):
     priv, keys = key
     d = release(feed_dir, "0.3.0", priv)
-    (d / "moved.dmg").write_bytes(DMG)
-    gh.redirects["Freefall-macOS.dmg"] = f"{gh.base}/{update.FEED_REPO}/releases/download/v0.3.0/moved.dmg"
-    assert update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))["status"] == "downloaded"
+    (d / "moved.exe").write_bytes(SETUP)
+    gh.redirects["Freefall-windows-x64-setup.exe"] = f"{gh.base}/{update.FEED_REPO}/releases/download/v0.3.0/moved.exe"
+    assert update.download("0.2.0", tmp_path / "dl", "windows-x64", feed(gh, keys))["status"] == "downloaded"
 
 
 def test_timeout(gh, feed_dir, key):
@@ -296,7 +295,7 @@ def test_timeout(gh, feed_dir, key):
     release(feed_dir, "0.3.0", priv)
     gh.delay = 1.0
     with pytest.raises(UpdateError, match="did not answer"):
-        update.check("0.2.0", "macos-arm64", feed(gh, keys), timeout=0.2)
+        update.check("0.2.0", "windows-x64", feed(gh, keys), timeout=0.2)
 
 
 def test_requests_carry_no_cookies_auth_or_body(gh, feed_dir, key, tmp_path, monkeypatch):
@@ -304,7 +303,7 @@ def test_requests_carry_no_cookies_auth_or_body(gh, feed_dir, key, tmp_path, mon
     release(feed_dir, "0.3.0", priv)
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_should_never_be_sent")
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
-    update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
+    update.download("0.2.0", tmp_path / "dl", "windows-x64", feed(gh, keys))
     assert len(gh.requests) == 4  # releases, manifest, signature, installer
     for method, _path, headers, body in gh.requests:
         assert method == "GET" and body == 0
@@ -365,8 +364,7 @@ def test_versions():
         with pytest.raises(UpdateError):
             update.parse_version(bad)
     assert update.tag_version("v0.10.0") > update.tag_version("v0.9.9")
-    assert update.platform_id("Darwin", "arm64") == "macos-arm64"
-    assert update.platform_id("Darwin", "x86_64") == "darwin-x86_64"
+    assert update.platform_id("Darwin", "arm64") == "darwin-arm64"  # no macOS build
     assert update.platform_id("Windows", "AMD64") == "windows-x64"
     # Windows 11 on ARM: Python reports ARM64.
     assert update.platform_id("Windows", "ARM64") == "windows-arm64"
@@ -413,7 +411,7 @@ def test_cli_check_and_download_json(gh, feed_dir, key, tmp_path, monkeypatch, c
     release(feed_dir, "0.3.0", priv)
     monkeypatch.setenv(update.TEST_FEED_ENV, gh.base)
     monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
-    assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"]) == 0
+    assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "windows-x64"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "available" and out["version"] == "0.3.0"
     dl = tmp_path / "dl"
@@ -426,7 +424,7 @@ def test_cli_check_and_download_json(gh, feed_dir, key, tmp_path, monkeypatch, c
                 "--current",
                 "0.2.0",
                 "--platform",
-                "macos-arm64",
+                "windows-x64",
                 "--to",
                 str(dl),
                 "--progress",
@@ -436,8 +434,8 @@ def test_cli_check_and_download_json(gh, feed_dir, key, tmp_path, monkeypatch, c
     )
     cap = capsys.readouterr()
     out = json.loads(cap.out)
-    assert out["status"] == "downloaded" and Path(out["path"]).read_bytes() == DMG
-    assert json.loads(cap.err.strip().splitlines()[-1]) == {"progress": len(DMG), "total": len(DMG)}
+    assert out["status"] == "downloaded" and Path(out["path"]).read_bytes() == SETUP
+    assert json.loads(cap.err.strip().splitlines()[-1]) == {"progress": len(SETUP), "total": len(SETUP)}
 
 
 def test_cli_error_is_json_with_exit_1(gh, feed_dir, key, monkeypatch, capsys):
@@ -445,7 +443,7 @@ def test_cli_error_is_json_with_exit_1(gh, feed_dir, key, monkeypatch, capsys):
     release(feed_dir, "0.3.0", priv, signature=sign(keygen()[0], b"other"))
     monkeypatch.setenv(update.TEST_FEED_ENV, gh.base)
     monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
-    assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"]) == 1
+    assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "windows-x64"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "error" and "not signed" in out["error"]
 

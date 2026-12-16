@@ -10,7 +10,6 @@ implementation by tests.
 ```
 src/freefall/          Python brain
 tests/                     brain tests
-app/                       macOS client (Swift app, headless client, FixtureApp)
 clients/
   protocol/                Rust: the wire contract (events, envelope, payloads) for clients and the Rust brain
   core/                    Rust: session, safety, privacy, fakes (Windows and Linux); re-exports protocol

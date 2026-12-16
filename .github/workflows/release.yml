@@ -5,17 +5,12 @@
 # release, so installed Windows apps update to it on their next start
 # (freefall.winupdate). Without the secret it stays a DRAFT for a maintainer
 # to read and publish, and installed apps do not see it.
-#   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
 #   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
 #   Freefall-windows-arm64.msi      the same, -Arch arm64, built on a windows-11-arm runner
 #   Freefall-windows-<arch>-setup.exe  the setup program around each MSI (Bundle.wxs)
 #   freefall-update.json(.sig)      the signed update manifest (Windows setup programs)
-# The DMG is ad-hoc signed until the signing secrets exist in the `release`
-# environment (MACOS_CERT_P12 as base64, MACOS_CERT_PASSWORD, MACOS_SIGN_ID);
-# notarization runs only when NOTARY_KEY (the .p8 text), NOTARY_KEY_ID and
-# NOTARY_ISSUER exist there too.
 name: Release
 
 on:
@@ -33,84 +28,6 @@ env:
   RUST_TOOLCHAIN: "1.98.1"
 
 jobs:
-  dmg:
-    name: dmg
-    # Off unless the repository variable BUILD_DMG is "true" (Settings,
-    # Variables): this fork ships Windows, and a macOS runner that never
-    # comes held every release up until GitHub cancelled the job.
-    if: ${{ vars.BUILD_DMG == 'true' }}
-    runs-on: macos-latest
-    timeout-minutes: 90
-    # The signing and notary secrets live in this environment only (Settings,
-    # Environments, release), so no other job or workflow can read them.
-    environment: release
-    env:
-      HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.MACOS_SIGN_ID != '' }}
-      HAS_NOTARY: ${{ secrets.NOTARY_KEY != '' && secrets.NOTARY_KEY_ID != '' && secrets.NOTARY_ISSUER != '' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Is the DMG build in this tree?
-        id: has
-        run: |
-          if [ -x scripts/build_dmg.sh ]; then echo "dmg=true" >> "$GITHUB_OUTPUT"
-          else echo "dmg=false" >> "$GITHUB_OUTPUT"; echo "::notice::no scripts/build_dmg.sh: no DMG in this release"; fi
-      - name: Signing certificate into a temporary keychain
-        if: steps.has.outputs.dmg == 'true' && env.HAS_SIGNING == 'true'
-        env:
-          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-        run: |
-          kc="$RUNNER_TEMP/signing.keychain-db"
-          kcpw="$(uuidgen)"
-          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$kcpw" "$kc"
-          security set-keychain-settings -lut 3600 "$kc"
-          security unlock-keychain -p "$kcpw" "$kc"
-          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
-          security list-keychains -d user -s "$kc" login.keychain-db
-          rm -f "$RUNNER_TEMP/cert.p12"
-      - name: Notary key file
-        if: steps.has.outputs.dmg == 'true' && env.HAS_SIGNING == 'true' && env.HAS_NOTARY == 'true'
-        env:
-          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
-        run: |
-          umask 077
-          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
-          echo "FREEFALL_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
-      - name: Build Freefall.dmg (ad-hoc unless signing secrets exist)
-        if: steps.has.outputs.dmg == 'true'
-        env:
-          FREEFALL_SIGN_ID: ${{ env.HAS_SIGNING == 'true' && secrets.MACOS_SIGN_ID || '' }}
-          FREEFALL_NOTARY_KEY_ID: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_KEY_ID || '' }}
-          FREEFALL_NOTARY_ISSUER: ${{ env.HAS_NOTARY == 'true' && secrets.NOTARY_ISSUER || '' }}
-        run: scripts/build_dmg.sh
-      - name: Mount it and prove the app runs its bundled brain
-        if: steps.has.outputs.dmg == 'true'
-        run: scripts/check_dmg.sh
-      - name: Release name
-        if: steps.has.outputs.dmg == 'true'
-        run: |
-          mkdir -p out
-          cp dist/Freefall.dmg out/Freefall-macOS.dmg
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: steps.has.outputs.dmg == 'true'
-        with:
-          name: release-dmg
-          path: out/Freefall-macOS.dmg
-          if-no-files-found: error
-          retention-days: 7
-      - name: Remove the keychain and key
-        if: always()
-        run: |
-          rm -f "$RUNNER_TEMP/notary.p8"
-          if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then security delete-keychain "$RUNNER_TEMP/signing.keychain-db"; fi
-
   appimage:
     name: appimage
     runs-on: ubuntu-latest
@@ -210,8 +127,8 @@ jobs:
 
   release:
     name: draft-release
-    needs: [dmg, appimage, msi]
-    # The Windows installers are what installed apps update to: a failed DMG or
+    needs: [appimage, msi]
+    # The Windows installers are what installed apps update to: a failed
     # AppImage build leaves that file out of the release instead of stopping it.
     if: ${{ !cancelled() && needs.msi.result == 'success' }}
     runs-on: ubuntu-latest
@@ -233,18 +150,6 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Homebrew cask with this version and the DMG's SHA-256 (when the cask is in the tree)
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          mkdir -p dist
-          if [ -f packaging/homebrew/freefall.rb ] && [ -f dist/Freefall-macOS.dmg ]; then
-            sum="$(sha256sum dist/Freefall-macOS.dmg | cut -d' ' -f1)"
-            python3 scripts/ci/fill_cask.py packaging/homebrew/freefall.rb "${TAG#v}" "$sum" dist/freefall.rb
-            echo "Homebrew cask: freefall.rb, version ${TAG#v}, sha256 $sum (copy it to the tap)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::notice::no packaging/homebrew/freefall.rb or no DMG: no cask in this release"
-          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
@@ -274,7 +179,7 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
-      # Fails on any file that is not an installer, the cask, the SBOM or
+      # Fails on any file that is not an installer, the update manifest, the SBOM or
       # SHA256SUMS, and when SHA256SUMS does not match the files exactly.
       - name: Only release files in dist/
         run: python3 scripts/ci/release_files.py dist

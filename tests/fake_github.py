@@ -3,7 +3,7 @@
 Used by tests/test_update.py and app/scripts/e2e_update.sh. Stdlib plus
 `cryptography` (already pinned). Listens on loopback only.
 
-    python3 tests/fake_github.py release --dir D --version 0.3.0 --asset macos-arm64=PATH --key KEY.b64 [--team-id X]
+    python3 tests/fake_github.py release --dir D --version 0.3.0 --asset windows-x64=PATH --key KEY.b64
     python3 tests/fake_github.py keygen --private KEY.b64 --public KEYS.json
     python3 tests/fake_github.py serve --dir D --port-file F
 
@@ -27,9 +27,8 @@ from freefall.update import FEED_REPO as REPO  # the one place the feed repo is 
 
 MANIFEST = "freefall-update.json"
 NAMES = {
-    "macos-arm64": "Freefall-macOS.dmg",
-    "windows-x64": "Freefall-windows-x64.msi",
-    "windows-arm64": "Freefall-windows-arm64.msi",
+    "windows-x64": "Freefall-windows-x64-setup.exe",
+    "windows-arm64": "Freefall-windows-arm64-setup.exe",
     "linux-x86_64": "Freefall-linux-x86_64.AppImage",
 }
 
@@ -62,12 +61,10 @@ def keys_json(*public_raw: bytes) -> str:
     )
 
 
-def manifest_for(version: str, files: dict[str, bytes], team_id: str | None = None) -> dict:
+def manifest_for(version: str, files: dict[str, bytes]) -> dict:
     assets = {}
     for plat, data in files.items():
         a = {"name": NAMES[plat], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-        if plat == "macos-arm64":
-            a["team_id"] = team_id
         if plat in ("windows-x64", "windows-arm64"):
             a["publisher"] = None
         assets[plat] = a
@@ -86,7 +83,6 @@ def write_release(
     version: str,
     files: dict[str, bytes],
     private_raw: bytes | None,
-    team_id: str | None = None,
     draft: bool = False,
     prerelease: bool = False,
     manifest: bytes | None = None,
@@ -99,7 +95,7 @@ def write_release(
     for plat, data in files.items():
         (d / NAMES[plat]).write_bytes(data)
     if manifest is None:
-        manifest = (json.dumps(manifest_for(version, files, team_id), indent=2) + "\n").encode()
+        manifest = (json.dumps(manifest_for(version, files), indent=2) + "\n").encode()
     (d / MANIFEST).write_bytes(manifest)
     if signature is None and private_raw is not None:
         signature = sign(private_raw, manifest)
@@ -195,7 +191,6 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--version", required=True)
     r.add_argument("--asset", action="append", default=[], metavar="PLATFORM=PATH")
     r.add_argument("--key", required=True, help="private key file from keygen")
-    r.add_argument("--team-id")
     s = sub.add_parser("serve")
     s.add_argument("--dir", required=True)
     s.add_argument("--port-file", required=True)
@@ -211,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
             plat, _, path = spec.partition("=")
             files[plat] = Path(path).read_bytes()
         priv = base64.b64decode(Path(a.key).read_bytes())
-        print(write_release(Path(a.dir), a.version, files, priv, team_id=a.team_id))
+        print(write_release(Path(a.dir), a.version, files, priv))
         return 0
     with FakeGitHub(Path(a.dir)) as fake:
         Path(a.port_file).write_text(str(fake.port))

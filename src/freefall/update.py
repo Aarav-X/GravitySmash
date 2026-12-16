@@ -19,7 +19,7 @@ What makes an update trusted:
    match the manifest before the file is kept.
 4. Every request and every redirect goes over HTTPS to a GitHub host only.
 
-Shared by the Mac app and later the Windows and Linux clients.
+Used by the Windows app (freefall.winupdate) and `freefall update`.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ GITHUB_HOSTS = frozenset(
 # A manifest naming a platform this build does not know is refused whole, so
 # a release that adds windows-arm64 to its manifest needs this build or newer
 # on every platform.
-PLATFORMS = ("macos-arm64", "windows-x64", "windows-arm64", "linux-x86_64")
+PLATFORMS = ("windows-x64", "windows-arm64", "linux-x86_64")
 KEYS_FILE = Path(__file__).with_name("update_keys.json")
 
 # End to end tests only (app/scripts/e2e_update.sh): a fake GitHub on this
@@ -73,7 +73,6 @@ ASSET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TOP_KEYS = {"schema", "version", "tag", "published", "notes_url", "assets"}
 ASSET_KEYS = {
-    "macos-arm64": {"name", "sha256", "size", "team_id"},
     "windows-x64": {"name", "sha256", "size", "publisher"},
     "windows-arm64": {"name", "sha256", "size", "publisher"},
     "linux-x86_64": {"name", "sha256", "size"},
@@ -243,8 +242,6 @@ def platform_id(system: str | None = None, machine: str | None = None) -> str:
 
     system = (system or platform.system()).lower()
     machine = (machine or platform.machine()).lower()
-    if system == "darwin" and machine in ("arm64", "aarch64"):
-        return "macos-arm64"
     if system == "windows" and machine in ("amd64", "x86_64"):
         return "windows-x64"
     # Windows 11 on ARM. An x64 Python emulated there can report ARM64 too; it
@@ -312,7 +309,6 @@ class Asset:
     name: str
     sha256: str
     size: int
-    team_id: str | None = None
     publisher: str | None = None
 
 
@@ -355,12 +351,10 @@ def parse_manifest(raw: bytes) -> Manifest:
             raise UpdateError(f"{bad} (sha256 of {name}).")
         if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= MAX_ASSET_BYTES:
             raise UpdateError(f"{bad} (size of {name}).")
-        extra = {k: a[k] for k in ("team_id", "publisher") if k in a}
+        extra = {k: a[k] for k in ("publisher",) if k in a}
         for k, v in extra.items():
             if v is not None and not (isinstance(v, str) and 0 < len(v) <= 200):
                 raise UpdateError(f"{bad} ({k} of {name}).")
-        if extra.get("team_id") is not None and not re.fullmatch(r"[A-Z0-9]{10}", extra["team_id"]):
-            raise UpdateError(f"{bad} (team_id of {name}).")
         assets[plat] = Asset(plat, name, digest, size, **extra)
     return Manifest(version, tag, data["published"], data["notes_url"], assets)
 
@@ -389,7 +383,6 @@ class Found:
                 "name": a.name,
                 "size": a.size,
                 "sha256": a.sha256,
-                "team_id": a.team_id,
                 "publisher": a.publisher,
             },
         }
