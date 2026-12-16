@@ -24,6 +24,7 @@ REPO='walidboulanouar/freefall'
 DMG_NAME=Freefall-macOS.dmg
 APPIMAGE_NAME=Freefall-linux-x86_64.AppImage
 MSI_NAME=Freefall-windows-x64.msi
+MSI_ARM64_NAME=Freefall-windows-arm64.msi
 SUMS_NAME=SHA256SUMS
 
 TMP=""
@@ -171,8 +172,22 @@ main() {
     Darwin | darwin) install_macos ;;
     Linux | linux) install_linux ;;
     MINGW* | MSYS* | CYGWIN* | Windows* | windows)
-      say "On Windows, download and run the installer:"
-      say "  $BASE/$MSI_NAME"
+      # Git Bash and MSYS report the shell's own architecture in uname -m (an
+      # x64 Git Bash on an ARM PC says x86_64); Windows says the machine's in
+      # PROCESSOR_ARCHITEW6432 (32-bit shells) or PROCESSOR_ARCHITECTURE.
+      arch=${FREEFALL_ARCH:-${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-$(uname -m)}}}
+      case "$arch" in
+        ARM64 | arm64 | aarch64)
+          say "On Windows on ARM, download and run the ARM64 installer:"
+          say "  $BASE/$MSI_ARM64_NAME"
+          say "(on an Intel or AMD PC: $BASE/$MSI_NAME)"
+          ;;
+        *)
+          say "On Windows, download and run the installer:"
+          say "  $BASE/$MSI_NAME"
+          say "(on a Windows on ARM PC: $BASE/$MSI_ARM64_NAME)"
+          ;;
+      esac
       say "Check it against $BASE/$SUMS_NAME"
       ;;
     *) fail "no Freefall build for $os" ;;

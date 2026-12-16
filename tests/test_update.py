@@ -72,6 +72,21 @@ def test_newer_release_found(gh, feed_dir, key):
     assert out["notes_url"].endswith("/releases/tag/v0.3.0")
 
 
+def test_windows_on_arm_gets_the_arm64_msi(gh, feed_dir, key):
+    # A release with both Windows builds: each PC gets its own.
+    priv, keys = key
+    x64, arm64 = b"x64 msi " * 500, b"arm64 msi " * 500
+    write_release(feed_dir, "0.3.0", {"windows-x64": x64, "windows-arm64": arm64}, priv)
+    for platform, data, name in (
+        ("windows-arm64", arm64, "Freefall-windows-arm64.msi"),
+        ("windows-x64", x64, "Freefall-windows-x64.msi"),
+    ):
+        out = update.check("0.2.0", platform, feed(gh, keys))
+        assert out["status"] == "available"
+        assert out["asset"]["name"] == name
+        assert out["asset"]["sha256"] == hashlib.sha256(data).hexdigest()
+
+
 @pytest.mark.parametrize("kw", [{"draft": True}, {"prerelease": True}])
 def test_draft_and_prerelease_ignored(gh, feed_dir, key, kw):
     priv, keys = key
@@ -352,6 +367,10 @@ def test_versions():
     assert update.tag_version("v0.10.0") > update.tag_version("v0.9.9")
     assert update.platform_id("Darwin", "arm64") == "macos-arm64"
     assert update.platform_id("Darwin", "x86_64") == "darwin-x86_64"
+    assert update.platform_id("Windows", "AMD64") == "windows-x64"
+    # Windows 11 on ARM: Python reports ARM64.
+    assert update.platform_id("Windows", "ARM64") == "windows-arm64"
+    assert "windows-arm64" in update.PLATFORMS
 
 
 # --------------------------------------------------------------------- CLI

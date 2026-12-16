@@ -65,6 +65,8 @@ jobs:
           - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
+          # Windows 11 on ARM: the brain on a native ARM64 Python.
+          - { name: windows-arm64, os: windows-11-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -72,6 +74,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+      - name: Python is native to the runner (ARM64 on windows-11-arm)
+        if: runner.os == 'Windows'
+        shell: bash
+        # sysconfig names the interpreter's own build (win-amd64, win-arm64),
+        # not the machine: an emulated x64 Python on ARM would fail here.
+        run: python -c "import os, sys, sysconfig; want = {'X64': 'win-amd64', 'ARM64': 'win-arm64'}[os.environ['RUNNER_ARCH']]; got = sysconfig.get_platform(); print(sys.version, got); sys.exit(got != want)"
       - name: Tests with coverage (floor on macOS)
         if: runner.os != 'Windows'
         run: make ci-python
@@ -94,6 +102,9 @@ jobs:
           - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
           - { name: windows, os: windows-latest }
+          # Windows 11 on ARM: clippy, the client tests and the end-to-end
+          # test on the runner's desktop, all as native ARM64 code.
+          - { name: windows-arm64, os: windows-11-arm }
     defaults:
       run:
         shell: bash
@@ -104,10 +115,19 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+      - name: rustup (only if the runner image has none)
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            [ "$RUNNER_OS" = Windows ] || { echo "no rustup on this runner"; exit 1; }
+            case "$RUNNER_ARCH" in ARM64) host=aarch64-pc-windows-msvc ;; *) host=x86_64-pc-windows-msvc ;; esac
+            curl --proto '=https' --tlsv1.2 -sSfLo "$RUNNER_TEMP/rustup-init.exe" "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+            "$RUNNER_TEMP/rustup-init.exe" -y --default-toolchain none --profile minimal --no-modify-path
+            echo "$USERPROFILE/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Rust toolchain (pinned)
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --no-self-update
-          rustup target add x86_64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
       - name: Clippy (warnings are errors) and every client test, end to end with the real brain
         if: runner.os != 'Windows'
         run: make ci-rust
@@ -282,10 +302,20 @@ jobs:
   # Python that runs pip must be the same minor version (3.13). The built MSI
   # is then installed on the runner, checked (Apps and features, the Start
   # menu entry, the installed brain) and removed (check-msi.ps1).
+  # Each MSI is built and checked on its own architecture: the arm64 one on a
+  # Windows 11 on ARM runner, so its brain is import-checked by the bundled
+  # ARM64 Python and the installed client runs natively.
   msi:
-    name: msi
-    runs-on: windows-latest
+    # x64 keeps the check name "msi" (a stable required check); arm64 is msi-arm64.
+    name: ${{ matrix.arch == 'x64' && 'msi' || format('msi-{0}', matrix.arch) }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -293,17 +323,31 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
+      - name: rustup (only if the runner image has none)
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            case "$RUNNER_ARCH" in ARM64) host=aarch64-pc-windows-msvc ;; *) host=x86_64-pc-windows-msvc ;; esac
+            curl --proto '=https' --tlsv1.2 -sSfLo "$RUNNER_TEMP/rustup-init.exe" "https://static.rust-lang.org/rustup/dist/$host/rustup-init.exe"
+            "$RUNNER_TEMP/rustup-init.exe" -y --default-toolchain none --profile minimal --no-modify-path
+            echo "$USERPROFILE/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Rust toolchain (pinned)
         shell: bash
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc --toolchain "$RUST_TOOLCHAIN"
       - name: Build the MSI
         shell: pwsh
-        run: clients/windows/packaging/build-msi.ps1 -HostPython python
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Arch $env:ARCH
       - name: Install, check and remove the MSI
         shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-x64.msi")
+          $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-$env:ARCH.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName

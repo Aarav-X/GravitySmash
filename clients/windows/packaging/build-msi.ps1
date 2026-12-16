@@ -1,9 +1,15 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the Freefall MSI for Windows x64 or ARM64: the client and the bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  -Arch picks the machine the MSI is for: x64 or arm64 (Windows 11 on ARM,
+  e.g. Snapdragon PCs). The default is this computer's own architecture.
+  Everything in the MSI is native to that architecture: the client, the
+  embeddable Python and every compiled dependency (win_amd64 or win_arm64
+  wheels from the same hash lock).
+
+  1. cargo build --locked --release of freefall-windows for the -Arch target.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -15,7 +21,13 @@
      (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
-  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
+  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-<arch>.msi.
+
+  Built on the machine it is for (an ARM64 PC or runner for -Arch arm64),
+  the bundled brain is compiled and import-checked by the bundled Python.
+  Cross-built (arm64 on an x64 machine), the host Python compiles it and the
+  import checks cannot run here: the build says so, and check-msi.ps1 on an
+  ARM64 machine is then the only proof the brain starts.
 
   It builds a file. It does not sign, upload or publish anything. It prints
   the shipped executables, DLLs and .pyd files that are not signed (the
@@ -24,13 +36,21 @@
 
 .EXAMPLE
   pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
+.EXAMPLE
+  pwsh clients/windows/packaging/build-msi.ps1 -HostPython python -Arch arm64
 #>
 param(
+  # x64 or arm64. Default: this computer's OS architecture (an x64 PowerShell
+  # emulated on an ARM64 PC still builds arm64).
+  [ValidateSet("x64", "arm64")] [string] $Arch = $(
+    if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "x64" }),
   # python.org stopped Windows binaries for 3.13 after 3.13.17 (security-only
-  # releases are source only). Bump both values together: the SHA-256 is the
-  # one python.org lists for python-<version>-embed-amd64.zip.
+  # releases are source only). Bump the version and both hashes below
+  # together: each SHA-256 is the one python.org lists for
+  # python-<version>-embed-amd64.zip and python-<version>-embed-arm64.zip.
   [ValidatePattern('^3\.\d+\.\d+$')] [string] $PythonVersion = "3.13.17",
-  [ValidatePattern('^[0-9a-fA-F]{64}$')] [string] $PythonSha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
+  # Overrides the pinned hash for -Arch (tests, a version bump in progress).
+  [ValidatePattern('^([0-9a-fA-F]{64})?$')] [string] $PythonSha256 = "",
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
   [string] $Version = "0.2.0",
@@ -42,6 +62,21 @@ Set-StrictMode -Version Latest
 
 $Here = $PSScriptRoot
 $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
+
+# Per architecture: the Rust target, python.org's name for its embeddable
+# zip with that zip's pinned SHA-256 (for $PythonVersion), and pip's wheel
+# platform tag.
+$Targets = @{
+  "x64"   = @{ Rust = "x86_64-pc-windows-msvc";  PyArch = "amd64"; PySha256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"; Wheel = "win_amd64" }
+  "arm64" = @{ Rust = "aarch64-pc-windows-msvc"; PyArch = "arm64"; PySha256 = "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614"; Wheel = "win_arm64" }
+}
+$T = $Targets[$Arch]
+if (-not $PythonSha256) { $PythonSha256 = $T.PySha256 }
+# Can this machine run the bundled python.exe? An ARM64 Windows runs ARM64
+# and, emulated, x64 programs; an x64 Windows runs x64 only.
+$HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+$CanRunTarget = ($Arch -eq "x64") -or ($HostArch -eq "Arm64")
+Write-Host "building for Windows $Arch ($($T.Rust)) on a $HostArch machine"
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
 
@@ -53,17 +88,31 @@ Write-Host "1/4 client (release)"
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
 $PreviousRustFlags = $env:RUSTFLAGS
+$ClientExe = $null
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  # Cargo says where it put the binary (--target and CARGO_TARGET_DIR both
+  # move it): the compiler-artifact message for the freefall-windows binary.
+  $Messages = @(cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") `
+      -p freefall-windows --bin freefall-windows --target $T.Rust --message-format=json-render-diagnostics)
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+  foreach ($Line in $Messages) {
+    if (-not "$Line".TrimStart().StartsWith("{")) { continue }
+    $Msg = "$Line" | ConvertFrom-Json
+    if ($Msg.reason -eq "compiler-artifact" -and $Msg.target.name -eq "freefall-windows" -and $Msg.executable) {
+      $ClientExe = $Msg.executable
+    }
+  }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
-Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+if (-not $ClientExe -or -not (Test-Path -LiteralPath $ClientExe)) {
+  throw "cargo did not report the freefall-windows binary (is the target installed? rustup target add $($T.Rust))"
+}
+Copy-Item -LiteralPath $ClientExe -Destination (Join-Path $Stage "bin\freefall-windows.exe")
 
-Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
-$PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
+Write-Host "2/4 python.org embeddable Python $PythonVersion ($($T.PyArch)), checked and signed"
+$PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($T.PyArch).zip"
 $Archive = Join-Path $Out "python-embed.zip"
 Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
 $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
@@ -77,7 +126,7 @@ function Get-FullDir([string] $Path) {
 $PyDirFull = Get-FullDir $PyDir
 Expand-Archive -LiteralPath $Archive -DestinationPath $PyDir
 $Python = Join-Path $PyDir "python.exe"
-if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python.exe (use the embed-amd64 zip)" }
+if (-not (Test-Path -LiteralPath $Python)) { throw "the archive has no python.exe (use the embed-$($T.PyArch) zip)" }
 # Every executable file python.org ships must carry a valid signature from an
 # exact, expected signer: that is what Smart App Control lets run. The two
 # Visual C++ runtime DLLs are Microsoft's; everything else is the Python
@@ -97,9 +146,12 @@ $PsfThumbprints = @(
 # The file's own signature is "Microsoft Windows Software Compatibility
 # Publisher". Windows ships the same runtime DLLs, and on a Windows runner
 # Get-AuthenticodeSignature reported the system catalog's "Microsoft Windows"
-# signature for vcruntime140_1.dll instead. Either one is accepted.
+# signature for vcruntime140_1.dll instead. Either one is accepted. The ARM64
+# runtime DLLs of 3.13.17 carry "Microsoft Corporation" (Microsoft Code
+# Signing PCA 2024) instead.
 $MsSigners = @{
-  "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded
+  "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded, x64
+  "21CA9DD6DA7C57C3A599880D17317D7BDA31899C" = "Microsoft Corporation"  # embedded, arm64
   "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
@@ -170,7 +222,11 @@ if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels into t
 & $Pip -I -m pip check
 if ($LASTEXITCODE -ne 0) { throw "the locked wheels do not satisfy each other's requirements" }
 $Report = Join-Path $Out "pip-report.json"
-& $Pip @Common @Locked --target $SitePackages --report $Report
+# The shipped copy: wheels for the MSI's architecture (win_amd64 or
+# win_arm64, else the pure-Python py3-none-any one), whatever this machine is.
+# The lock holds the hash of every published file of each pin, so the same
+# lock serves both.
+& $Pip @Common @Locked --platform $T.Wheel --target $SitePackages --report $Report
 if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels" }
 & $HostPython -I $LockTool check-report --target windows --report $Report
 if ($LASTEXITCODE -ne 0) { throw "pip installed something that is not an exact pin" }
@@ -220,13 +276,22 @@ foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scrip
   if (Test-Path -LiteralPath $Scripts) { Remove-Item -LiteralPath $Scripts -Recurse -Force }
 }
 Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
-& $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
+# Byte-code does not depend on the architecture: when this machine cannot run
+# the bundled python.exe, the host Python (same minor version, checked above)
+# compiles it with the same flags.
+$Compiler = if ($CanRunTarget) { $Python } else { $HostPython }
+& $Compiler -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
-& $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
-if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
-# What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
-& $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
-if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+if ($CanRunTarget) {
+  & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
+  if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+  # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
+  & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
+  if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+} else {
+  Write-Warning ("cross-build: this $HostArch machine cannot run the bundled $Arch python.exe, so the brain was NOT " +
+    "import-checked. Run check-msi.ps1 on an $Arch machine before shipping this MSI.")
+}
 # The launchers: freefall.cmd (the Start menu entry) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
@@ -277,6 +342,33 @@ $Unsigned = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $P
 Write-Host "not signed ($($Unsigned.Count)):"
 $Unsigned | ForEach-Object { Write-Host "  $($_.FullName.Substring($Stage.Length + 1))" }
 
+# Every executable file in the MSI must be native to -Arch: the client, the
+# embeddable Python and every compiled dependency. One x64 .pyd in an ARM64
+# MSI would fail at import on a user's PC (or run emulated, for an .exe);
+# fail here instead. The machine field of the PE header says which it is.
+$WantMachine = @{ "x64" = 0x8664; "arm64" = 0xAA64 }[$Arch]
+function Get-PeMachine([string] $Path) {
+  $fs = [IO.File]::OpenRead($Path)
+  try {
+    $br = New-Object IO.BinaryReader($fs)
+    if ($fs.Length -lt 0x40 -or $br.ReadUInt16() -ne 0x5A4D) { return -1 }  # "MZ"
+    $fs.Position = 0x3C
+    $pe = $br.ReadInt32()
+    if ($pe -lt 0 -or $pe + 6 -gt $fs.Length) { return -1 }
+    $fs.Position = $pe
+    if ($br.ReadUInt32() -ne 0x00004550) { return -1 }  # "PE\0\0"
+    return [int] $br.ReadUInt16()
+  } finally {
+    $fs.Dispose()
+  }
+}
+$Foreign = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object $PeFilter |
+  Where-Object { (Get-PeMachine $_.FullName) -ne $WantMachine })
+if ($Foreign) {
+  $Foreign | ForEach-Object { Write-Host ("not {0}: {1} (machine 0x{2:X4})" -f $Arch, $_.FullName.Substring($Stage.Length + 1), (Get-PeMachine $_.FullName)) }
+  throw "$($Foreign.Count) file(s) in the package are not $Arch binaries (see above)"
+}
+
 Write-Host "4/4 MSI (WiX $WixVersion)"
 # Keep each pin in its own directory so changing -WixVersion or building
 # another release cannot silently reuse the previous wix.exe.
@@ -286,7 +378,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
   if ($LASTEXITCODE -ne 0) { throw "cannot install WiX $WixVersion" }
 }
 $Wix = Join-Path $Tools "wix.exe"
-$Msi = Join-Path $Out "Freefall-$Version-x64.msi"
+$Msi = Join-Path $Out "Freefall-$Version-$Arch.msi"
 # The UI extension (license, progress and last pages), pinned to the WiX
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
@@ -295,7 +387,7 @@ Push-Location -LiteralPath $Out
 try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
-  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
+  & $Wix build (Join-Path $Here "Freefall.wxs") -arch $Arch -ext $UiExt `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
