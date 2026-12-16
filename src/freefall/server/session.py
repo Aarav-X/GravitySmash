@@ -1418,7 +1418,7 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, *, closing=False):
         self.stopping = True
         try:
             cancelled = []
@@ -1428,7 +1428,7 @@ class Session:
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
-                tools = self.live.cancel_tools()
+                tools = self.live.cancel_tools(reply_queued=not closing)
             self.fresh_after = self.clock.now()
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
@@ -1468,7 +1468,7 @@ class Session:
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
                     await self.warming
-            await self.stop(False)
+            await self.stop(False, closing=True)
 
     async def call(self, op, **args):
         if self.local and op == "run_task":
