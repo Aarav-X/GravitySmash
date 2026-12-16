@@ -40,7 +40,10 @@ import atexit
 import json
 import os
 import re
+import signal
 import subprocess
+import tempfile
+import time
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -276,21 +279,67 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     return out
 
 
+# What one Codex status command may print. `features list` and `mcp list --json`
+# answer in kilobytes; a CLI that prints more than this is broken or looping,
+# and its output is refused rather than held.
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+
+
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
     """Run a Codex CLI command: trimmed environment, home folder as the working
-    folder (no project config from wherever the brain was started)."""
+    folder (no project config from wherever the brain was started).
+
+    What it prints is treated as bytes from another program, not as trusted
+    text: it is decoded as UTF-8 with replacement (a CLI that writes a Windows
+    code page byte used to raise UnicodeDecodeError out of the caller) and
+    capped at MAX_OUTPUT_BYTES (a CLI that prints without end used to be held
+    whole in memory). None when it could not run, printed more than the cap,
+    or ran past `timeout`."""
     try:
-        return subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-            env=child_env(argv[0]),
-            cwd=str(Path.home()),
-        )
-    except (OSError, subprocess.SubprocessError):
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            p = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                env=child_env(argv[0]),
+                cwd=str(Path.home()),
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + timeout
+            while p.poll() is None:
+                if _printed(out, err) > MAX_OUTPUT_BYTES or time.monotonic() > deadline:
+                    _stop(p)
+                    return None
+                time.sleep(0.02)
+            if _printed(out, err) > MAX_OUTPUT_BYTES:
+                return None
+            out.seek(0)
+            err.seek(0)
+            text = out.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
+            errors = err.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
+    except OSError:
         return None
+    return subprocess.CompletedProcess(argv, p.returncode, text, errors)
+
+
+def _printed(*files: Any) -> int:
+    return sum(os.fstat(f.fileno()).st_size for f in files)
+
+
+def _stop(p: subprocess.Popen) -> None:
+    """Stop the CLI and any child it left behind, and reap it."""
+    try:
+        if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            p.kill()
+    except OSError:
+        p.kill()
+    try:
+        p.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def login_status(codex: str, run: Callable[..., Any] = _run) -> str:
