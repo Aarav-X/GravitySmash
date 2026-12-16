@@ -66,18 +66,25 @@ def _mail_ok(address: str) -> bool:
     )
 
 
-def link_error(address: str) -> str | None:
-    """Return the error for a link no client should try to open."""
+def link_error(name: str) -> str | None:
+    """Plain app and folder names are resolved by the client as before."""
+    name = name.strip()
+    if not SCHEME.match(name):
+        return None
+    if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:
+        return REFUSED
+    if re.search(r'[\s"<>]|%(?![0-9a-fA-F]{2})', name) or not unquote(name).isprintable():
+        return INVALID
     try:
-        url = urlsplit(address)
-        if url.scheme not in ("http", "https", "mailto"):
-            return REFUSED
-        if any(ord(c) < 32 or ord(c) == 127 for c in unquote(address)):
-            return INVALID
+        url = urlsplit(name)
         if url.scheme == "mailto":
-            if url.netloc or url.fragment or not re.fullmatch(r"[^@/:,;?&%]+@[\w.-]+", url.path) or not _mail_ok(url.path):
+            # Only ordinary draft fields. Never allow arbitrary mail-client options.
+            if name[7:].startswith("//") or "#" in name or not re.fullmatch(r"[^@/:,;?&%]+@[\w.-]+", url.path) or not _mail_ok(url.path):
                 return INVALID
-            if any(part.split("=")[0].lower() not in ("subject", "body") for part in url.query.split("&") if part):
+            if url.query and any(
+                field.partition("=")[0].lower() not in {"subject", "body"} or "=" not in field
+                for field in url.query.split("&")
+            ):
                 return INVALID
         elif not url.hostname or ("[" not in url.netloc and not _hostname_ok(url.hostname)) or "@" in url.netloc or "%" in url.netloc or url.port == 0 or url.netloc.endswith(":"):
             return INVALID
