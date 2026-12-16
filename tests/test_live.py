@@ -21,6 +21,7 @@ from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
 from freefall.live.qwen import QwenOmniBackend
+from freefall.providers.base import ProviderError
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -509,6 +510,56 @@ def test_late_disconnect_cleanup_does_not_turn_off_replacement():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+# Regression cases by @jiangjiangshishi123 in #1374.
+@pytest.mark.parametrize("refused", [False, True], ids=["stopped", "start-failed"])
+def test_late_disconnect_does_not_add_an_error_after_a_same_provider_retry(monkeypatch, refused):
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        start = json.dumps({"type": "live.start", "data": {}})
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_close():
+            closing.set()
+            await release.wait()
+
+        def states():
+            return [call.kwargs for call in s.emit.await_args_list if call.args[0] == "live.state"]
+
+        await s.receive(start)
+        old = s.live
+        old.backend.close = slow_close
+        try:
+            await old.backend.q.put(LiveEvent("closed"))
+            await closing.wait()
+            if refused:
+                monkeypatch.setattr(FakeLiveBackend, "connect", AsyncMock(side_effect=ProviderError("retry refused")))
+            await s.receive(start)
+            if not refused:
+                assert s.live is not None and s.live is not old
+                await s.receive(json.dumps({"type": "live.stop", "data": {}}))
+            before = states()
+            assert s.live is None and before[-1]["on"] is False
+            assert before[-1]["provider"] == old.backend.name
+            if refused:
+                assert "retry refused" in before[-1]["error"]
+            else:
+                assert "error" not in before[-1]
+            release.set()
+            await old.loops[0]
+            assert states() == before
+        finally:
+            release.set()
+            await old.loops[0]
+            await s.close()
+
+    async def bounded():
+        async with asyncio.timeout(3):
+            await run()
+
+    asyncio.run(bounded())
 
 
 def test_live_agent_end_to_end_with_fake_backend():
