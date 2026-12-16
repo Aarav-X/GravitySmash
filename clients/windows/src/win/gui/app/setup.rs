@@ -631,14 +631,14 @@ impl App {
     }
 
     /// A popup menu under a control; the chosen index.
-    fn popup(&self, i: usize, hit: Hit, items: &[&str], checked: Option<usize>) -> Option<usize> {
+    pub(super) fn popup(&self, i: usize, hit: Hit, items: &[&str], checked: Option<usize>) -> Option<usize> {
         let pg = &self.pages[i];
         let r = pg.scene.hits.iter().find(|(_, h)| *h == hit)?.0;
         // SAFETY: a menu shown and destroyed here, on our own window.
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             for (n, item) in items.iter().enumerate() {
-                let text = wide(item);
+                let text = wide(&crate::ui::i18n::tr(item));
                 let flags = if checked == Some(n) {
                     MF_STRING | MF_CHECKED
                 } else {
@@ -743,7 +743,7 @@ impl App {
                 }
             };
             let f = &mut self.pages[i].fields[n];
-            f.placeholder = inp.placeholder.clone();
+            f.placeholder = crate::ui::i18n::tr(&inp.placeholder).into_owned();
             // SAFETY: placing and filling our own control.
             unsafe {
                 if f.font_scale != scale {

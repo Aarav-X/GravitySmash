@@ -53,6 +53,7 @@ use super::surface::Surface;
 use super::system;
 use crate::ui::companion;
 use crate::ui::draw::{Hit, Scene};
+use crate::ui::i18n::{self, tr};
 use crate::ui::model::{Model, SessionEvent, Status};
 use crate::ui::onboarding;
 use crate::ui::popover;
@@ -113,6 +114,17 @@ enum PageKind {
     History,
     Settings,
     Onboarding,
+}
+
+impl PageKind {
+    /// The window title, in English (shown through `tr`).
+    fn title(self) -> &'static str {
+        match self {
+            PageKind::History => "Freefall History",
+            PageKind::Settings => "Freefall Settings",
+            PageKind::Onboarding => "Set up Freefall",
+        }
+    }
 }
 
 /// The History and Settings windows.
@@ -193,7 +205,7 @@ pub fn run() -> i32 {
         match setup() {
             Ok(()) => {}
             Err(e) => {
-                let text = wide(&format!("Freefall could not start: {e}"));
+                let text = wide(&format!("{}: {e}", tr("Freefall could not start")));
                 MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Freefall"), MB_ICONERROR);
                 return 1;
             }
@@ -321,6 +333,7 @@ unsafe fn setup() -> Result<(), String> {
 
         let store = Store::new(system::data_dir());
         let settings = store.settings();
+        i18n::set(settings.language);
         let (tx, rx) = channel();
         let renderer = Renderer::new().map_err(e)?;
         // Ctrl+Space, unless an input method switches with it: then Ctrl+Alt+Space.
@@ -488,7 +501,7 @@ impl App {
             ..Default::default()
         };
         let (word, _) = self.model.status_word();
-        let tip: Vec<u16> = format!("Freefall: {word}").encode_utf16().take(127).collect();
+        let tip: Vec<u16> = tr(&format!("Freefall: {word}")).encode_utf16().take(127).collect();
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         nid
     }
@@ -545,17 +558,32 @@ impl App {
         // SAFETY: a menu shown and destroyed here.
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Freefall"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History\u{2026}"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings\u{2026}"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, PCWSTR(wide(&tr("Open Freefall")).as_ptr()));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_HISTORY,
+                PCWSTR(wide(&tr("History\u{2026}")).as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_SETTINGS,
+                PCWSTR(wide(&tr("Settings\u{2026}")).as_ptr()),
+            );
             let check = if self.settings.show_companion {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
             };
-            let _ = AppendMenuW(menu, MF_STRING | check, MENU_COMPANION, w!("Show the companion"));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | check,
+                MENU_COMPANION,
+                PCWSTR(wide(&tr("Show the companion")).as_ptr()),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit Freefall"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, PCWSTR(wide(&tr("Quit Freefall")).as_ptr()));
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             let _ = SetForegroundWindow(self.popover);
@@ -1067,10 +1095,12 @@ impl App {
             return;
         }
         let (w, h, title) = match kind {
-            PageKind::History => (history::WIDTH, history::HEIGHT, w!("Freefall History")),
-            PageKind::Settings => (settings::WIDTH, settings::HEIGHT, w!("Freefall Settings")),
-            PageKind::Onboarding => (onboarding::WIDTH, onboarding::HEIGHT, w!("Set up Freefall")),
+            PageKind::History => (history::WIDTH, history::HEIGHT, kind.title()),
+            PageKind::Settings => (settings::WIDTH, settings::HEIGHT, kind.title()),
+            PageKind::Onboarding => (onboarding::WIDTH, onboarding::HEIGHT, kind.title()),
         };
+        let title = wide(&tr(title));
+        let title = PCWSTR(title.as_ptr());
         // SAFETY: creating and placing our own window.
         unsafe {
             let mut cursor = POINT::default();
@@ -1273,6 +1303,13 @@ impl App {
                 self.open_onboarding(true);
                 return;
             }
+            Hit::PickLanguage => {
+                let names: Vec<&str> = i18n::Lang::ALL.iter().map(|l| l.name()).collect();
+                let current = i18n::Lang::ALL.iter().position(|l| *l == self.settings.language);
+                if let Some(n) = self.popup(i, hit, &names, current) {
+                    self.set_language(i18n::Lang::ALL[n]);
+                }
+            }
             Hit::PickProvider | Hit::PickKeyAccount | Hit::SaveKey | Hit::ReplaceKey | Hit::Input(_) => {
                 self.models_click(i, hit)
             }
@@ -1297,6 +1334,33 @@ impl App {
         if let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Settings) {
             self.pages[i].settings.tab = 1;
             self.layout_page(i);
+        }
+    }
+
+    /// Show every window in `lang` from now on.
+    fn set_language(&mut self, lang: i18n::Lang) {
+        if self.settings.language == lang {
+            return;
+        }
+        self.settings.language = lang;
+        self.store.save_settings(&self.settings);
+        i18n::set(lang);
+        for pg in &self.pages {
+            let title = wide(&tr(pg.kind.title()));
+            // SAFETY: our own windows and their edit controls.
+            unsafe {
+                let _ = SetWindowTextW(pg.hwnd, PCWSTR(title.as_ptr()));
+                for f in &pg.fields {
+                    let _ = InvalidateRect(Some(f.hwnd), None, true);
+                }
+            }
+        }
+        self.relayout_pages();
+        self.relayout();
+        // SAFETY: our own tray icon and edit control.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.tray_data());
+            let _ = InvalidateRect(Some(self.edit), None, true);
         }
     }
 
@@ -1800,7 +1864,7 @@ unsafe extern "system" fn edit_proc(
                     let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _));
                     SetBkMode(dc, TRANSPARENT);
                     SetTextColor(dc, COLORREF(color.unwrap_or(Rgba::BLACK.opacity(0.5)).colorref()));
-                    let text: Vec<u16> = "Ask Freefall to do something".encode_utf16().collect();
+                    let text: Vec<u16> = tr("Ask Freefall to do something").encode_utf16().collect();
                     let _ = TextOutW(dc, 2, 0, &text);
                     SelectObject(dc, old);
                     ReleaseDC(Some(hwnd), dc);

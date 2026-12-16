@@ -426,6 +426,18 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Trailing::Switch(facts.open_at_sign_in, Some(Setting::OpenAtSignIn)),
                 );
             });
+            section!("Language", {
+                f.row(
+                    "Interface language",
+                    None,
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: settings.language.name(),
+                        w: 116.0,
+                        mono: false,
+                        hit: Hit::PickLanguage,
+                    }]),
+                );
+            });
             section!("Setup", {
                 f.row(
                     "Onboarding",

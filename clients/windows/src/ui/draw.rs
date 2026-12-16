@@ -177,6 +177,8 @@ pub enum Hit {
     SaveKey,
     ReplaceKey,
     RunOnboarding,
+    /// Settings > General: the interface language popup.
+    PickLanguage,
     /// A text field's frame (its native edit control sits on top).
     Input(FieldId),
     // The first-run window

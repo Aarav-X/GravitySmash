@@ -27,6 +27,7 @@ use windows::core::{HSTRING, Interface, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::ui::draw::{Align, Glyph, Measure, Op, Paint, Rect, Scene, drop_outline};
+use crate::ui::i18n::tr;
 use crate::ui::theme::{BuddyState, Font, Palette, Rgba};
 
 /// Size bits, weight, mono, alignment, wrapping.
@@ -324,7 +325,7 @@ impl Renderer {
                     wrap,
                 } => {
                     let f = self.format(*font, *align, *wrap)?;
-                    let wide: Vec<u16> = text.encode_utf16().collect();
+                    let wide: Vec<u16> = tr(text).encode_utf16().collect();
                     rt.DrawText(
                         &wide,
                         &f,
@@ -640,12 +641,14 @@ impl Renderer {
 
 impl Measure for Renderer {
     fn width(&self, text: &str, font: Font) -> f32 {
+        let text = &tr(text);
         self.metrics(text, font, 10_000.0, false)
             .map(|m| m.widthIncludingTrailingWhitespace)
             .unwrap_or_else(|| crate::ui::draw::Estimate.width(text, font))
     }
 
     fn height(&self, text: &str, font: Font, width: f32) -> f32 {
+        let text = &tr(text);
         self.metrics(text, font, width, true)
             .map(|m| m.height)
             .unwrap_or_else(|| crate::ui::draw::Estimate.height(text, font, width))

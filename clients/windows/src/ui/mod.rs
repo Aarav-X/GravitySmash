@@ -8,6 +8,7 @@ pub mod companion;
 pub mod disclosure;
 pub mod draw;
 pub mod history;
+pub mod i18n;
 pub mod keycheck;
 pub mod model;
 pub mod onboarding;

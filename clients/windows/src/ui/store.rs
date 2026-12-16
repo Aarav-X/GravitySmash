@@ -34,6 +34,8 @@ pub struct Settings {
     /// Start the brain when nothing answers at the brain URL.
     pub start_brain: bool,
     pub brain: String,
+    /// The interface language; Chinese unless the user picks English.
+    pub language: super::i18n::Lang,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             follow_pointer: true,
             start_brain: true,
             brain: freefall_client_core::protocol::DEFAULT_BRAIN_URL.to_string(),
+            language: super::i18n::Lang::Zh,
         }
     }
 }

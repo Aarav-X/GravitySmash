@@ -61,6 +61,12 @@ drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
 - History (tasks by day, each step with its command line and time, Replay
   in Dry-run, Copy log) and Settings (General, Models, Safety, Shortcuts,
   Privacy, About), in the Mac app's sidebar-and-cards layout.
+- Chinese or English: the interface is in Chinese unless Settings >
+  General > Interface language picks English. The switch takes effect at
+  once in every window, the tray menu and its tooltip. Layouts are written
+  in English (`src/ui`) and turned into the chosen language as they are
+  drawn (`src/ui/i18n.rs`); what the user typed, names on screen and the
+  brain's answers are shown as they are.
 
 Each task runs the same session as the command line, with the same rules
 (dry-run default, Esc twice, takeover, the mode gate); the Stop button
