@@ -1,18 +1,22 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
 import base64
+import math
 import uuid
+from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
-from ..safety.gate import MODIFIER_KEYS, SafetyGate
+from ..act.keys import normalize_key
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..tasks.routines import Recording
 
 
 def target(cmd, frame):
@@ -73,6 +77,16 @@ def stale(cmd, frame, latest, now):
     return pixels(frame) != pixels(latest)
 
 
+def _reported_name(name: str) -> str:
+    """A client's held-key name as the gate names it: mouse_left -> mouse,
+    ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
+    normalize_key does not know stays as sent, lowercased."""
+    k = name.strip().lower()
+    if k.startswith("mouse"):
+        return "mouse"
+    return _unside(normalize_key(k) or k)
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -98,12 +112,15 @@ class WireGate(SafetyGate):
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
-        gate names them (mouse_left is the mouse). A report the gate cannot
-        read counts as every modifier held."""
+        gate names them (mouse_left is the mouse). The Windows and Linux
+        clients send ctrl, alt and win, the gate's rules say control, option
+        and cmd, so each name goes through normalize_key and loses its side
+        (rightctrl is control). A report the gate cannot read counts as every
+        modifier held."""
         names = self.s.state.get("held") or []
         if not isinstance(names, list) or not all(isinstance(k, str) for k in names):
             return set(MODIFIER_KEYS)
-        return {"mouse" if k.startswith("mouse") else k for k in names}
+        return {_reported_name(k) for k in names}
 
     # The gate's own held set holds only keys it approved; the client
     # reports what is really down. After a desync (a reconnect with cmd
@@ -165,6 +182,30 @@ class DryRunOnly(ValueError):
         super().__init__(message)
 
 
+# How the apps name each keyed vendor (Settings > Models).
+VENDOR_NAMES = {
+    "openrouter": "OpenRouter",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "gemini": "Gemini",
+    "deepseek": "DeepSeek",
+    "vercel": "Vercel AI Gateway",
+    "typesafe": "Typesafe",
+}
+
+
+class MissingKey(ValueError):
+    """The chosen model needs an API key that is not set (code `missing_key`).
+
+    The message leads with "No key for <provider>." so it survives the Mac
+    overlay's 40 characters."""
+
+    def __init__(self, vendor: str, env: str):
+        self.vendor, self.env = vendor, env
+        name = VENDOR_NAMES.get(vendor, vendor)
+        super().__init__(f"No key for {name}. Add it in Settings > Models, or set {env}.")
+
+
 SCRIPTED_VENDORS = {"fake"}
 
 
@@ -180,6 +221,9 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        # The brain's stop check (SessionBrain sets it): asked again after the
+        # last await before a line is posted.
+        self.stopping = lambda: False
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -190,9 +234,10 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
-        if cmd.verb in ("task", "note"):
+        if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
+            s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
@@ -223,8 +268,16 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+            if cmd.args.get("ax_only"):
+                # The line took the gate's fast path: no click or keys at the
+                # element's centre if AX focus fails (ax_focus_failed).
+                item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
+        if self.stopping():
+            # A stop or interrupt landed while the label went out: post nothing.
+            return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
+        s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
@@ -246,7 +299,17 @@ class WireSink(Executor):
             await s.emit("say", text=CLIPBOARD_NOTICE)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        at = reply.get("at")
+        client_t = (
+            float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
+        )
+        result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
+        observed = reply.get("observed")
+        if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+            display = observed.get("opened_app")
+            if isinstance(display, str) and display.isprintable() and len(display) <= 256:
+                result.opened_app = display
+        return result
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
@@ -262,6 +325,9 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    "background_focus": "focusing that element would bring its app to the front, which Background mode never "
+    "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
+    "and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -292,8 +358,14 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    recording: Recording | None = None
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if isinstance(self.executor, WireSink):
+            self.executor.stopping = self._stopping
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -348,12 +420,12 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
-    async def _dispatch(self, cmd, timing, frame, assessment=None):
+    async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
             # Guide mode refuses acting lines before they get a command id.
-            return await Brain._dispatch(self, cmd, timing, frame, assessment)
+            return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
             self._not_run(cmd)
@@ -362,14 +434,37 @@ class SessionBrain(Brain):
             return
         if self.refuses_draw(cmd, timing, assessment):
             return  # over a limit or not drawable on this client: no command id, the run goes on
+        if self.skips_past_stroke_limit(cmd, timing, assessment):
+            return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
-        await s.emit("computer.safety.started", cmd_id=s.cmd_id)
-        await super()._dispatch(cmd, timing, frame, assessment)
+        # Where the line will act, so the overlay can fly there while the gate
+        # decides (feedback only: nothing is posted before the gate allows it,
+        # and a denied or stopped line never reaches the client).
+        preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
+        cmd_id = s.cmd_id
+        if preview:
+            await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
+        else:
+            await s.emit("computer.safety.started", cmd_id=cmd_id)
+        try:
+            await super()._dispatch(cmd, timing, frame, assessment, plan)
+        finally:
+            if preview and s.sent_cmd_id != cmd_id:
+                # It showed where it would act but never went out (blocked,
+                # declined, stale target, repeat guard, stopped): the client
+                # takes the overlay back instead of leaving it on that target.
+                with suppress(Exception):
+                    await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
+        if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
+            # The repeat guard skipped it, or a stop landed while it was gated
+            # and it was never sent: the stop or interrupt already in force
+            # decides what happens next.
+            return
         error = timing.extra.get("error")
         if error and cmd.verb in draw.ALL_DRAW_VERBS:
             # A drawing the client could not show (over a password field, too
@@ -378,6 +473,8 @@ class SessionBrain(Brain):
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
+            # A previous click may have succeeded. Its screen cannot verify the refused step.
+            self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
@@ -389,8 +486,16 @@ class SessionBrain(Brain):
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
+        elif cmd.verb == "note":
+            await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
+                hit = None
+                if cmd.verb in COORD_VERBS:
+                    x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
+                    hit = self._hit(cmd.args[x], cmd.args[y])
+                self.recording.acknowledge(cmd, hit)
 
     async def report(self, timing):
         c = timing.clocks()
