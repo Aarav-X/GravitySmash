@@ -107,7 +107,15 @@ class GeminiProvider:
                         status = err.get("status", "unknown")
                         detail = redact_provider_text(str(err.get("message") or ""))[:200]
                         raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
+                    usage = ev.get("usageMetadata")
+                    if usage:
+                        self.timing.input_tokens = usage.get("promptTokenCount")
+                        self.timing.output_tokens = usage.get("candidatesTokenCount")
                     for cand in ev.get("candidates", []):
+                        # A cutoff can arrive with the last fragment. Do not
+                        # yield that text or let EOF complete an unfinished line.
+                        if cand.get("finishReason") == "MAX_TOKENS":
+                            raise ProviderError("Gemini response cut off at the token limit (MAX_TOKENS)")
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")
                             if text and not part.get("thought"):
@@ -117,10 +125,6 @@ class GeminiProvider:
                                 if not yielded:
                                     yielded = not retried or not text.isspace()
                                 yield text
-                    usage = ev.get("usageMetadata")
-                    if usage:
-                        self.timing.input_tokens = usage.get("promptTokenCount")
-                        self.timing.output_tokens = usage.get("candidatesTokenCount")
             except ProviderError as exc:
                 if not yielded and _drop_thinking_for_retry(payload, exc):
                     retried = True
