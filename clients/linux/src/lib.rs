@@ -42,6 +42,8 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
 #[cfg(target_os = "linux")]
+pub mod grants;
+#[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
@@ -92,9 +94,64 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
     }
 }
 
+/// Flags only the Linux client takes, taken out of the arguments before the
+/// shared parser reads the rest.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LinuxFlags {
+    /// Keep the Drive mode (RemoteDesktop) portal grant between runs. Off by
+    /// default: without it Drive mode shows the portal dialog every time.
+    pub remember_drive: bool,
+    /// Delete every kept portal grant (restore token) and exit.
+    pub forget_grants: bool,
+}
+
+pub const LINUX_USAGE: &str = "Linux only: [--remember-drive] keeps the Drive mode screen and input grant \
+     between runs (off by default); --forget-grants deletes every kept grant and exits";
+
+/// Take the Linux-only flags out of `args` (a value of another flag, such as
+/// `--text --forget-grants`, stays a value).
+pub fn split_linux_flags(args: &[String]) -> (LinuxFlags, Vec<String>) {
+    const TAKES_VALUE: [&str; 5] = ["--brain", "--text", "--mode", "--private", "--seconds"];
+    let mut flags = LinuxFlags::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--remember-drive" => flags.remember_drive = true,
+            "--forget-grants" => flags.forget_grants = true,
+            flag => {
+                rest.push(arg.clone());
+                if TAKES_VALUE.contains(&flag)
+                    && let Some(value) = it.next()
+                {
+                    rest.push(value.clone());
+                }
+            }
+        }
+    }
+    (flags, rest)
+}
+
+/// `--forget-grants`: delete the kept portal grants.
+pub fn forget_grants() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let gone = grants::forget_all()?;
+        let paths: Vec<String> = gone.iter().map(|p| p.display().to_string()).collect();
+        Ok(format!(
+            "forgot the kept portal grants ({}); the next run shows the portal dialog",
+            paths.join(", ")
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("portal grants are kept on Linux only".into())
+    }
+}
+
 /// Run against the brain with the real Linux backends.
-pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
-    let real = real_backends(a.mode, a.private.as_deref())?;
+pub fn run_real(a: &Args, flags: &LinuxFlags, output: impl FnMut(String)) -> Result<(), String> {
+    let real = real_backends(a.mode, a.private.as_deref(), flags.remember_drive)?;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -114,10 +171,27 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let (flags, args) = split_linux_flags(&args);
+    if flags.forget_grants {
+        return match forget_grants() {
+            Ok(msg) => {
+                println!("{msg}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("{e}");
+            if e.contains("usage:") {
+                eprintln!("{e}\n{LINUX_USAGE}");
+            } else {
+                eprintln!("{e}");
+            }
             return 2;
         }
     };
@@ -127,20 +201,21 @@ pub fn main() -> i32 {
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
         eprintln!("{}", disclosure(&a));
-        run_real(&a, print)
+        run_real(&a, &flags, print)
     };
     runner::exit_code(result)
 }
 
 /// The Linux backends for this session.
-pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+/// `remember_drive` keeps a Drive mode portal grant (see [`LinuxFlags`]).
+pub fn real_backends(mode: Mode, private: Option<&str>, remember_drive: bool) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, remember_drive)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, remember_drive);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -171,7 +246,7 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, remember_drive: bool) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -219,7 +294,8 @@ mod linux {
                     (Some(name), Some(a)) => Some(target::resolve(name, &target::merge(atspi_candidates(a, &probe)))?),
                     _ => None,
                 };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
+                let mut session =
+                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive, remember_drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
@@ -301,7 +377,36 @@ mod tests {
         assert_eq!(events.len(), 2, "a stop reaches the session as Esc twice");
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
-        assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+        assert!(
+            real_backends(Mode::DryRun, None, false)
+                .err()
+                .unwrap()
+                .contains("Linux only")
+        );
+    }
+
+    #[test]
+    fn takes_the_linux_only_flags_out() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (flags, rest) = split_linux_flags(&v(&["--mode", "guide", "--remember-drive", "--fake"]));
+        assert_eq!(
+            flags,
+            LinuxFlags {
+                remember_drive: true,
+                forget_grants: false
+            }
+        );
+        assert_eq!(rest, v(&["--mode", "guide", "--fake"]));
+        assert!(runner::parse_args(&rest).is_ok());
+        let (flags, rest) = split_linux_flags(&v(&["--fake"]));
+        assert_eq!(flags, LinuxFlags::default(), "Drive grants are not kept by default");
+        assert_eq!(rest, v(&["--fake"]));
+        let (flags, _) = split_linux_flags(&v(&["--forget-grants"]));
+        assert!(flags.forget_grants && !flags.remember_drive);
+        // A flag-like value of another flag stays a value.
+        let (flags, rest) = split_linux_flags(&v(&["--text", "--forget-grants"]));
+        assert_eq!(flags, LinuxFlags::default());
+        assert_eq!(rest, v(&["--text", "--forget-grants"]));
     }
 
     #[test]
