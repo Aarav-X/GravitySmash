@@ -578,6 +578,49 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
+    /// What a launch with setup not marked done checks before skipping it
+    /// (SetupReadiness). `speechModelOnMac`: the brain's answer, once asked.
+    func setupFacts(speechModelOnMac: Bool? = nil, setupOnScreen: Bool) -> SetupReadiness.Facts {
+        SetupReadiness.Facts(permissionsGranted: PermissionsModel.allGranted, provider: provider,
+                             savedKeys: Set(BrainLaunch.keyAccounts.filter { keyIsSaved($0) }),
+                             consentCovered: disclosureAccepted, speechModel: speechModel, whisperServer: voiceLocal,
+                             speechModelOnMac: speechModelOnMac, setupOnScreen: setupOnScreen)
+    }
+
+    /// Asks the brain's `speech-model status` (as Settings > Voice does)
+    /// whether on-device model `id` is ready on this Mac. `done` runs on main;
+    /// false when the brain cannot answer within `timeout` seconds.
+    static func speechModelOnMac(_ id: String, timeout: TimeInterval = 10, done: @escaping (Bool) -> Void) {
+        var answered = false
+        func answer(_ ready: Bool) {
+            DispatchQueue.main.async {
+                guard !answered else { return }
+                answered = true
+                done(ready)
+            }
+        }
+        guard let cmd = try? BrainProcess.tool(["speech-model", "status"]) else { return answer(false) }
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: cmd.executable)
+        p.arguments = cmd.arguments
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+            if p.isRunning { p.terminate() }
+            answer(false)
+        }
+        DispatchQueue.global().async {
+            guard (try? p.run()) != nil else { return answer(false) }
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
+            answer(text.split(separator: "\n").contains {
+                guard let s = LocalSpeechModel.status(line: String($0)) else { return false }
+                return s.id == id && s.state == .ready
+            })
+        }
+    }
+
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 

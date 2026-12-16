@@ -16,7 +16,8 @@ import SwiftUI
 //                                     app's own brain, settings isolated (see SelfTest.swift)
 //   FreefallApp --render-onboarding DIR
 //                                     every onboarding screen to PNG (ImageRenderer, light
-//                                     and dark); needs no visible screen
+//                                     and dark), and the "Freefall is ready" note a launch
+//                                     shows instead when everything is set; needs no visible screen
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let state = AppState.shared
@@ -105,7 +106,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Look for a signed-in Codex CLI up front, so a user on the Demo model
         // or without a key is offered the ChatGPT plan without opening Settings.
         if state.modelOffer != nil { state.checkChatGPTPlan() }
-        if !state.onboarded { show("onboarding") } else { state.connect() }
+        if !state.onboarded { setupOrReadyNote() } else { state.connect() }
+    }
+
+    let readyNote = ReadyNote()
+    /// The brain is being asked whether the chosen speech model is on this Mac.
+    private var checkingSetup = false
+
+    /// Setup is not marked done: show it, unless everything it sets up is
+    /// already in place (SetupReadiness). Then setup is marked done, Freefall
+    /// connects as after setup, and a short note says how to talk instead.
+    func setupOrReadyNote() {
+        // Setup already on screen (reopened from the Dock midway): bring it forward, never skip it.
+        if windows["onboarding"]?.isVisible == true { return show("onboarding") }
+        guard !checkingSetup else { return }
+        let facts = state.setupFacts(setupOnScreen: false)
+        if SetupReadiness.ready(facts) { return skipSetup() }
+        guard let model = SetupReadiness.speechModelToCheck(facts) else { return show("onboarding") }
+        checkingSetup = true
+        AppState.speechModelOnMac(model) { [weak self] onMac in
+            guard let self else { return }
+            self.checkingSetup = false
+            // Settings > Run onboarding again may have opened setup meanwhile.
+            let onScreen = self.windows["onboarding"]?.isVisible == true
+            guard !self.state.onboarded, !onScreen else { return }
+            if SetupReadiness.ready(self.state.setupFacts(speechModelOnMac: onMac, setupOnScreen: onScreen)) {
+                self.skipSetup()
+            } else {
+                self.show("onboarding")
+            }
+        }
+    }
+
+    func skipSetup() {
+        state.onboarded = true
+        state.onboardingResumeStep = nil
+        state.connect()
+        readyNote.show(talk: state.companion.talk)
     }
 
     /// Settings > General > Run onboarding again: a fresh flow from the welcome.
@@ -120,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Opening Freefall again (Dock, Finder, Spotlight) opens the command box,
     /// so it is reachable even when the menu-bar icon hides behind the notch.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !state.onboarded { show("onboarding") } else { openCommandBox() }
+        if !state.onboarded { setupOrReadyNote() } else { openCommandBox() }
         return false
     }
 
