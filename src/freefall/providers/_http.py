@@ -138,4 +138,10 @@ async def post_json(
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
     if resp.status_code >= 400:
         raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
-    return resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ProviderError(f"invalid JSON from {httpx.URL(url).host}") from None
+    if not isinstance(data, dict):
+        raise ProviderError(f"unexpected response from {httpx.URL(url).host}")
+    return data
