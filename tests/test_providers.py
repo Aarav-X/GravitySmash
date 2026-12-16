@@ -115,6 +115,38 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+@pytest.mark.parametrize("key", [None, "profile-value"])
+def test_app_compatible_profile_uses_only_its_own_endpoint_and_optional_key(mock, monkeypatch, key):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 5"}}]}]))
+    cfg = cfg_with(
+        monkeypatch,
+        FREEFALL_APP_COMPATIBLE_BASE_URL="https://gateway.example.org/team/v1/",
+        FREEFALL_OPENAI_COMPATIBLE_BASE_URL="https://other.example.org/v1",
+        OPENAI_COMPATIBLE_API_KEY="inherited",
+        OPENAI_API_KEY="different",
+    )
+    cfg.set_key_env("openai-compatible", "OPENAI_API_KEY")
+    monkeypatch.delenv("FREEFALL_APP_COMPATIBLE_API_KEY", raising=False)
+    if key:
+        monkeypatch.setenv("FREEFALL_APP_COMPATIBLE_API_KEY", key)
+    assert collect(get_provider("openai-compatible:org/vision:7b", cfg)) == ["wait 5"]
+    assert str(seen[0].url) == "https://gateway.example.org/team/v1/chat/completions"
+    assert seen[0].headers.get("authorization") == (f"Bearer {key}" if key else None)
+    assert json.loads(seen[0].content)["model"] == "org/vision:7b"
+    assert get_provider("ollama:llava", cfg).headers().get("authorization") == "Bearer different"
+    monkeypatch.delenv("FREEFALL_APP_COMPATIBLE_BASE_URL")
+    normal = get_provider("openai-compatible:vision", cfg)
+    assert normal.base_url == "https://other.example.org/v1"
+    assert normal.headers()["authorization"] == "Bearer different"
+
+
+def test_app_compatible_profile_checks_url(monkeypatch):
+    monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
+    monkeypatch.setenv("FREEFALL_APP_COMPATIBLE_BASE_URL", "http://gateway.example.org/v1")
+    with pytest.raises(ValueError, match="cleartext"):
+        get_provider("openai-compatible:vision")
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

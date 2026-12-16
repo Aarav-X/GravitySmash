@@ -86,10 +86,15 @@ public enum BrainLaunch {
     /// when the app closes its stdin, so a crashed app never leaves a brain
     /// with stale keys behind.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil, profile: CustomProvider? = nil) -> [String: String] {
         var env = base
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
-        let given = keys.filter { !$0.value.isEmpty }
+        var given = keys.filter { !$0.value.isEmpty && !$0.key.hasPrefix(CustomProvider.prefix) }
+        env["FREEFALL_APP_COMPATIBLE_BASE_URL"] = profile?.baseURL
+        env.removeValue(forKey: "FREEFALL_APP_COMPATIBLE_API_KEY")
+        if let profile, profile.usesKey, let key = keys[profile.account], !key.isEmpty {
+            given["FREEFALL_APP_COMPATIBLE_API_KEY"] = key
+        }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
@@ -185,7 +190,10 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        if name.hasPrefix(CustomProvider.prefix) {
+            return Provider(name: "Custom", vendor: "openai-compatible", keyAccount: nil, defaultModel: "", keyHint: "")
+        }
+        return providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".

@@ -221,6 +221,10 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
+**Custom providers (Mac).** In Settings > Models, choose **Add custom provider** (also in first-run setup under Configure manually). Give it a name, a base URL such as `https://gateway.example.com/team/v1`, a vision model ID and, if needed, a Bearer API key. Click **Save and use**. The server must support streaming OpenAI Chat Completions and image input. Freefall adds `/chat/completions` unless you already pasted it. Use HTTPS except on loopback, e.g. `http://127.0.0.1:8000/v1`.
+
+Save multiple profiles and switch by name in the provider picker. **Edit** changes the selected profile or deletes it (switches to Demo). Keys are separate Keychain entries per profile and URL: changing the address removes the old key; a keyless profile never borrows another key. The app names a remote server before sharing your screen. Profiles require **Start the brain automatically** and a local brain address. They change the planner only; speech, Live and the safety checker keep their own settings.
+
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:

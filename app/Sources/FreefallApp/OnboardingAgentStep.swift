@@ -27,7 +27,7 @@ extension OnboardingView {
     /// set up (its key saved, or Ollama). A first run on the default provider
     /// with no key and a signed-in account keeps it folded: the account comes first.
     var showManual: Bool {
-        let manual = Self.manualProviders.contains { $0.value == state.provider }
+        let manual = state.customProvider != nil || Self.manualProviders.contains { $0.value == state.provider }
         return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts || manual && hasKey)
     }
 
@@ -37,7 +37,7 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal, custom: state.customProvider)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -189,6 +189,10 @@ extension OnboardingView {
                             keyRow
                         }
                         modelRow
+                        Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                    }
+                    CustomProviderControls(state: state, pick: pick)
+                    if state.customProvider != nil {
                         Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {

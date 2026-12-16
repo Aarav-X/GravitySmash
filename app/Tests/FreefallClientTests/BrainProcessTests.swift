@@ -38,10 +38,10 @@ import Testing
     }
 
     /// `ensure` calls back on the main queue; wait for it from any thread.
-    func ensure(_ b: BrainProcess, url: String, spec: String, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
+    func ensure(_ b: BrainProcess, url: String, spec: String, profile: CustomProvider? = nil, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
         let lock = NSLock()
         var out: BrainProcess.Outcome?
-        b.ensure(brainURL: url, providerSpec: spec, keys: keys) { o in lock.withLock { out = o } }
+        b.ensure(brainURL: url, providerSpec: spec, profile: profile, keys: keys) { o in lock.withLock { out = o } }
         let deadline = Date().addingTimeInterval(30)
         while lock.withLock({ out }) == nil, Date() < deadline {
             if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
@@ -194,6 +194,30 @@ import Testing
         #expect(ensure(b, port: port, spec: "fake:demo", keys: { ["OPENROUTER_API_KEY": key] }) == .started)
         #expect(b.process?.processIdentifier != first, "a new key restarts the brain")
         b.stop()
+    }
+
+    @Test func unreadableProfileKeyDoesNotStartAKeylessBrain() {
+        let brain = repoBrain("unreadable")
+        let profile = CustomProvider(name: "A", baseURL: "http://127.0.0.1:8000/v1", model: "vision", usesKey: true)
+        let result = brain.start(host: "127.0.0.1", port: freePort(), providerSpec: "openai-compatible:vision",
+                                 profile: profile, keys: [:])
+        defer { brain.stop() }
+        guard case .failed(let reason) = result else { Issue.record("expected a missing key"); return }
+        #expect(reason.contains("Keychain") && !brain.running)
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func sameModelDifferentEndpointRestartsOurBrain() throws {
+        let brain = repoBrain("profiles")
+        defer { brain.stop() }
+        let url = "ws://127.0.0.1:\(freePort())/v1/session"
+        var profile = CustomProvider(name: "A", baseURL: "http://127.0.0.1:8000/v1", model: "vision")
+        let spec = BrainLaunch.spec(provider: profile.selection, model: profile.model)
+        #expect(ensure(brain, url: url, spec: spec, profile: profile, keys: { [:] }) == .started)
+        let pid = try #require(brain.process?.processIdentifier)
+        profile.baseURL = "http://127.0.0.1:8001/v1"
+        #expect(ensure(brain, url: url, spec: spec, profile: profile, keys: { [:] }) == .started)
+        #expect(brain.process?.processIdentifier != pid)
+        #expect(brain.process?.environment?["FREEFALL_APP_COMPATIBLE_BASE_URL"] == profile.baseURL)
     }
 
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func voiceSettingsReachTheBrainAndRestartIt() throws {
