@@ -152,6 +152,9 @@ class EarlyTranscriber:
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
+        # The incomplete window carried so far is part of the snapshot: from
+        # here on, only audio that arrives after it is judged against the run.
+        self._rest = b""
 
     async def take(self) -> str | None:
         """The early transcript when it covers everything that was said, else None.
@@ -167,6 +170,14 @@ class EarlyTranscriber:
             # one lock), so the full transcription simply queues behind it.
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            return None
+        if self._rest and self._level(self._rest) != "quiet":
+            # The recording ends with an incomplete window feed() never judged.
+            # If it carries speech, the snapshot misses it: the early transcript
+            # is dropped, and the caller transcribes everything, unpadded.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.stats.discarded += 1
             return None
         t0 = time.perf_counter()
         try:
