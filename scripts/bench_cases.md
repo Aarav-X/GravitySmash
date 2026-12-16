@@ -7,6 +7,7 @@ All data is generated locally. The destination must not already exist.
 python scripts/bench_cases.py build .scratch/buttons --seed 11
 python scripts/bench_cases.py validate .scratch/buttons
 python scripts/bench_cases.py export .scratch/buttons --split regression > .scratch/regression.json
+python scripts/bench_cases.py validate .scratch/regression.json
 ```
 
 The generator draws three labeled controls. It creates 60 layouts, then
@@ -28,6 +29,9 @@ protection against training contamination.
   separation of families and images between splits. It re-renders frames,
   so use the same Pillow version and JPEG build. Digest checks establish
   consistency, not authorship. Use data from a trusted source.
+- `validate` on a standalone JSON list checks dimensions, non-overlapping
+  controls, IDs and target references for a scorer handoff. A hand-written
+  task has no generator oracle, so this does not validate its meaning.
 - `export` gives the local scorer a list of cases including answers, omitting
   image files and bookkeeping. Never use that list as a model prompt.
 

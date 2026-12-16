@@ -130,3 +130,25 @@ def test_rejects_external_path(tmp_path):
     p.mkdir()
     with pytest.raises(ValueError, match="escapes"):
         pack.read(p, "../outside")
+
+
+def test_validate_handwritten_list_and_cropped_geometry(tmp_path, capsys):
+    # A downscaled 1280x720 crop with its last control touching both edges.
+    row = dict(
+        id="edge",
+        family="crop",
+        task="Next",
+        size=[640, 360],
+        controls=[["button", "Next", 560, 316, 640, 360], ["icon", "+", 5, 10, 25, 30]],
+        target=0,
+    )
+    path = tmp_path / "manual.json"
+    path.write_text(json.dumps([row]))
+    assert pack.main(["validate", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["scope"] == "geometry_and_references"
+    with pytest.raises(ValueError, match="bounds"):
+        pack.validate_input_list([dict(row, size=[639, 360])])
+    with pytest.raises(ValueError, match="target"):
+        pack.validate_input_list([dict(row, target=2)])
+    with pytest.raises(ValueError, match="duplicate"):
+        pack.validate_input_list([row, row])

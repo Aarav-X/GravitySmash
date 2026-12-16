@@ -118,6 +118,55 @@ def read(root: Path, relative: str) -> bytes:
     return path.read_bytes()
 
 
+def rectangles(row, *, generated):
+    w, h = row["size"]
+    if any(type(n) is not int or not 1 <= n <= 4096 for n in (w, h)):
+        raise ValueError("size")
+    prior = []
+    for kind, name, x, y, x1, y1 in row["controls"]:
+        if (
+            kind not in {"button", "row", "field", "icon"}
+            or not isinstance(name, str)
+            or not name
+            or any(type(n) is not int for n in (x, y, x1, y1))
+        ):
+            raise ValueError("control")
+        if generated and (kind != "button" or name not in WORDS):
+            raise ValueError("control")
+        if not (0 <= x < x1 <= w and 0 <= y < y1 <= h):
+            raise ValueError("bounds")
+        if generated and (x1 - x < 80 or y1 - y < 28):
+            raise ValueError("control too small for label")
+        if any(max(x, left) < min(x1, r) and max(y, t) < min(y1, b) for left, t, r, b in prior):
+            raise ValueError("overlap")
+        prior.append((x, y, x1, y1))
+    if not prior:
+        raise ValueError("no visible control")
+
+
+def validate_input_list(rows):
+    """Check a scorer handoff, including hand-authored cases without a generator."""
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("empty input list")
+    seen = set()
+    for row in rows:
+        if set(row) != {"id", "family", "task", "size", "controls", "target"}:
+            raise ValueError("unexpected fields in scorer input")
+        if (
+            any(not isinstance(row[k], str) or not row[k].strip() for k in ("id", "family", "task"))
+            or row["id"] in seen
+        ):
+            raise ValueError("invalid or duplicate case")
+        seen.add(row["id"])
+        try:
+            rectangles(row, generated=False)
+            target = row["target"]
+            if target not in (ABSENT, AMBIGUOUS) and not (type(target) is int and 0 <= target < len(row["controls"])):
+                raise ValueError("invalid target reference")
+        except ValueError as exc:
+            raise ValueError(f"{row['id']}: {exc}") from exc
+
+
 def validate_case(row: dict, expected):
     if set(row) != {"id", "family", "split", "locale", "task", "size", "controls", "frame_sha256"}:
         raise ValueError("unknown or missing input field")
@@ -125,22 +174,9 @@ def validate_case(row: dict, expected):
         raise ValueError("missing family")
     if row["split"] not in SPLITS or row["locale"] not in PROMPTS:
         raise ValueError("split or locale")
-    w, h = row["size"]
-    if any(type(n) is not int or not 1 <= n <= 4096 for n in (w, h)):
-        raise ValueError("size")
-    prior = []
-    for kind, name, x, y, x1, y1 in row["controls"]:
-        if kind != "button" or name not in WORDS or any(type(n) is not int for n in (x, y, x1, y1)):
-            raise ValueError("control")
-        if not (0 <= x < x1 <= w and 0 <= y < y1 <= h):
-            raise ValueError("bounds")
-        if x1 - x < 80 or y1 - y < 28:
-            raise ValueError("control too small for label")
-        if any(max(x, left) < min(x1, r) and max(y, t) < min(y1, b) for left, t, r, b in prior):
-            raise ValueError("overlap")
-        prior.append((x, y, x1, y1))
+    rectangles(row, generated=True)
     targets = [label for label in WORDS if row["task"] == PROMPTS[row["locale"]].format(label=label)]
-    if not prior or not targets or type(expected) not in (int, str) or answer(row["controls"], targets[0]) != expected:
+    if not targets or type(expected) not in (int, str) or answer(row["controls"], targets[0]) != expected:
         raise ValueError("answer disagrees with visible controls")
     key = row["frame_sha256"]
     if len(key) != 64 or not set(key) <= set("0123456789abcdef"):
@@ -219,9 +255,16 @@ def main(argv=None):
     try:
         if args.action == "build":
             build(args.directory, args.seed)
+        if args.action == "validate" and args.directory.is_file():
+            inputs = json.loads(args.directory.read_text(encoding="utf-8"))
+            validate_input_list(inputs)
+            print(json.dumps({"cases": len(inputs), "scope": "geometry_and_references"}))
+            return 0
         rows, labels = validate(args.directory)
         if args.action == "export":
-            print(json.dumps(export(rows, labels, args.split)))
+            inputs = export(rows, labels, args.split)
+            validate_input_list(inputs)
+            print(json.dumps(inputs))
         else:
             print(
                 json.dumps(
