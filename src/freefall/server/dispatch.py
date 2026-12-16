@@ -55,6 +55,8 @@ def crop_png(frame, a):
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
+    if cmd.verb == "inspect":
+        return False  # no input is posted; the zoom comes from the frame the model saw
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
