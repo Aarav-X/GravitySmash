@@ -38,6 +38,24 @@ def make(script, decider=None, delay=0.0, **cfg):
     return brain, provider, backend, decider
 
 
+def test_a_decision_failure_is_scrubbed():
+    brain, *_ = make('done "ok"\n')
+    lines = []
+    logged = []
+    brain.print = lines.append
+    brain._log = lambda *_a, **fields: logged.append(fields)
+
+    class Boom:
+        async def decide(self, *_args, **_kwargs):
+            raise RuntimeError("via http://user:s3cret-pass@10.1.2.3:3128/v1")
+
+    brain.decider = Boom()
+    question = type("Q", (), {"name": "risk"})()
+    assert asyncio.run(brain._decide([question], text="hi")) is None
+    blob = lines[0] + logged[0]["error"]
+    assert "s3cret-pass" not in blob and "failed" in lines[0]
+
+
 def test_target_decider_sees_the_newest_frame():
     brain, _, _, decider = make('done "ok"\n', verify_done=False)
     brain.cursor = lambda: (50, 30)
