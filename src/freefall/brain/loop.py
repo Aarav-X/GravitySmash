@@ -51,6 +51,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from . import control
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -164,6 +165,11 @@ class BrainConfig:
     # refused here with feedback, and the rest of that turn is skipped: its
     # typing would land in the target app instead.
     background: bool = False
+    # "planner": the provider writes command lines each turn (the default).
+    # "decider": the provider is never called; each turn builds a choice list
+    # from the accessibility element table and command grammar and asks the
+    # decider to pick one action (brain/control.py).
+    control: str = "planner"
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -344,6 +350,9 @@ class Brain:
         self.confirmed: list[str] = []
         self.feedback: list[str] = []
         self.transcript: list[str] = []
+        # Newest partial voice transcript while the user is still talking
+        # (voice streaming). Decider control reads it as the live request.
+        self.partial_request: str | None = None
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
@@ -442,14 +451,34 @@ class Brain:
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
+    def hear_partial(self, text: str) -> None:
+        """A partial voice transcript while the user is still talking.
+
+        Decider-driven control uses it as the live request immediately, so the
+        next choice sees the newest wording without waiting for the final.
+        """
+        text = text.strip()
+        if not text:
+            return
+        self.partial_request = text
+        if self.cfg.control == "decider":
+            if getattr(self, "task", None) != text:
+                self._log("voice_partial", text=text)
+            self.task = text
+
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)
+        self.partial_request = None
         if self.task_from_partial and getattr(self, "task", None):
             self.task_from_partial = False
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+        elif self.cfg.control == "decider" and getattr(self, "task", None):
+            # A streaming follow-up utterance (too short for an intent, or a
+            # new request while the control loop runs) replaces the request.
+            self.task = text
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1479,6 +1508,160 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    async def _generate_text(self, request: str, frame: Frame) -> str:
+        """Build text for a type action one character choice at a time."""
+        name = getattr(self.decider, "name", "decider")
+        chars: list[str] = []
+        for _ in range(control.MAX_GENERATED_CHARS):
+            prefix = "".join(chars)
+            question = control.next_char_question(request, prefix)
+            answers = await self._decide(
+                [question],
+                text=(
+                    f"Task: {request}\nText so far: {prefix!r}\n"
+                    f"Screen: {frame.width}x{frame.height} px. Choose the next character or STOP."
+                ),
+                images=[frame],
+            )
+            if not answers:
+                raise RuntimeError(f"decider {name} gave no next character")
+            answer = next((a for a in answers if a.name == question.name), answers[0])
+            piece = control.character_from_answer(answer)
+            if piece is None:
+                raise RuntimeError(f"decider {name} gave no usable next character")
+            if piece == "":
+                break
+            chars.append(piece)
+        text = "".join(chars).strip()
+        if not text:
+            raise RuntimeError(f"decider {name} generated no text to type")
+        if not all(ch.isprintable() or ch == "\n" for ch in text):
+            raise RuntimeError(f"decider {name} generated unprintable text")
+        self.print(f"generated text: {len(text)} chars")
+        self._log("generated_text", chars=len(chars), length=len(text))
+        return text
+
+    async def _decider_turn(self, turn, frame: Frame, table, request_t: float, obs_t: float) -> tuple[int, bool]:
+        """Run one decider-control turn: offer the screen's options, run the chosen line."""
+        if self.cfg.guide:
+            raise RuntimeError("decider control needs dry-run, Background or Drive mode, not Guide")
+        if self.decider is None:
+            raise RuntimeError("decider control needs a decider (--decider)")
+        request = self.partial_request or self.task
+        pointer = self._cursor_px(frame)
+        options = control.build_options(frame, table, request, platform=self.cfg.platform, pointer=pointer)
+        question = control.action_question(options)
+        questions = [question, *control.coordinate_questions(frame.width, frame.height)]
+        context = control.decider_context(
+            request=request,
+            frame=frame,
+            table=table,
+            turn=turn,
+            max_turns=self.cfg.max_turns,
+            confirmed=self.confirmed,
+            transcript=self.transcript,
+            feedback=self.feedback,
+            dry_run=self.cfg.dry_run,
+        )
+        logged = control.decider_context(
+            request=request,
+            frame=frame,
+            table=table,
+            turn=turn,
+            max_turns=self.cfg.max_turns,
+            confirmed=self.confirmed,
+            transcript=self.transcript,
+            feedback=[],
+            dry_run=self.cfg.dry_run,
+        )
+        self.feedback = []
+        name = getattr(self.decider, "name", "decider")
+        self.print(
+            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
+            f"{frame.width}x{frame.height} -> {name} ({len(options)} options)"
+        )
+        self._log(
+            "turn",
+            turn=turn,
+            control="decider",
+            frame_seq=frame.seq,
+            frame_t=frame.t,
+            request_t=request_t,
+            context=logged,
+            elements=len(table) if table else 0,
+            options=[o.label for o in options],
+        )
+        answers = await self._decide(questions, text=context, images=[frame])
+        if not answers:
+            raise RuntimeError(f"decider {name} gave no action")
+        answer = next((a for a in answers if a.name == question.name), answers[0])
+        option = control.chosen_option(answer, options)
+        if option is None:
+            choice = getattr(answer, "choice", None)
+            raise RuntimeError(f"decider chose an action that is not on the list: {str(choice)[:80]!r}")
+        self.print(f"choose: {option.label}")
+        if option.kind == "coordinate":
+            point = control.coordinate_from_answers(answers, frame.width, frame.height)
+            if point is None:
+                raise RuntimeError(f"decider {name} chose a coordinate click but gave no x/y estimate")
+            lines = (f"click {point[0]} {point[1]}",)
+            self.print(f"coordinate: {point[0]} {point[1]}")
+            self._log("choice", turn=turn, option=option.label, lines=list(lines), x=point[0], y=point[1])
+        elif option.kind == "generate":
+            text = await self._generate_text(request, frame)
+            line = f"type #{option.target} {quote(text)}" if option.target is not None else f"type {quote(text)}"
+            lines = (line,)
+            self._log("choice", turn=turn, option=option.label, lines=[line], target=option.target)
+        else:
+            lines = option.lines
+            self._log("choice", turn=turn, option=option.label, lines=list(lines))
+        now = self.clock.now()
+        n_cmds = 0
+        stopped = False
+        for line in lines:
+            p = parse_line(
+                line, width=frame.width, height=frame.height, index=n_cmds, elements=table if table else None
+            )
+            if p is None or isinstance(p, Rejected):
+                reason = p.reason if isinstance(p, Rejected) else "not a command"
+                self.print(f"rejected: {line!r} ({reason})")
+                self._log("rejected", raw=line, reason=reason)
+                raise RuntimeError(f"decider chose an invalid action: {reason}")
+            n_cmds += 1
+            t = ActionTiming(
+                turn=turn,
+                index=n_cmds,
+                command=p.raw,
+                frame_t=obs_t,
+                request_t=request_t,
+                headers_t=None,
+                line_start_t=now,
+                line_done_t=now,
+            )
+            self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+            context_line = f"Task: {request}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            plan = self._plan(p)
+            assessment = asyncio.create_task(self.gate.assess(p, frame, context_line, **plan))
+            await self._dispatch(p, t, frame, assessment, plan)
+            if self.killswitch.stopped or self.interrupted.is_set():
+                stopped = True
+            if p.verb in MUTATING and t.extra.get("verdict") != "deny":
+                self._turn_mutated = True
+            if not self.cfg.dry_run and p.verb in MUTATING:
+                watcher = asyncio.create_task(self._watch_app_response(t))
+                self._watchers.append(watcher)
+            if stopped:
+                break
+        self._log(
+            "turn_done",
+            turn=turn,
+            control="decider",
+            commands=n_cmds,
+            choice=option.label,
+            text="\n".join(lines),
+        )
+        return n_cmds, stopped or self.killswitch.stopped
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1503,6 +1686,8 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        if self.cfg.control == "decider":
+            return await self._decider_turn(turn, frame, table, request_t, obs_t)
         if self.extra_images:
             # The number of full screenshots is only known on this turn.
             zooms = ". ".join(
@@ -2012,7 +2197,7 @@ class Brain:
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
-        self.task = task
+        self.task = (self.partial_request or task) if self.cfg.control == "decider" else task
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2048,7 +2233,8 @@ class Brain:
             turn += 1
             early = None
             if (
-                self._turn_mutated
+                self.cfg.control == "planner"
+                and self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None

@@ -87,6 +87,10 @@ class VoicePipeline:
     had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
+    # Every partial transcript while speech is in progress (before it is
+    # judged complete or addressed): decider-driven control updates its
+    # request live from these.
+    on_partial: Callable[[str], Awaitable[None] | None] | None = None
 
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
@@ -136,6 +140,7 @@ class VoicePipeline:
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
+            await self._emit(self.on_partial, text)
             if self._fired or len(text.split()) < self.min_words_for_intent:
                 return
             p, dms = await self._addressed(text, partial=True)

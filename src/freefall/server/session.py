@@ -826,6 +826,7 @@ class Session:
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
         cfg = self.cfg
+        control = getattr(cfg, "control", "planner")
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
         else:
@@ -833,7 +834,9 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
-        sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        if model is None and control == "decider":
+            model = NoModel()  # decider-driven control never calls the planner
+        sink = WireSink(self, scripted=planning and control == "planner" and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
@@ -866,6 +869,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                control=control,
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -959,11 +963,13 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
-        self.require_key(provider or self.cfg.provider)
-        # A scripted planner (fake:demo and friends) replays fixed clicks and
-        # keys without looking at the screen: never let them reach a real app.
-        if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
-            raise DryRunOnly()
+        control = getattr(self.cfg, "control", "planner")
+        if control != "decider":
+            self.require_key(provider or self.cfg.provider)
+            # A scripted planner (fake:demo and friends) replays fixed clicks and
+            # keys without looking at the screen: never let them reach a real app.
+            if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
+                raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
         try:

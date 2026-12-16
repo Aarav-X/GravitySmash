@@ -201,6 +201,10 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # "planner": the provider writes command lines each turn (default).
+    # "decider": no planner model; each turn offers the actions on screen and
+    # the decider picks one (brain/control.py).
+    control: str = "planner"
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -513,6 +517,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    control = str(cfg.control or "planner").strip().lower()
+    if control not in ("planner", "decider"):
+        raise ConfigError(
+            f"control must be planner or decider, not {cfg.control!r} (check FREEFALL_CONTROL or the config file)"
+        )
+    cfg.control = control
     return cfg
 
 
