@@ -32,6 +32,7 @@ pub mod winlist;
 pub mod win;
 
 use freefall_client_core::fakes;
+use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = concat!(
@@ -82,6 +83,9 @@ pub fn main() -> i32 {
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+    // A --private app that is not there, or is refused, is said before a
+    // brain starts or the disclosure says it is shared.
+    let target = private_target(a)?;
     let exe = std::env::current_exe().unwrap_or_default();
     let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     if let Some(b) = &started {
@@ -90,7 +94,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         }
     }
     eprintln!("{}", disclosure(a));
-    let result = real(a, print);
+    let result = real(a, target, print);
     match &mut started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
@@ -112,9 +116,18 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+fn private_target(a: &Args) -> Result<Option<TargetBinding>, String> {
     win::init()?;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
+    a.private.as_deref().map(win::find_target).transpose()
+}
+
+#[cfg(not(windows))]
+fn private_target(_: &Args) -> Result<Option<TargetBinding>, String> {
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn real(a: &Args, target: Option<TargetBinding>, output: impl FnMut(String)) -> Result<(), String> {
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
@@ -127,7 +140,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
+fn real(_: &Args, _: Option<TargetBinding>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
