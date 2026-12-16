@@ -126,7 +126,11 @@ case "connect":
 case "overlay-demo":
     OverlayDemo.run(args)
 case "draw-shots":
-    DrawShotsCommand.run(args)
+    DispatchQueue.main.async {
+        DrawShotsCommand.run(args)
+        exit(0)
+    }
+    NSApplication.shared.run()
 case "update":
     UpdateCommand.run(args)
 case "-h", "--help", "help":

@@ -1,5 +1,6 @@
 """Exercise the MSS decoder with generated pixels and no desktop access."""
 
+import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 from mss.screenshot import ScreenShot
 from PIL import Image
 
+from freefall.capture import backends
 from freefall.capture.backends import MSSBackend
 from freefall.capture.gate import downscale
 from freefall.types import DisplayGeometry
@@ -30,3 +32,14 @@ def test_mss_reads_raw_pixels_without_retaining_the_capture_buffer(monkeypatch, 
     raw[:] = bytes(len(raw))  # A later grab can overwrite the buffer.
     assert image.mode == "RGB" and image.size == expected.size
     assert image.tobytes() == expected.tobytes()
+
+
+def test_ventura_capture_falls_back_only_without_app_exclusions(monkeypatch):
+    monkeypatch.setattr(backends.sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "ScreenCaptureKit", SimpleNamespace(SCStream=object()))
+
+    assert isinstance(backends.make_backend(), MSSBackend)
+    with pytest.raises(backends.CaptureError, match="SCScreenshotManager"):
+        backends.make_backend("sck")
+    with pytest.raises(backends.CaptureError, match="App exclusions require"):
+        backends.make_backend(exclude_bundle_ids=["com.example.private"])

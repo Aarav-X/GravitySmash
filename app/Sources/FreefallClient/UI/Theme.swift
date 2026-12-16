@@ -92,6 +92,7 @@ public enum Theme {
     public enum Buddy {
         public static let size: CGFloat = 28
         public static let tip = CGPoint(x: 3, y: 3)
+        static let center = CGPoint(x: 16, y: 16)
         public static let tipToCenter = CGSize(width: 13, height: 13)
         public static let restOffset = CGSize(width: 24, height: 20)
         public static let breathPeriod: Double = 3.6
@@ -102,7 +103,11 @@ public enum Theme {
             case slow, normal, fast
             public var factor: Double { self == .slow ? 0.65 : self == .fast ? 1.6 : 1 }
         }
+        #if compiler(>=5.10)
         nonisolated(unsafe) public static var speed: Speed = .normal
+        #else
+        public static var speed: Speed = .normal
+        #endif
         public static func arcLift(_ d: CGFloat) -> CGFloat { min(d * 0.22, 110) }
         public static let trailSamples = 12
         public static let trailStep: Double = 0.022

@@ -1,3 +1,4 @@
+import AppKit
 import FreefallClient
 import FreefallCore
 import SwiftUI
@@ -86,6 +87,7 @@ struct SettingsView: View {
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
+            pointerSection
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -118,6 +120,41 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    var pointerSection: some View {
+        Section(header: FormHeader("Pointer icon")) {
+            LabeledContent("Shape") {
+                HStack(spacing: 12) {
+                    Picker("Shape", selection: $state.pointerAppearance.icon) {
+                        ForEach(BuddyAppearance.Icon.allCases, id: \.self) { icon in
+                            Text(icon.title).tag(icon)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    BuddyView(state: .idle, appearance: state.pointerAppearance)
+                        .frame(width: 42, height: 36)
+                }
+            }
+            LabeledContent("Color") {
+                HStack(spacing: 12) {
+                    Button("Reset to Default") { state.pointerAppearance = BuddyAppearance() }
+                        .disabled(state.pointerAppearance == BuddyAppearance())
+                    ColorPicker("Pointer color", selection: pointerColor, supportsOpacity: false)
+                        .labelsHidden()
+                }
+            }
+        }
+    }
+
+    private var pointerColor: Binding<Color> {
+        Binding(get: { state.pointerAppearance.color }, set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            func channel(_ value: CGFloat) -> UInt32 { UInt32((min(1, max(0, value)) * 255).rounded()) }
+            state.pointerAppearance.rgb = (channel(rgb.redComponent) << 16)
+                | (channel(rgb.greenComponent) << 8) | channel(rgb.blueComponent)
+        })
     }
 
     var safetySection: some View {
@@ -212,7 +249,7 @@ struct SettingsView: View {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
-                .onChange(of: keyAccount) { _, _ in
+                .onChange(of: keyAccount) { _ in
                     keyDraft = KeychainDraft()
                 }
                 if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
@@ -389,7 +426,7 @@ struct SettingsView: View {
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
                 .disabled(!state.voiceOn)
-                .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
+                .onChange(of: state.voiceEngine) { _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")
                     if state.voiceEngine == .system {
