@@ -120,13 +120,31 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 KEYLESS_VENDORS = {"openai-compatible"}
 
 
+def _strip_endpoint_suffix(base_url: str, suffix: str) -> str:
+    """Trim trailing slash and an accidentally pasted endpoint suffix."""
+    u = base_url.rstrip("/")
+    if u.lower().endswith(suffix.lower()):
+        return u[: -len(suffix)].rstrip("/")
+    return u
+
+
+def _json_dict(resp: httpx.Response, label: str) -> dict:
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(f"{label} returned non-JSON response (HTTP {resp.status_code})") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{label} returned unexpected JSON {type(data).__name__} (HTTP {resp.status_code})")
+    return data
+
+
 class OpenAITranscription:
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
         self.model = model
         self.vendor = vendor
         self.name = f"{vendor}:{model}"
         self._key = api_key
-        self.base_url = base_url
+        self.base_url = _strip_endpoint_suffix(base_url, "/audio/transcriptions")
         self.language = normalize_language(language)
         self.last_ms = 0.0
         self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
@@ -155,9 +173,10 @@ class OpenAITranscription:
             timeout=httpx.Timeout(30.0),
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
+        if resp.is_redirect or resp.status_code >= 300:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        data = _json_dict(resp, "STT")
+        return str(data.get("text") or "").strip()
 
 
 class GeminiTranscription:
@@ -205,13 +224,15 @@ class GeminiTranscription:
             timeout=httpx.Timeout(30.0),
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
+        if resp.is_redirect or resp.status_code >= 300:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        data = _json_dict(resp, "Gemini STT")
         parts = [
-            part.get("text", "")
-            for cand in resp.json().get("candidates", [])
-            for part in cand.get("content", {}).get("parts", [])
-            if part.get("text") and not part.get("thought")
+            str(part.get("text", ""))
+            for cand in (data.get("candidates") or [])
+            if isinstance(cand, dict)
+            for part in ((cand.get("content") or {}).get("parts") or [])
+            if isinstance(part, dict) and part.get("text") and not part.get("thought")
         ]
         return "".join(parts).strip()
 
@@ -334,7 +355,7 @@ class DeepSeekTranscription:
     def __init__(self, api_key: str | None, base_url: str):
         self.name = "deepseek:asr"
         self._key = api_key
-        self.base_url = base_url
+        self.base_url = _strip_endpoint_suffix(base_url, "/v1/tools/asr")
         self.last_ms = 0.0
 
     @property
@@ -356,9 +377,10 @@ class DeepSeekTranscription:
             timeout=httpx.Timeout(30.0),
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
-        if resp.status_code >= 400:
+        if resp.is_redirect or resp.status_code >= 300:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        data = _json_dict(resp, "STT")
+        return str(data.get("text") or "").strip()
 
 
 class FakeSTT:
@@ -391,11 +413,11 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+        return OpenAITranscription(model, config.stt_api_key(vendor), config.stt_base_url_for(vendor), vendor, language)
     if vendor == "deepseek":
-        return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
+        return DeepSeekTranscription(config.stt_api_key("deepseek"), config.stt_base_url_for("deepseek"))
     if is_local(spec):
         return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":
-        return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
+        return GeminiTranscription(model, config.stt_api_key("gemini"), config.stt_base_url_for("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")

@@ -129,6 +129,33 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
+/// Password fields are drawn black this far past their bounds, so a caret,
+/// a focus ring or a "show password" glyph at the edge stays hidden too.
+pub const SECRET_PAD: f64 = 4.0;
+
+/// Paint `secrets` (global pixels) black in `img`, whose top-left pixel is at
+/// global `origin`. Done before the frame is encoded, so a password field
+/// never leaves the PC (as the Mac app's SecureFieldMask).
+pub fn black_out(img: &mut Bgra, origin: [f64; 2], secrets: &[[f64; 4]]) {
+    for r in secrets {
+        let local = [
+            r[0] - origin[0] - SECRET_PAD,
+            r[1] - origin[1] - SECRET_PAD,
+            r[2] + 2.0 * SECRET_PAD,
+            r[3] + 2.0 * SECRET_PAD,
+        ];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px[..3].fill(0);
+            }
+        }
+    }
+}
+
 /// Scale down to at most `max_width` wide (box filter), keeping the aspect.
 pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     if src.width <= max_width {
@@ -179,6 +206,26 @@ pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
         }
     }
     (stride as u32, out)
+}
+
+/// Why Windows.Graphics.Capture cannot start, or None when it can.
+/// `session` is this process's Windows session id; `supported` is what
+/// `GraphicsCaptureSession::IsSupported` returned. Session 0 (an SSH or
+/// service logon) has no desktop and no DWM, so the call fails there with
+/// "the specified service is not installed": that is not an old Windows.
+pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>) -> Option<String> {
+    if session == Some(0) {
+        return Some(
+            "capture: this process runs in Windows session 0 (an SSH or service logon), which has no desktop \
+             to capture; run freefall-windows from a signed-in desktop session, or use --fake"
+                .into(),
+        );
+    }
+    match supported {
+        Ok(true) => None,
+        Ok(false) => Some("capture: Windows.Graphics.Capture is not supported here (Windows 10 1903 or later)".into()),
+        Err(e) => Some(format!("capture: Windows.Graphics.Capture is unavailable: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -405,5 +452,45 @@ mod tests {
         assert_eq!(stride, 12);
         assert_eq!(&buf[..9], &[1, 2, 3, 1, 2, 3, 1, 2, 3]);
         assert_eq!(buf.len(), 24);
+    }
+
+    #[test]
+    fn capture_in_session_zero_names_the_session_not_the_windows_version() {
+        let why = capture_unavailable(Some(0), Err("the specified service is not installed".into())).unwrap();
+        assert!(why.contains("session 0"), "{why}");
+        assert!(!why.contains("1903"), "{why}");
+    }
+
+    #[test]
+    fn capture_reports_the_real_error_and_the_version_only_when_unsupported() {
+        assert_eq!(capture_unavailable(Some(7), Ok(true)), None);
+        assert_eq!(capture_unavailable(None, Ok(true)), None);
+        assert!(capture_unavailable(Some(7), Ok(false)).unwrap().contains("1903"));
+        let why = capture_unavailable(Some(7), Err("0x80070424".into())).unwrap();
+        assert!(why.contains("0x80070424") && !why.contains("1903"), "{why}");
+    }
+
+    #[test]
+    fn password_fields_are_blacked_out_with_a_margin() {
+        let mut img = Bgra {
+            width: 40,
+            height: 20,
+            data: vec![255; 40 * 20 * 4],
+        };
+        // A field at global (110, 105), 10x4; the image starts at (100, 100).
+        black_out(&mut img, [100.0, 100.0], &[[110.0, 105.0, 10.0, 4.0]]);
+        let px = |img: &Bgra, x: u32, y: u32| img.data[((y * 40 + x) * 4) as usize];
+        assert_eq!(px(&img, 10, 5), 0); // inside
+        assert_eq!(px(&img, 6, 1), 0); // inside the margin
+        assert_eq!(px(&img, 5, 1), 255); // outside it
+        assert_eq!(px(&img, 24, 13), 255);
+        assert_eq!(px(&img, 23, 12), 0);
+        // Off the image: nothing breaks, nothing changes.
+        black_out(
+            &mut img,
+            [100.0, 100.0],
+            &[[500.0, 500.0, 10.0, 10.0], [f64::NAN, 0.0, 1.0, 1.0]],
+        );
+        assert_eq!(px(&img, 30, 2), 255);
     }
 }

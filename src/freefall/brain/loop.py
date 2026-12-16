@@ -244,13 +244,19 @@ def chord_keys(keys: list[str]) -> set[str]:
 
 
 def private_drive_shortcut(cmd: Command, platform: str | None = None) -> bool:
-    """True for a `press` Private Drive refuses: a system-wide shortcut, or
-    on macOS a screenshot chord."""
+    """True for a `press` Private Drive refuses: a system-wide shortcut, on
+    macOS a screenshot chord, on Windows any Windows-key chord."""
     if global_shortcut(cmd, platform):
         return True
-    if cmd.verb != "press" or resolve_platform(platform) != "macos":
+    plat = resolve_platform(platform)
+    if cmd.verb != "press" or plat not in ("macos", "windows"):
         return False
     keys = chord_keys(cmd.args["keys"])
+    if plat == "windows":
+        # Every Windows-key chord is the system's (win+shift+s snips the
+        # screen, win+d shows the desktop, win+e opens Explorer), never the
+        # shared app's.
+        return "cmd" in keys
     return keys in SCREENSHOT_COMBOS
 
 
@@ -265,10 +271,10 @@ def global_shortcut(cmd: Command, platform: str | None = None) -> bool:
 
 def same_app(opened: str, front: str) -> bool:
     """Is `front` (the frontmost app's name) what `open "opened"` asked for?
-    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder."""
-    a = opened.strip().lower().removesuffix(".app").strip()
-    b = front.strip().lower().removesuffix(".app").strip()
-    return bool(a and b) and (a in b or b in a or b == "finder")
+    Loose: "Chrome" matches "Google Chrome"; a folder opens in Finder or File Explorer."""
+    a = opened.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
+    b = front.strip().lower().removesuffix(".app").removesuffix(".exe").strip()
+    return bool(a and b) and (a in b or b in a or b in ("finder", "explorer", "file explorer"))
 
 
 @dataclass
@@ -641,7 +647,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) in ("macos", "windows")
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open

@@ -100,6 +100,26 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
     })
 }
 
+/// MSLLHOOKSTRUCT fields including screen coordinates, so Assistive pointer
+/// tolerance can measure straight-line travel before interrupting.
+pub fn mouse_at(wparam: u32, x: i32, y: i32, extra: usize, t: f64) -> Option<UserEvent> {
+    let kind = match wparam {
+        WM_MOUSEMOVE => UserEventKind::MouseMoveAt {
+            x: x as f64,
+            y: y as f64,
+        },
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => UserEventKind::MouseDown,
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => UserEventKind::MouseUp,
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => UserEventKind::Scroll,
+        _ => return None,
+    };
+    Some(UserEvent {
+        kind,
+        tag: extra as i64,
+        t,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +168,28 @@ mod tests {
         assert_eq!(mouse(WM_MOUSEHWHEEL, 0, 0.0).unwrap().kind, UserEventKind::Scroll);
         assert!(mouse(0x0999, 0, 0.0).is_none());
         assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0).is_none());
+    }
+
+    #[test]
+    fn mouse_at_carries_position_for_assistive_tolerance() {
+        use freefall_client_core::safety::PointerRule;
+        let mut a = InputArbiter::with_rule(PointerRule::Assistive);
+        assert_eq!(
+            a.observe(mouse_at(WM_MOUSEMOVE, 10, 10, 0, 0.0).unwrap(), true),
+            Decision::Ignore
+        );
+        assert_eq!(
+            a.observe(mouse_at(WM_MOUSEMOVE, 14, 12, 0, 0.1).unwrap(), true),
+            Decision::Ignore
+        );
+        assert_eq!(
+            a.observe(mouse_at(WM_MOUSEMOVE, 18, 12, 0, 0.2).unwrap(), true),
+            Decision::Ignore
+        );
+        assert_eq!(
+            a.observe(mouse_at(WM_MOUSEMOVE, 70, 10, 0, 0.3).unwrap(), true),
+            Decision::Interrupt
+        );
     }
 
     #[test]

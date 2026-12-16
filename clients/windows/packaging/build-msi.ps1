@@ -55,12 +55,16 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "--remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-app
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
+$AppExe = Join-Path $Root "clients\target\release\freefall-app.exe"
+if (Test-Path -LiteralPath $AppExe) {
+  Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "bin")
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -239,6 +243,11 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
+if (-not (Test-Path -LiteralPath (Join-Path $Stage "bin\freefall-app.exe"))) {
+  throw "freefall-app.exe missing from staged bin directory"
+}
+@{ version = $Version; python = $PythonVersion } | ConvertTo-Json -Compress |
+  Set-Content -LiteralPath (Join-Path $Stage "brain\manifest.json") -Encoding utf8
 # The installer's license page needs RTF: the LICENSE text, escaped, one
 # paragraph per line.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))
@@ -287,6 +296,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
 }
 $Wix = Join-Path $Tools "wix.exe"
 $Msi = Join-Path $Out "Freefall-$Version-x64.msi"
+$Icon = Join-Path $Here "freefall.ico"
+if (-not (Test-Path -LiteralPath $Icon)) { throw "missing installer icon at $Icon" }
 # The UI extension (license, progress and last pages), pinned to the WiX
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
@@ -296,7 +307,7 @@ try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
   & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
-    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
+    -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -d "IconPath=$Icon" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
   Pop-Location

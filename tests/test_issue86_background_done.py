@@ -35,9 +35,27 @@ def test_global_shortcuts_are_recognised_per_platform():
     assert not global_shortcut(parse_line('type "cmd+space"', width=100, height=100), "macos")
 
 
-def test_background_refusal_on_windows_does_not_suggest_open(monkeypatch):
-    as_brain_host(monkeypatch, "windows")
+def test_background_refusal_on_linux_does_not_suggest_open(monkeypatch):
+    as_brain_host(monkeypatch, "linux")
     scripts = ['press alt+tab\ndone "switched"\n', 'click 10 10\ndone "ok"\n']
+    brain, provider, backend, _ = make(
+        scripts,
+        background=True,
+        platform="linux",
+        app_client=True,
+        app_response_timeout_s=0.05,
+        early_done_threshold=None,
+    )
+    brain.cfg.dry_run = False
+    asyncio.run(brain.run("switch to Editor"))
+    ctx2 = provider.calls[1]["messages"][1].content
+    refusal = next(line for line in ctx2.splitlines() if "refused: in Background mode" in line)
+    assert "open" not in refusal.split("refused:")[1]
+
+
+def test_background_refusal_on_windows_suggests_open(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    scripts = ['press alt+tab\ndone "switched"\n', 'open "Notepad"\ndone "ok"\n']
     brain, provider, backend, _ = make(
         scripts,
         background=True,
@@ -50,7 +68,7 @@ def test_background_refusal_on_windows_does_not_suggest_open(monkeypatch):
     asyncio.run(brain.run("switch to Notepad"))
     ctx2 = provider.calls[1]["messages"][1].content
     refusal = next(line for line in ctx2.splitlines() if "refused: in Background mode" in line)
-    assert "open" not in refusal.split("refused:")[1]
+    assert 'open "App Name"' in refusal
 
 
 def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch):
@@ -88,6 +106,8 @@ def test_same_app_matching():
     assert same_app("Google Chrome", "Google Chrome")
     assert same_app("Chrome", "Google Chrome")
     assert same_app("Downloads", "Finder")  # a folder opens in Finder
+    assert same_app("Notepad", "notepad.exe")
+    assert same_app("Downloads", "explorer.exe")  # a folder opens in File Explorer
     assert not same_app("Google Chrome", "Safari")
 
 

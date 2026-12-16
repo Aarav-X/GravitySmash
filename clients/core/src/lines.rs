@@ -15,11 +15,12 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! On-screen drawing (`box`, `circle`, `arrow`, `step`, `label`, `card`, `pen`,
+//! `marker`, `erase`, `clear`, `answer`; `x-draw` in
+//! `protocol/freefall-protocol.v1.json`) is parsed into [`Line::Draw`] /
+//! [`Line::ClearInk`] when the client advertises the `draw` capability.
+
+use crate::draw::{self, DrawSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,6 +87,17 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// Copy a region of the current frame to the clipboard.
+    Copy {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+    },
+    /// On-screen drawing overlay (box, circle, arrow, step, label, card, pen, marker, erase, answer).
+    Draw(DrawSpec),
+    /// Clear all drawings on the overlay.
+    ClearInk,
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -114,7 +126,10 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(
+            self,
+            Line::NoInput { .. } | Line::Wait { .. } | Line::Draw(_) | Line::ClearInk
+        )
     }
 }
 
@@ -255,6 +270,17 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let right = matches!(word.as_str(), "rightclick" | "right_click");
     let verb = canonical(&word);
     let rest = rest.trim();
+    if draw::is_draw_verb(verb) {
+        let dv = draw::alias(verb);
+        if dv == "clear" {
+            return if rest.is_empty() {
+                Ok(Line::ClearInk)
+            } else {
+                Err("clear takes no arguments".into())
+            };
+        }
+        return draw::parse_draw(dv, rest).map(Line::Draw);
+    }
     if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
         return element(verb, right, rest);
     }
@@ -334,6 +360,18 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 return Err("open needs an app or folder name".into());
             }
             Line::Open { target }
+        }
+        "copy" => {
+            let (x, y, w, h) = (
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+            );
+            if x < 0 || y < 0 || w <= 0 || h <= 0 {
+                return Err("copy needs non-negative X Y and positive W H".into());
+            }
+            Line::Copy { x, y, w, h }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
@@ -501,10 +539,22 @@ mod tests {
             "scroll 0 0 0 2147483648",
             r#"open """#,
             "open \"a\nb\"",
+            "copy -1 0 10 10",
+            "copy 0 -5 10 10",
+            "copy 0 0 0 10",
             "rm -rf /",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+        assert_eq!(
+            parse("copy 0 0 100 50").unwrap(),
+            Line::Copy {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 50
+            }
+        );
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
     }

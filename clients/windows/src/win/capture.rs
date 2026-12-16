@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
@@ -27,13 +29,16 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, MONITORINFOF_PRIMARY};
 use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use super::secure::SecureFields;
 use crate::frame::{self, Bgra, Layer};
 use crate::winlist;
 
@@ -111,12 +116,17 @@ impl D3d {
             let row = w as usize * 4;
             // D3D11 guarantees `pitch` bytes per row except the last, which
             // may end right after its pixels: never claim more than that.
-            let img = if mapped.pData.is_null() || h == 0 || row == 0 || pitch < row {
-                Err("capture: short texture readback".into())
+            let len = if mapped.pData.is_null() || h == 0 || row == 0 || pitch < row {
+                None
             } else {
-                let len = pitch * (h as usize - 1) + row;
-                let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, len);
-                Bgra::from_rows(w, h, pitch, bytes)
+                pitch.checked_mul(h as usize - 1).and_then(|v| v.checked_add(row))
+            };
+            let img = match len {
+                None => Err("capture: short texture readback".into()),
+                Some(len) => {
+                    let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, len);
+                    Bgra::from_rows(w, h, pitch, bytes)
+                }
             };
             self.context.Unmap(&staging, 0);
             img
@@ -166,19 +176,23 @@ impl Stream {
                 }
             }
             if let Some(f) = newest {
-                let content = f.ContentSize().map_err(err("content size"))?;
-                if !frame::has_pixels(content.Width, content.Height) {
-                    // A minimized or mid-resize window sends an empty frame:
-                    // skip it (Recreate would fail with E_INVALIDARG) and keep
-                    // the last frame, as for an unchanged screen.
-                    let _ = f.Close();
-                } else {
-                    let surface = f.Surface().map_err(err("surface"))?;
+                // Always Close() the WinRT frame even on `?` errors, so the 2-slot
+                // Direct3D11CaptureFramePool never leaks a buffer slot.
+                struct FrameGuard(Direct3D11CaptureFrame);
+                impl Drop for FrameGuard {
+                    fn drop(&mut self) {
+                        let _ = self.0.Close();
+                    }
+                }
+                let f = FrameGuard(f);
+                let content = f.0.ContentSize().map_err(err("content size"))?;
+                if frame::has_pixels(content.Width, content.Height) {
+                    let surface = f.0.Surface().map_err(err("surface"))?;
                     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
                     // SAFETY: the surface wraps a D3D11 texture on our device.
                     let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
                     let img = d3d.read(&texture, content);
-                    let _ = f.Close();
+                    drop(f);
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
                         self.pool
@@ -251,12 +265,21 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// Password fields, blacked out of every frame before it is encoded.
+    secure: SecureFields,
 }
 
 impl WinCapture {
     pub fn new(target: Option<TargetBinding>) -> Result<WinCapture, String> {
-        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
-            return Err("capture: Windows.Graphics.Capture is not supported here (Windows 10 1903 or later)".into());
+        let mut session = 0u32;
+        // SAFETY: plain out-parameter call on this process's own id.
+        let session = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
+            .ok()
+            .map(|_| session);
+        let supported =
+            GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0));
+        if let Some(why) = frame::capture_unavailable(session, supported) {
+            return Err(why);
         }
         let monitors = monitors();
         if monitors.is_empty() {
@@ -268,6 +291,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            secure: SecureFields::new().map_err(|e| format!("capture: cannot find password fields to hide: {e}"))?,
         })
     }
 
@@ -307,7 +331,15 @@ impl WinCapture {
             self.streams.insert(key, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
-        let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
+        if let Err(e) = self.streams.get_mut(&key).unwrap().latest(d3d) {
+            self.streams.remove(&key);
+            return Err(e);
+        }
+        let img = self
+            .streams
+            .get(&key)
+            .and_then(|s| s.last.as_ref())
+            .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
         Ok((img, m.rect))
     }
 
@@ -319,7 +351,14 @@ impl WinCapture {
             self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
         }
         let d3d = &self.d3d;
-        self.streams.get_mut(&hwnd).unwrap().latest(d3d)
+        if let Err(e) = self.streams.get_mut(&hwnd).unwrap().latest(d3d) {
+            self.streams.remove(&hwnd);
+            return Err(e);
+        }
+        self.streams
+            .get(&hwnd)
+            .and_then(|s| s.last.as_ref())
+            .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".into())
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -381,7 +420,17 @@ impl Capture for WinCapture {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            // The window in front: its password fields never leave the PC.
+            // SAFETY: plain query of the foreground window.
+            let front = unsafe { GetForegroundWindow() }.0 as isize;
+            let shown: Vec<(isize, [f64; 4])> = probe::windows()
+                .into_iter()
+                .filter(|(h, w)| *h == front && w.on_screen)
+                .map(|(h, w)| (h, w.rect))
+                .collect();
+            let secrets = self.secure.rects(&shown);
+            frame::black_out(&mut img, [plan.region[0], plan.region[1]], &secrets);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its
@@ -432,7 +481,13 @@ impl Capture for WinCapture {
                 keep: *part,
             })
             .collect();
-        let img = frame::composite(plan.region, &layers);
+        let mut img = frame::composite(plan.region, &layers);
+        let shown: Vec<(isize, [f64; 4])> = live
+            .iter()
+            .filter_map(|h| windows.iter().find(|(w, _)| w == h).map(|(w, info)| (*w, info.rect)))
+            .collect();
+        let secrets = self.secure.rects(&shown);
+        frame::black_out(&mut img, [plan.region[0], plan.region[1]], &secrets);
         self.encode(img, Some(target))
     }
 }

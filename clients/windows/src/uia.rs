@@ -29,6 +29,33 @@ pub mod control {
     pub const WINDOW: i32 = 50032;
 }
 
+/// A multi-line text box (a textarea, a notes or chat box): not an ordinary
+/// one-line field, so the brain's fast path never skips its safety check
+/// (src/freefall/safety/gate.py FAST_INPUT_ROLES, as AXTextArea on the Mac).
+pub const TEXTAREA: &str = "textarea";
+
+/// Above this height (at 96 DPI) an Edit is treated as multi-line. UIA has no
+/// multi-line property, and browsers and UWP apps have no Win32 edit style to
+/// read; a one-line field taller than this only loses the fast path.
+pub const ONE_LINE_MAX_HEIGHT: f64 = 48.0;
+
+/// Is this Edit multi-line? `native_multiline`: a classic Win32 edit with
+/// ES_MULTILINE. `height`: its BoundingRectangle height in pixels; `dpi`:
+/// its window's DPI.
+pub fn looks_multiline(native_multiline: bool, height: i64, dpi: u32) -> bool {
+    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    native_multiline || height as f64 > ONE_LINE_MAX_HEIGHT * scale
+}
+
+/// The role of one element: as `role`, but a multi-line Edit is a textarea.
+pub fn element_role(e: &UiaElement) -> &'static str {
+    if e.control_type == control::EDIT && e.multiline {
+        TEXTAREA
+    } else {
+        role(e.control_type)
+    }
+}
+
 pub fn role(control_type: i32) -> &'static str {
     use control::*;
     match control_type {
@@ -64,7 +91,9 @@ pub mod property {
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
 
-    pub const CACHED: [i32; 8] = [
+    /// UIA_NativeWindowHandlePropertyId: a classic edit's style says if it is multi-line.
+    pub const NATIVE_WINDOW_HANDLE: i32 = 30020;
+    pub const CACHED: [i32; 9] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -73,6 +102,7 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        NATIVE_WINDOW_HANDLE,
     ];
 }
 
@@ -118,6 +148,8 @@ pub struct UiaElement {
     pub is_enabled: bool,
     /// UIA_IsPasswordPropertyId.
     pub is_password: bool,
+    /// An Edit that takes several lines (`looks_multiline`).
+    pub multiline: bool,
     pub process_id: u32,
     /// BoundingRectangle mapped to frame pixels by the backend.
     pub rect: [i64; 4],
@@ -133,7 +165,7 @@ fn non_empty(s: &str) -> Option<String> {
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
-        role: role(e.control_type).to_string(),
+        role: element_role(e).to_string(),
         title: non_empty(&e.name),
         label: non_empty(&e.help_text),
         placeholder: None,
@@ -252,7 +284,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         let wants_focus = match action {
             AxAction::Focus => true,
             // Press on a field plans to Focus (below): same refusal.
-            AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
+            AxAction::Press => matches!(element_role(e), "field" | "textarea" | "combobox" | "document"),
             AxAction::Insert(_) => false,
         };
         if wants_focus {
@@ -260,7 +292,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         }
     }
     let p = e.patterns;
-    let field = matches!(role(e.control_type), "field" | "combobox" | "document");
+    let field = matches!(element_role(e), "field" | "textarea" | "combobox" | "document");
     Ok(match action {
         AxAction::Focus => UiaAct::Focus,
         AxAction::Press if p.invoke => UiaAct::Invoke,
@@ -291,6 +323,34 @@ mod tests {
         // Document is a whole web page or document.
         assert_eq!(role(control::DOCUMENT), "document");
         assert_eq!(role(control::EDIT), "field");
+    }
+
+    #[test]
+    fn a_multi_line_edit_is_a_textarea() {
+        let edit = |multiline| UiaElement {
+            control_type: control::EDIT,
+            multiline,
+            ..Default::default()
+        };
+        assert_eq!(element_role(&edit(false)), "field");
+        assert_eq!(element_role(&edit(true)), "textarea");
+        // Only an Edit: a tall button stays a button.
+        let tall_button = UiaElement {
+            control_type: control::BUTTON,
+            multiline: true,
+            ..Default::default()
+        };
+        assert_eq!(element_role(&tall_button), "button");
+        // ES_MULTILINE, or taller than about two lines at the window's DPI.
+        assert!(looks_multiline(true, 20, 96));
+        assert!(!looks_multiline(false, 30, 96));
+        assert!(!looks_multiline(false, 48, 96));
+        assert!(looks_multiline(false, 80, 96));
+        assert!(!looks_multiline(false, 80, 192)); // 40 px at 200 %
+        assert!(looks_multiline(false, 120, 192));
+        assert!(!looks_multiline(false, 30, 0));
+        // A textarea is still focused, not clicked, by "press #N".
+        assert_eq!(plan_act(&edit(true), &AxAction::Press, None, false), Ok(UiaAct::Focus));
     }
 
     #[test]
