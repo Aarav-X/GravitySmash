@@ -1086,6 +1086,35 @@ def test_live_stop_tool_cancels_delegated_job_and_allows_followup():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("provider_cancel", [False, True])
+def test_live_stop_answers_a_queued_call_unless_the_provider_cancelled_it(provider_cancel):
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            agent = s.live
+            agent.backend.send_tool_result = send = AsyncMock()
+            # Two calls in one provider message, with no event-loop turn between them.
+            status = LiveEvent("tool_call", call_id="status", name="task", args={"op": "status"})
+            await agent._on_event(LiveEvent("tool_call", call_id="stop", name="task", args={"op": "stop"}))
+            await agent._on_event(status)
+            if provider_cancel:
+                await agent._on_event(LiveEvent("tool_cancel", args={"ids": ["status"]}))
+            await asyncio.gather(*agent.tasks, return_exceptions=True)
+            replies = {c.args[0]: c.args[2] for c in send.await_args_list}
+            assert replies["stop"]["ok"]
+            if provider_cancel:
+                assert send.await_count == 1
+            else:
+                assert send.await_count == 2 and not replies["status"]["ok"]
+                await agent._on_event(status)
+                assert send.await_args.args == ("status", "task", replies["status"])
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_stop_never_leaves_the_session_busy_when_its_caller_is_cancelled():
     async def run():
         s, _ = local_session()

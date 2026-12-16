@@ -258,6 +258,7 @@ class LiveAgent:
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
+        self._queued: dict[asyncio.Task, bool] = {}  # not started yet -> stopped locally
         self._cancelled_calls: set[str] = set()
         # Answers to finished calls by id (the newest 64): a call the
         # server delivers again, after a reconnect, gets its answer again
@@ -300,7 +301,11 @@ class LiveAgent:
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
-            t.cancel()
+            if not self.closed and t in self._queued:
+                # Cancelling before the first turn skips _tool's cancellation reply.
+                self._queued[t] = True
+            else:
+                t.cancel()
         return cancelled
 
     def feed_audio(self, pcm: bytes) -> None:
@@ -404,9 +409,11 @@ class LiveAgent:
             self.tasks.add(t)
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
+                self._queued[t] = False
 
             def _done(task: asyncio.Task, cid: str = ev.call_id) -> None:
                 self.tasks.discard(task)
+                self._queued.pop(task, None)
                 if cid:
                     self._cancelled_calls.discard(cid)
                     # Cancelled before it answered: still never run again.
@@ -466,6 +473,9 @@ class LiveAgent:
             "draw": self.tool_draw,
         }.get(ev.name)
         try:
+            task = asyncio.current_task()
+            if task is not None and self._queued.pop(task, False):
+                raise asyncio.CancelledError
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
             if ev.call_id in self._cancelled_calls:
