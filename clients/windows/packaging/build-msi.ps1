@@ -309,13 +309,44 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
-# The installer's license page needs RTF: the LICENSE text, escaped, one
-# paragraph per line.
+# The MSI's license page (WixUI_Minimal) needs RTF: the LICENSE text,
+# escaped, one paragraph per line. The setup .exe links to LICENSE.txt.
 $LicenseText = [IO.File]::ReadAllText((Join-Path $Root "LICENSE"))
 if (-not (Test-Ascii $LicenseText)) { throw "LICENSE must be ASCII for the RTF license page" }
 $LicenseRtf = Join-Path $Out "license.rtf"
 $Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -replace "`r?`n", "\par`r`n"
 [IO.File]::WriteAllText($LicenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Tahoma;}}\f0\fs16 " + $Body + "}", [Text.Encoding]::ASCII)
+
+# Anthropic's `ant` CLI (Apache-2.0), for "Sign in with your Claude Console
+# account" on first launch: `ant auth login` opens the browser sign-in, and
+# the brain asks `ant auth print-credentials --access-token` for a
+# short-lived token instead of an API key (freefall.claude_signin). The
+# release zip is pinned by SHA-256 (from the release's own digests), like
+# the Python archive. It goes in brain\ant\, not on PATH: Apache Ant is also
+# called `ant`. Not code-signed by its publisher.
+$AntVersion = "2.21.0"
+$AntTargets = @{
+  "x64"   = @{ Name = "amd64"; Sha256 = "73362a2cda390e8754f84fc9dca42d5fa612a208658a54dc8e16bea9986ce849" }
+  "arm64" = @{ Name = "arm64"; Sha256 = "c3503e84beef2afd2402965ddb0807d6bbca27e62196dfd62748936872aa038f" }
+}
+$AntZipName = "ant_${AntVersion}_windows_$($AntTargets[$Arch].Name).zip"
+$AntZip = Join-Path $Out $AntZipName
+Invoke-WebRequest -Uri "https://github.com/anthropics/anthropic-cli/releases/download/v$AntVersion/$AntZipName" -OutFile $AntZip -UseBasicParsing
+$AntActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $AntZip).Hash
+if ($AntActual -ne $AntTargets[$Arch].Sha256.ToUpperInvariant()) { throw "$AntZipName SHA-256 is $AntActual, expected $($AntTargets[$Arch].Sha256)" }
+$AntUnpacked = Join-Path $Out "ant-unpacked"
+if (Test-Path -LiteralPath $AntUnpacked) { Remove-Item -LiteralPath $AntUnpacked -Recurse -Force }
+Expand-Archive -LiteralPath $AntZip -DestinationPath $AntUnpacked
+$AntDir = Join-Path $Stage "brain\ant"
+New-Item -ItemType Directory -Force -Path $AntDir | Out-Null
+foreach ($Name in @("ant.exe", "LICENSE", "LICENSE-MIT")) {
+  Copy-Item -LiteralPath (Join-Path $AntUnpacked $Name) -Destination (Join-Path $AntDir $Name)
+}
+if ($CanRunTarget) {
+  $AntSays = & (Join-Path $AntDir "ant.exe") --version
+  if ($LASTEXITCODE -ne 0) { throw "the bundled ant.exe does not run" }
+  Write-Host "ant: $AntSays"
+}
 
 # Nothing in the package may name the checkout or the stage folder: fail the
 # build if any file does. The cargo home (the build user's profile) is checked
@@ -423,7 +454,7 @@ try {
   & $Wix extension add $BaExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $BaExt" }
   & $Wix build (Join-Path $Here "Bundle.wxs") -arch $Arch -ext $BaExt `
-    -d "Version=$Version" -d "Msi=$Msi" -d "LicenseRtf=$LicenseRtf" -o $Setup
+    -d "Version=$Version" -d "Msi=$Msi" -d "LicenseTxt=$(Join-Path $Stage 'LICENSE.txt')" -o $Setup
   if ($LASTEXITCODE -ne 0) { throw "wix build of the setup bundle failed" }
 } finally {
   Pop-Location

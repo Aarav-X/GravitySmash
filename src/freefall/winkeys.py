@@ -7,8 +7,10 @@ The Start menu entry instead asks once, on first launch, and saves the key
 here with Windows DPAPI (CryptProtectData): encrypted for this Windows user
 account on this PC, unreadable to other accounts or on another PC.
 
-    python -m freefall.winkeys status    exit 0 when a key is in the environment or saved
-    python -m freefall.winkeys setup     ask which service and the key (not echoed); exit
+    python -m freefall.winkeys status    exit 0 when a key is in the environment or saved,
+                                         or a Claude Console sign-in works
+    python -m freefall.winkeys setup     ask which service: the Claude Console sign-in
+                                         (browser, freefall.claude_signin) or a key (not echoed); exit
                                          0 saved, 3 the offline demo was chosen, 1 cancelled
     python -m freefall.winkeys forget    delete every saved key
 
@@ -130,7 +132,7 @@ def save(vendor: str, key: str, environ: dict | None = None) -> Path:
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(blob)
     os.replace(tmp, path)
-    (folder / PREFERRED_FILE).write_text(vendor + "\n", encoding="ascii")
+    set_preferred(vendor, environ)
     return path
 
 
@@ -187,16 +189,63 @@ def load_into_environ(environ: dict | None = None) -> list[str]:
 
 
 # --------------------------------------------------------------- the CLI
-def setup(read=input, secret=None, write=print, environ: dict | None = None) -> int:
+SIGN_IN = "claude-sign-in"
+
+
+def set_preferred(vendor: str, environ: dict | None = None) -> None:
+    folder = store_dir(environ)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / PREFERRED_FILE).write_text(vendor + "\n", encoding="ascii")
+
+
+def _sign_in(write, environ, login, signed_in) -> int | None:
+    """The Claude Console sign-in. EXIT_SAVED when it worked, None to choose again."""
+    write("")
+    write("A browser tab opens. Sign in to your Claude Console account (or create one),")
+    write("pick the organization to bill and approve. Nothing to copy or paste.")
+    write("Use is paid from that Console organization's API credits, not by your claude.ai")
+    write("chat plan. Max, Ultra and Team plans include monthly API credits: claim them on")
+    write("claude.ai under Settings > Billing, for the organization you pick here. With no")
+    write("card or auto-reload in the Console, Freefall simply stops when they run out.")
+    write("")
+    code = login()
+    if code == 0 and signed_in():
+        set_preferred("anthropic", environ)
+        write("Signed in. Freefall plans with Claude through this sign-in.")
+        write("To sign out later: brain\\ant\\ant.exe auth logout, in the Freefall folder.")
+        return EXIT_SAVED
+    write("The sign-in did not finish. Choose again, or D for the offline demo.")
+    return None
+
+
+def setup(
+    read=input,
+    secret=None,
+    write=print,
+    environ: dict | None = None,
+    *,
+    sign_in_available: bool | None = None,
+    login=None,
+    signed_in=None,
+) -> int:
     import getpass
 
+    from . import claude_signin
+
     secret = secret or getpass.getpass
+    if sign_in_available is None:
+        sign_in_available = claude_signin.ant_path() is not None
+    login = login or claude_signin.login
+    signed_in = signed_in or claude_signin.signed_in
     write("Freefall plans with an AI service. Your task and screen images go to the one you pick.")
     write("")
-    choices = list(SERVICES)
-    for i, vendor in enumerate(choices, 1):
-        label, url = SERVICES[vendor]
-        write(f"  {i}  {label}  -  get a key at {url}")
+    choices = ([SIGN_IN] if sign_in_available else []) + list(SERVICES)
+    for i, choice in enumerate(choices, 1):
+        if choice == SIGN_IN:
+            write(f"  {i}  Sign in with your Claude Console account (opens your browser; no key to copy)")
+        else:
+            label, url = SERVICES[choice]
+            write(f"  {i}  {label}  -  paste a key from {url}")
     write("  D  Try the offline demo first (no key; nothing leaves this PC)")
     write("")
     while True:
@@ -206,10 +255,15 @@ def setup(read=input, secret=None, write=print, environ: dict | None = None) -> 
             return EXIT_CANCELLED
         if answer == "d":
             return EXIT_DEMO
-        if answer in ("", *map(str, range(1, len(choices) + 1))):
-            vendor = choices[int(answer or "1") - 1]
+        if answer not in ("", *map(str, range(1, len(choices) + 1))):
+            write("Type a number from the list, or D.")
+            continue
+        vendor = choices[int(answer or "1") - 1]
+        if vendor != SIGN_IN:
             break
-        write("Type a number from the list, or D.")
+        done = _sign_in(write, environ, login, signed_in)
+        if done is not None:
+            return done
     while True:
         try:
             key = secret(f"Paste your {SERVICES[vendor][0]} key (it is not shown), then Enter: ")
@@ -232,7 +286,11 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args[0] if args else "status"
     try:
         if cmd == "status":
-            return 0 if env_has_key() or saved() else 1
+            if env_has_key() or saved():
+                return 0
+            from . import claude_signin
+
+            return 0 if claude_signin.signed_in() else 1
         if cmd == "setup":
             return setup()
         if cmd == "forget":
