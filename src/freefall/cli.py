@@ -22,6 +22,7 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "opencode-go": "opencode-go:deepseek-v4.1-flash",
 }
 
 
@@ -273,6 +274,7 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "opencode-go": "OPENCODE_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -286,6 +288,7 @@ APP_PROVIDERS = {
     "anthropic": "anthropic",
     "gemini": "gemini",
     "deepseek": "deepseek",
+    "opencode go": "opencode-go",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
@@ -632,6 +635,7 @@ def cmd_doctor(args) -> int:
         "gemini",
         "openrouter",
         "deepseek",
+        "opencode-go",
         "vercel",
         "openai-compatible",
         "typesafe",
