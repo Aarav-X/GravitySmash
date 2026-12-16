@@ -55,7 +55,7 @@ public enum BrainLaunch {
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "GitHub Copilot", vendor: "github-copilot", keyAccount: nil,
-                 defaultModel: "gpt-4.1", keyHint: "Uses your GitHub Copilot sign-in, no API key"),
+                 defaultModel: "", keyHint: "Choose a model from your Copilot CLI account"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]

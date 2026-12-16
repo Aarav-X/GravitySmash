@@ -336,8 +336,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    /// Only the brain's Copilot status category; no account details or credentials.
-    @Published var copilotSignIn: GitHubCopilot.SignIn = .unchecked
+    /// The Copilot CLI account and catalog are only held in memory.
+    @Published var copilot = GitHubCopilot.Catalog(signIn: .unchecked)
     var copilotStatusTool: ([String]) throws -> BrainLaunch.Command = { try BrainProcess.tool($0) }
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
@@ -593,6 +593,7 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     private var connectionAttempt = UUID()
+    private var waitingForCopilotModel = false
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
@@ -608,6 +609,16 @@ final class AppState: ObservableObject {
             status = .off
             needsDisclosure = true
             showDisclosure()
+            return
+        }
+        waitingForCopilotModel = provider == GitHubCopilot.providerName &&
+            (model.isEmpty || (copilot.signIn == .signedIn && selectedCopilotModel == nil))
+        if waitingForCopilotModel {
+            let why = "Choose a GitHub Copilot model in Settings > Models."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
@@ -668,6 +679,7 @@ final class AppState: ObservableObject {
     func brainSettingsChanged() {
         switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
         case .nothing:
+            if waitingForCopilotModel { connect() }
             return
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)

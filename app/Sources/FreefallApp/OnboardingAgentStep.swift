@@ -29,7 +29,7 @@ extension OnboardingView {
     var showManual: Bool {
         let manual = Self.manualProviders.contains { $0.value == state.provider }
         return manualOpen ?? (signedInCLIs.isEmpty && !checkingAccounts
-                              && state.copilotSignIn != .signedIn && state.provider != GitHubCopilot.providerName
+                              && state.copilot.signIn != .signedIn && state.provider != GitHubCopilot.providerName
                               || manual && hasKey)
     }
 
@@ -96,7 +96,7 @@ extension OnboardingView {
                 }
                 .obLabel("Looking for agents signed in on this Mac")
             } else if signedInCLIs.isEmpty {
-                let note = state.copilotSignIn == .signedIn
+                let note = state.copilot.signIn == .signedIn
                     ? "Copilot is signed in below. No other signed-in agent found."
                     : "No signed-in agent found on this Mac. Set one up below."
                 Text(note).font(.callout).foregroundStyle(OB.ink2).obLabel(note)
@@ -184,31 +184,36 @@ extension OnboardingView {
                 } else {
                     Button("Use GitHub Copilot") { pick(GitHubCopilot.providerName) }
                         .buttonStyle(OBSecondaryButton())
-                        .disabled(state.copilotSignIn != .signedIn)
+                        .disabled(state.copilot.signIn != .signedIn)
                         .obControl("Use GitHub Copilot", hint: "Uses your Copilot subscription, not an API key. Requires a signed-in Copilot CLI.")
                 }
             }
             Text(GitHubCopilot.explainer).font(.callout).foregroundStyle(OB.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Text(state.copilotSignIn.summary).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
-                    .obLabel(state.copilotSignIn.summary)
+                Text(state.copilotSummary).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
+                    .obLabel(state.copilotSummary)
                 Spacer()
                 Button("Check again") { state.checkGitHubCopilot() }
                     .buttonStyle(OBTextButton(accent: true))
-                    .disabled(state.copilotSignIn == .checking)
+                    .disabled(state.copilot.signIn == .checking)
                     .obControl("Check GitHub Copilot again", hint: "Asks the brain to check Copilot sign-in. Never changes your chosen model.")
             }
-            if let help = state.copilotSignIn.help {
+            if let help = state.copilot.signIn.help {
                 Text(help).font(.callout).foregroundStyle(OB.ink2).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).obLabel(help)
             }
-            if state.copilotSignIn == .missing {
+            if state.copilot.signIn == .missing {
                 Link("Install Copilot CLI", destination: GitHubCopilot.installURL)
                     .font(.callout).foregroundStyle(OB.accentText)
                     .obControl("Install Copilot CLI", hint: "Opens GitHub's Copilot CLI installation instructions")
             }
-            if state.provider == GitHubCopilot.providerName { modelRow }
+            if state.provider == GitHubCopilot.providerName {
+                HStack(spacing: 10) {
+                    Text("Model").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                    CopilotModelPicker(state: state)
+                }
+            }
             Text(GitHubCopilot.privacy).font(.caption).foregroundStyle(OB.ink2)
                 .fixedSize(horizontal: false, vertical: true).obLabel(GitHubCopilot.privacy)
             Text(dataLine(GitHubCopilot.providerName)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
@@ -216,7 +221,7 @@ extension OnboardingView {
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(OB.card))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(OB.line, lineWidth: 1))
-        .onAppear { if !isStatic && state.copilotSignIn == .unchecked { state.checkGitHubCopilot() } }
+        .onAppear { if !isStatic && state.copilot.signIn == .unchecked { state.checkGitHubCopilot() } }
     }
 
     // MARK: Configure manually

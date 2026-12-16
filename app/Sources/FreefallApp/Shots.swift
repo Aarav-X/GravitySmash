@@ -56,8 +56,8 @@ enum Shots {
             w.titleVisibility = .hidden
         case "settings-copilot", "settings-copilot-signed-out":
             state.provider = GitHubCopilot.providerName
-            state.model = "gpt-4.1"
-            state.copilotSignIn = name == "settings-copilot" ? .signedIn : .signedOut
+            state.model = "vision-b"
+            state.copilot = name == "settings-copilot" ? OnboardingRender.copilotPreview : .init(signIn: .signedOut)
             w = AppWindows.make("settings", state: state)
             w.contentViewController = NSHostingController(rootView: SettingsView(state: state, pane: .models))
         default:
@@ -87,7 +87,7 @@ enum Shots {
         let s = AppState.shared
         s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
         s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
-        s.copilotSignIn = .missing  // no Copilot status command runs for a shot
+        s.copilot = .init(signIn: .missing)  // no Copilot status command runs for a shot
         s.status = .connected
         s.label = .waiting
         s.mode = .background

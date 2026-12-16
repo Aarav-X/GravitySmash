@@ -67,13 +67,37 @@ class _RPC:
                 return msg["result"]
             _event(msg)
 
-    async def authenticated(self) -> bool:
+    async def account(self) -> str | None:
+        """None means signed out. Some hosts authenticate without returning a login."""
         if (await self.request("connect")).get("protocolVersion") != 3:
             raise ProviderError("GitHub Copilot CLI must support stdio protocol v3.")
-        signed_in = (await self.request("auth.getStatus")).get("isAuthenticated")
-        if not isinstance(signed_in, bool):
+        auth = await self.request("auth.getStatus")
+        if not isinstance(auth.get("isAuthenticated"), bool):
             raise ProviderError(_PROTOCOL_ERROR)
-        return signed_in
+        if not auth["isAuthenticated"]:
+            return None
+        login = auth.get("login")
+        return (
+            login
+            if isinstance(login, str) and login.isascii() and login.replace("-", "").replace("_", "").isalnum()
+            else ""
+        )
+
+    async def models(self) -> dict[str, dict]:
+        """Use the same account catalog for the picker and the preflight, never a global cache."""
+        result = {}
+        for entry in (await self.request("models.list"))["models"]:
+            mid = entry["id"]
+            if not mid or mid == "auto" or (entry.get("policy") or {}).get("state") == "disabled":
+                continue
+            supports = entry.get("capabilities", {}).get("supports", {})
+            result[mid] = {
+                "id": mid,
+                "name": entry.get("name") or mid,
+                "vision": supports.get("vision") is True,
+                "tools": False,
+            }
+        return result
 
 
 def _event(msg: dict) -> tuple[str, dict]:
@@ -152,9 +176,29 @@ async def status() -> str:
         return "missing"
     try:
         async with asyncio.timeout(10), _runtime(exe) as (rpc, _):
-            return "signed-in" if await rpc.authenticated() else "signed-out"
+            return "signed-in" if await rpc.account() is not None else "signed-out"
     except (ProviderError, TimeoutError):
         return "unknown"
+
+
+async def model_choices() -> dict:
+    """Only account name and display metadata cross the app boundary, never raw auth or diagnostics."""
+    exe = find_binary("copilot")
+    result = {"vendor": "github-copilot", "status": "missing", "login": "", "models": []}
+    if not exe:
+        return result
+    result["status"] = "unknown"
+    try:
+        async with asyncio.timeout(15), _runtime(exe) as (rpc, _):
+            login = await rpc.account()
+            if login is None:
+                result["status"] = "signed-out"
+            else:
+                result.update(status="catalog-error", login=login)
+                result.update(status="signed-in", models=list((await rpc.models()).values()))
+    except (ProviderError, TimeoutError):
+        return result
+    return result
 
 
 class CopilotProvider:
@@ -181,17 +225,14 @@ class CopilotProvider:
             async with _runtime(exe) as (rpc, directory):
                 deadline = asyncio.get_running_loop().time() + 90
                 async with asyncio.timeout_at(deadline):
-                    if not await rpc.authenticated():
+                    if await rpc.account() is None:
                         raise ProviderError("Sign in to GitHub Copilot with copilot login.")
-                    models = (await rpc.request("models.list"))["models"]
-                    selected = next((m for m in models if m["id"] == self.model), None)
-                    if (
-                        not selected
-                        or self.model == "auto"
-                        or (selected.get("policy") or {}).get("state") == "disabled"
-                    ):
-                        raise ProviderError("Choose an available GitHub Copilot model ID, not auto.")
-                    if images and selected["capabilities"]["supports"].get("vision") is not True:
+                    selected = (await rpc.models()).get(self.model)
+                    if not selected:
+                        raise ProviderError(
+                            "Choose an available GitHub Copilot model ID in Settings > Models or run freefall models --provider github-copilot --vision."
+                        )
+                    if images and not selected["vision"]:
                         raise ProviderError("Choose a GitHub Copilot model that accepts screenshots.")
                     system = "\n\n".join(m.content for m in messages if m.role == "system")
                     prompt = "\n\n".join(f"[{m.role}]\n{m.content}" for m in messages if m.role != "system")

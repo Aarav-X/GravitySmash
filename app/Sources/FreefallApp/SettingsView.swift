@@ -174,9 +174,13 @@ struct SettingsView: View {
                 ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
             }
             LabeledContent("Model") {
-                TextField("Model", text: $state.model).labelsHidden().font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                    .accessibilityLabel("Model name")
-                    .onSubmit { state.applyBrainSettings() }
+                if state.provider == GitHubCopilot.providerName {
+                    CopilotModelPicker(state: state)
+                } else {
+                    TextField("Model", text: $state.model).labelsHidden().font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
+                        .accessibilityLabel("Model name")
+                        .onSubmit { state.applyBrainSettings() }
+                }
             }
             if state.provider == GitHubCopilot.providerName {
                 GitHubCopilotRow(state: state)

@@ -20,7 +20,7 @@ import Testing
         let provider = BrainLaunch.provider(named: "GitHub Copilot")
         #expect(provider.name == "GitHub Copilot" && provider.vendor == "github-copilot")
         #expect(provider.keyAccount == nil && !provider.scripted)
-        #expect(BrainLaunch.spec(provider: provider.name, model: " \n ") == "github-copilot:gpt-4.1")
+        #expect(provider.defaultModel.isEmpty)
         #expect(BrainLaunch.spec(provider: "github copilot", model: " claude-sonnet-4 \n")
             == "github-copilot:claude-sonnet-4")
         // An OpenAI model selected through Copilot does not request an OpenAI planner key.

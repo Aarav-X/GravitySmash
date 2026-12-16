@@ -104,6 +104,25 @@ def test_status_is_only_a_category(runtime, capsys, monkeypatch):
     assert asyncio.run(copilot.status()) == "missing"
 
 
+@pytest.mark.parametrize("mode", ["catalog", "signed-out", "catalog-error", "missing-model"])
+def test_picker_uses_current_account_without_a_prompt(runtime, capsys, mode):
+    configure, calls, _ = runtime
+    configure(mode)
+    assert cli.main(["models", "--provider", "github-copilot", "--vision", "--json"]) == int(
+        mode in ("signed-out", "catalog-error")
+    )
+    output = capsys.readouterr().out
+    assert "private detail" not in output
+    data = json.loads(output)
+    assert data["status"] == (mode if mode in ("signed-out", "catalog-error") else "signed-in")
+    assert data["login"] == ("" if mode == "signed-out" else "example_user")
+    assert [(m["id"], m["name"]) for m in data["models"]] == (
+        [("vision", "vision"), ("vision-2", "Vision Two")] if mode == "catalog" else []
+    )
+    assert "session.create" not in calls()
+    assert ("models.list" in calls()) == (mode != "signed-out")
+
+
 def test_cancel_during_stream_reaps_runtime_and_removes_session(runtime):
     configure, calls, processes = runtime
     configure("hang")
