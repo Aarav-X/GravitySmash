@@ -326,11 +326,22 @@ def test_bench_runs_live_on_the_model_its_flag_names(tmp_path, monkeypatch):
     assert cfg.live_provider != "openai-realtime:gpt-realtime"
     bench = bench_live.Bench(cfg, freefall=tmp_path / "freefall", fixture=tmp_path / "fixture", out_dir=tmp_path)
 
-    class _FakeSession:
-        async def live_start(self, spec):
-            from freefall.safety.egress import check_live_provider
+    seen = []
 
-            check_live_provider(spec, bench.cfg)
+    class _StopAfterLiveStart(RuntimeError):
+        pass
+
+    class _FakeSession:
+        live = None
+        clock = type("C", (), {"now": staticmethod(lambda: 0.0)})()
+        ring = type("R", (), {"newest": staticmethod(lambda: type("F", (), {"jpeg": b"jpg"})())})()
+
+        async def live_start(self, spec):
+            seen.append((spec, bench.cfg.live_provider))
+            raise _StopAfterLiveStart()
+
+        async def stop(self, *args):
+            return None
 
     async def _fake_fixture_up():
         return None
@@ -338,11 +349,15 @@ def test_bench_runs_live_on_the_model_its_flag_names(tmp_path, monkeypatch):
     async def _fake_client_up(log, client):
         return None, _FakeSession(), None
 
+    async def _fake_assert_private(s):
+        return None
+
+    monkeypatch.setattr(bench_live, "assert_private", _fake_assert_private)
     bench.fixture_up = _fake_fixture_up
     bench.client_up = _fake_client_up
 
     # Verify that one_run sets cfg.live_provider before live_start checks egress.
-    try:
+    with pytest.raises(_StopAfterLiveStart):
         asyncio.run(
             bench.run_one(
                 "live",
@@ -356,6 +371,4 @@ def test_bench_runs_live_on_the_model_its_flag_names(tmp_path, monkeypatch):
                 client="headless",
             )
         )
-    except Exception:
-        pass
-    assert bench.cfg.live_provider == "openai-realtime:gpt-realtime"
+    assert seen == [("openai-realtime:gpt-realtime", "openai-realtime:gpt-realtime")]
