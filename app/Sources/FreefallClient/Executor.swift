@@ -97,7 +97,9 @@ public final class Executor {
     /// CGWindowListCopyWindowInfo rows (already front to back, all layers):
     /// floating panels, banners, the Dock, menus and popovers count like any
     /// window, so another app's on top of the target blocks the point. Rows
-    /// with alpha 0 are dropped. Freefall's own windows are dropped only when
+    /// with alpha 0 are dropped, and so is the mouse pointer: macOS 27 lists
+    /// it as a Window Server window, which would block every click where the
+    /// pointer already is. Freefall's own windows are dropped only when
     /// they ignore mouse events (`ownClickThrough`, by window number), and
     /// the parts of those that still take clicks (`ownTakingClicks`, Quartz
     /// global points) go on top as blocking.
@@ -109,6 +111,8 @@ public final class Executor {
         for w in info {
             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
+            if (w[kCGWindowLayer as String] as? NSNumber)?.int32Value == CGWindowLevelForKey(.cursorWindow),
+               w[kCGWindowOwnerName as String] as? String == "Window Server" { continue }
             let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
             if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
             out.append(StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0),
@@ -138,6 +142,16 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Asks macOS to bring a process to the front. The accessibility request
+    /// is the fallback: macOS may decline `activate` from an app that is not
+    /// active itself.
+    var bringForward: (pid_t) -> Void = { pid in
+        if NSRunningApplication(processIdentifier: pid)?.activate() != true {
+            _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
+        }
+    }
+    /// The process's window under a global point.
+    var windowUnder: (pid_t, CGPoint) -> CGWindowID? = { CGEventPoster.windowID(pid: $0, at: $1) }
     /// Private mode: the process instance capture is bound to (the app the
     /// user shares). The session sets it; nil falls back to the target app
     /// by name, taken once per command.
@@ -198,6 +212,7 @@ public final class Executor {
     private(set) var keyPID: pid_t?
     static func isKey(_ e: OSEvent) -> Bool { e.kind == .keyDown || e.kind == .keyUp || e.kind == .unicode }
     static let keysOffTarget = "target_not_front: the shared app is not in front; keys would reach another app"
+    static let pressOffTarget = "target_not_front: the shared app did not come to the front; nothing was clicked"
     static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
@@ -307,6 +322,9 @@ public final class Executor {
                     var out = ExecOutcome(ok: false, error: msg.error, via: "none", planned: planned, cursor: cursor)
                     out.localNote = msg.localNote
                     return out
+                }
+                if let press = planned.first(where: { $0.kind == .mouseDown }), let refused = frontBeforePress(press) {
+                    return ExecOutcome(ok: false, error: refused, via: "none", planned: planned, cursor: cursor)
                 }
             }
             // Private mode: HID keys go to whatever app is in front, and focus
@@ -977,6 +995,25 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prevPreferAX }
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
+    }
+
+    /// Private Drive: the first press on a window of an app that is not in
+    /// front only brings the app forward; many apps (Chrome) drop the click
+    /// itself, and it would still be reported as done. So the shared app comes
+    /// to the front first. Returns the error when nothing may be pressed: it
+    /// did not come, or another of its windows now lies under the point
+    /// (`stale_target`: the brain looks again and retries).
+    func frontBeforePress(_ press: OSEvent) -> String? {
+        guard let target = keyTarget(), frontmostPID() != target.pid else { return nil }
+        guard targetAlive(target) else { return Self.pressOffTarget }
+        let pointer = pointerLocation()
+        let at = CGPoint(x: press.x ?? pointer.x, y: press.y ?? pointer.y)
+        let window = windowUnder(target.pid, at)
+        bringForward(target.pid)
+        guard waitFrontmost(target.pid), targetAlive(target) else { return Self.pressOffTarget }
+        guard windowUnder(target.pid, at) == window, let stack = windowStack(),
+              CaptureSource.offTarget([press], stack: stack, pointer: pointer) == nil else { return "stale_target" }
+        return nil
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

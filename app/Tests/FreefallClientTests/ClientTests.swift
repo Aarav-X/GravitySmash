@@ -386,6 +386,56 @@ import Testing
         #expect(drive.interruptsOnInput)
     }
 
+    /// Private Drive: a press on an app that is not in front would only bring
+    /// it forward and be lost, so the app comes to the front before the press.
+    @Test func privateDriveBringsTheSharedAppForwardBeforeAPress() {
+        let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
+        let click = Command.click(x: 150, y: 150, button: .left, count: 1)
+        var front: pid_t = 999
+        var asked: [pid_t] = []
+        func make(comes: Bool = true, then: @escaping () -> Void = {}) -> (Executor, RecordingPoster) {
+            front = 999
+            asked = []
+            let (e, poster) = privateDrive(front: { front })
+            e.windowStack = { [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true)] }
+            e.windowUnder = { _, _ in 7 }
+            e.bringForward = { pid in
+                #expect(poster.log.isEmpty)  // before anything is posted
+                asked.append(pid)
+                if comes { front = pid }
+                then()
+            }
+            return (e, poster)
+        }
+        let (e, poster) = make()
+        #expect(e.execute(click, mapping: m).ok && asked == [42])
+        #expect(poster.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
+        // Already in front: not asked again.
+        #expect(e.execute(click, mapping: m).ok && asked == [42])
+
+        // It does not come forward: nothing is pressed, and that is not "ok".
+        let (stuck, none) = make(comes: false)
+        let out = stuck.execute(click, mapping: m)
+        #expect(!out.ok && out.error == Executor.pressOffTarget && out.via == "none")
+        #expect(none.log.isEmpty && stuck.held.isEmpty)
+
+        // Another window of the app, or of another app, is now under the point.
+        let (other, quiet) = make()
+        var ids: [CGWindowID] = [7, 8]
+        other.windowUnder = { _, _ in ids.removeFirst() }
+        #expect(other.execute(click, mapping: m).error == "stale_target" && quiet.log.isEmpty)
+        var covered = false
+        let (under, still) = make(then: { covered = true })
+        under.windowStack = { [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: !covered)] }
+        #expect(under.execute(click, mapping: m).error == "stale_target" && still.log.isEmpty)
+
+        // A click another app's window covers is refused without moving any app.
+        let (blocked, silent) = make()
+        blocked.windowStack = { [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: false)] }
+        #expect(blocked.execute(click, mapping: m).error?.hasPrefix("off_target_window") == true)
+        #expect(asked.isEmpty && silent.log.isEmpty)
+    }
+
     /// Screen mode: drive clicks are not limited to the target's windows
     /// (the agent may act on any window). Recording poster: nothing is posted.
     @Test func driveOnTheWholeScreenMayClickAnyWindow() {
@@ -499,6 +549,21 @@ import Testing
         #expect(refused([row(other, layer: 3, 150, 150, 100, 80, number: 42), base], 200, 200, clickThrough: [42]))
         // Nothing under the point (desktop): refused.
         #expect(refused([base], 50, 50))
+    }
+
+    /// macOS 27 lists the mouse pointer as a window: it never blocks a click,
+    /// but another app's window at the same level still does.
+    @Test func theMousePointerIsNotAWindowInTheWay() {
+        let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
+        let level = Int(CGWindowLevelForKey(.cursorWindow))
+        for (owner, ok) in [("Window Server", true), ("Slack", false)] {
+            let poster = RecordingPoster()
+            let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+            let info = [row(600, layer: level, 195, 195, 28, 40, name: owner), row(500, layer: 0, 100, 100, 400, 300, name: "FixtureApp")]
+            ex.windowStack = { Executor.clickStack(info, target: 500, own: 700, ownClickThrough: [], ownTakingClicks: []) }
+            let out = ex.execute(.click(x: 200, y: 200, button: .left, count: 1), mapping: m)
+            #expect(out.ok == ok && poster.log.isEmpty == !ok)
+        }
     }
 
     /// End to end through the executor: a floating panel from another pid
