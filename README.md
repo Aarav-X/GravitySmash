@@ -348,7 +348,9 @@ With `run --voice`, Freefall keeps listening if speech-to-text fails or the deci
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
-Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, `sarvam:saaras:v4` (below), or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.
+
+`sarvam:saaras:v4` is for Gujarati, Hindi, the other Indian languages and speech that mixes them with English. Set `SARVAM_API_KEY`, then `freefall serve --stt sarvam:saaras:v4`; in the app, save the key in Settings > Models and turn on Settings > Voice > "Use Sarvam". By default it writes English whatever you speak (`--sarvam-mode translate`), so any planner model can read it; text you ask Freefall to type is then English too. `--sarvam-mode codemix` keeps Indian words in their own script and English words in English. One push to talk may last up to 30 s, and the audio goes to Sarvam.
 
 | Model | Download | Notes |
 |---|---|---|
@@ -442,7 +444,8 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
-| OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
+| Sarvam, if it is on in Settings > Voice | Push-to-talk audio | Per push to talk |
+| OpenAI, if its key is saved | Push-to-talk audio, unless Sarvam or a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 

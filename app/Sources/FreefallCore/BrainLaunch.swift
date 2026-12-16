@@ -59,20 +59,20 @@ public enum BrainLaunch {
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
+    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) + [Voice.sarvamKeyAccount] }
 
     /// The accounts handed to the brain the app starts: the selected
     /// provider's key, the Live model's key, and the OpenAI key, which the
     /// brain uses for push-to-talk speech-to-text and the safety checker (it
-    /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    /// falls back to an offline checker without one), and Sarvam's while it
+    /// does the speech-to-text. Other saved keys stay in the Keychain.
+    public static func brainKeyAccounts(provider name: String, liveProvider: String, sarvam: Bool = false) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY", sarvam ? Voice.sarvamKeyAccount : nil].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -210,11 +210,21 @@ public enum BrainLaunch {
         /// A speech model the brain runs on this Mac (LocalSpeechModel id),
         /// "" = none. When set it is the speech-to-text, whatever `local` says.
         public var model: String
-        public init(local: Bool = false, language: String = "", model: String = "") {
+        /// Sarvam turns speech into text (cloud). A voice kept on this Mac wins.
+        public var sarvam: Bool
+        /// Sarvam writes the words as spoken (mixed languages) instead of English.
+        public var sarvamMixed: Bool
+        public init(local: Bool = false, language: String = "", model: String = "", sarvam: Bool = false,
+                    sarvamMixed: Bool = false) {
             self.local = local
             self.language = language
             self.model = model
+            self.sarvam = sarvam
+            self.sarvamMixed = sarvamMixed
         }
+
+        public static let sarvamSTT = "sarvam:saaras:v4"
+        public static let sarvamKeyAccount = "SARVAM_API_KEY"
 
         public static let localSTT = "whisper-local"
         public static let localURL = "http://127.0.0.1:8178/v1"
@@ -222,7 +232,7 @@ public enum BrainLaunch {
         /// Shown in Settings > Voice; English names, codes as Whisper takes them.
         public static let languages: [(code: String, name: String)] = [
             ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
-            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
+            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"), ("gu", "Gujarati"),
             ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
         ]
 
@@ -234,6 +244,8 @@ public enum BrainLaunch {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
             } else if local {
                 out += ["--stt", Self.localSTT]
+            } else if sarvam {
+                out += ["--stt", Self.sarvamSTT, "--sarvam-mode", sarvamMixed ? "codemix" : "translate"]
             }
             if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
                 out += ["--stt-language", language]

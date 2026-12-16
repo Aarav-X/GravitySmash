@@ -11,7 +11,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "SARVAM_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
@@ -23,6 +23,9 @@ import Testing
             == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
+        #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("SARVAM_API_KEY"))
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x", sarvam: true)
+            == ["OPENAI_API_KEY", "SARVAM_API_KEY"])
     }
 
     @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {
@@ -138,6 +141,12 @@ import Testing
         #expect(BrainLaunch.Voice(local: true, language: "es").serveArguments
             == ["--stt", "whisper-local", "--stt-language", "es"])
         #expect(BrainLaunch.Voice(language: "ja").serveArguments == ["--stt-language", "ja"])
+        #expect(BrainLaunch.Voice(language: "gu", sarvam: true).serveArguments
+            == ["--stt", "sarvam:saaras:v4", "--sarvam-mode", "translate", "--stt-language", "gu"])
+        #expect(BrainLaunch.Voice(sarvam: true, sarvamMixed: true).serveArguments
+            == ["--stt", "sarvam:saaras:v4", "--sarvam-mode", "codemix"])
+        // A voice kept on this Mac never goes to Sarvam.
+        #expect(BrainLaunch.Voice(local: true, sarvam: true).serveArguments == ["--stt", "whisper-local"])
         // A stored value that is not a known code never reaches the command line.
         #expect(BrainLaunch.Voice(language: "--provider").serveArguments == [])
         #expect(BrainLaunch.Voice(language: "xx").serveArguments == [])

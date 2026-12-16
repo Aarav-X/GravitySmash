@@ -226,6 +226,9 @@ final class AppState: ObservableObject {
     var openUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
+    /// "Use Sarvam": push-to-talk speech-to-text by Sarvam, in English unless `voiceSarvamMixed`.
+    @Published var voiceSarvam: Bool { didSet { defaults.set(voiceSarvam, forKey: "voiceSarvam") } }
+    @Published var voiceSarvamMixed: Bool { didSet { defaults.set(voiceSarvamMixed, forKey: "voiceSarvamMixed") } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
@@ -410,6 +413,8 @@ final class AppState: ObservableObject {
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
+        voiceSarvam = d.bool(forKey: "voiceSarvam")
+        voiceSarvamMixed = d.bool(forKey: "voiceSarvamMixed")
         voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
@@ -449,7 +454,12 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    /// Push-to-talk audio goes to Sarvam: on, and the voice is not kept on this Mac.
+    var voiceToSarvam: Bool { voiceSarvam && !voiceKeptLocal }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel, sarvam: voiceSarvam,
+                          sarvamMixed: voiceSarvamMixed).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -476,7 +486,7 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, sarvam: voiceToSarvam)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -561,7 +571,8 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                     sarvam: voiceToSarvam)
     }
 
     /// What to say when the app uses a brain it did not start.

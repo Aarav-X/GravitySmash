@@ -576,7 +576,7 @@ class Session:
                 "a speech model on this Mac in Settings > Voice. You can still type.",
             )
         except AudioTooLong as exc:
-            # DeepSeek takes 120 s at most: say so instead of failing silently.
+            # DeepSeek takes 120 s at most, Sarvam 30 s: say so instead of failing silently.
             self.last_error = str(exc)
             await self.emit(
                 "error",
@@ -849,7 +849,7 @@ class Session:
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
-                language=cfg.stt_language,
+                language=cfg.planner_language,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
