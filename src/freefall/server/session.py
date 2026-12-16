@@ -1245,6 +1245,7 @@ class Session:
 
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.local import stays_on_this_mac as live_stays_on_this_mac
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1261,9 +1262,10 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake" and not live_stays_on_this_mac(spec, cfg):
             # Live streams the microphone to its model; "voice stays on this
-            # Mac" (stt = whisper-local) rules that out, so refuse in code.
+            # Mac" (stt = whisper-local) rules that out, so refuse in code,
+            # unless the Live model is a local-realtime server on loopback.
             await self.emit(
                 "live.state",
                 on=False,

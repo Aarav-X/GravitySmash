@@ -744,3 +744,44 @@ def test_cli_flags_exist():
         ["doctor", "--stt", "whisper-local"],
     ):
         assert build_parser().parse_args(argv).stt_language in {"es", "fr", None}
+
+
+def test_live_mode_runs_with_local_voice_when_the_live_model_is_on_this_mac(monkeypatch):
+    """A local-realtime server on loopback keeps the microphone on the Mac,
+    so Live is allowed then; on another host it is refused as before."""
+    from freefall.live.fake import FakeLiveBackend
+    from freefall.server.session import Session
+
+    started = []
+
+    def fake_backend(spec, cfg, **kw):
+        started.append(spec)
+        return FakeLiveBackend()
+
+    monkeypatch.setattr("freefall.live.make_backend", fake_backend)
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, msg):
+            self.sent.append(json.loads(msg))
+
+    async def run(url):
+        cfg = Config(stt="whisper-local", live_provider="local-realtime:qwen3-omni")
+        if url:
+            cfg.base_urls["local-realtime"] = url
+        s = Session(cfg, ws=WS())
+        try:
+            await s.live_start()
+            return s.live is not None
+        except ValueError:
+            return False
+        finally:
+            if s.live is not None:
+                await s.live_stop()
+
+    assert asyncio.run(run(None)) is True
+    assert started == ["local-realtime:qwen3-omni"]
+    assert asyncio.run(run("http://192.168.1.20:8000/v1")) is False
+    assert started == ["local-realtime:qwen3-omni"]  # never started off the Mac
