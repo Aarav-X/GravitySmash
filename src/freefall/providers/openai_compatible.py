@@ -3,7 +3,7 @@ server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+from typing import AsyncIterator, Callable, Sequence
 from urllib.parse import urlsplit
 
 from ..commands import model_space
@@ -44,6 +44,9 @@ class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
     vendor = "openai-compatible"
+    _missing_key_error = ""
+    # Only adapters with a command formatter send tools or act on tool deltas.
+    _tool_call_line: Callable[[str, str, Sequence[ToolSpec]], str] | None = None
 
     def __init__(
         self,
@@ -73,6 +76,8 @@ class OpenAICompatibleProvider:
         h = {"content-type": "application/json"}
         if self._key:
             h["authorization"] = f"Bearer {self._key}"
+        elif self._missing_key_error:
+            raise ProviderError(self._missing_key_error)
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -81,6 +86,25 @@ class OpenAICompatibleProvider:
             p.update(OLLAMA_THINK_OFF)
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
+        return p
+
+    def request(
+        self, messages: list[Message], images: Sequence[Frame], tools: Sequence[ToolSpec], max_tokens: int
+    ) -> dict:
+        p = self.payload(messages, images, max_tokens)
+        if self._tool_call_line and tools:
+            p["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters or {"type": "object", "properties": {}},
+                    },
+                }
+                for t in tools
+            ]
+            p["tool_choice"] = "auto"
         return p
 
     async def stream(
@@ -94,10 +118,11 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+        calls: dict[int, dict[str, str]] = {}
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=self.request(messages, images, tools, max_tokens),
             timing=self.timing,
             base_url=self.base_url,
         ):
@@ -106,14 +131,26 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
+                if self._tool_call_line:
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(int(tc.get("index", len(calls))), {"name": "", "arguments": ""})
+                        fn = tc.get("function") or {}
+                        slot["name"] += fn.get("name") or ""
+                        slot["arguments"] += fn.get("arguments") or ""
             usage = ev.get("usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+        if self._tool_call_line:
+            for _, call in sorted(calls.items()):
+                if call["name"]:
+                    self.timing.mark_token()
+                    yield "\n" + self._tool_call_line(call["name"], call["arguments"], tools) + "\n"
         self.timing.mark_done()
 
 
