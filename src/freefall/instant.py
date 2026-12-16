@@ -212,7 +212,23 @@ def match(
         rest = match_open[1]
         quoted = _quoted(rest)
         if quoted is not None or not any(c.isspace() for c in rest):
-            if link := instant_link(quoted or rest):
+            link = instant_link(quoted or rest)
+            # A dictated sentence ends in punctuation: "Open Amazon.com."
+            # Retry an unquoted bare domain without one trailing . or !.
+            # Quoted addresses and anything with a path, query or fragment
+            # keep the punctuation, which may belong to the address. The
+            # retry runs before accepting a scheme-like reading of the
+            # punctuated text ("example.org:8443." reads as a scheme).
+            if (
+                quoted is None
+                and rest[-1:] in ".!"
+                and not any(c in rest for c in "/#?")
+                and (link is None or not link.startswith("https://"))
+            ):
+                retry = instant_link(rest[:-1])
+                if retry is not None and retry.startswith("https://"):
+                    link = retry
+            if link:
                 return Intent("open", text=link)
     s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:

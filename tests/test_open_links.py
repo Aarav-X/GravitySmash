@@ -23,6 +23,9 @@ def _mac_brain(monkeypatch):
     "request_text, address",
     [
         ("open example.com", "https://example.com"),
+        ("Open Amazon.com.", "https://Amazon.com"),
+        ("open example.com!", "https://example.com"),
+        ("please open example.org:8443.", "https://example.org:8443"),
         ("Open github.com/trending", "https://github.com/trending"),
         ('please open "example.com/path?q=one&sort=two#top"', "https://example.com/path?q=one&sort=two#top"),
         ("open http://example.org:8080/a", "http://example.org:8080/a"),
@@ -74,6 +77,15 @@ def test_app_folder_and_longer_tasks_keep_their_meaning():
     for name in ["Safari.app", "com.apple.Safari", "README.md", "Downloads", "~/example.com", "/tmp/example.org"]:
         assert instant.match("open " + name).text == name
     assert instant.match("open example.com and find the docs") is None
+
+
+def test_sentence_punctuation_only_leaves_a_bare_domain():
+    # Quoted addresses are exact, and a path may really end in punctuation.
+    assert instant.match('open "example.com."') is None
+    assert instant.match("open example.com/path.").text == "https://example.com/path."
+    # Local names keep their meaning with a dictated full stop.
+    assert instant.match("open Safari.app.").text == "Safari.app"
+    assert instant.match("open Notes.").text == "Notes"
 
 
 def test_url_is_not_compared_to_the_frontmost_app_name():
