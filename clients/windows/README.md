@@ -46,6 +46,9 @@ drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
   button while a task runs. Tray menu > Show the companion turns it off.
 - a first-run card that says what is shared and with whom; nothing is
   shared before Allow.
+- History (tasks by day, each step with its command line and time, Replay
+  in Dry-run, Copy log) and Settings (General, Models, Safety, Shortcuts,
+  Privacy, About), in the Mac app's sidebar-and-cards layout.
 
 Each task runs the same session as the command line, with the same rules
 (dry-run default, Esc twice, takeover, the mode gate); the Stop button
@@ -57,8 +60,8 @@ every frame (`WDA_EXCLUDEFROMCAPTURE`). If no brain answers on
 (`brain\python\python.exe` beside it) or a checkout's `.venv` above it.
 Settings and history are in `%APPDATA%\Freefall`.
 
-Not yet on Windows: voice (hold to talk, Live), the Settings, History and
-onboarding windows, confirmation pills, drawings.
+Not yet on Windows: voice (hold to talk, Live), the onboarding flow, picking
+a model and saving keys in Settings, confirmation pills, drawings.
 
 Layout, state and the session worker are OS-neutral (`src/ui/`), tested on
 any OS; `src/win/gui/` draws them with Direct2D and DirectWrite.

@@ -23,8 +23,8 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1HwndRenderTarget,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
 use windows::Win32::Graphics::Gdi::{
@@ -55,6 +55,7 @@ use crate::ui::popover;
 use crate::ui::store::{Settings, Store};
 use crate::ui::theme::{BuddyState, Palette, Rgba};
 use crate::ui::worker;
+use crate::ui::{history, settings};
 use crate::win;
 
 const WM_APP_EVENT: u32 = WM_APP + 1;
@@ -70,6 +71,9 @@ const MENU_COMPANION: usize = 2;
 const MENU_QUIT: usize = 3;
 const POPOVER_CLASS: PCWSTR = w!("FreefallPopover");
 const OVERLAY_CLASS: PCWSTR = w!("FreefallCompanion");
+const PAGE_CLASS: PCWSTR = w!("FreefallWindow");
+const MENU_SETTINGS: usize = 4;
+const MENU_HISTORY: usize = 5;
 const EM_SETSEL: u32 = 0x00B1;
 
 thread_local! {
@@ -99,7 +103,25 @@ struct Companion {
     origin: (i32, i32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    History,
+    Settings,
+}
+
+/// The History and Settings windows.
+struct Page {
+    kind: PageKind,
+    hwnd: HWND,
+    target: Option<ID2D1HwndRenderTarget>,
+    scene: Scene,
+    scale: f32,
+    history: history::View,
+    settings: settings::View,
+}
+
 struct App {
+    pages: Vec<Page>,
     popover: HWND,
     edit: HWND,
     renderer: Renderer,
@@ -190,6 +212,18 @@ unsafe fn setup() -> Result<(), String> {
         };
         if RegisterClassExW(&class) == 0 {
             return Err("cannot register the companion window".into());
+        }
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(page_proc),
+            hInstance: instance,
+            hCursor: cursor,
+            lpszClassName: PAGE_CLASS,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            return Err("cannot register the settings window".into());
         }
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let popover = CreateWindowExW(
@@ -287,6 +321,7 @@ unsafe fn setup() -> Result<(), String> {
         model.mode = settings.mode;
         model.notice = note;
         let app = App {
+            pages: Vec::new(),
             popover,
             edit,
             renderer,
@@ -375,6 +410,10 @@ impl App {
         }
         self.tray_state = None;
         self.refresh_tray();
+        for i in 0..self.pages.len() {
+            self.style_page(i);
+        }
+        self.relayout_pages();
         self.invalidate();
     }
 
@@ -457,6 +496,8 @@ impl App {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
             let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Freefall"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_HISTORY, w!("History\u{2026}"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Settings\u{2026}"));
             let check = if self.settings.show_companion {
                 MF_CHECKED
             } else {
@@ -480,6 +521,8 @@ impl App {
             let _ = DestroyMenu(menu);
             match cmd.0 as usize {
                 MENU_OPEN => self.show_popover(),
+                MENU_HISTORY => self.open_page(PageKind::History),
+                MENU_SETTINGS => self.open_page(PageKind::Settings),
                 MENU_COMPANION => {
                     self.settings.show_companion = !self.settings.show_companion;
                     self.store.save_settings(&self.settings);
@@ -625,63 +668,19 @@ impl App {
     }
 
     fn paint(&mut self) {
-        // SAFETY: painting our own window with a render target made for it.
-        unsafe {
-            let mut ps = PAINTSTRUCT::default();
-            BeginPaint(self.popover, &mut ps);
-            let mut rc = RECT::default();
-            let _ = GetClientRect(self.popover, &mut rc);
-            let size = D2D_SIZE_U {
-                width: (rc.right - rc.left).max(1) as u32,
-                height: (rc.bottom - rc.top).max(1) as u32,
-            };
-            if self.target.is_none() {
-                self.target = self
-                    .renderer
-                    .factory
-                    .CreateHwndRenderTarget(
-                        &D2D1_RENDER_TARGET_PROPERTIES {
-                            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                            pixelFormat: D2D1_PIXEL_FORMAT {
-                                format: DXGI_FORMAT_UNKNOWN,
-                                alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
-                            },
-                            dpiX: 0.0,
-                            dpiY: 0.0,
-                            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-                        },
-                        &D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                            hwnd: self.popover,
-                            pixelSize: size,
-                            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-                        },
-                    )
-                    .ok();
-            }
-            if let Some(t) = &self.target {
-                let _ = t.Resize(&size);
-                t.SetDpi(96.0 * self.scale, 96.0 * self.scale);
-                t.BeginDraw();
-                let s = self.palette.surface;
-                t.Clear(Some(&D2D1_COLOR_F {
-                    r: s.r,
-                    g: s.g,
-                    b: s.b,
-                    a: 1.0,
-                }));
-                let _ = self.renderer.draw(t, &self.scene, &self.palette);
-                if t.EndDraw(None, None).is_err() {
-                    self.target = None; // device lost: made again on the next paint
-                }
-            }
-            let _ = EndPaint(self.popover, &ps);
-        }
+        paint_window(
+            &self.renderer,
+            &mut self.target,
+            self.popover,
+            self.scale,
+            &self.scene,
+            &self.palette,
+        );
     }
 
     fn click(&mut self, hit: Hit) {
         match hit {
-            Hit::Settings => self.tray_menu(),
+            Hit::Settings => self.open_page(PageKind::Settings),
             Hit::Retry => self.check_brain(),
             Hit::Allow => {
                 self.model.consent = true;
@@ -724,9 +723,7 @@ impl App {
             }
             Hit::DismissNotice => self.model.notice = None,
             Hit::Stop => self.stop.store(true, Ordering::SeqCst),
-            Hit::History => {
-                self.model.notice = Some("The History window is coming next; your last tasks are under Recent.".into());
-            }
+            Hit::History => self.open_page(PageKind::History),
             Hit::Quit => {
                 // SAFETY: ends the message loop.
                 unsafe { PostQuitMessage(0) }
@@ -737,6 +734,7 @@ impl App {
                     let _ = SetFocus(Some(self.edit));
                 }
             }
+            _ => {}
         }
         self.relayout();
     }
@@ -857,7 +855,7 @@ impl App {
             let unreachable = matches!(e, SessionEvent::Unreachable { .. });
             ended |= matches!(e, SessionEvent::Ended { .. });
             self.model.apply(e, self.now(), unix_now());
-            if unreachable && self.model.current.is_none() {
+            if unreachable && self.model.current.is_none() && self.settings.start_brain {
                 if self.start_brain() {
                     self.model.status = Status::Connecting;
                     self.model.brain_note = Some("Starting the Freefall brain on this PC\u{2026}".into());
@@ -876,6 +874,7 @@ impl App {
         if ended {
             self.store.save_history(&self.model.history);
         }
+        self.relayout_pages();
         self.refresh_tray();
         self.relayout();
     }
@@ -934,14 +933,15 @@ impl App {
         let over = c.scene.hit(local.0, local.1) == Some(Hit::Stop);
         let state = self.model.buddy;
         let dt = 1.0 / 60.0;
-        if companion::follows(state) && !over {
-            let target = (
-                p.x as f64 + crate::ui::theme::buddy::REST_OFFSET.0 as f64 * scale,
-                p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * scale,
-            );
-            if c.tip.0 < -900.0 {
-                c.tip = target;
-            }
+        let target = (
+            p.x as f64 + crate::ui::theme::buddy::REST_OFFSET.0 as f64 * scale,
+            p.y as f64 + crate::ui::theme::buddy::REST_OFFSET.1 as f64 * scale,
+        );
+        if c.tip.0 < -900.0 {
+            c.tip = target;
+        }
+        let follow = self.settings.follow_pointer || state != BuddyState::Idle;
+        if companion::follows(state) && follow && !over {
             let k = 120.0;
             let damp = 2.0 * f64::sqrt(k) * 0.72;
             let ax = k * (target.0 - c.tip.0) - damp * c.velocity.0;
@@ -985,6 +985,313 @@ impl App {
                     let _ = ShowWindow(c.hwnd, SW_SHOWNOACTIVATE);
                 }
             }
+        }
+    }
+
+    // ---- History and Settings windows ----
+
+    fn open_page(&mut self, kind: PageKind) {
+        self.hide_popover();
+        if let Some(pg) = self.pages.iter().find(|p| p.kind == kind) {
+            // SAFETY: bring our own window forward.
+            unsafe {
+                let _ = ShowWindow(pg.hwnd, SW_SHOWNORMAL);
+                let _ = SetForegroundWindow(pg.hwnd);
+            }
+            return;
+        }
+        let (w, h, title) = match kind {
+            PageKind::History => (history::WIDTH, history::HEIGHT, w!("Freefall History")),
+            PageKind::Settings => (settings::WIDTH, settings::HEIGHT, w!("Freefall Settings")),
+        };
+        // SAFETY: creating and placing our own window.
+        unsafe {
+            let mut cursor = POINT::default();
+            let _ = GetCursorPos(&mut cursor);
+            let scale = system::scale_at(cursor);
+            let (work, _) = system::monitor_at(cursor);
+            let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: (w * scale).ceil() as i32,
+                bottom: (h * scale).ceil() as i32,
+            };
+            let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
+                &mut r,
+                style,
+                false,
+                WINDOW_EX_STYLE(0),
+                (96.0 * scale) as u32,
+            );
+            let (ww, wh) = (r.right - r.left, r.bottom - r.top);
+            let x = work.left + ((work.right - work.left) - ww) / 2;
+            let y = work.top + ((work.bottom - work.top) - wh) / 2;
+            let instance: Option<HINSTANCE> = GetModuleHandleW(None).ok().map(Into::into);
+            let Ok(hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PAGE_CLASS,
+                title,
+                style,
+                x,
+                y,
+                ww,
+                wh,
+                None,
+                None,
+                instance,
+                None,
+            ) else {
+                return;
+            };
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            if let Some(icon) = self.tray_icon {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+            self.pages.push(Page {
+                kind,
+                hwnd,
+                target: None,
+                scene: Scene::default(),
+                scale,
+                history: history::View::default(),
+                settings: settings::View::default(),
+            });
+            self.style_page(self.pages.len() - 1);
+            self.layout_page(self.pages.len() - 1);
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Title bar in the page's own colours, so window and content read as one.
+    fn style_page(&self, i: usize) {
+        let p = self.palette;
+        let hwnd = self.pages[i].hwnd;
+        // SAFETY: window attributes on our own window.
+        unsafe {
+            let dark: i32 = (p.appearance == crate::ui::theme::Appearance::Dark) as i32;
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+            let caption = COLORREF(p.surface.colorref());
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+            let text = COLORREF(p.ink.colorref());
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text as *const _ as *const _, 4);
+            let border = COLORREF(p.hairline_strong.over(p.surface).colorref());
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
+        }
+    }
+
+    fn layout_page(&mut self, i: usize) {
+        let data_dir = system::data_dir().display().to_string();
+        let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+        let facts = settings::Facts {
+            open_at_sign_in: system::opens_at_sign_in(),
+            data_dir: &data_dir,
+            version: &version,
+        };
+        let pg = &self.pages[i];
+        let scene = match pg.kind {
+            PageKind::History => history::layout(
+                &self.model.history,
+                &pg.history,
+                &self.palette,
+                &self.renderer,
+                unix_now(),
+                system::utc_offset(),
+            ),
+            PageKind::Settings => settings::layout(
+                &self.settings,
+                &self.model,
+                &facts,
+                &pg.settings,
+                &self.palette,
+                &self.renderer,
+            ),
+        };
+        let pg = &mut self.pages[i];
+        pg.scene = scene;
+        // SAFETY: repaint request for our own window.
+        unsafe {
+            let _ = InvalidateRect(Some(pg.hwnd), None, false);
+        }
+    }
+
+    fn relayout_pages(&mut self) {
+        for i in 0..self.pages.len() {
+            self.layout_page(i);
+        }
+    }
+
+    fn page_click(&mut self, i: usize, hit: Hit) {
+        match hit {
+            Hit::Select(n) => {
+                self.pages[i].history.selected = n;
+                self.pages[i].history.detail_scroll = 0.0;
+                self.pages[i].history.copied = false;
+            }
+            Hit::Replay => {
+                let sel = self.pages[i].history.selected;
+                if let Some(r) = self.model.history.get(sel).cloned()
+                    && !self.model.busy()
+                {
+                    self.model.mode = Mode::DryRun;
+                    self.settings.mode = Mode::DryRun;
+                    self.store.save_settings(&self.settings);
+                    self.start_task(r.title);
+                    self.show_popover();
+                }
+            }
+            Hit::CopyLog => {
+                let sel = self.pages[i].history.selected;
+                if let Some(r) = self.model.history.get(sel) {
+                    self.pages[i].history.copied = system::copy(self.pages[i].hwnd, &history::log(r));
+                }
+            }
+            Hit::Tab(t) => self.pages[i].settings.tab = t,
+            Hit::Toggle(setting) => {
+                use crate::ui::draw::Setting;
+                match setting {
+                    Setting::Companion => {
+                        self.settings.show_companion = !self.settings.show_companion;
+                        if !self.settings.show_companion {
+                            // SAFETY: hide our own window.
+                            unsafe {
+                                let _ = ShowWindow(self.companion.hwnd, SW_HIDE);
+                            }
+                        }
+                    }
+                    Setting::FollowPointer => self.settings.follow_pointer = !self.settings.follow_pointer,
+                    Setting::StartBrain => self.settings.start_brain = !self.settings.start_brain,
+                    Setting::OpenAtSignIn => system::set_open_at_sign_in(!system::opens_at_sign_in()),
+                }
+                self.store.save_settings(&self.settings);
+            }
+            Hit::ResetConsent => {
+                self.settings.consent = false;
+                self.model.consent = false;
+                self.store.save_settings(&self.settings);
+            }
+            Hit::OpenData => system::open_folder(&system::data_dir()),
+            Hit::ClearHistory => {
+                self.model.history.clear();
+                self.store.save_history(&self.model.history);
+                for pg in self.pages.iter_mut() {
+                    pg.history = history::View::default();
+                }
+            }
+            Hit::Retry => self.check_brain(),
+            _ => {}
+        }
+        self.relayout_pages();
+        self.relayout();
+    }
+
+    fn page_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let i = self.pages.iter().position(|p| p.hwnd == hwnd)?;
+        match msg {
+            WM_PAINT => {
+                let palette = self.palette;
+                let pg = &mut self.pages[i];
+                paint_window(&self.renderer, &mut pg.target, pg.hwnd, pg.scale, &pg.scene, &palette);
+                Some(LRESULT(0))
+            }
+            WM_ERASEBKGND | WM_SETCURSOR => Some(LRESULT(1)),
+            WM_MOUSEMOVE => {
+                let pg = &mut self.pages[i];
+                let (x, y) = dip(lparam, pg.scale);
+                let hover = pg.scene.hit(x, y);
+                let changed = match pg.kind {
+                    PageKind::History => std::mem::replace(&mut pg.history.hover, hover) != hover,
+                    PageKind::Settings => std::mem::replace(&mut pg.settings.hover, hover) != hover,
+                };
+                // SAFETY: cursor shape.
+                unsafe {
+                    if let Ok(c) = LoadCursorW(None, if hover.is_some() { IDC_HAND } else { IDC_ARROW }) {
+                        SetCursor(Some(c));
+                    }
+                }
+                if changed {
+                    self.layout_page(i);
+                }
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP => {
+                let pg = &self.pages[i];
+                let (x, y) = dip(lparam, pg.scale);
+                if let Some(h) = pg.scene.hit(x, y) {
+                    self.page_click(i, h);
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0 * 40.0;
+                let mut pt = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                // SAFETY: plain conversion.
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                let n = self.model.history.len() as f32;
+                let pg = &mut self.pages[i];
+                if pg.kind == PageKind::History {
+                    if (pt.x as f32 / pg.scale) < 230.0 {
+                        let max = (n * 34.0 + 3.0 * 24.0 + 24.0 - history::HEIGHT).max(0.0);
+                        pg.history.list_scroll = (pg.history.list_scroll - delta).clamp(0.0, max);
+                    } else {
+                        let steps = self.model.history.get(pg.history.selected).map_or(0, |r| r.steps.len()) as f32;
+                        let max = (steps * 40.0 + 160.0 - history::HEIGHT).max(0.0);
+                        pg.history.detail_scroll = (pg.history.detail_scroll - delta).clamp(0.0, max);
+                    }
+                    self.layout_page(i);
+                }
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => {
+                let pg = &mut self.pages[i];
+                pg.scale = ((wparam.0 & 0xFFFF) as f32 / 96.0).max(1.0);
+                // SAFETY: Windows suggests the new rect in lParam.
+                unsafe {
+                    let r = &*(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                self.layout_page(i);
+                Some(LRESULT(0))
+            }
+            WM_ACTIVATE => {
+                // Fresh facts (sign-in, brain status) when the window comes forward.
+                self.layout_page(i);
+                None
+            }
+            WM_CLOSE => {
+                self.pages.remove(i);
+                // SAFETY: our own window; WM_DESTROY goes to the default handler.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                Some(LRESULT(0))
+            }
+            _ => None,
         }
     }
 
@@ -1227,6 +1534,77 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     match handled {
         Some(r) => r,
         // SAFETY: default handling for everything else.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Draw `scene` into `hwnd` with its own render target (made on first use
+/// and again after the device is lost).
+fn paint_window(
+    renderer: &Renderer,
+    target: &mut Option<ID2D1HwndRenderTarget>,
+    hwnd: HWND,
+    scale: f32,
+    scene: &Scene,
+    palette: &Palette,
+) {
+    // SAFETY: painting our own window with a render target made for it.
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        BeginPaint(hwnd, &mut ps);
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let size = D2D_SIZE_U {
+            width: (rc.right - rc.left).max(1) as u32,
+            height: (rc.bottom - rc.top).max(1) as u32,
+        };
+        if target.is_none() {
+            *target = renderer
+                .factory
+                .CreateHwndRenderTarget(
+                    &D2D1_RENDER_TARGET_PROPERTIES {
+                        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_UNKNOWN,
+                            alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
+                        },
+                        dpiX: 0.0,
+                        dpiY: 0.0,
+                        usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                        minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+                    },
+                    &D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                        hwnd,
+                        pixelSize: size,
+                        presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                    },
+                )
+                .ok();
+        }
+        if let Some(t) = target.as_ref() {
+            let _ = t.Resize(&size);
+            t.SetDpi(96.0 * scale, 96.0 * scale);
+            t.BeginDraw();
+            let s = palette.surface;
+            t.Clear(Some(&D2D1_COLOR_F {
+                r: s.r,
+                g: s.g,
+                b: s.b,
+                a: 1.0,
+            }));
+            let _ = renderer.draw(t, scene, palette);
+            if t.EndDraw(None, None).is_err() {
+                *target = None; // device lost: made again on the next paint
+            }
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+unsafe extern "system" fn page_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match with_app(|a| a.page_message(hwnd, msg, wparam, lparam)).flatten() {
+        Some(r) => r,
+        // SAFETY: default handling.
         None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }

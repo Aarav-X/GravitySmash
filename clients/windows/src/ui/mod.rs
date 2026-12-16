@@ -4,8 +4,10 @@
 
 pub mod companion;
 pub mod draw;
+pub mod history;
 pub mod model;
 pub mod popover;
+pub mod settings;
 pub mod store;
 pub mod theme;
 pub mod worker;

@@ -17,6 +17,10 @@ pub struct Settings {
     pub mode: Mode,
     /// Show the Drop beside the pointer.
     pub show_companion: bool,
+    /// The Drop follows the pointer when idle (else it stays where it is).
+    pub follow_pointer: bool,
+    /// Start the brain when nothing answers at the brain URL.
+    pub start_brain: bool,
     pub brain: String,
 }
 
@@ -26,6 +30,8 @@ impl Default for Settings {
             consent: false,
             mode: Mode::DryRun,
             show_companion: true,
+            follow_pointer: true,
+            start_brain: true,
             brain: freefall_client_core::protocol::DEFAULT_BRAIN_URL.to_string(),
         }
     }
@@ -111,6 +117,9 @@ mod tests {
             duration: 2.0,
             landed: true,
             steps: vec![],
+            step_seconds: vec![],
+            lines: vec![],
+            mode: "Dry-run".into(),
         };
         store.save_history(std::slice::from_ref(&r));
         assert_eq!(store.history(), vec![r]);

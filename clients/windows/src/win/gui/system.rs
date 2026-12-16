@@ -125,3 +125,85 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("Freefall")
 }
+
+/// Seconds to add to UTC for local time, daylight saving included.
+pub fn utc_offset() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tz = TIME_ZONE_INFORMATION::default();
+    // SAFETY: fills a local struct.
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    let extra = match id {
+        2 => tz.DaylightBias,
+        1 => tz.StandardBias,
+        _ => 0,
+    };
+    -((tz.Bias + extra) as i64) * 60
+}
+
+const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+/// Does Freefall open at sign-in (its value under the Run key)?
+pub fn opens_at_sign_in() -> bool {
+    use windows::Win32::System::Registry::RRF_RT_REG_SZ;
+    // SAFETY: a presence check, no data read.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            w!("Freefall"),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            None,
+        )
+        .is_ok()
+    }
+}
+
+pub fn set_open_at_sign_in(on: bool) {
+    use windows::Win32::System::Registry::{REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW};
+    // SAFETY: writes or removes our own value under HKCU's Run key.
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let value: Vec<u16> = format!("\"{}\"", exe.display())
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                w!("Freefall"),
+                REG_SZ.0,
+                Some(value.as_ptr() as *const _),
+                (value.len() * 2) as u32,
+            );
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Freefall"));
+        }
+    }
+}
+
+/// Open a folder in Explorer.
+pub fn open_folder(p: &Path) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let _ = std::fs::create_dir_all(p);
+    let path: Vec<u16> = p
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: opens a folder with the shell.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(path.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}

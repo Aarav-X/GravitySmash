@@ -148,6 +148,25 @@ pub enum Hit {
     Quit,
     /// The ask field (its native edit control sits on top).
     Field,
+    // History window
+    Select(usize),
+    Replay,
+    CopyLog,
+    // Settings window
+    Tab(usize),
+    Toggle(Setting),
+    ResetConsent,
+    OpenData,
+    ClearHistory,
+}
+
+/// A switch in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Companion,
+    FollowPointer,
+    OpenAtSignIn,
+    StartBrain,
 }
 
 /// Text sizes, from DirectWrite on Windows and an estimate in tests.

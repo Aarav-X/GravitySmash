@@ -78,6 +78,7 @@ pub enum StepStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub id: String,
+    pub line: String,
     pub text: String,
     pub status: StepStatus,
     /// How long it took, once finished.
@@ -103,6 +104,14 @@ pub struct Record {
     pub landed: bool,
     #[serde(default)]
     pub steps: Vec<String>,
+    /// Each step's seconds, as `steps`.
+    #[serde(default)]
+    pub step_seconds: Vec<f64>,
+    /// The command lines as the brain sent them (for Copy log).
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub mode: String,
 }
 
 /// How many finished tasks the history file keeps.
@@ -241,6 +250,7 @@ impl Model {
                 if let (Some(t), Some(text)) = (self.current.as_mut(), step_words(&line)) {
                     t.steps.push(Step {
                         id: cmd_id,
+                        line,
                         text,
                         status: StepStatus::Todo,
                         seconds: 0.0,
@@ -295,6 +305,9 @@ impl Model {
                         duration: (now - t.started).max(0.0),
                         landed,
                         steps: t.steps.iter().map(|s| s.text.clone()).collect(),
+                        step_seconds: t.steps.iter().map(|s| s.seconds).collect(),
+                        lines: t.steps.iter().map(|s| s.line.clone()).collect(),
+                        mode: mode_title(self.mode).to_string(),
                     },
                 );
                 self.history.truncate(HISTORY_LIMIT);
