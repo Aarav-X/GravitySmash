@@ -215,6 +215,7 @@ struct FloatingMicView: View {
             Button("Open command window", action: openCommands)
             Button("Hide floating mic", action: hide)
         }
+        .clipShape(Capsule(style: .circular))
         .onReceive(state.inputLevel.throttle(for: .milliseconds(90), scheduler: RunLoop.main, latest: true)) {
             if level != $0 { level = $0 }
         }
