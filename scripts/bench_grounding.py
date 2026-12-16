@@ -99,6 +99,9 @@ def inputs(case, view):
         row["image"] = hashlib.sha256(jpg).hexdigest() + ".jpg"
     if view != "pixels":
         row["elements"] = case["table"].lines()
+    # Bind a prediction to this exact view, including the image digest and
+    # visible candidate order. Do not hash the answer or other hidden state.
+    row["request_sha256"] = hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return row, jpg
 
 
@@ -163,7 +166,12 @@ def score(case, view, response):
     return dict(result, status=status, error_px=round(math.dist(xy, point(box)), 2))
 
 
-def load(path):
+class RequestMismatch(ValueError):
+    """The prediction does not name the same exported request."""
+
+
+def load(path, mirror=False):
+    generated = {case["id"]: case for case in cases(mirror)}
     predictions = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -172,6 +180,9 @@ def load(path):
         key = (row["id"], row["view"])
         if key in predictions or row["view"] not in VIEWS or not isinstance(row["response"], dict):
             raise ValueError("invalid or duplicate prediction")
+        c = generated.get(row["id"])
+        if c is None or row.get("request_sha256") != inputs(c, row["view"])[0]["request_sha256"]:
+            raise RequestMismatch("request digest mismatch")
         predictions[key] = row["response"]
     if not predictions:
         raise ValueError("empty predictions")
@@ -239,7 +250,13 @@ def main(argv=None):
         if args.export:
             export(args.export, args.mirror)
         else:
-            print(json.dumps(report(load(args.predictions) if args.predictions else None, args.mirror), indent=2))
+            print(
+                json.dumps(
+                    report(load(args.predictions, args.mirror) if args.predictions else None, args.mirror), indent=2
+                )
+            )
+    except RequestMismatch:
+        p.error("request digest mismatch: check the id, view, --mirror setting and request_sha256")
     except (OSError, ValueError, TypeError, KeyError):
         p.error("invalid input or output directory")
     return 0

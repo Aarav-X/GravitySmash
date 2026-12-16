@@ -34,12 +34,16 @@ an adapter any scoring state. Run the other strategy separately and return
 one JSON line per prediction. Keep the same `--mirror` setting.
 
 ```json
-{"id":"example","view":"elements","response":{"ref":2}}
-{"id":"example","view":"pixels","response":{"point":[240,120]}}
-{"id":"example","view":"both","response":{"abstain":true}}
+{"id":"example","request_sha256":"copy-from-corresponding-request","view":"elements","response":{"ref":2}}
+{"id":"example","request_sha256":"copy-from-corresponding-request","view":"pixels","response":{"point":[240,120]}}
+{"id":"example","request_sha256":"copy-from-corresponding-request","view":"both","response":{"abstain":true}}
 ```
 
-Replace the example ID with the opaque ID in the request. Ref numbers are
+Copy both the ID and request_sha256 from the exact exported request. The
+digest binds the ID, query and view to the visible element order and/or
+the JPEG digest. It catches accidental joins, not a dishonest producer
+that rewrites both fields. Regenerate older exports before importing.
+ Ref numbers are
 specific to the visible table in that case. Points are screenshot pixels.
 An unreported prediction is missing, not an abstention. Unavailable
 strategies should be left unreported. The tool rejects duplicate IDs per

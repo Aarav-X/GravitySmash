@@ -92,8 +92,9 @@ def test_export_and_replay(tmp_path):
 
 def test_duplicate_predictions_are_errors(tmp_path):
     file = tmp_path / "rows.jsonl"
-    file.write_text((json.dumps(dict(id="id", view="both", response={"abstain": True})) + "\n") * 2)
-    with pytest.raises(ValueError):
+    valid = bench.inputs(case(), "both")[0] | {"response": {"abstain": True}}
+    file.write_text((json.dumps(valid) + "\n") * 2)
+    with pytest.raises(ValueError, match="duplicate"):
         bench.load(file)
 
 
@@ -109,3 +110,31 @@ def test_matched_views_report_fixes_and_losses_separately():
     ]
     r = bench.paired(observations, ("elements", "pixels"))["elements_to_pixels"]
     assert r == dict(matched=2, unpaired=["c"], fixed=["a"], regressed=["b"])
+
+
+def test_relabeling_a_valid_id_cannot_invent_a_fix(tmp_path):
+    a, b = [c for c in bench.cases(True) if c["query"] == "Save button" and c["change"] == "base"]
+    assert target_ref(a) == target_ref(b)
+    path = tmp_path / "predictions.jsonl"
+    one = bench.inputs(a, "elements")[0] | {"response": {"ref": 4}}
+    two = bench.inputs(b, "both")[0] | {"response": {"ref": target_ref(b)}}
+
+    def save():
+        path.write_text(json.dumps(one) + "\n" + json.dumps(two) + "\n", encoding="utf-8")
+
+    save()
+    r = bench.report(bench.load(path, True), True)
+    assert r["paired"]["elements_to_both"]["matched"] == 0
+    two["id"] = one["id"]
+    save()
+    with pytest.raises(ValueError, match="digest"):
+        bench.load(path, True)
+
+
+@pytest.mark.parametrize("change", [{"view": "both"}, {"request_sha256": None}, {"request_sha256": "0" * 64}])
+def test_prediction_must_carry_the_exact_view_digest(change, tmp_path):
+    path = tmp_path / "predictions.jsonl"
+    row = bench.inputs(case(), "elements")[0] | {"response": {"ref": 1}} | change
+    path.write_text(json.dumps(row), encoding="utf-8")
+    with pytest.raises(ValueError, match="digest"):
+        bench.load(path)
