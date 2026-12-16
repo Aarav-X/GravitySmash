@@ -170,14 +170,11 @@ def is_local(spec: str) -> bool:
 def models_root() -> Path:
     root = os.environ.get("FREEFALL_MODELS_DIR")
     if root:
+        # Honor a set path even when it does not exist yet: install() and
+        # model_dir() create it. A path that cannot be used is reported by
+        # the caller, so a bad FREEFALL_MODELS_DIR does not silently move
+        # the model files somewhere else.
         p = Path(root).expanduser()
-        if not p.is_dir():
-            # Invalid dir: warn and fallback to default
-            print(
-                f"warning: FREEFALL_MODELS_DIR=\"{root}\" is not a directory, using default",
-                file=sys.stderr,
-            )
-            root = None
     if not root:
         if sys.platform == "darwin":
             return Path.home() / "Library/Application Support/Freefall/models"
@@ -317,12 +314,13 @@ def remove(spec: str) -> None:
 def language(supported: tuple[str, ...]) -> str:
     """The user's first preferred language the model knows, else its first."""
     wanted = [os.environ.get("FREEFALL_SPEECH_LANGUAGE", "")]
-    # Validate FREEFALL_SPEECH_LANGUAGE: must be ISO 639-1 code (2-3 lowercase letters)
-    lang = wanted[0].strip().lower()
-    if lang and not (lang.isalpha() and lang == lang.lower() and 2 <= len(lang) <= 3):
-        # Invalid language code: warn and clear so fallback logic runs
-        print(f"warning: FREEFALL_SPEECH_LANGUAGE=\"{wanted[0]}\" is not a valid ISO 639-1 code, using default", file=sys.stderr)
-        wanted[0] = ""
+    # A full tag such as fr-FR is valid: the loop below reads the language
+    # part. Warn on plain garbage, but never reject a real code or tag.
+    if wanted[0] and not any(ch.isalpha() for ch in wanted[0]):
+        print(
+            "warning: FREEFALL_SPEECH_LANGUAGE=" + repr(wanted[0]) + " has no letters, using default",
+            file=sys.stderr,
+        )
     if sys.platform == "darwin":
         try:
             from Foundation import NSLocale

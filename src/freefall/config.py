@@ -467,18 +467,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            try:
-                setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
-            except ConfigError:
-                # Invalid env value: keep default and warn via stderr
-                print(f"warning: {env}='{raw}' is invalid, using default", file=sys.stderr)
+            # An invalid numeric or bool env is a hard error, so a typo fails
+            # loudly instead of silently running with a wrong setting.
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            try:
-                setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
-            except ConfigError:
-                # Invalid env value: keep default and warn via stderr
-                print(f"warning: {env}='{os.environ[env]}' is invalid, using default", file=sys.stderr)
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     # Validate FREEFALL_POINTER_GUARD_BOX: must be x0,y0,x1,y1 format if set
     guard_box = os.environ.get("FREEFALL_POINTER_GUARD_BOX")
     if guard_box:
@@ -491,11 +485,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     if pointer and pointer.strip().lower() not in ("", "off", "none", "dexter") and not pointer.strip().lower().startswith("dexter:"):
         print(f"warning: FREEFALL_POINTER={pointer!r} is not a valid pointer value, using default", file=sys.stderr)
         cfg.pointer = ""
-    # Additional validation: FREEFALL_DEXTER_URL must be a valid http/https URL
+    # A dexter URL may be wss:// for a remote host or ws:// for a local one.
+    # Reject only schemes that cannot be a real URL.
     dexter_url = os.environ.get("FREEFALL_DEXTER_URL")
-    if dexter_url and not dexter_url.startswith(("http://", "https://")):
-        # Invalid URL: warn and clear the value
-        print(f"warning: FREEFALL_DEXTER_URL=\"{dexter_url}\" is not a valid http/https URL, using default", file=sys.stderr)
+    if dexter_url and not dexter_url.startswith(("ws://", "wss://", "http://", "https://")):
+        print(f"warning: FREEFALL_DEXTER_URL=\"{dexter_url}\" is not a valid ws/wss URL, using default", file=sys.stderr)
         cfg.dexter_url = ""
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
