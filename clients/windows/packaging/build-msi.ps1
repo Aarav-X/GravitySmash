@@ -148,11 +148,14 @@ $PsfThumbprints = @(
 # Get-AuthenticodeSignature reported the system catalog's "Microsoft Windows"
 # signature for vcruntime140_1.dll instead. Either one is accepted. The ARM64
 # runtime DLLs of 3.13.17 carry "Microsoft Corporation" (Microsoft Code
-# Signing PCA 2024) instead.
+# Signing PCA 2024) instead. On the windows-11-arm runner Windows reported
+# its own catalog's signature for vcruntime140.dll, under another
+# "Microsoft Windows" certificate than on x64.
 $MsSigners = @{
   "2650247AC56048BC7928663C02733D25898A1D6E" = "Microsoft Windows Software Compatibility Publisher"  # embedded, x64
   "21CA9DD6DA7C57C3A599880D17317D7BDA31899C" = "Microsoft Corporation"  # embedded, arm64
-  "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog
+  "AD714D3C4B2B794A95441375C954130E9109EF4C" = "Microsoft Windows"  # Windows system catalog, x64 runner
+  "667BBA1E1F478221AA65DE4F75187A751B03A453" = "Microsoft Windows"  # Windows system catalog, arm64 runner
 }
 $MsFiles = @("vcruntime140.dll", "vcruntime140_1.dll")
 $PeFilter = { $_.Extension -in @(".exe", ".dll", ".pyd") }
