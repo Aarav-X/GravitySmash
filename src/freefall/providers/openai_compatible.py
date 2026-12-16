@@ -56,6 +56,7 @@ class OpenAICompatibleProvider:
         vendor: str | None = None,
         think_off: bool = False,
         ark_think_off: bool = False,
+        reasoning_effort: str = "",
     ):
         if vendor:
             self.vendor = vendor
@@ -63,13 +64,14 @@ class OpenAICompatibleProvider:
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
         self.ark_think_off = ark_think_off
+        # Config reasoning_effort, only from create() below: the OpenRouter,
+        # DeepSeek and Vercel subclasses build their own and never send it.
+        self.reasoning_effort = reasoning_effort.strip()
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
         self.timing = StreamTiming()
-        # One endpoint, many vendors' models: Gemini models (e.g. OpenRouter's
-        # google/gemini-*) point on a 0-1000 grid, the rest in pixels.
         self.coordinate_space = model_space(model)
 
     def headers(self) -> dict[str, str]:
@@ -82,6 +84,8 @@ class OpenAICompatibleProvider:
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+        elif self.reasoning_effort:
+            p["reasoning_effort"] = self.reasoning_effort
         if self.ark_think_off:
             p.update(ARK_THINK_OFF)
         return p
@@ -143,4 +147,5 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
         vendor=vendor,
         think_off=think_off,
         ark_think_off=ark_think_off,
+        reasoning_effort=config.reasoning_effort,
     )
