@@ -26,6 +26,30 @@ public enum Displays {
 
     public static func containing(_ p: CGPoint) -> DisplayGeometry? { all().first { $0.contains(p.x, p.y) } }
 
+    /// Keyboard navigation and opening another app can leave the pointer on the old display.
+    static func active(in screens: [DisplayGeometry], window: CGRect?, pointer: CGPoint) -> UInt32? {
+        var best: UInt32?
+        var area: CGFloat = 0
+        if let window {
+            for d in screens {
+                let overlap = window.intersection(CGRect(x: d.x, y: d.y, width: d.widthPt, height: d.heightPt))
+                if !overlap.isNull, overlap.width * overlap.height > area {
+                    best = d.id
+                    area = overlap.width * overlap.height
+                }
+            }
+        }
+        return best ?? screens.first { $0.contains(pointer.x, pointer.y) }?.id ?? screens.first?.id
+    }
+
+    static func active(front: NSRunningApplication?, pointer: CGPoint) -> UInt32? {
+        let screens = all()
+        guard screens.count > 1 else { return screens.first?.id }
+        let window = front.flatMap { ScreenCapturer.windowBounds(pid: $0.processIdentifier).first }
+        return active(in: screens, window: window.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) },
+                      pointer: pointer)
+    }
+
     /// Mapping for a frame of the given display, with the default long-edge cap.
     public static func mapping(for d: DisplayGeometry, maxEdge: Int = 1280) -> Mapping {
         let (w, h) = Mapping.frameSize(widthPt: d.widthPt, heightPt: d.heightPt, scale: d.scale, maxEdge: maxEdge)
