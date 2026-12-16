@@ -461,6 +461,11 @@ impl App {
             disclosure_new: self.model.disclosure_new.as_deref(),
             consent: self.model.consent,
             draft: &st.draft,
+            grants: if st.flow.step == Step::Permissions {
+                system::permissions()
+            } else {
+                [true; 3]
+            },
             check: st.check,
             mode: self.model.mode,
             open_at_sign_in,
@@ -542,6 +547,11 @@ impl App {
                 st.guide = Guide::at(0.0);
             }
             Hit::TryDryRun => self.run_demo(i),
+            Hit::OpenPermission(n) => {
+                if let Some(uri) = onboarding::PERMISSIONS.get(n).and_then(|p| p.settings) {
+                    system::open_settings(uri);
+                }
+            }
             Hit::Mode(m) => {
                 self.model.mode = m;
                 self.settings.mode = m;
@@ -596,6 +606,15 @@ impl App {
                 }
                 if g == Guide::Done {
                     pg.setup.guide_start = None;
+                }
+            }
+        }
+        // The permissions page follows what is switched on in Windows
+        // Settings meanwhile, about once a second (as on macOS).
+        if self.frames % 30 == 0 {
+            for (i, pg) in self.pages.iter().enumerate() {
+                if pg.kind == PageKind::Onboarding && pg.setup.flow.step == Step::Permissions && !changed.contains(&i) {
+                    changed.push(i);
                 }
             }
         }

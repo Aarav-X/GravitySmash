@@ -217,3 +217,64 @@ pub fn open_folder(p: &Path) {
         );
     }
 }
+
+/// Open a `ms-settings:` page.
+pub fn open_settings(uri: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let uri: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: hands a settings URI to the shell.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            windows::core::PCWSTR(uri.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// A privacy switch under CapabilityAccessManager's ConsentStore: false
+/// only where Windows says "Deny" for this user, for the whole PC, or for
+/// desktop (non-packaged) apps.
+fn consent_allows(capability: &str) -> bool {
+    use windows::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let base =
+        format!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{capability}");
+    let read = |root: HKEY, key: &str| -> Option<String> {
+        let key: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut buf = [0u16; 32];
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: reads one string value into a buffer of `len` bytes.
+        unsafe {
+            RegGetValueW(
+                root,
+                windows::core::PCWSTR(key.as_ptr()),
+                w!("Value"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut _),
+                Some(&mut len),
+            )
+            .ok()
+            .ok()?;
+        }
+        let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]))
+    };
+    let denied = |v: Option<String>| v.is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
+    !(denied(read(HKEY_LOCAL_MACHINE, &base))
+        || denied(read(HKEY_CURRENT_USER, &base))
+        || denied(read(HKEY_CURRENT_USER, &format!("{base}\\NonPackaged"))))
+}
+
+/// The first-run permissions, in `onboarding::PERMISSIONS` order: acting in
+/// apps (Windows has no switch for it), screen capture, the microphone.
+pub fn permissions() -> [bool; 3] {
+    use windows::Graphics::Capture::GraphicsCaptureSession;
+    let capture =
+        GraphicsCaptureSession::IsSupported().unwrap_or(false) && consent_allows("graphicsCaptureProgrammatic");
+    [true, capture, consent_allows("microphone")]
+}

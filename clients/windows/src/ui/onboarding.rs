@@ -1,7 +1,10 @@
-//! The first-run window, as the macOS app's `OnboardingView`: pick the
-//! agent, see what is sent and to whom, then an optional practice run. On
-//! Windows there is no permissions page (nothing to grant) and no voice
-//! page yet, so the steps are Agent (two pages) and Try it.
+//! The first-run window, as the macOS app's `OnboardingView`: the same
+//! three steps (Agent, Permissions, Voice), then an optional practice run.
+//! The Agent step has two pages: pick the agent, then what is sent and to
+//! whom. Permissions lists what Windows can hold back (screen capture, the
+//! microphone) next to acting in apps, which Windows does not gate; unlike
+//! macOS it is always shown, so the steps read the same on both. Voice is
+//! not on Windows yet: its page says so and points to typing.
 //!
 //! The order and the gates are [`Flow`], a pure state machine with the
 //! macOS rules: Skip never passes the disclosure, nothing may be sent before
@@ -24,17 +27,21 @@ pub const HEIGHT: f32 = 700.0;
 pub enum Step {
     Agent,
     Share,
+    Permissions,
+    Voice,
     Practice,
 }
 
 impl Step {
-    const ALL: [Step; 3] = [Step::Agent, Step::Share, Step::Practice];
+    const ALL: [Step; 5] = [Step::Agent, Step::Share, Step::Permissions, Step::Voice, Step::Practice];
 
     pub fn name(self) -> &'static str {
         match self {
             Step::Agent => "Agent",
             Step::Share => "What is sent",
-            Step::Practice => "Try it",
+            Step::Permissions => "Permissions",
+            Step::Voice => "Voice",
+            Step::Practice => "Practice",
         }
     }
 
@@ -43,6 +50,8 @@ impl Step {
         match self {
             Step::Agent => "agent",
             Step::Share => "share",
+            Step::Permissions => "permissions",
+            Step::Voice => "voice",
             Step::Practice => "practice",
         }
     }
@@ -51,17 +60,19 @@ impl Step {
         Step::ALL.into_iter().find(|s| s.key() == k)
     }
 
-    /// The step pill this page belongs to (0: Agent, 1: Try it).
-    pub fn tab(self) -> usize {
+    /// The step pill this page belongs to (`TABS`); the practice page has none.
+    pub fn tab(self) -> Option<usize> {
         match self {
-            Step::Agent | Step::Share => 0,
-            Step::Practice => 1,
+            Step::Agent | Step::Share => Some(0),
+            Step::Permissions => Some(1),
+            Step::Voice => Some(2),
+            Step::Practice => None,
         }
     }
 
     /// Skip never moves past a gate.
     pub fn is_gate(self) -> bool {
-        self == Step::Share
+        self == Step::Share || self == Step::Permissions
     }
 
     fn next(self) -> Option<Step> {
@@ -73,7 +84,8 @@ impl Step {
     }
 }
 
-pub const TABS: [&str; 2] = ["Agent", "Try it"];
+/// The three steps shown at the top of every page, as on macOS.
+pub const TABS: [&str; 3] = ["Agent", "Permissions", "Voice"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flow {
@@ -101,9 +113,10 @@ impl Flow {
         self.step != Step::Agent && !self.finished
     }
 
-    /// Skip is offered on the agent page; it lands on the disclosure.
+    /// Skip is offered on the agent page (it lands on the disclosure) and on
+    /// Voice (it lands on the practice page). Never on a gate.
     pub fn can_skip(&self) -> bool {
-        self.step == Step::Agent && !self.finished
+        matches!(self.step, Step::Agent | Step::Voice) && !self.finished
     }
 
     /// `consent`: the accepted disclosure covers everyone who would receive data.
@@ -112,7 +125,7 @@ impl Flow {
             && match self.step {
                 Step::Share => consent,
                 Step::Practice => self.can_finish(consent),
-                Step::Agent => true,
+                _ => true,
             }
     }
 
@@ -122,8 +135,9 @@ impl Flow {
         consent && self.seen(Step::Share) && self.step > Step::Share
     }
 
+    /// Done needs the consent and the permissions page shown.
     pub fn can_finish(&self, consent: bool) -> bool {
-        consent && self.seen(Step::Share)
+        consent && self.seen(Step::Share) && self.seen(Step::Permissions)
     }
 
     pub fn can_enter(&self, s: Step, consent: bool) -> bool {
@@ -332,6 +346,8 @@ pub struct Setup<'a> {
     pub disclosure_new: Option<&'a str>,
     pub consent: bool,
     pub draft: &'a Draft,
+    /// Acting in apps, screen capture, microphone (`PERMISSIONS` order).
+    pub grants: [bool; 3],
     pub check: Phase,
     pub mode: Mode,
     pub open_at_sign_in: bool,
@@ -360,7 +376,7 @@ impl Setup<'_> {
         match self.flow.step {
             Step::Share => "I understand",
             Step::Practice => "Done",
-            Step::Agent => "Continue",
+            _ => "Continue",
         }
     }
 
@@ -391,8 +407,74 @@ impl Setup<'_> {
     }
 }
 
-fn copy(step: Step) -> (&'static str, &'static str) {
-    match step {
+/// One row of the permissions page.
+pub struct Permission {
+    pub glyph: Glyph,
+    pub name: &'static str,
+    pub why: &'static str,
+    /// The art's one word.
+    pub word: &'static str,
+    /// The Windows Settings page that controls it (`ms-settings:`), if any.
+    pub settings: Option<&'static str>,
+}
+
+pub const PERMISSIONS: [Permission; 3] = [
+    Permission {
+        glyph: Glyph::Hand,
+        name: "Act in your apps",
+        why: "Press buttons and type for you. Stops the moment you touch the mouse. Windows needs no switch for this; apps run as administrator stay out of reach.",
+        word: "Act",
+        settings: None,
+    },
+    Permission {
+        glyph: Glyph::Screen,
+        name: "Screen capture",
+        why: "See your screen, so it knows where to click.",
+        word: "See",
+        settings: Some("ms-settings:privacy-graphicscaptureprogrammatic"),
+    },
+    Permission {
+        glyph: Glyph::Mic,
+        name: "Microphone",
+        why: "Hear you, once voice comes to Windows. Desktop apps need \u{201C}Let desktop apps access your microphone\u{201D} on.",
+        word: "Hear",
+        settings: Some("ms-settings:privacy-microphone"),
+    },
+];
+
+/// Allowed rows fold away; the first one not allowed is the current one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Done,
+    Current,
+    Waiting,
+}
+
+pub fn focus(granted: [bool; 3]) -> [Focus; 3] {
+    let first = granted.iter().position(|g| !g);
+    std::array::from_fn(|i| {
+        if granted[i] {
+            Focus::Done
+        } else if Some(i) == first {
+            Focus::Current
+        } else {
+            Focus::Waiting
+        }
+    })
+}
+
+fn copy(u: &Setup) -> (&'static str, &'static str) {
+    let all = u.grants.iter().all(|g| *g);
+    match u.flow.step {
+        Step::Permissions if all => ("All allowed", "Freefall can see and act. Nothing more to do here."),
+        Step::Permissions => (
+            "Let Freefall see, hear and act",
+            "Allowed ones fold away. Each button opens the right page in Windows Settings.",
+        ),
+        Step::Voice => (
+            "Talk to it",
+            "Voice isn't on Windows yet. Until it comes, you type what you want.",
+        ),
         Step::Agent => (
             "Pick your agent",
             "It plans every step. Paste a key for a model you use, or run one on this PC.",
@@ -407,8 +489,9 @@ fn copy(step: Step) -> (&'static str, &'static str) {
 
 fn hero_height(step: Step) -> f32 {
     match step {
-        Step::Agent => 0.0,
+        Step::Agent | Step::Voice => 0.0,
         Step::Share => 160.0,
+        Step::Permissions => 132.0,
         Step::Practice => 168.0,
     }
 }
@@ -683,8 +766,9 @@ pub fn layout(u: &Setup, o: Ob, ms: &dyn Measure) -> (Scene, f32) {
         pen.s.push(Op::Clip(Some(band)));
         match u.flow.step {
             Step::Share => share_art(&mut pen, band, u.recipients),
+            Step::Permissions => permissions_art(&mut pen, band, u.grants),
             Step::Practice => practice_stage(&mut pen, band, u.guide),
-            Step::Agent => {}
+            Step::Agent | Step::Voice => {}
         }
         pen.s.push(Op::Clip(None));
     }
@@ -697,12 +781,14 @@ pub fn layout(u: &Setup, o: Ob, ms: &dyn Measure) -> (Scene, f32) {
     let x = 40.0;
     let w = WIDTH - 80.0;
     let mut y = view.y + 14.0 - u.scroll;
-    let (title, subtitle) = copy(u.flow.step);
+    let (title, subtitle) = copy(u);
     y = pen.para(x, y, w, title, TITLE, o.ink) + 6.0;
     y = pen.para(x, y, w, subtitle, SUBTITLE, o.ink2) + 14.0;
     y = match u.flow.step {
         Step::Agent => agent_page(&mut pen, u, x, y, w),
         Step::Share => share_page(&mut pen, u, x, y, w),
+        Step::Permissions => permissions_page(&mut pen, u, x, y, w),
+        Step::Voice => voice_page(&mut pen, u, x, y, w),
         Step::Practice => practice_page(&mut pen, u, x, y, w),
     } + 12.0;
     pen.s.push(Op::Clip(None));
@@ -741,7 +827,8 @@ fn top_bar(pen: &mut Pen, u: &Setup) {
         o.ink,
         Align::Leading,
     );
-    let current = u.flow.step.tab();
+    // On the practice page every step carries its check.
+    let current = u.flow.step.tab().unwrap_or(TABS.len());
     let mut widths = Vec::new();
     for (i, name) in TABS.iter().enumerate() {
         let on = i == current;
@@ -810,8 +897,13 @@ fn footer(pen: &mut Pen, u: &Setup, top: f32) {
         let r = pen.text_button(right - w, cy, "Skip", false, Hit::Skip, true);
         right = r.x - 14.0;
     }
-    if u.flow.step == Step::Practice && !u.flow.can_finish(u.consent) {
-        let t = "Agree to what is sent first";
+    let note = match u.flow.step {
+        Step::Permissions => Some(format!("{} of 3 allowed", u.grants.iter().filter(|g| **g).count())),
+        Step::Practice if !u.flow.can_finish(u.consent) => Some("Agree to what is sent first".to_string()),
+        _ => None,
+    };
+    if let Some(t) = note {
+        let t = t.as_str();
         let w = pen.width(t, Font::ui(12.0, 500));
         pen.s.text(
             Rect::new(right - w, cy - 10.0, w, 20.0),
@@ -1032,6 +1124,204 @@ fn share_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
         y,
         w,
         "Dry-run and Guide send your whole screen. Background sends only the app you were in when you opened Freefall (Private mode). Freefall's own windows are never in the pictures.",
+        CALLOUT,
+        o.ink2,
+    )
+}
+
+// ---- Permissions ----
+
+fn permissions_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
+    let o = pen.o;
+    let rows = focus(u.grants);
+    let mut y = y;
+    for (i, p) in PERMISSIONS.iter().enumerate() {
+        if rows[i] == Focus::Done {
+            // Folded to one line.
+            let r = Rect::new(x, y, w, 40.0);
+            pen.s.fill(r, 12.0, o.card);
+            pen.s.stroke(r.inset(0.75, 0.75), 11.25, o.ok, 1.5);
+            pen.s.glyph(p.glyph, x + 14.0 + 14.0, r.mid_y(), 14.0, o.ink2);
+            pen.s.text(
+                Rect::new(x + 54.0, r.y, w - 180.0, r.h),
+                p.name,
+                BODY_SEMI,
+                o.ink,
+                Align::Leading,
+            );
+            let tw = pen.width("Allowed", CALLOUT_SEMI) + 38.0;
+            pen.status_tag(r.right() - 14.0 - tw, r.mid_y(), true, "Allowed");
+            y = r.bottom() + 10.0;
+            continue;
+        }
+        let current = rows[i] == Focus::Current;
+        let button = "Open Settings";
+        let bw = match (p.settings, current) {
+            (None, _) => 0.0,
+            (Some(_), true) => pen.width(button, BODY_BOLD) + 40.0,
+            (Some(_), false) => pen.width(button, BODY_SEMI) + 32.0,
+        };
+        let tag = if current { "Next" } else { "Not yet" };
+        let tw = pen.width(tag, CALLOUT_SEMI) + 38.0;
+        let text_w = w - 28.0 - 54.0 - tw - bw - 24.0;
+        let wh = pen.text_h(p.why, CALLOUT, text_w);
+        let h = (14.0 + 20.0 + 3.0 + wh + 14.0).max(68.0);
+        let r = Rect::new(x, y, w, h);
+        pen.s.fill(r, 14.0, if current { o.card_on } else { o.card });
+        if current {
+            pen.s.stroke(r.inset(1.0, 1.0), 13.0, o.action, 2.0);
+        } else {
+            pen.s.stroke(r.inset(0.5, 0.5), 13.5, o.line, 1.0);
+        }
+        let icon = Rect::new(x + 14.0, r.mid_y() - 20.0, 40.0, 40.0);
+        pen.s.fill(icon, 10.0, o.surface);
+        pen.s.glyph(p.glyph, icon.mid_x(), icon.mid_y(), 17.0, o.ink);
+        let tx = icon.right() + 14.0;
+        pen.s.text(
+            Rect::new(tx, y + 14.0, text_w, 20.0),
+            p.name,
+            TITLE3_SEMI,
+            o.ink,
+            Align::Leading,
+        );
+        pen.s
+            .wrapped(Rect::new(tx, y + 37.0, text_w, wh), p.why, CALLOUT, o.ink2);
+        let bx = r.right() - 14.0 - bw;
+        if p.settings.is_some() {
+            if current {
+                // The page's main action, in the primary look, with its own hit.
+                let b = pen.primary(r.right() - 14.0, r.mid_y(), button, true);
+                pen.s.hits.pop();
+                pen.s.hit_area(b, Hit::OpenPermission(i));
+            } else {
+                pen.secondary(bx, r.mid_y(), button, None, Hit::OpenPermission(i), true);
+            }
+        }
+        pen.status_tag(bx - 10.0 - tw, r.mid_y(), false, tag);
+        y = r.bottom() + 10.0;
+    }
+    if u.grants.iter().any(|g| !g) {
+        y = pen.para(
+            x,
+            y + 2.0,
+            w,
+            "Not now? Continue, and turn them on later in Windows Settings > Privacy & security.",
+            CALLOUT,
+            o.ink2,
+        );
+    }
+    y
+}
+
+fn permissions_art(pen: &mut Pen, band: Rect, granted: [bool; 3]) {
+    let paper = Rgba::WHITE;
+    let ink = hex(0x15171C, 1.0);
+    let ink2 = hex(0x50555F, 1.0);
+    let green = hex(0x137A50, 1.0);
+    let tile = 78.0;
+    let gap = 26.0;
+    let total = tile * 3.0 + gap * 2.0;
+    let mut x = band.mid_x() - total / 2.0;
+    let top = band.y + 14.0;
+    for (i, p) in PERMISSIONS.iter().enumerate() {
+        let r = Rect::new(x, top, tile, tile);
+        pen.s.push(Op::Shadow {
+            rect: r.offset(0.0, 5.0),
+            radius: 20.0,
+            color: Rgba::BLACK.opacity(0.14),
+            blur: 10.0,
+            dy: 0.0,
+        });
+        pen.s.fill(r, 20.0, paper);
+        pen.s.glyph(p.glyph, r.mid_x(), r.mid_y(), 30.0, ink);
+        // The badge on the corner: a check, or a dashed circle.
+        let (bx, by) = (r.right() - 3.0, r.y + 3.0);
+        pen.s.circle(bx, by, 11.0, Some(paper), None);
+        if granted[i] {
+            pen.s.circle(bx, by, 9.0, Some(green), None);
+            pen.s.glyph(Glyph::Check, bx, by, 9.0, Rgba::WHITE);
+        } else {
+            pen.s.circle(bx, by, 8.0, None, Some((ink2, 1.5)));
+        }
+        let font = Font::ui(13.0, 700);
+        let ww = pen.width(p.word, font) + 18.0;
+        let c = Rect::new(r.mid_x() - ww / 2.0, r.bottom() + 8.0, ww, 22.0);
+        pen.s.fill(c, 11.0, paper.opacity(0.9));
+        pen.s.text(c, p.word, font, ink, Align::Center);
+        x += tile + gap;
+    }
+}
+
+// ---- Voice ----
+
+fn voice_page(pen: &mut Pen, u: &Setup, x: f32, y: f32, w: f32) -> f32 {
+    let o = pen.o;
+    let card_top = y;
+    let inner = w - 32.0;
+    let mut cy = card_top + 16.0;
+    pen.s.glyph(Glyph::Mic, x + 16.0 + 10.0, cy + 10.0, 18.0, o.ink2);
+    pen.s.text(
+        Rect::new(x + 16.0 + 30.0, cy, inner - 30.0, 20.0),
+        "Voice isn't on Windows yet",
+        TITLE3_SEMI,
+        o.ink,
+        Align::Leading,
+    );
+    cy += 28.0;
+    cy = pen.para(
+        x + 16.0,
+        cy,
+        inner,
+        "On a Mac you hold a shortcut to talk and pick a speech model here. On Windows this comes later; nothing is recorded and no speech model is downloaded.",
+        CALLOUT,
+        o.ink2,
+    ) + 16.0;
+    let card = Rect::new(x, card_top, w, cy - card_top);
+    // The card goes under what was just drawn.
+    let at = pen
+        .s
+        .ops
+        .iter()
+        .rposition(|op| matches!(op, Op::Glyph { glyph: Glyph::Mic, .. }))
+        .unwrap_or(pen.s.ops.len());
+    pen.s.ops.insert(
+        at,
+        Op::RoundRect {
+            rect: card,
+            radius: 14.0,
+            fill: Some(Paint::Solid(o.card)),
+            stroke: None,
+        },
+    );
+    let mut y = card.bottom() + 18.0;
+    // How to ask instead: the shortcut, as keycaps.
+    let row = 30.0;
+    let mut kx = x;
+    let lead = "Type instead:";
+    let lw = pen.width(lead, TITLE3_SEMI);
+    pen.s.text(
+        Rect::new(kx, y, lw + 2.0, row),
+        lead,
+        TITLE3_SEMI,
+        o.ink,
+        Align::Leading,
+    );
+    kx += lw + 10.0;
+    kx += pen.keycap(kx, y + row / 2.0, u.hotkey, false) + 8.0;
+    let tail = "opens Freefall in any app.";
+    pen.s.text(
+        Rect::new(kx, y, x + w - kx, row),
+        tail,
+        TITLE3_SEMI,
+        o.ink,
+        Align::Leading,
+    );
+    y += row + 10.0;
+    pen.para(
+        x,
+        y,
+        w,
+        "Answers appear written on screen. Skip this step, or continue to the practice run.",
         CALLOUT,
         o.ink2,
     )
@@ -1414,21 +1704,66 @@ mod tests {
         assert!(!f.next(false), "no consent, no way on");
         assert!(!f.may_send(false));
         assert!(f.next(true));
-        assert_eq!(f.step, Step::Practice);
+        assert_eq!(f.step, Step::Permissions);
+        assert!(!f.can_skip(), "the permissions page is a gate");
         assert!(f.may_send(true) && !f.may_send(false));
-        assert!(!f.can_finish(false));
         assert!(f.back());
         assert_eq!(f.step, Step::Share);
         assert!(!f.may_send(true), "nothing is sent from the disclosure page itself");
         assert!(f.next(true) && f.next(true));
+        assert_eq!(f.step, Step::Voice);
+        assert_eq!(f.skip_target(), Some(Step::Practice));
+        assert!(f.skip(true));
+        assert_eq!(f.step, Step::Practice);
+        assert!(f.can_finish(true) && !f.can_finish(false));
+        assert!(f.next(true));
         assert!(f.finished);
         assert!(!f.next(true));
+    }
+
+    #[test]
+    fn the_steps_match_macos() {
+        assert_eq!(TABS, ["Agent", "Permissions", "Voice"]);
+        let pages: Vec<_> = Step::ALL.iter().map(|s| (s.key(), s.tab())).collect();
+        assert_eq!(
+            pages,
+            [
+                ("agent", Some(0)),
+                ("share", Some(0)),
+                ("permissions", Some(1)),
+                ("voice", Some(2)),
+                ("practice", None)
+            ]
+        );
+        assert!(Step::Share.is_gate() && Step::Permissions.is_gate());
+        // Done needs the permissions page shown.
+        let mut f = Flow::default();
+        f.skip(true);
+        f.next(true);
+        assert!(f.can_finish(true));
+        let mut g = Flow::default();
+        g.skip(true);
+        assert!(!g.can_finish(true));
+    }
+
+    #[test]
+    fn permission_rows_fold_and_focus() {
+        assert_eq!(focus([true, true, true]), [Focus::Done; 3]);
+        assert_eq!(
+            focus([true, false, false]),
+            [Focus::Done, Focus::Current, Focus::Waiting]
+        );
+        assert_eq!(
+            focus([false, true, false]),
+            [Focus::Current, Focus::Done, Focus::Waiting]
+        );
     }
 
     #[test]
     fn resume_goes_through_the_gates() {
         assert_eq!(Flow::resume(Some("practice"), false).step, Step::Share);
         assert_eq!(Flow::resume(Some("practice"), true).step, Step::Practice);
+        assert_eq!(Flow::resume(Some("voice"), true).step, Step::Voice);
         assert_eq!(Flow::resume(Some("nonsense"), true).step, Step::Agent);
         assert_eq!(Flow::resume(None, true).step, Step::Agent);
     }
@@ -1459,6 +1794,7 @@ mod tests {
             disclosure_new: None,
             consent: false,
             draft,
+            grants: [true, true, false],
             check: Phase::Idle,
             mode: Mode::Background,
             open_at_sign_in: false,
@@ -1533,6 +1869,24 @@ mod tests {
         assert!(s.texts().contains(&"I understand"));
         assert!(s.texts().contains(&"New since you last agreed: OpenAI."));
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Back));
+        flow.next(true);
+        let mut u = setup(&flow, "OpenAI", &draft, &demo, &none);
+        u.consent = true;
+        let (s, _) = layout(&u, Ob::new(Appearance::Light), &Estimate);
+        assert!(s.texts().contains(&"Let Freefall see, hear and act"));
+        assert!(s.texts().contains(&"2 of 3 allowed"));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::OpenPermission(2)));
+        assert!(!s.hits.iter().any(|(_, h)| *h == Hit::Skip));
+        u.grants = [true; 3];
+        let (s, _) = layout(&u, Ob::new(Appearance::Light), &Estimate);
+        assert!(s.texts().contains(&"All allowed"));
+        assert!(!s.hits.iter().any(|(_, h)| matches!(h, Hit::OpenPermission(_))));
+        flow.next(true);
+        let mut u = setup(&flow, "OpenAI", &draft, &demo, &none);
+        u.consent = true;
+        let (s, _) = layout(&u, Ob::new(Appearance::Light), &Estimate);
+        assert!(s.texts().contains(&"Talk to it"));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::Skip));
         flow.next(true);
         let mut u = setup(&flow, "OpenAI", &draft, &demo, &none);
         u.consent = true;

@@ -633,6 +633,16 @@ impl Renderer {
                     }
                     line(-0.32, 0.18, -0.48, 0.0, 0.14);
                 }
+                Glyph::Screen => {
+                    let r = D2D1_ROUNDED_RECT {
+                        rect: rectf(Rect::new(cx - 0.55 * s, cy - 0.42 * s, 1.1 * s, 0.68 * s)),
+                        radiusX: 0.1 * s,
+                        radiusY: 0.1 * s,
+                    };
+                    rt.DrawRoundedRectangle(&r, &b, 0.11 * s, None);
+                    line(0.0, 0.26, 0.0, 0.42, 0.11);
+                    line(-0.24, 0.44, 0.24, 0.44, 0.11);
+                }
             }
         }
         Ok(())

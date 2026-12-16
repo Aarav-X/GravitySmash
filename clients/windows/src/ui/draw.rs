@@ -81,6 +81,8 @@ pub enum Glyph {
     Updown,
     /// A raised hand: asking first.
     Hand,
+    /// A monitor: the screen.
+    Screen,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +181,8 @@ pub enum Hit {
     RunOnboarding,
     /// Settings > General: the interface language popup.
     PickLanguage,
+    /// The first-run permissions page: open Windows Settings for row n.
+    OpenPermission(usize),
     /// A text field's frame (its native edit control sits on top).
     Input(FieldId),
     // The first-run window

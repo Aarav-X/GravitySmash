@@ -44,9 +44,13 @@ drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
   Ctrl+Space, the app takes Ctrl+Alt+Space and says so.
 - the companion: the Drop beside the pointer, with its label pill and stop
   button while a task runs. Tray menu > Show the companion turns it off.
-- the first-run window (the Mac app's onboarding): pick the agent (a
-  provider and its key, Ollama on this PC, or the Demo model), see what is
-  sent and to whom, then an optional practice run. Skip never passes the
+- the first-run window (the Mac app's onboarding, same pages and order):
+  1 Agent (pick a provider and its key, Ollama on this PC, or the Demo
+  model; then what is sent and to whom), 2 Permissions (acting in apps,
+  screen capture, the microphone, each with its Windows Settings page;
+  always shown, unlike macOS, which passes it over when all is allowed),
+  3 Voice (says voice is not on Windows yet), then an optional practice
+  run. Skip never passes the
   disclosure, and nothing is sent before "I understand" covers every
   company that would receive data. Switching to a model whose company was
   not agreed to asks again in the popover.
