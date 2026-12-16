@@ -35,12 +35,16 @@ _DO_WORDS = (
     r"|பண்ணு|பண்ணுங்க|பண்ணுங்கள்|செய்|செய்யு|செய்யுங்க|செய்யுங்கள்"
 )
 _DO = rf"(?:\s+(?:{_DO_WORDS}))?"
-# Optional "open" verb: thira (திற), or the English loanword with pannu.
-_OPEN = rf"(?:\s+(?:thira|thiravu|thirangal|திற|திறங்க|திறக்கவும்|open(?:\s+(?:{_DO_WORDS}))?))?"
+# The English loanword "open" as Tamil speech-to-text writes it.
+_OPEN_W = r"(?:open|ஓபன்|ஓப்பன்)"
+# Optional "open" verb: thira (திற), or the loanword with pannu.
+_OPEN = rf"(?:\s+(?:thira|thiravu|thirangal|திற|திறங்க|திறக்கவும்|{_OPEN_W}(?:\s+(?:{_DO_WORDS}))?))?"
 _GO = r"\s*(?:po|poo|pongal|ponga|போ|போங்க|போங்கள்)"
 
 _SCROLL_W = r"(?:scroll|scrol|ஸ்க்ரோல்|ஸ்கிரோல்|ஸ்க்ரால்|ஸ்கிரால்)"
 _TAB_W = r"(?:tab|டேப்|டாப்)"
+# "to the tab, go": tab ku po, tabukku po, டேப்புக்கு போ, டேப் போ.
+_TO_TAB = r"(?:\s*(?:ku|kku|ukku|க்கு|புக்கு|ுக்கு))?(?:\s*(?:po|poo|ponga|போ|போங்க))?"
 _CLICK_W = r"(?:click|klik|கிளிக்|க்ளிக்)"
 _PAGE_W = r"(?:page|பக்கம்|பேஜ்)"
 _DOWN_W = r"(?:keela|keezha|kizhe|kizhae|keezhe|கீழே|கீழ)"
@@ -63,6 +67,38 @@ _NUMBERS = {
 }
 _WORD_TO_NUMBER = {w: n for n, words in _NUMBERS.items() for w in words.split("|")}
 _NUM = r"(?P<n>\d{1,2}|" + "|".join(sorted(_WORD_TO_NUMBER, key=len, reverse=True)) + ")"
+
+# Key names as Tamil speech-to-text writes them, for "press" (the English key
+# parser still decides whether the chord is valid).
+_KEYS_TA = {
+    "என்டர்": "enter",
+    "எண்டர்": "enter",
+    "எஸ்கேப்": "escape",
+    "ஸ்பேஸ்": "space",
+    "பேக்ஸ்பேஸ்": "backspace",
+    "டெலீட்": "delete",
+}
+_KEY_NAMES_TA = "|".join(sorted(_KEYS_TA, key=len, reverse=True))
+
+# Common app and site names as Tamil speech-to-text writes them, for "open".
+# Anything not listed goes to the model, which can still open it.
+_APPS_TA = {
+    "குரோம்": "Chrome",
+    "க்ரோம்": "Chrome",
+    "சஃபாரி": "Safari",
+    "சபாரி": "Safari",
+    "நோட்ஸ்": "Notes",
+    "ஃபைண்டர்": "Finder",
+    "ஸ்லாக்": "Slack",
+    "ஸ்பாட்டிஃபை": "Spotify",
+    "வாட்ஸ்அப்": "WhatsApp",
+    "வாட்ஸ்ஆப்": "WhatsApp",
+    "யூடியூப்": "youtube.com",
+    "ஜிமெயில்": "gmail.com",
+    "கால்குலேட்டர்": "Calculator",
+    "டெர்மினல்": "Terminal",
+}
+_APP_NAMES_TA = "|".join(sorted(_APPS_TA, key=len, reverse=True))
 
 # Words that mean the request has more than one step or names a place, so
 # a Latin "<name> open pannu" is a task for the model, not an app name.
@@ -88,8 +124,8 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     ("scroll down half a page", rf"{_HALF_W}\s+{_PAGE_W}\s+{_DOWN_W}(?:\s+{_SCROLL_W})?{_DO}"),
     ("scroll up half a page", rf"{_HALF_W}\s+{_PAGE_W}\s+{_UP_W}(?:\s+{_SCROLL_W})?{_DO}"),
     # Scroll. "keela/kizhe" = down, "mela/mele" = up.
-    ("scroll down", rf"{_DOWN_W}\s+{_SCROLL_W}{_DO}|{_SCROLL_W}\s+down{_DO}"),
-    ("scroll up", rf"{_UP_W}\s+{_SCROLL_W}{_DO}|{_SCROLL_W}\s+up{_DO}"),
+    ("scroll down", rf"{_DOWN_W}\s+{_SCROLL_W}{_DO}|{_SCROLL_W}\s+(?:down|டவுன்){_DO}"),
+    ("scroll up", rf"{_UP_W}\s+{_SCROLL_W}{_DO}|{_SCROLL_W}\s+(?:up|அப்){_DO}"),
     ("scroll down a little", rf"(?:konjam|கொஞ்சம்)\s+{_DOWN_W}\s+{_SCROLL_W}{_DO}"),
     ("scroll up a little", rf"(?:konjam|கொஞ்சம்)\s+{_UP_W}\s+{_SCROLL_W}{_DO}"),
     # Pages. "adutha" = next, a page down within the repeat rules of "next page".
@@ -99,20 +135,20 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     ("again", r"marupadiyum|marubadiyum|thirumbavum|மறுபடியும்|திரும்பவும்"),
     ("a little more", r"(?:innum|inum|இன்னும்)\s+(?:konjam|கொஞ்சம்)"),
     # Browser shortcuts (browser only, as in English).
-    ("go back", rf"(?:pinnadi|pinnaadi|pinnal|பின்னாடி|பின்னால்|பின்னே){_GO}|back{_GO}"),
+    ("go back", rf"(?:pinnadi|pinnaadi|pinnal|பின்னாடி|பின்னால்|பின்னே){_GO}|(?:back|பேக்){_GO}"),
     ("go forward", rf"(?:munnadi|munnaadi|munnal|முன்னாடி|முன்னால்|முன்னே){_GO}|forward{_GO}"),
     ("reload", rf"(?:reload|refresh|ரீலோட்|ரிஃப்ரெஷ்|ரெஃப்ரெஷ்){_DO}"),
-    ("new tab", rf"(?:pudhu|puthu|pudu|புது|புதிய)\s+{_TAB_W}{_OPEN}"),
+    ("new tab", rf"(?:pudhu|puthu|pudu|new|புது|புதிய|நியூ)\s+{_TAB_W}{_OPEN}"),
     (
         "find on this page",
         r"(?:indha|intha|இந்த)\s+(?:page[-\s]?(?:la|le|il|ல|லே|இல்)|பக்கத்தில்|பேஜ்ல|பேஜில்)\s+(?:thedu|theadu|தேடு)",
     ),
     # Global.
     ("undo", rf"(?:undo|அன்டூ|அண்டூ){_DO}|செயல்தவிர்"),
-    ("next tab", rf"(?:adutha|aduththa|அடுத்த)\s+{_TAB_W}(?:ku\s+po|க்கு\s+போ)?"),
-    ("previous tab", rf"(?:munthaya|mundhaya|munthina|முந்தைய)\s+{_TAB_W}(?:ku\s+po|க்கு\s+போ)?"),
-    ("zoom in", rf"zoom\s+in{_DO}|(?:perisakku|perisaakku|பெரிதாக்கு|பெரிசாக்கு)"),
-    ("zoom out", rf"zoom\s+out{_DO}|(?:chinnadhakku|chinnathakku|சிறிதாக்கு|சின்னதாக்கு)"),
+    ("next tab", rf"(?:adutha|aduththa|aduthu|next|அடுத்த|நெக்ஸ்ட்)\s+{_TAB_W}{_TO_TAB}"),
+    ("previous tab", rf"(?:munthaya|mundhaya|munthina|previous|முந்தைய|ப்ரீவியஸ்)\s+{_TAB_W}{_TO_TAB}"),
+    ("zoom in", rf"(?:zoom|ஜூம்)\s+(?:in|இன்){_DO}|(?:perisakku|perisaakku|பெரிதாக்கு|பெரிசாக்கு)"),
+    ("zoom out", rf"(?:zoom|ஜூம்)\s+(?:out|அவுட்){_DO}|(?:chinnadhakku|chinnathakku|சிறிதாக்கு|சின்னதாக்கு)"),
     # Click at the pointer. "inga" = here.
     ("double click", rf"(?:double|டபுள்)\s*{_CLICK_W}{_DO}|(?:rendu\s+thadava|ரெண்டு\s+தடவ)\s+{_CLICK_W}{_DO}"),
     ("right click", rf"(?:right|ரைட்)\s*{_CLICK_W}{_DO}"),
@@ -122,13 +158,19 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     (
         "open {name}",
         r"(?P<name>[a-z0-9][a-z0-9 .&+~/-]{0,40}?)(?:[-'’](?:a|aa|ah|ai|ya|va|ஐ|ய|அ|ஆ|வ|யை|வை))?\s+"
-        r"(?:open(?:\s+(?:pannu|pannunga|panu|பண்ணு|பண்ணுங்க|செய்))?|thira|thiravu|thiranga|thirangal|திற|திறங்க|திறக்கவும்)",
+        r"(?:(?:open|ஓபன்|ஓப்பன்)(?:\s+(?:pannu|pannunga|panu|பண்ணு|பண்ணுங்க|செய்))?|thira|thiravu|thiranga|thirangal|திற|திறங்க|திறக்கவும்)",
+    ),
+    # Open an app named in Tamil script ("குரோம் ஓபன் பண்ணு", "சஃபாரி-ய திற").
+    (
+        "open {app}",
+        rf"(?P<app>{_APP_NAMES_TA})(?:[-'’]?(?:ஐ|ய|யை|வை|அ))?\s+"
+        r"(?:(?:open|ஓபன்|ஓப்பன்)(?:\s+(?:pannu|pannunga|panu|பண்ணு|பண்ணுங்க|செய்))?|thira|திற|திறங்க|திறக்கவும்)",
     ),
     # Press: a key chord the English grammar's key parser must accept.
     (
         "press {keys}",
-        r"(?P<keys>[a-z0-9+][a-z0-9+ ]{0,29}?)(?:\s+(?:key|keys|கீ))?\s+"
-        rf"(?:press|azhuthu|azhuththu|amukku|அழுத்து|அமுக்கு)(?:\s+(?:{_DO_WORDS}))?",
+        rf"(?P<keys>[a-z0-9+][a-z0-9+ ]{{0,29}}?|{_KEY_NAMES_TA})(?:\s+(?:key|keys|கீ))?\s+"
+        rf"(?:press|பிரஸ்|ப்ரஸ்|azhuthu|azhuththu|amukku|அழுத்து|அமுக்கு)(?:\s+(?:{_DO_WORDS}))?",
     ),
     # Type: quoted text only, so the boundary of what is typed is never a guess.
     (
@@ -161,7 +203,9 @@ def _fill(english: str, groups: dict[str, str | None]) -> str | None:
             return None
         values["name"] = name.strip()
     if (keys := groups.get("keys")) is not None:
-        values["keys"] = keys.strip()
+        values["keys"] = _KEYS_TA.get(keys.strip(), keys.strip())
+    if (app := groups.get("app")) is not None:
+        values["app"] = _APPS_TA[app]
     if (text := groups.get("text")) is not None:
         values["text"] = text
     return english.format(**values)

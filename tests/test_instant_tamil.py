@@ -288,3 +288,44 @@ def test_codemix_repeat_phrases_keep_the_repeat_window():
     last = (10.0, 0, 360)
     assert instant.match("மறுபடியும்", last_scroll=last, now=12.0) == instant.Intent("repeat", dx=0, dy=360)
     assert instant.match("இன்னும் கொஞ்சம்", last_scroll=last, now=12.0) == instant.Intent("repeat", dx=0, dy=360, scale=0.5)
+
+
+# Tamil speech-to-text (Chrome ta-IN, Sarvam) writes English loanwords, key
+# names and app names in Tamil script. Found by trying the phrases by voice.
+TAMIL_SCRIPT_LOANWORDS = [
+    ("புது டேப் ஓபன் பண்ணு", "new tab"),
+    ("புது டேப் ஓப்பன் பண்ணு", "new tab"),
+    ("புதிய டேப் ஓபன் பண்ணு", "new tab"),
+    ("new tab open pannu", "new tab"),
+    ("அடுத்த டேப் போ", "next tab"),
+    ("அடுத்த டேப்புக்கு போ", "next tab"),
+    ("adutha tab ku po", "next tab"),
+    ("adutha tabukku po", "next tab"),
+    ("aduthu tab", "next tab"),
+    ("next tab po", "next tab"),
+    ("முந்தைய டேப்புக்கு போ", "previous tab"),
+    ("பேக் போ", "go back"),
+    ("ஜூம் இன் பண்ணு", "zoom in"),
+    ("ஜூம் அவுட் பண்ணு", "zoom out"),
+    ("ஸ்க்ரோல் டவுன் பண்ணு", "scroll down"),
+    ("ஸ்க்ரோல் அப் பண்ணு", "scroll up"),
+    ("என்டர் பிரஸ் பண்ணு", "press enter"),
+    ("எஸ்கேப் அழுத்து", "press escape"),
+    ("chrome ஓபன் பண்ணு", "open chrome"),
+    ("குரோம் ஓபன் பண்ணு", "open Chrome"),
+    ("சஃபாரி-ய திற", "open Safari"),
+    ("யூடியூப் ஓபன் பண்ணு", "open youtube.com"),
+]
+
+
+@pytest.mark.parametrize("tamil,english", TAMIL_SCRIPT_LOANWORDS)
+def test_tamil_script_loanwords_give_the_english_intent(tamil, english):
+    assert instant_ta.to_english(tamil) == english
+    want = instant.match(english, platform="macos", app=CHROME)
+    assert want is not None, english
+    assert instant.match(tamil, platform="macos", app=CHROME) == want
+
+
+@pytest.mark.parametrize("text", ["குரோம்ல ஓபன் பண்ணு", "குரோம்-ல ஓபன் பண்ணு", "புது டேப் ஓபன் பண்ணி mail அனுப்பு"])
+def test_tamil_script_places_and_multi_step_requests_go_to_the_model(text):
+    assert instant.match(text, platform="macos", app=CHROME) is None
