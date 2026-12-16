@@ -373,6 +373,15 @@ mod tests {
             ("mailto:a@example.org?cc=b@example.org", INVALID),
             ("mailto:a@example.org?subject", INVALID),
             ("mailto:a,b@example.org", INVALID),
+            ("https://example..org", INVALID),
+            ("https://.example.org", INVALID),
+            ("https://exa_mple.org", INVALID),
+            ("https://-example.org", INVALID),
+            ("https://example-.org", INVALID),
+            ("https://999.1.1.1", INVALID),
+            ("mailto:a@.example.org", INVALID),
+            ("mailto:.a@example.org", INVALID),
+            ("mailto:a..b@example.org", INVALID),
         ] {
             assert_eq!(link_error(bad), Some(why), "{bad}");
         }
