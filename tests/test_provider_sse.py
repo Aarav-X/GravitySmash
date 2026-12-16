@@ -55,3 +55,12 @@ def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
 def test_bad_choices(monkeypatch, choices):
     with pytest.raises(ProviderError, match="invalid stream choices"):
         collect(monkeypatch, 'data: {"choices":' + choices + "}")
+
+
+def test_interleaved_alternative(monkeypatch):
+    body = (
+        'data: {"choices":[{"index":1,"delta":{"content":"other"}},{"index":0,"delta":{"content":"a"}}]}\n'
+        'data: {"choices":[{"index":1,"delta":{"content":"ignored"}}]}\n'
+        'data: {"choices":[{"index":0,"delta":{"content":"b"}}]}'
+    )
+    assert collect(monkeypatch, body) == ["a", "b"]

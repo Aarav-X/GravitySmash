@@ -111,6 +111,9 @@ class OpenAICompatibleProvider:
             if not isinstance(choices, list) or not all(isinstance(c, dict) for c in choices):
                 raise ProviderError(f"{self.vendor} sent invalid stream choices")
             for choice in choices:
+                # The planner consumes one command stream. Never interleave alternatives.
+                if choice.get("index", 0) != 0:
+                    continue
                 text = (choice.get("delta") or {}).get("content")
                 if text:
                     self.timing.mark_token()
