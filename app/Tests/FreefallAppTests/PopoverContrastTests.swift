@@ -63,8 +63,13 @@ private func withAppearance(_ appearance: NSAppearance, _ check: () throws -> Vo
                     #expect(contrast >= 4.5)
                 }
             }
+            // A solid label shape samples the actual ButtonStyle without font antialiasing.
+            let button = Button(action: {}) { Rectangle().frame(width: 10, height: 10) }
+                .buttonStyle(PrimaryButton())
+            let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: button).cgImage))
+            let ink = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2))
             for orange in [P.canopyHi, P.canopy, P.canopyDeep] {
-                let contrast = try ratio(.black, orange)
+                let contrast = try ratio(Color(nsColor: ink), orange)
                 #expect(contrast >= 4.5)
             }
         }
