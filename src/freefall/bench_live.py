@@ -619,6 +619,15 @@ def _fmt(v, nd=0):
     return f"{v:.{nd}f}" if nd else f"{v:.0f}"
 
 
+def _write_report(out: Path, results: list[RunResult]) -> None:
+    target = out.resolve()
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        staged = Path(tmp) / "report.json"
+        with staged.open("w", encoding="utf-8") as f:
+            json.dump({"summary": summary(results), "runs": [asdict(r) for r in results]}, f, indent=1)
+        staged.replace(target)
+
+
 async def bench_live(args, cfg: Config) -> int:
     root = Path(__file__).resolve().parents[2]
     freefall = Path(args.freefall or root / "app/build/freefall-client")
@@ -696,9 +705,7 @@ async def bench_live(args, cfg: Config) -> int:
     print()
     print(table(results))
     out = out_dir / "results.json"
-    out.write_text(
-        json.dumps({"summary": summary(results), "runs": [asdict(r) for r in results]}, indent=1), encoding="utf-8"
-    )
+    _write_report(out, results)
     print(f"\nraw results: {out}")
     if args.json:
         target = Path(args.json)

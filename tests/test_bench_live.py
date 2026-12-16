@@ -326,3 +326,18 @@ def test_bench_rejects_truncated_input(tmp_path):
     path.write_bytes(path.read_bytes()[:-2])
     with pytest.raises(ValueError, match="incomplete benchmark WAV"):
         bench_live.read_wav(path)
+
+
+def test_failed_report_preserves_prior_run(tmp_path, monkeypatch):
+    path = tmp_path / "results.json"
+    path.write_text("previous")
+
+    def fail(data, stream, **kwargs):
+        stream.write("{")
+        raise OSError("out of space")
+
+    monkeypatch.setattr(bench_live.json, "dump", fail)
+    with pytest.raises(OSError, match="out of space"):
+        bench_live._write_report(path, [])
+    assert path.read_text() == "previous"
+    assert list(tmp_path.iterdir()) == [path]
