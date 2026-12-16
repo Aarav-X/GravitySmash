@@ -455,3 +455,12 @@ def test_gemini_bad_candidate_envelope(mock, monkeypatch, candidates):
     p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
     with pytest.raises(ProviderError, match="candidate"):
         collect(p)
+
+
+@pytest.mark.parametrize("part", [None, {"text": ["private"]}, {"text": 42}])
+def test_gemini_non_text_part(mock, monkeypatch, part):
+    mock(lambda _: sse([{"candidates": [{"content": {"parts": [part]}}]}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="part"):
+        collect(p)
+    assert p.timing.first_token_at is None

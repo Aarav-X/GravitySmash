@@ -120,8 +120,14 @@ class GeminiProvider:
                         if not isinstance(content, dict) or not isinstance(content.get("parts", []), list):
                             raise ProviderError("Gemini sent invalid candidate content")
                         for part in content.get("parts", []):
+                            if not isinstance(part, dict):
+                                raise ProviderError("Gemini sent an invalid part")
+                            if part.get("thought"):
+                                continue
                             text = part.get("text")
-                            if text and not part.get("thought"):
+                            if text is not None and not isinstance(text, str):
+                                raise ProviderError("Gemini sent a non-string text part")
+                            if text:
                                 self.timing.mark_token()
                                 # Any output rules out retrying the first request.
                                 # Only a nonblank reply confirms the fallback.
