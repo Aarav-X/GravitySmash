@@ -88,6 +88,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
+        "voice_confirmations",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -226,6 +227,11 @@ class Config:
     # that started this brain. Off: their drive_consent is ignored. The app
     # that started the brain sets it per session (public #958).
     drive_allowed: bool = False
+    # Answer an active confirmation by voice ("yes"/"no") while it counts down.
+    # False: confirmations wait for the client only. Only the app that started
+    # this brain can turn it on per session (session.create
+    # `voice_confirmations: true`); others can only turn it off.
+    voice_confirmations: bool = True
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

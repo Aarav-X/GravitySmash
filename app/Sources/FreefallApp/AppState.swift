@@ -157,6 +157,16 @@ final class AppState: ObservableObject {
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
+    /// Answer a visible confirmation by holding the talk shortcut and saying
+    /// yes or no (default on). Forwarded to the local brain as
+    /// FREEFALL_VOICE_CONFIRMATIONS; changing it restarts that brain.
+    @Published var voiceConfirmations: Bool {
+        didSet {
+            defaults.set(voiceConfirmations, forKey: "voiceConfirmations")
+            overlay.model.voiceConfirmations = voiceConfirmations
+            if voiceConfirmations != oldValue { brainSettingsChanged() }
+        }
+    }
     @Published var countdown: Int {
         didSet {
             let clamped = min(10, max(1, countdown))
@@ -392,6 +402,7 @@ final class AppState: ObservableObject {
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
+        voiceConfirmations = d.object(forKey: "voiceConfirmations") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
@@ -432,6 +443,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        overlay.model.voiceConfirmations = voiceConfirmations
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -643,7 +655,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: { read(accounts) }, voiceConfirmations: self.voiceConfirmations, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -941,7 +953,9 @@ final class AppState: ObservableObject {
         do {
             try mic.start()
             listening = true
-            overlay.model.set(state: .listening)
+            // Holding the talk shortcut over a confirmation keeps it visible:
+            // the audio is a yes/no answer, not a new request.
+            overlay.model.set(state: .listening, keepConfirm: overlay.model.confirm != nil && voiceConfirmations)
         } catch {
             overlay.model.showError("Microphone unavailable")
         }
@@ -952,7 +966,7 @@ final class AppState: ObservableObject {
         mic.stop()
         listening = false
         session?.endAudio()
-        overlay.model.set(state: .thinking)
+        overlay.model.set(state: .thinking, keepConfirm: overlay.model.confirm != nil && voiceConfirmations)
     }
 
     // MARK: - Companion: microphone, answer, memory

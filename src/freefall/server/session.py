@@ -34,7 +34,7 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
-from ..safety.gate import TypedLine
+from ..safety.gate import TypedLine, match_voice_confirmation
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -210,6 +210,7 @@ def failure_note(result, message: str) -> str:
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+_CAPTURE_FROM_AUDIO = object()  # listen() called without the captured confirmation id
 
 
 class Session:
@@ -232,6 +233,9 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        # The confirm_id on screen when this push to talk recording began, or
+        # None. An utterance only ever answers that confirmation.
+        self.audio_confirm_id = None
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -279,6 +283,8 @@ class Session:
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
         self.owner = False
+        self.voice_confirmations = getattr(cfg, "voice_confirmations", True)
+        self.pending_confirm = None  # confirm_id while confirm.request waits
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -356,6 +362,8 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        if kind == "confirm.request":
+            self.pending_confirm = key
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -364,11 +372,21 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            if kind == "confirm.request" and self.pending_confirm == key:
+                self.pending_confirm = None
 
     def resolve(self, key, value):
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+            if self.pending_confirm == key:
+                self.pending_confirm = None
+
+    def active_confirmation(self):
+        """The confirm_id of the confirmation currently shown, else None."""
+        key = self.pending_confirm
+        future = self.pending.get(key) if key is not None else None
+        return key if future is not None and not future.done() else None
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -418,6 +436,11 @@ class Session:
             self.confirmations = True  # anyone may ask for confirmations
         elif asked is False and self.owner:
             self.confirmations = False  # only the app that started the brain turns them off
+        voice_asked = data.get("voice_confirmations")
+        if voice_asked is False:
+            self.voice_confirmations = False  # anyone may make confirmations stricter
+        elif voice_asked is True and self.owner:
+            self.voice_confirmations = True  # only the app that started the brain turns voice answers on
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -474,6 +497,10 @@ class Session:
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            if not self.audio:
+                # Snapshot the confirmation that was on screen when the user
+                # began speaking; later chunks must not overwrite it.
+                self.audio_confirm_id = self.active_confirmation()
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -533,6 +560,7 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self.audio_confirm_id = None
         if self.early is not None:
             self.early.cancel()
             self.early = None
@@ -547,8 +575,11 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None):
+    async def listen(self, pcm, early=None, target_confirm_id=_CAPTURE_FROM_AUDIO):
         try:
+            if target_confirm_id is _CAPTURE_FROM_AUDIO:
+                target_confirm_id = self.audio_confirm_id
+                self.audio_confirm_id = None
             failure = None
             text = None
             if early is not None:
@@ -563,6 +594,36 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            # Voice confirmation answers only the confirmation that was on
+            # screen when the user began speaking. If that one has since been
+            # answered, timed out or replaced, the answer is dropped whole:
+            # never applied to the next confirmation or planned as a task.
+            if target_confirm_id is not None:
+                if self.guard_tripped():
+                    return
+                if self.active_confirmation() == target_confirm_id:
+                    if self.voice_confirmations:
+                        answer = match_voice_confirmation(text)
+                        if answer is not None:
+                            self.resolve(target_confirm_id, answer)
+                            return
+                else:
+                    log("voice confirmation answer dropped: confirmation is no longer active")
+                if text and is_stop(text):
+                    # Spoken stop ("stop it", "halt", "arrête" ..., or any stop
+                    # word when voice confirmations are off) still stops everything.
+                    failure = "Heard stop. Could not stop the task."
+                    await self.stop()
+                return  # unclear speech or noise: let the countdown decide
+            if self.active_confirmation() is not None:
+                if text and is_stop(text):
+                    failure = "Heard stop. Could not stop the task."
+                    await self.stop()
+                    return
+                # A confirmation appeared after this utterance began: it must
+                # not be approved, denied or disturbed by this earlier speech.
+                log("voice utterance dropped: a confirmation appeared after speech started")
+                return
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -658,13 +719,16 @@ class Session:
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
                 if not self.audio:
+                    self.audio_confirm_id = None
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
+                target_confirm_id = self.audio_confirm_id
+                self.audio_confirm_id = None
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, target_confirm_id))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))

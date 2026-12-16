@@ -718,6 +718,45 @@ import Testing
         #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
     }
 
+    @Test func talkingThroughAConfirmationKeepsThePillUp() {
+        let m = BuddyModel()
+        var answers: [(String, Bool)] = []
+        m.onConfirm = { id, ok in answers.append((id, ok)) }
+        m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
+        m.set(state: .listening, keepConfirm: true)
+        m.set(state: .thinking, keepConfirm: true)
+        #expect(m.confirm?.id == "c1")
+        #expect(answers.isEmpty)
+        // Esc twice pauses, which still answers no at once.
+        m.set(state: .paused, text: "Stopped")
+        #expect(m.confirm == nil)
+        #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
+        // A brain label change (e.g. Thinking after answering) clears the pill.
+        m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
+        m.setLabel("Thinking")
+        #expect(m.confirm == nil)
+        #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == false)
+    }
+
+    @Test func aConfirmationThatChangesWhileTheMicIsOpenIsNotAnsweredByTheStalePress() {
+        let m = BuddyModel()
+        var answers: [(String, Bool)] = []
+        m.onConfirm = { id, ok in answers.append((id, ok)) }
+        m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
+        m.set(state: .listening, keepConfirm: true)
+        // The brain resolved c1 and asks about c2 before the talk keys come up.
+        m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
+        m.set(state: .thinking, keepConfirm: true)
+        #expect(m.confirm?.id == "c2")
+        #expect(answers.isEmpty)
+        // Releasing the keys leaves c2 for the user to answer.
+        m.set(state: .waiting, keepConfirm: true)
+        #expect(m.confirm?.id == "c2")
+        #expect(answers.isEmpty)
+        m.answerConfirm(true)
+        #expect(answers.count == 1 && answers[0].0 == "c2" && answers[0].1 == true)
+    }
+
     @Test func bubbleTypesOnThenFades() {
         let b = BuddyModel.Bubble(text: "Found Jev. One result.", style: .say, start: 10)
         #expect(b.visible(at: 0) == 0)

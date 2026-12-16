@@ -278,6 +278,57 @@ def normalize_for_deny(text: str) -> str:
     return re.sub(r"\\(?=[A-Za-z0-9])", "", out)
 
 
+VOICE_APPROVALS = frozenset(
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "send it",
+        "do it",
+        "approve",
+        "confirm",
+        "go ahead",
+        "proceed",
+    }
+)
+VOICE_REJECTIONS = frozenset(
+    {
+        "no",
+        "nope",
+        "cancel",
+        "stop",
+        "dont",
+        "abort",
+        "never mind",
+        "nevermind",
+    }
+)
+
+
+def _normalize_voice_confirmation(text: str) -> str:
+    # Apostrophes inside a word (don't, don’t) disappear; other punctuation
+    # separates words so "go-ahead" and "yes!" normalize cleanly.
+    stripped = text.lower().replace("'", "").replace("\u2019", "")
+    return " ".join(re.findall(r"[^\W_]+", stripped, re.UNICODE))
+
+
+def match_voice_confirmation(text: str) -> bool | None:
+    """Strict yes/no answer to an active confirmation, or None to ignore.
+
+    Only clear short approvals and rejections match. Anything else (silence,
+    noise, unclear speech, a question, a long sentence, or a mixed answer) is
+    None so the countdown keeps running and its timeout still means no.
+    """
+    if not isinstance(text, str) or "?" in text:
+        return None
+    normalized = _normalize_voice_confirmation(text)
+    if normalized in VOICE_APPROVALS:
+        return True
+    if normalized in VOICE_REJECTIONS:
+        return False
+    return None
+
+
 # Move to Trash, Empty Trash, delete immediately: deleting files.
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
