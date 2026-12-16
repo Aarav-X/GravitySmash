@@ -104,7 +104,10 @@ class GeminiProvider:
                 ):
                     if "error" in ev:
                         err = ev["error"] if isinstance(ev["error"], dict) else {}
-                        status = err.get("status", "unknown")
+                        status = err.get("status")
+                        if not isinstance(status, str):
+                            status = "unknown"
+                        status = redact_provider_text(status)[:200]
                         detail = redact_provider_text(str(err.get("message") or ""))[:200]
                         raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
                     feedback = ev.get("promptFeedback")

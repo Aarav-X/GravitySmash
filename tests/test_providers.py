@@ -477,3 +477,11 @@ def test_gemini_sparse_accounting(mock, monkeypatch):
     p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
     assert collect(p) == []
     assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 3)
+
+
+def test_gemini_does_not_echo_structured_error_status(mock, monkeypatch):
+    mock(lambda _: sse([{"error": {"status": {"account": "private"}, "message": "busy"}}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="busy") as exc:
+        collect(p)
+    assert "private" not in str(exc.value)
