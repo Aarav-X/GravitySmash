@@ -1308,7 +1308,7 @@ class Session:
         if not self.turn_busy():
             await self.label("Listening")
 
-    async def live_stop(self, notify=True, *, disconnected=False):
+    async def live_stop(self, notify=True, *, disconnected=False, reason: str | None = None):
         agent, self.live = self.live, None
         if agent is None:
             return
@@ -1317,7 +1317,8 @@ class Session:
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
-                detail = {"error": "live session closed"} if disconnected else {}
+                why = reason or ("live session closed" if disconnected else "")
+                detail = {"error": why} if why else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
     async def ax_query(self):
