@@ -544,3 +544,24 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize(
+    "text,keys",
+    [
+        ("press cmd+.", ("cmd", ".")),
+        ("press cmd + .", ("cmd", ".")),
+        ("press ctrl+. please", ("control", ".")),
+        ("press cmd+..", ("cmd", ".")),  # the key, then the end of the sentence
+        ("press cmd++", ("cmd", "+")),
+        ("press cmd++.", ("cmd", "+")),
+        ("press cmd++ key", ("cmd", "+")),
+    ],
+)
+def test_press_punctuation_keys(text, keys):
+    assert instant.match(text) == instant.Intent("press", keys=keys)
+
+
+@pytest.mark.parametrize("text", ["press cmd+", "press cmd +", "press cmd+!", "press shift+!"])
+def test_half_a_chord_never_presses_the_modifier_alone(text):
+    assert instant.match(text) is None

@@ -52,6 +52,10 @@ freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
+In drive mode, `open "..."` starts a bare `http(s)://host` address (`xdg-open`)
+or an app from the desktop menu (`gtk-launch`) with no keyboard, pointer or
+shell. Paths and queries are refused, and the started program does not get the
+drive token or model keys.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
 After the Wayland portal opens the stream, Freefall waits up to 5 seconds
 for the first usable PipeWire frame. If the portal omits the stream size

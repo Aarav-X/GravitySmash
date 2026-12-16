@@ -233,7 +233,8 @@ def match(
                     link = retry
             if link:
                 return Intent("open", text=link)
-    s = request.replace("’", "'").rstrip(" .!").strip()
+    sentence = request.replace("’", "'").strip()
+    s = sentence.rstrip(" .!").strip()
     if not s:
         return None
     low = s.lower()
@@ -336,9 +337,16 @@ def match(
         return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
 
     if verb == "press" and rest:
+        # After a single "+", a "." is the key ("cmd+."), not the end of the sentence.
+        if s.endswith("+") and not s.endswith("++"):
+            rest += sentence[len(s) :].lstrip()[:1]
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
         chord = re.sub(r"\s(key|keys)$", "", chord, flags=re.I).strip()
         words = chord.replace("+", " ").split()
+        if chord.endswith("++"):
+            words.append("plus")  # "cmd++": the last "+" is the key
+        elif chord.endswith("+"):
+            return None  # half a chord: never press the modifier alone
         if not words or len(words) > 5:
             return None
         keys = parse_combo("+".join(words))
