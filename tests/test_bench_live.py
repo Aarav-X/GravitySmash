@@ -270,6 +270,8 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
             "headless,overlay",
             "--pause",
             "0",
+            "--json",
+            str(tmp_path / "results.json"),
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 1  # an overlay run failed

@@ -701,7 +701,11 @@ async def bench_live(args, cfg: Config) -> int:
     )
     print(f"\nraw results: {out}")
     if args.json:
-        shutil.copy(out, args.json)
+        target = Path(args.json)
+        if target.is_dir():
+            target /= out.name
+        if not target.exists() or not target.samefile(out):
+            shutil.copy(out, target)
     if tripped:
         print(f"\nFRAME GUARD TRIPPED: {tripped}. The bench stopped; nothing after that frame reached a model.")
         return 3
