@@ -31,13 +31,81 @@ def heard_speech(pcm: bytes, rate: int) -> bool:
     return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
 
 
-# [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
-_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+# A recognizer writes what it did not hear as words in brackets: [BLANK_AUDIO],
+# [ Silence ], (coughs), (upbeat music), *laughs*, ♪ ... ♪, and the fullwidth
+# brackets Japanese and Chinese engines use.
+_TAGS = re.compile(r"[\[\(（［【][^\]\)）］】]*[\]\)）］】]|\*[^*]*\*|[♪♫]+")
+
+# The words those annotations are made of. Everything else in brackets is
+# something the user said: "search for (2024) revenue" and "translate (hello)"
+# used to lose the bracketed part, which changes the request the planner gets.
+# A group is dropped only when it names non-speech, and a group with a digit
+# ("(2)", "(2024)") is kept whatever else it says. Anything this list does not
+# know is kept: an annotation the planner reads is noise it can ignore, a word
+# dropped here is a word the user said.
+_TAG_WORDS = frozenset(
+    {
+        "blank",
+        "audio",
+        "silence",
+        "silent",
+        "pause",
+        "noise",
+        "noises",
+        "music",
+        "laughs",
+        "laughing",
+        "laughter",
+        "cough",
+        "coughs",
+        "coughing",
+        "sigh",
+        "sighs",
+        "sighing",
+        "applause",
+        "clapping",
+        "claps",
+        "beep",
+        "beeps",
+        "static",
+        "gunshot",
+        "gunshots",
+        "rustling",
+        "shuffling",
+        "unintelligible",
+        "inaudible",
+        "indistinct",
+        "mumbling",
+        "humming",
+        "singing",
+        "breathing",
+        "typing",
+        "ringing",
+        "barking",
+        # the fullwidth forms (the same tags in Japanese and Chinese engines)
+        "音楽",
+        "雑音",
+        "拍手",
+        "無音",
+        "咳",
+        "笑い",
+    }
+)
+_WORD = re.compile(r"[^\W_]+")  # a word, and BLANK_AUDIO as two
+
+
+def _drop_tag(m: re.Match) -> str:
+    """What a bracketed group becomes: " " when it is an annotation, else itself."""
+    text = m.group(0)
+    words = _WORD.findall(text)
+    if not words or any(ch.isdigit() for ch in text):
+        return " " if not words else text
+    return " " if any(w.lower() in _TAG_WORDS for w in words) else text
 
 
 def clean_transcript(text: str) -> str:
     """The spoken words only; "" when the transcript holds nothing but noise tags."""
-    words = _TAGS.sub(" ", text or "")
+    words = _TAGS.sub(_drop_tag, text or "")
     if not any(unicodedata.category(ch)[0] in "LN" for ch in words):
         return ""
     return " ".join(words.split())
