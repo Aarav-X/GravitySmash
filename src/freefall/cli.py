@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .config import Config, ConfigError, load_config, split_spec
+from .config import Config, ConfigError, check_config_file, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -602,6 +602,32 @@ def _port_open(host: str, port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex((host, port)) == 0
+
+
+def cmd_config_check(args) -> int:
+    """Validate a config TOML file without starting the brain or a provider."""
+    from .config import CONFIG_PATHS
+
+    paths = [Path(args.config).expanduser()] if args.config else [p for p in CONFIG_PATHS if p.is_file()]
+    if args.config and not Path(args.config).expanduser().is_file():
+        raise ConfigError(f"cannot read config {args.config}: no such file")
+    problems = 0
+    for p in paths:
+        found = check_config_file(p)
+        if found:
+            problems += len(found)
+            print(f"{p}:")
+            for line in found:
+                print(f"  {line}")
+        else:
+            print(f"{p}: ok")
+    if problems:
+        print(f"\n{problems} problem(s) found")
+        return 1
+    if not paths:
+        print("no config files found (defaults are in use)")
+    return 0
+
 
 
 def cmd_doctor(args) -> int:
@@ -1305,6 +1331,12 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    cfg_p = sub.add_parser("config", help="validate Freefall config files without starting the brain")
+    cfg_sub = cfg_p.add_subparsers(dest="config_cmd", required=True)
+    chk = cfg_sub.add_parser("check", help="report unknown keys and invalid values in a config file")
+    chk.add_argument("--config", help="TOML config path (default: the user config and ./freefall.toml if present)")
+    chk.set_defaults(func=cmd_config_check)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")

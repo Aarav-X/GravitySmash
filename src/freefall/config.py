@@ -464,31 +464,12 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
-    cfg = Config()
-    paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
-    for p in paths:
-        if path is None and not p.is_file():
-            continue
-        try:
-            # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
-            data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
-            if path is None and p == CWD_CONFIG:
-                data = _only_adds_exclusions(cfg, _untrusted(data))
-            _apply(cfg, data)
-        except (OSError, ValueError) as exc:
-            detail = exc.strerror if isinstance(exc, OSError) else str(exc)
-            raise ConfigError(f"cannot read config {p}: {detail}") from exc
-    for f in fields(cfg):
-        env = f"FREEFALL_{f.name.upper()}"
-        raw = os.environ.get(env)
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
-    for env, name in FREEFALL_ENVS.items():
-        if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
-    if overrides:
-        _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+def finalize_config(cfg: Config) -> Config:
+    """The checks that run after every source is applied (files, env, overrides).
+
+    `load_config` raises these; `check_config_file` reports them, so a value
+    the loader would refuse never shows up as `ok` in `freefall config check`.
+    """
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():
@@ -514,6 +495,73 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     cfg.stt_early = early
     return cfg
+
+
+def check_config_file(path: str | Path) -> list[str]:
+    """Problems in a config TOML file, for `freefall config check`.
+
+    Returns warning lines (unknown keys, keys a working-directory config may
+    not set, values `finalize_config` would reject) and raises ConfigError
+    when the file itself cannot be read or parsed. An empty list means the
+    file loads cleanly.
+    """
+    out: list[str] = []
+    try:
+        data = tomllib.loads(Path(path).expanduser().read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+        raise ConfigError(f"cannot read config {path}: {detail}") from exc
+    if not isinstance(data, dict):
+        return out
+    names = {f.name for f in fields(Config)}
+    allowed = names | {"keys", "base_urls", "ollama"}
+    for raw_key in data:
+        key = str(raw_key).replace("-", "_")
+        if key not in allowed:
+            out.append(f"unknown key {raw_key!r} (not a Freefall setting; check spelling)")
+    cwd = Path(path).resolve() == CWD_CONFIG.resolve()
+    if cwd:
+        for raw_key in data:
+            if str(raw_key).replace("-", "_") in CWD_CONFIG_UNTRUSTED:
+                out.append(f"{raw_key!r} is ignored from ./freefall.toml (use the user config or --config)")
+        # The loader drops those keys before it validates, so a value there is
+        # reported as ignored, never as a failure to load.
+        data = {k: v for k, v in data.items() if str(k).replace("-", "_") not in CWD_CONFIG_UNTRUSTED}
+    cfg = Config()
+    try:
+        _apply(cfg, data)
+        finalize_config(cfg)
+    except ValueError as exc:
+        out.append(str(exc))
+    return out
+
+
+def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+    cfg = Config()
+    paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
+    for p in paths:
+        if path is None and not p.is_file():
+            continue
+        try:
+            # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
+            data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
+            if path is None and p == CWD_CONFIG:
+                data = _only_adds_exclusions(cfg, _untrusted(data))
+            _apply(cfg, data)
+        except (OSError, ValueError) as exc:
+            detail = exc.strerror if isinstance(exc, OSError) else str(exc)
+            raise ConfigError(f"cannot read config {p}: {detail}") from exc
+    for f in fields(cfg):
+        env = f"FREEFALL_{f.name.upper()}"
+        raw = os.environ.get(env)
+        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+    for env, name in FREEFALL_ENVS.items():
+        if os.environ.get(env):
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
+    if overrides:
+        _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    return finalize_config(cfg)
 
 
 def split_spec(spec: str) -> tuple[str, str]:
