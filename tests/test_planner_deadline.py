@@ -184,16 +184,26 @@ def test_refused_command_does_not_wait_for_another_token(monkeypatch, error, sta
     asyncio.run(run())
 
 
-def test_user_takeover_releases_shift_while_a_silent_turn_is_closing():
+@pytest.mark.parametrize("reason", ["takeover", "stop", "slow_stop", "cancel"])
+def test_silent_turn_releases_shift_before_the_reader_finishes_closing(reason, monkeypatch):
     async def run():
         brain, provider, backend, _ = make("", max_seconds=5)
         closing, finish, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
         post = backend.post
 
+        def interrupt():
+            if reason == "takeover":
+                brain.interrupt("user mouse_down")
+            elif reason in ("stop", "slow_stop"):
+                # A kill switch also works without an input-monitor callback.
+                brain.killswitch.trigger("Esc pressed twice")
+            else:
+                job.cancel()
+
         def record(event):
             post(event)
             if event.kind == "key_down":
-                asyncio.get_running_loop().call_soon(brain.interrupt, "user mouse_down")
+                asyncio.get_running_loop().call_soon(interrupt)
             elif event.kind == "key_up":
                 released.set()
 
@@ -207,6 +217,9 @@ def test_user_takeover_releases_shift_while_a_silent_turn_is_closing():
             except asyncio.CancelledError:
                 closing.set()
                 await finish.wait()
+                if reason == "slow_stop":
+                    # The stop happened in time. Draining the reader took the rest of the budget.
+                    monkeypatch.setattr(brain.clock, "now", lambda: 10.0)
                 yield 'type "late"\ndone "old"\n'
 
         backend.post = record
@@ -220,7 +233,12 @@ def test_user_takeover_releases_shift_while_a_silent_turn_is_closing():
             if not closing.is_set():
                 job.cancel()
             await asyncio.gather(job, return_exceptions=True)
-        assert job.result().summary == "fresh"
+        if reason == "cancel":
+            assert job.cancelled()
+        elif reason in ("stop", "slow_stop"):
+            assert job.result().status == "stopped" and job.result().summary == "Esc pressed twice"
+        else:
+            assert job.result().summary == "fresh"
         assert [(e.kind, e.key) for e in backend.posted] == [("key_down", "shift"), ("key_up", "shift")]
 
     asyncio.run(run())
@@ -269,5 +287,94 @@ def test_external_cancel_is_not_a_deadline():
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
+
+    asyncio.run(run())
+
+
+def test_deadline_during_the_last_label_update_prevents_the_wire_send(monkeypatch):
+    from freefall.server.dispatch import WireSink
+
+    from test_stop_before_send import LabelSession
+
+    brain, *_ = make('click 10 10\ndone "ok"\n', max_seconds=5)
+
+    def expire(brain):
+        monkeypatch.setattr(brain.clock, "now", lambda: 10.0)
+
+    session = LabelSession({"brain": brain}, expire)
+    session.clock, session.ring = brain.clock, brain.ring
+    brain.executor = WireSink(session)
+    brain.executor.stopping = brain._stopping
+    result = asyncio.run(brain.run("select the field"))
+    assert result.status == "timeout" and result.commands == 0
+    assert not session.posted and not brain._turn_actions
+
+
+def test_waiting_for_a_click_response_cannot_extend_the_task(monkeypatch):
+    async def run():
+        brain, provider, backend, _ = make(
+            ["hold shift\nclick 10 10\n", 'click 54 21\ndone "selected"\n'],
+            dry_run=False,  # exercise response observation with the fixture's DryRunBackend
+            replan_check=False,
+            early_done_threshold=None,
+            max_seconds=0.25,
+        )
+        assert not brain.executor.live and brain.cfg.app_response_timeout_s == 1.5
+        settling, watching = asyncio.Event(), asyncio.Event()
+        wait_for_frame = brain.ring.wait_change_after
+
+        async def wait(*args, **kwargs):
+            (watching if asyncio.current_task() in brain._watchers else settling).set()
+            return await wait_for_frame(*args, **kwargs)
+
+        monkeypatch.setattr(brain.ring, "wait_change_after", wait)
+        task = asyncio.create_task(brain.run("Select both items"))
+        try:
+            await asyncio.wait_for(asyncio.gather(settling.wait(), watching.wait()), 2)
+            watchers = list(brain._watchers)
+            assert watchers and brain.executor.held.keys == ["shift"]
+            # Observe a missed deadline without cancelling the planner from the test.
+            done, _ = await asyncio.wait({task}, timeout=0.65)
+            assert task in done
+            assert task.result().status == "timeout"
+            assert len(provider.calls) == 1
+            assert [e.kind for e in backend.posted] == ["key_down", "mouse_move", "mouse_down", "mouse_up", "key_up"]
+            assert backend.posted[-1].key == "shift" and brain.executor.held.describe() == "none"
+            assert not brain._watchers and all(w.done() for w in watchers)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_caller_cancellation_during_the_move_back_still_releases_the_mouse():
+    async def run():
+        brain, _, backend, _ = make('move 10 10\nhold mouse\nmove 90 70\ndone "selected"\n')
+        moving_back = asyncio.Event()
+        execute = brain.executor.execute
+
+        async def pause_on_return(cmd, frame):
+            if brain._moving_back:
+                moving_back.set()
+                await asyncio.Event().wait()
+            return await execute(cmd, frame)
+
+        brain.executor.execute = pause_on_return
+        job = asyncio.create_task(brain.run("select"))
+        try:
+            await asyncio.wait_for(moving_back.wait(), 2)
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(job, 2)
+        finally:
+            if not job.done():
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+        assert [e.kind for e in backend.posted] == ["mouse_move", "mouse_down", "mouse_drag", "mouse_drag", "mouse_up"]
+        first, back = backend.posted[0], backend.posted[-2]
+        assert (back.x, back.y) == (first.x, first.y)
+        assert brain.executor.held.describe() == "none"
 
     asyncio.run(run())
