@@ -796,6 +796,7 @@ final class AppState: ObservableObject {
                 self.reconnectWork = nil
                 self.reconnectAttempt = 0
                 self.failPending(e.message)
+                self.insertFinished(ok: false, dryRun: false)
                 if self.live { self.endLive(notify: false) }
                 if self.listening { self.stopListening() }
                 s.close()
