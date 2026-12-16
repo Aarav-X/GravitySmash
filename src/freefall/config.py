@@ -13,6 +13,7 @@ works without the key touching disk.
 from __future__ import annotations
 
 import ipaddress
+import math
 import os
 import sys
 import tomllib
@@ -90,6 +91,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # another company than the one the user chose.
         "provider",
         "stt",
+        "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -105,6 +107,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
+        # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
+        # effort bills more reasoning tokens, so a cloned repo may not raise it.
+        "reasoning_effort",
     }
 )
 
@@ -158,6 +163,13 @@ def check_base_url(vendor: str, url: str) -> None:
         )
 
 
+# Turn limits when the user has not set max_turns. Drive tasks often need
+# more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
+# The repeat detector and Esc twice still stop a run that goes nowhere.
+DEFAULT_MAX_TURNS = 6
+DRIVE_MAX_TURNS = 10
+
+
 @dataclass
 class Config:
     provider: str = "openrouter:google/gemini-3.1-flash-lite"
@@ -175,7 +187,10 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
+    # 0: the mode's default, DRIVE_MAX_TURNS in Drive (and a live terminal
+    # run), DEFAULT_MAX_TURNS otherwise. Any other value, from the config
+    # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
+    max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
@@ -217,6 +232,11 @@ class Config:
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
     partial_every_s: float = 1.0
+    # Start transcribing in the pause before push to talk is released (or the
+    # VAD closes an utterance), so the transcript is ready sooner
+    # (audio/early.py). "auto": only when speech-to-text stays on this
+    # computer; "on": any vendor (a cloud service may be called twice); "off".
+    stt_early: str = "auto"
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
@@ -234,6 +254,11 @@ class Config:
     # answer with command lines fast. [ollama] think = true keeps it on for
     # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
     ollama: dict[str, Any] = field(default_factory=dict)
+    # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
+    # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
+    # "none" to turn thinking off on a server that thinks by default. "" =
+    # not sent. OpenRouter, DeepSeek and Vercel never send it.
+    reasoning_effort: str = ""
 
     # storage
     runs_dir: str = "runs"
@@ -291,6 +316,14 @@ class Config:
             envs.remove(env_name)
         envs.insert(0, env_name)
 
+    def turns_for(self, mode: str) -> int:
+        """The turn limit for a run in `mode` (dry-run, background, drive,
+        guide). The user's own max_turns wins; otherwise Drive gets more
+        turns than the other modes."""
+        if self.max_turns > 0:
+            return self.max_turns
+        return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
+
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -346,24 +379,39 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
     names = {f.name for f in fields(cfg)}
     for key, value in data.items():
         key = key.replace("-", "_")
-        if key == "keys" and isinstance(value, dict):
-            for vendor, env_name in value.items():
-                cfg.set_key_env(vendor, str(env_name))
-        elif key == "base_urls" and isinstance(value, dict):
-            cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        if key in ("keys", "base_urls"):
+            if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+                raise ValueError(f"config {key!r} must be a table of strings")
+            if key == "keys":
+                for vendor, env_name in value.items():
+                    cfg.set_key_env(vendor, env_name)
+            else:
+                cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 
 
-def _coerce(current: Any, raw: str) -> Any:
+def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
         return raw.lower() in {"1", "true", "yes", "on"}
     if isinstance(current, int):
-        return int(raw)
+        try:
+            return int(raw)
+        except ValueError:
+            name = env or "value"
+            raise ConfigError(f"{name} must be an integer, got {raw!r}") from None
     if isinstance(current, float):
-        return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            name = env or "value"
+            raise ConfigError(f"{name} must be a number, got {raw!r}") from None
+        if not math.isfinite(value):
+            name = env or "value"
+            raise ConfigError(f"{name} must be a finite number, got {raw!r}")
+        return value
     if isinstance(current, list):
         return [p for p in raw.split(",") if p]
     return raw
@@ -416,14 +464,39 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
+        env = f"FREEFALL_{f.name.upper()}"
+        raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
+            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # Path("") is the current directory. Only store notes, tasks or logs
+    # there if the user chose it explicitly (e.g. ".").
+    if not cfg.data_dir.strip():
+        raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
+    if not cfg.runs_dir.strip():
+        raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
+    # A zero-length deque silently drops every frame. A turn needs at least one.
+    if not 1 <= cfg.ring_size <= sys.maxsize:
+        raise ConfigError(
+            f"ring_size must be between 1 and {sys.maxsize} (check FREEFALL_RING_SIZE or the config file)"
+        )
+    if cfg.max_turns < 0:
+        raise ConfigError(
+            "max_turns must be 0 (the mode's default) or more "
+            "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
+        )
+    if cfg.frames_per_turn < 1:
+        raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    early = str(cfg.stt_early or "auto").strip().lower()
+    if early not in ("auto", "on", "off"):
+        raise ConfigError(
+            f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
+        )
+    cfg.stt_early = early
     return cfg
 
 

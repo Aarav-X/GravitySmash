@@ -1,6 +1,7 @@
 """Keep an instant action paired with the pointer on its own request."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,6 +58,58 @@ def test_spoken_click_keeps_its_pointer_during_transcription(monkeypatch):
             assert s.current in s.user_tasks
             await ack(ws, click)
             await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(run())
+
+
+def test_valid_early_transcript_keeps_the_release_pointer_after_interleaved_text(monkeypatch):
+    async def run():
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        class SlowEarly:
+            def __init__(self, stt, rate):
+                self.stats = SimpleNamespace(wait_ms=1.0)
+
+            def feed(self, chunk, audio):
+                pass
+
+            async def take(self):
+                started.set()
+                await finish.wait()
+                return "click"
+
+            def cancel(self):
+                pass
+
+        monkeypatch.setattr("freefall.server.session.EarlyTranscriber", SlowEarly)
+        async with client(displays=[dict(id=7, width_pt=64, height_pt=48, origin=[100, 50])]) as (ws, s):
+            s.cfg.stt_early = "on"
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 40)
+            await send(ws, "input.audio.end", pointer=dict(x=110, y=65))
+            await asyncio.wait_for(started.wait(), 1)
+
+            # Typed text arrives while the valid early transcript is still
+            # waiting. It must not replace the spoken request's pointer.
+            await send(ws, "input.text.append", text="scroll down", pointer=dict(x=140, y=80))
+            scroll = (await until(ws, "computer.commands"))["cmds"][0]
+            assert scroll["line"] == "scroll 80 60 0 360"
+            await ack(ws, scroll)
+            await asyncio.wait_for(s.job, 1)
+
+            finish.set()
+            click = (await until(ws, "computer.commands"))["cmds"][0]
+            assert click["line"] == "click 20 30"
+            assert s.current in s.user_tasks
+            await ack(ws, click)
+            await asyncio.wait_for(s.job, 1)
+
+    asyncio.run(run())
+
+
+def test_request_pointer_is_not_shared_session_state():
+    async def run():
+        async with client() as (_, session):
+            assert not hasattr(session, "request_pointer")
 
     asyncio.run(run())
 
