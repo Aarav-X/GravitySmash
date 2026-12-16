@@ -3,19 +3,51 @@ import FreefallCore
 import SwiftUI
 
 /// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
+///
+/// Its height is capped at `state.popoverMaxHeight` (the room under the menu
+/// bar): the answer, the running task and Recent scroll when they would make
+/// it taller. Uncapped, a long task pushed the popover past the top of a
+/// laptop screen, where its header and the ask field could not be reached.
 struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
+    @ViewState private var fixedHeight: CGFloat = 0
+    @ViewState private var scrollingHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
+            top.measured { fixedHeight = $0 }
+            ScrollView(.vertical) {
+                activity.measured { scrollingHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(scrollingHeight,
+                               max(Self.minScrollHeight, state.popoverMaxHeight - fixedHeight - Self.footerHeight)))
+            Divider().overlay(P.hairline)
+            footer.padding(.horizontal, 14).padding(.vertical, 9)
+        }
+        .frame(width: 360)
+        .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+        .background(LegibilityBacking())
+    }
+
+    /// The least of the task and Recent that stays visible on a short screen.
+    static let minScrollHeight: CGFloat = 120
+    /// The footer and its divider, counted with the fixed part.
+    static let footerHeight: CGFloat = 36
+
+    /// Header, status, ask field and mode: always on screen.
+    var top: some View {
+        VStack(spacing: 0) {
             header.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+            // One slot for the brain's problem or what is being sent, so
+            // connecting and disconnecting (every mode switch closes the
+            // session) does not change the popover's height under the pointer.
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
-            }
-            if state.status == .connected {
+            } else {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
             if let offer = state.modelOffer {
@@ -30,6 +62,12 @@ struct PopoverView: View {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+        }
+    }
+
+    /// The answer, the running task and Recent: they scroll when the screen is short.
+    var activity: some View {
+        VStack(spacing: 0) {
             if let a = state.answer {
                 Divider().overlay(P.hairline)
                 answerCard(a).padding(14)
@@ -40,11 +78,7 @@ struct PopoverView: View {
             }
             Divider().overlay(P.hairline)
             recent.padding(14)
-            Divider().overlay(P.hairline)
-            footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(width: 360)
-        .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
     }
 
     var statusText: (String, Color) {
@@ -99,11 +133,14 @@ struct PopoverView: View {
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
-    /// What streams, and to whom, while connected.
+    /// What streams, and to whom, while connected; that nothing is sent otherwise.
     var sending: some View {
-        HStack(spacing: 6) {
-            Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+        let connected = state.status == .connected
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle().fill(connected ? P.canopy : P.ink3).frame(width: 6, height: 6)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+            Text(connected ? state.sendingText : "Not sending anything.").font(T.callout).foregroundStyle(P.ink2)
+                .lineLimit(2)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -217,10 +254,14 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+            // Two lines are kept for every mode's note: notes of one and two
+            // lines resized the popover on each switch, and the segments
+            // moved away from the pointer that had just clicked them.
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 
@@ -341,3 +382,17 @@ struct PopoverView: View {
         return f.string(from: d)
     }
 }
+
+/// A view's height, reported whenever it changes.
+private struct HeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension View {
+    func measured(_ height: @escaping (CGFloat) -> Void) -> some View {
+        background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) })
+            .onPreferenceChange(HeightKey.self, perform: height)
+    }
+}
+

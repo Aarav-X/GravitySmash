@@ -37,6 +37,12 @@ private let right = CGRect(x: 832, y: 950, width: 680, height: 32)
     #expect(o == CGPoint(x: 586, y: 518))
 }
 
+@Test func popoverFitsUnderTheMenuBarOfAShortScreen() {
+    // A 13-inch MacBook Air at its default size: 956 pt, 33 of them menu bar.
+    #expect(CommandBox.popoverMaxHeight(visibleFrame: CGRect(x: 0, y: 0, width: 1470, height: 923)) == 895)
+    #expect(CommandBox.popoverMaxHeight(visibleFrame: CGRect(x: 0, y: 0, width: 800, height: 20)) == 0)
+}
+
 @Test func openShortcutDefaultsToShiftCommandSpaceAndKeepsAnExplicitNone() throws {
     #expect(CompanionSettings().open == Shortcut.defaultOpen)
     #expect(Shortcut.defaultOpen.display == "⇧⌘Space")

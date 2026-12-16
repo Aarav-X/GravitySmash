@@ -49,4 +49,11 @@ public enum CommandBox {
     public static func floatingOrigin(size: CGSize, visibleFrame v: CGRect, gap: CGFloat = 12) -> CGPoint {
         CGPoint(x: (v.midX - size.width / 2).rounded(), y: (v.maxY - size.height - gap).rounded())
     }
+
+    /// The tallest the popover (or the floating box) may be on a screen with
+    /// this visible frame: its height less `margin`, the popover's arrow and
+    /// a gap above the Dock. 13-inch laptops have about 900 pt to give.
+    public static func popoverMaxHeight(visibleFrame v: CGRect, margin: CGFloat = 28) -> CGFloat {
+        max(0, (v.height - margin).rounded(.down))
+    }
 }

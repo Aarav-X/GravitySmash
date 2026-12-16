@@ -314,6 +314,9 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    /// The most the popover (or the floating command box) may be tall on its
+    /// screen; the task and Recent scroll beyond it. Set before each showing.
+    @Published var popoverMaxHeight: CGFloat = .greatestFiniteMagnitude
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
