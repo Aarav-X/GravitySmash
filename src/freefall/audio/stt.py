@@ -381,7 +381,7 @@ class ArkTranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
-        if not pcm:
+        if not pcm or len(pcm) % 2 or rate <= 0:
             return ""
         hint = f"The speaker uses {language_name(self.language)}. " if self.language else ""
         prompt = hint + (

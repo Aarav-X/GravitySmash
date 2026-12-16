@@ -462,6 +462,7 @@ def test_ark_stream(mock, monkeypatch):
     assert req.headers["authorization"] == "Bearer test"
     body = json.loads(req.content)
     assert body["model"] == "doubao-seed-2-2-turbo-261215"
+    assert "text" not in body  # planner command lines stay plain text
     assert body["stream"] and body["store"] is False
     assert body["reasoning"] == {"effort": "minimal"} and body["max_output_tokens"] == 50
     assert body["input"][-1]["content"][-1]["image_url"].startswith("data:image/jpeg;base64,")
@@ -482,10 +483,12 @@ def test_ark_concurrent_decisions_keep_their_own_timing(monkeypatch):
             if not first:
                 second_open.set()
                 await first_done.wait()
-            yield {"type": "response.output_text.delta", "delta": '{"answers":[{"name":"risk","score":4}]}'}
+            text = '{"answers":[{"name":"risk","score":4}]}'
+            yield {"type": "response.output_text.delta", "delta": text}
             if first:
                 first_token.set()
                 await second_open.wait()
+            yield {"type": "response.output_text.done", "text": text}
             yield {"type": "response.completed", "response": {"status": "completed"}}
 
         monkeypatch.setattr(ark, "sse_json", events)
@@ -605,13 +608,12 @@ def test_ark_transcribes_wav_separately_from_screen(mock, monkeypatch, done, out
 def test_ark_structured_decider_uses_screenshot(mock, monkeypatch):
     from freefall.decide.base import step_done
 
+    text = '{"answers":[{"name":"step_done","type":"predicate","probability":0.94}]}'
     seen = mock(
         lambda r: sse(
             [
-                {
-                    "type": "response.output_text.delta",
-                    "delta": '{"answers":[{"name":"step_done","type":"predicate","probability":0.94}]}',
-                },
+                {"type": "response.output_text.delta", "delta": text},
+                {"type": "response.output_text.done", "text": text},
                 {"type": "response.completed", "response": {"status": "completed"}},
             ]
         )
@@ -619,7 +621,9 @@ def test_ark_structured_decider_uses_screenshot(mock, monkeypatch):
     decider = get_decider("structured:ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
     result = asyncio.run(decider.decide([step_done()], text="Does the result show up?", images=[FRAME]))
     assert result[0].probability == 0.94
-    assert json.loads(seen[0].content)["input"][-1]["content"][-1]["type"] == "input_image"
+    body = json.loads(seen[0].content)
+    assert body["input"][-1]["content"][-1]["type"] == "input_image"
+    assert body["text"]["format"] == {"type": "json_object"}
 
 
 def test_ark_stt_missing_key_is_reported_before_upload(mock, monkeypatch):
@@ -635,3 +639,72 @@ def test_ark_stt_missing_key_is_reported_before_upload(mock, monkeypatch):
     monkeypatch.setenv("ARK_API_KEY", "test")
     assert not missing_key(make_stt("ark:seed", Config()))
     assert not seen
+
+
+@pytest.mark.parametrize("final", [None, "mismatch", "incomplete"])
+def test_ark_does_not_trust_a_valid_but_unconfirmed_decision(mock, monkeypatch, final):
+    from freefall.decide.base import step_done
+
+    text = '{"answers":[{"name":"step_done","type":"predicate","probability":0.94}]}'
+    events = [{"type": "response.output_text.delta", "delta": text}]
+    response = {"status": "completed"}
+    if final == "mismatch":
+        events.append({"type": "response.output_text.done", "text": text.replace("0.94", "0.04")})
+    if final == "incomplete":
+        events.append({"type": "response.output_text.done", "text": text})
+        response["incomplete_details"] = {"reason": "max_output_tokens"}
+    mock(lambda _: sse([*events, {"type": "response.completed", "response": response}]))
+    decider = get_decider("structured:ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError):
+        asyncio.run(decider.decide([step_done()]))
+
+
+def test_ark_closing_planner_releases_http_stream_immediately(monkeypatch):
+    from freefall.providers import ark
+
+    async def run():
+        closed = asyncio.Event()
+
+        async def events(*a, **kw):
+            try:
+                yield {"type": "response.output_text.delta", "delta": "say hello\n"}
+                await asyncio.Future()
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(ark, "sse_json", events)
+        stream = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")).stream(MSGS)
+        assert await anext(stream) == "say hello\n"
+        await stream.aclose()
+        assert closed.is_set()
+
+    asyncio.run(run())
+
+
+def test_ark_stt_skips_invalid_clips(mock, monkeypatch):
+    from freefall.audio.stt import make_stt
+
+    seen = mock(lambda _: sse([]))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    for pcm, rate in ((b"", 24000), (b"x", 24000), (bytes(20), 0)):
+        assert asyncio.run(stt.transcribe(pcm, rate)) == ""
+    assert not seen
+
+
+def test_ark_planner_uses_its_own_guidance_in_guide_mode(mock, monkeypatch):
+    from test_brain import make
+
+    brain, _, backend, _ = make("", guide=True, verify_done=False, max_turns=1)
+    brain.provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    seen = mock(
+        lambda _: sse(
+            [
+                {"type": "response.output_text.delta", "delta": 'say "在左边"\ndone "已说明"\n'},
+                {"type": "response.completed", "response": {"status": "completed"}},
+            ]
+        )
+    )
+    asyncio.run(brain.run("搜索框在哪里？"))
+    system = json.loads(seen[0].content)["input"][0]["content"]
+    assert "Guide mode" in system and brain.provider.planner_note in system
+    assert not backend.posted

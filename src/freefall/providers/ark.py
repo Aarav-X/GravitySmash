@@ -14,7 +14,7 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .openai_responses import inputs
 
 
-def _matches_transcript(response: dict, transcript: str, text_done: bool) -> bool:
+def _matches_final(response: dict, text: str, text_done: bool) -> bool:
     """A missing delta can reverse an instruction. Require at least one matching final text."""
     if "output" not in response:
         return text_done
@@ -36,7 +36,7 @@ def _matches_transcript(response: dict, transcript: str, text_done: bool) -> boo
             if not isinstance(part, dict) or part.get("type") != "output_text" or not isinstance(part.get("text"), str):
                 return False
             parts.append(part["text"])
-    return "".join(parts) == transcript
+    return "".join(parts) == text
 
 
 class ArkProvider:
@@ -55,7 +55,13 @@ class ArkProvider:
     def key_missing(self) -> bool:
         return not self._key
 
-    async def stream(
+    planner_note = (
+        "Use the user's language for say and done. Prefer numbered controls when available. "
+        "Give directions without acting for how-to questions. Submit each requested action once. "
+        "Check the updated screen before reporting a result or attempting another action."
+    )
+
+    def stream(
         self,
         messages: list[Message],
         *,
@@ -63,14 +69,23 @@ class ArkProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        async for text in self.responses(inputs(messages, images), max_tokens):
-            yield text
+        return self.responses(inputs(messages, images), max_tokens)
 
-    async def responses(self, items: list[dict], max_tokens: int, *, transcript: bool = False) -> AsyncIterator[str]:
+    def stream_json(
+        self, messages: list[Message], *, images: Sequence[Frame] = (), max_tokens: int = 800
+    ) -> AsyncIterator[str]:
+        return self.responses(inputs(messages, images), max_tokens, json_object=True)
+
+    async def responses(
+        self, items: list[dict], max_tokens: int, *, transcript: bool = False, json_object: bool = False
+    ) -> AsyncIterator[str]:
         if self.key_missing:
             raise ProviderError("missing ARK_API_KEY for Doubao")
         # The structured decider can have several risk checks in flight.
         timing = self.timing = StreamTiming()
+        # A missing delta can turn "do not send" into "send", or change a
+        # risk score while leaving valid JSON. Only planner lines stream early.
+        check_final = transcript or json_object
         parts: list[str] = []
         text_done = False
         payload = {
@@ -81,14 +96,17 @@ class ArkProvider:
             "max_output_tokens": max_tokens,
             "reasoning": {"effort": "minimal"},
         }
+        if json_object:
+            payload["text"] = {"format": {"type": "json_object"}}
+        events = sse_json(
+            f"{self.base_url}/responses",
+            headers={"Authorization": f"Bearer {self._key}"},
+            payload=payload,
+            timing=timing,
+            base_url=self.base_url,
+        )
         try:
-            async for event in sse_json(
-                f"{self.base_url}/responses",
-                headers={"Authorization": f"Bearer {self._key}"},
-                payload=payload,
-                timing=timing,
-                base_url=self.base_url,
-            ):
+            async for event in events:
                 kind = event.get("type")
                 if kind == "response.output_text.delta":
                     delta = event.get("delta")
@@ -96,17 +114,22 @@ class ArkProvider:
                         break
                     if delta:
                         timing.mark_token()
-                        if transcript:
+                        if check_final:
                             parts.append(delta)
                         else:
                             yield delta
-                elif transcript and kind == "response.output_text.done" and "text" in event:
-                    if event["text"] != "".join(parts):
+                elif check_final and kind == "response.output_text.done":
+                    if text_done or event.get("text") != "".join(parts):
                         break
                     text_done = True
                 elif kind == "response.completed":
                     response = event.get("response")
-                    if not isinstance(response, dict) or response.get("status") != "completed" or response.get("error"):
+                    if (
+                        not isinstance(response, dict)
+                        or response.get("status") != "completed"
+                        or response.get("error")
+                        or response.get("incomplete_details")
+                    ):
                         break
                     usage = response.get("usage")
                     if usage is not None and not isinstance(usage, dict):
@@ -115,13 +138,11 @@ class ArkProvider:
                     if any(n is not None and (type(n) is not int or n < 0) for n in counts):
                         break  # only validated counts enter the local timing log
                     text = "".join(parts)
-                    if timing.first_token_at is None or (
-                        transcript and not _matches_transcript(response, text, text_done)
-                    ):
+                    if timing.first_token_at is None or (check_final and not _matches_final(response, text, text_done)):
                         break
                     timing.input_tokens, timing.output_tokens = counts
                     timing.mark_done()
-                    if transcript:
+                    if check_final:
                         yield text
                     return
                 elif kind in (
@@ -138,6 +159,10 @@ class ArkProvider:
             raise ProviderError(f"Ark HTTP {code[1]}" if code else "Ark request failed") from None
         except httpx.HTTPError:
             raise ProviderError("Ark transport failed") from None
+        finally:
+            # Stop or replan can close the planner halfway through a reply.
+            if close := getattr(events, "aclose", None):
+                await close()
         raise ProviderError("Ark did not return a complete response")
 
 
