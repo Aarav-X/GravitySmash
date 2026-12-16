@@ -77,6 +77,19 @@ import Testing
         #expect(AXAttributes(values: [:]).enabled)
     }
 
+    @Test func emptyAndSingleAttributeReadsNeverStartABatch() {
+        var singles: [String] = []
+        var batches = 0
+        for names in [[], [kAXValueAttribute]] {
+            let a = AXNode.readAttributes(names, copyMultiple: { _ in batches += 1; return nil }, copySingle: { name in
+                singles.append(name)
+                return "text" as CFString
+            })
+            #expect(a.string(kAXValueAttribute) == (names.isEmpty ? nil : "text"))
+        }
+        #expect(batches == 0 && singles == [kAXValueAttribute])
+    }
+
     @Test func snapshotsBatchFreshIdentityGeometryAndStateWithoutValues() throws {
         let n = Node("button", title: "Search")
         n.values[kAXDescriptionAttribute] = "Description" as CFString
@@ -145,6 +158,33 @@ import Testing
         #expect(Tree().collect([a, b], maxNodes: 3).map { $0.0.key } == ["b1", "b2"])
         #expect(Tree().collect([a, b], limit: 1).map { $0.0.key } == ["b1"])
         #expect(Tree().collect([a, b], maxNodes: 0).isEmpty)
+    }
+
+    @Test func transientPriorityDeduplicationAndInheritedContextArePreserved() throws {
+        let window = Node("window", role: "AXWindow")
+        let behind = Node("behind", title: "Covered")
+        let popover = Node("popover", role: "AXPopover")
+        let action = Node("action", title: "Confirm")
+        let menu = Node("menu", role: "AXMenu")
+        let item = Node("item", role: "AXMenuItem", title: "Open")
+        popover.children = [action]
+        menu.children = [item]
+        window.children = [behind, popover, menu]
+        let transient = [(node: popover, layer: "popover", dialog: "Delete account?"),
+                         (node: menu, layer: "menu", dialog: "")]
+        let t = Tree()
+        func walk(_ limit: Int, _ maxNodes: Int = 4000) -> [(Node, AXElementInfo)] {
+            AXSearch.collect(roots: [window], transient: transient, mapping: t.mapping, limit: limit, maxNodes: maxNodes,
+                             read: t.read, children: t.children, isSame: { $0 === $1 })
+        }
+        let all = walk(300)
+        #expect(all.map { $0.0.key } == ["action", "item", "behind"])
+        let info = try #require(all.first?.1)
+        #expect(info.layer == "popover" && info.dialog == "Delete account?")
+        #expect(all[1].1.layer == "menu" && all[2].1.layer == nil)
+        #expect(walk(1).map { $0.0.key } == ["action"])
+        #expect(walk(300, 2).map { $0.0.key } == ["action"])
+        #expect(walk(300, 1).isEmpty)
     }
 
     @Test func offscreenElementsDoNotReadValuesAndTextFieldsDoNotReadChildren() {

@@ -29,7 +29,9 @@ public struct AXNode: CustomStringConvertible {
     static func readAttributes(_ names: [String], copyMultiple: ([String]) -> [CFTypeRef]?,
                                copySingle: (String) -> CFTypeRef?) -> AXAttributes {
         let values: [CFTypeRef?]
-        if let batch = copyMultiple(names), batch.count == names.count {
+        if names.count <= 1 {
+            values = names.map(copySingle)
+        } else if let batch = copyMultiple(names), batch.count == names.count {
             values = batch.map { $0 }
         } else {
             values = names.map(copySingle)
