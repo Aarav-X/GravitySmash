@@ -282,6 +282,18 @@ const TEMPLATES: &[(&str, &str)] = &[
         "Port {n} is taken by another program. Quit it, or change the brain URL in Settings.",
         "端口 {0} 已被其他程序占用。请退出该程序，或在“设置”中更改大脑地址。",
     ),
+    (
+        "Another program is using port {n}, so Freefall did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain.",
+        "另一个程序正在使用端口 {0}，因此 Freefall 没有连接它。请退出该程序；如果要使用你自己启动的大脑，请在“设置 > 大脑”中关闭“自动启动大脑”。",
+    ),
+    (
+        "Another app holds {q}. Change it in Settings > Shortcuts.",
+        "另一个应用占用了 {0}。请在“设置 > 快捷键”中更改。",
+    ),
+    (
+        "Private mode: open {q} first, then try again.",
+        "私密模式：请先打开 {0}，然后重试。",
+    ),
     ("The brain stopped: {q}", "大脑已停止：{0}"),
     ("The brain did not start: {q}", "大脑未能启动：{0}"),
     ("The brain didn't answer: {q}", "大脑没有回应：{0}"),
@@ -766,8 +778,8 @@ const ZH: &[(&str, &str)] = &[
     ("Paste the key", "粘贴密钥"),
     ("Save", "保存"),
     (
-        "Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.",
-        "密钥保存在 Windows 凭据管理器中。Freefall 只会把所选模型的密钥（以及用于安全检查的 OpenAI 密钥）作为进程环境变量，交给它在这台电脑上启动的大脑：从不经过网络，从不写入文件或日志。保存密钥或更换模型会重启该大脑。你自己启动的大脑或远程大脑使用它们自己的环境。",
+        "Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for voice and the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain.",
+        "密钥保存在 Windows 凭据管理器中。Freefall 只会把所选模型的密钥（以及用于语音和安全检查的 OpenAI 密钥）作为进程环境变量，交给它在这台电脑上启动的大脑：从不经过网络，从不写入文件或日志。保存密钥或更换模型会重启该大脑。",
     ),
     ("Esc twice, always on", "按两次 Esc，始终有效"),
     ("Confirmations", "确认"),
@@ -812,12 +824,48 @@ const ZH: &[(&str, &str)] = &[
     ),
     // app notices, tray and windows
     (
-        "Ctrl+Space switches your input method, so Freefall opens with Ctrl+Alt+Space on this PC.",
-        "Ctrl+Space 用于切换输入法，因此在这台电脑上用 Ctrl+Alt+Space 打开 Freefall。",
+        "Ctrl+Space switches your input method, so Freefall talks with Ctrl+Shift+Space on this PC.",
+        "Ctrl+Space 用于切换输入法，因此在这台电脑上按 Ctrl+Shift+Space 与 Freefall 对话。",
     ),
     (
-        "Another app holds Ctrl+Space, so Freefall opens with Ctrl+Alt+Space on this PC.",
-        "另一个应用占用了 Ctrl+Space，因此在这台电脑上用 Ctrl+Alt+Space 打开 Freefall。",
+        "Another app holds Ctrl+Space, so Freefall talks with Ctrl+Shift+Space on this PC.",
+        "另一个应用占用了 Ctrl+Space，因此在这台电脑上按 Ctrl+Shift+Space 与 Freefall 对话。",
+    ),
+    (
+        "Live mode is unavailable while Voice stays on this PC is turned on.",
+        "开启“语音留在这台电脑上”时，无法使用实时模式。",
+    ),
+    (
+        "Want to share one app only? Private mode blacks out everything else.",
+        "只想共享一个应用？私密模式会把其他内容全部遮黑。",
+    ),
+    (
+        "When you have notes for an app, they stay on this PC with requests in that app only.",
+        "当你为某个应用添加了笔记，这些笔记留在这台电脑上，只用于该应用中的请求。",
+    ),
+    (
+        "Private mode: pick an app to share in Settings.",
+        "私密模式：请在“设置”中选择要共享的应用。",
+    ),
+    (
+        "Plans with your ChatGPT plan through the Codex CLI you signed in with. No API key; Freefall only runs the CLI and never reads your Codex sign-in.",
+        "通过你已登录的 Codex CLI，使用你的 ChatGPT 套餐进行规划。无需 API 密钥；Freefall 只运行该 CLI，从不读取你的 Codex 登录信息。",
+    ),
+    (
+        "The brain Freefall started is not running, so Freefall did not connect. Retry, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain.",
+        "Freefall 启动的大脑没有在运行，因此 Freefall 没有连接。请重试；如果要使用你自己启动的大脑，请在“设置 > 大脑”中关闭“自动启动大脑”。",
+    ),
+    (
+        "Enter a ws:// address on this PC (127.0.0.1, localhost or [::1]) in Settings > Brain.",
+        "请在“设置 > 大脑”中输入这台电脑上的 ws:// 地址（127.0.0.1、localhost 或 [::1]）。",
+    ),
+    (
+        "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it.",
+        "另一个程序在大脑的端口上应答，但无法证明它是 Freefall 启动的大脑。没有向它发送任何内容。",
+    ),
+    (
+        "The brain closed the connection before the session started.",
+        "会话开始前，大脑关闭了连接。",
     ),
     (
         "No shortcut is free for Freefall; open it from its icon in the taskbar corner.",
