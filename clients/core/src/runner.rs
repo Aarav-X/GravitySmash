@@ -165,6 +165,72 @@ pub fn run_with_output(
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
+    let mut c = connect(client_name, a, backends, hooks, &mut output)?;
+    let outcome = match &a.text {
+        None => Ok(()), // a connection check
+        Some(text) => c.send_text(text).and_then(|()| {
+            let start = Instant::now();
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+        }),
+    };
+    finish(c, outcome, &mut output)
+}
+
+/// What the microphone has for a push-to-talk run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MicRead {
+    /// PCM16 little endian, 24 kHz mono, 20-40 ms.
+    Chunk(Vec<u8>),
+    /// Nothing new yet; the talk keys are still held.
+    Waiting,
+    /// The talk keys were let go and every chunk was handed over.
+    Released,
+    /// The microphone failed; nothing more comes.
+    Failed(String),
+}
+
+/// A push-to-talk run: connect, stream the microphone while the talk keys
+/// are held, then let the brain transcribe it and run the task as for typed
+/// text. `a.text` is ignored. An `error` from the brain before any task
+/// (no speech heard, no speech-to-text key, still transcribing) ends the run
+/// with its message, instead of waiting out `a.seconds`.
+pub fn run_voice_with_output(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    mic: impl FnMut() -> MicRead,
+    mut output: impl FnMut(String),
+) -> Result<(), String> {
+    if a.seconds == 0 {
+        return Err(TASK_TIMEOUT.into());
+    }
+    let mut c = connect(client_name, a, backends, hooks, &mut output)?;
+    let outcome = stream_audio(&mut c, mic).and_then(|ended| {
+        if !ended {
+            return Ok(()); // Esc twice while talking: nothing was sent to transcribe
+        }
+        let start = Instant::now();
+        wait_for_task_with(
+            &mut c,
+            Duration::from_secs(a.seconds),
+            || start.elapsed(),
+            true,
+            &mut output,
+        )
+    });
+    finish(c, outcome, &mut output)
+}
+
+/// Connect, create the session (Private mode bound to `hooks.target`) and
+/// send the first frame.
+fn connect(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    output: &mut impl FnMut(String),
+) -> Result<Client<WsTransport>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
@@ -191,14 +257,15 @@ pub fn run_with_output(
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
-    let outcome = match &a.text {
-        None => Ok(()), // a connection check
-        Some(text) => {
-            c.send_text(text)?;
-            let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
-        }
-    };
+    Ok(c)
+}
+
+/// Let go of held input and print what the session did; `outcome` is the run's.
+fn finish<T: Transport>(
+    mut c: Client<T>,
+    outcome: Result<(), String>,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -222,6 +289,30 @@ pub fn run_with_output(
     outcome
 }
 
+/// Hand the microphone's chunks to the brain until the talk keys are let
+/// go, then end the utterance. Ok(false) when the user pressed Esc twice
+/// first: the brain gets no `input.audio.end` and transcribes nothing.
+fn stream_audio<T: Transport>(c: &mut Client<T>, mut mic: impl FnMut() -> MicRead) -> Result<bool, String> {
+    loop {
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(false);
+        }
+        match mic() {
+            MicRead::Chunk(pcm) => c.send_audio(&pcm)?,
+            // Keep reading the brain while the user talks.
+            MicRead::Waiting => {
+                c.pump(Duration::from_millis(10))?;
+            }
+            MicRead::Released => {
+                c.end_audio()?;
+                return Ok(true);
+            }
+            MicRead::Failed(e) => return Err(format!("microphone: {e}")),
+        }
+    }
+}
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
@@ -229,9 +320,23 @@ pub fn run_with_output(
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
+    elapsed: impl FnMut() -> Duration,
+) -> Result<(), String> {
+    wait_for_task_with(c, budget, elapsed, false, &mut |_| {})
+}
+
+/// [`wait_for_task`]; with `voice`, the first task's title (what the brain
+/// heard) goes to `output`, and a brain `error` before any task ends the run,
+/// as does `Paused` (a spoken "stop", which starts no task).
+fn wait_for_task_with<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    voice: bool,
+    output: &mut impl FnMut(String),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut task_seen = false;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -245,12 +350,25 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
+        match event {
+            Some(BrainEvent::Error(e)) if voice && !task_seen => return Err(e.message),
+            // A spoken "stop": the brain stops whatever ran and starts nothing.
+            Some(BrainEvent::Label(l)) if voice && !task_seen && l.label == "Paused" => {
+                output("heard: stop".into());
+                return Ok(());
             }
+            Some(BrainEvent::TaskUpdated(t)) => {
+                if voice && !task_seen {
+                    output(format!("heard: {}", t.title));
+                }
+                task_seen = true;
+                match t.state.as_str() {
+                    "done" => return Ok(()),
+                    "stopped" => return Err("task stopped".into()),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -313,6 +431,114 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    fn voice_client() -> (Client<crate::transport::MemTransport>, crate::transport::MemTransport) {
+        let (transport, brain) = crate::transport::mem_pair();
+        let (backends, _h) = fakes::backends(None);
+        (Client::new(ClientConfig::new("test"), transport, backends), brain)
+    }
+
+    #[test]
+    fn voice_streams_chunks_in_order_then_ends_the_utterance() {
+        use crate::media::{self, MediaKind};
+        use crate::transport::Incoming;
+
+        let (mut c, mut brain) = voice_client();
+        let mut reads = vec![
+            MicRead::Chunk(vec![1, 0, 2, 0]),
+            MicRead::Waiting,
+            MicRead::Chunk(vec![3, 0]),
+            MicRead::Released,
+        ]
+        .into_iter();
+        assert_eq!(stream_audio(&mut c, || reads.next().unwrap()), Ok(true));
+        let mut got = Vec::new();
+        while let Some(m) = brain.recv(Duration::ZERO).unwrap() {
+            got.push(m);
+        }
+        let audio: Vec<_> = got
+            .iter()
+            .filter_map(|m| match m {
+                Incoming::Binary(b) => Some(media::decode(b).map(|(k, _, seq, p)| (k, seq, p.to_vec())).unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            audio,
+            vec![
+                (MediaKind::AudioIn, 1, vec![1, 0, 2, 0]),
+                (MediaKind::AudioIn, 2, vec![3, 0])
+            ]
+        );
+        let Some(Incoming::Text(end)) = got.last() else {
+            panic!("the utterance ends with an event: {got:?}")
+        };
+        let end: serde_json::Value = serde_json::from_str(end).unwrap();
+        assert_eq!(end["type"], "input.audio.end");
+        assert_eq!(end["data"], serde_json::json!({}), "the schema allows no fields");
+    }
+
+    #[test]
+    fn voice_refuses_odd_pcm_and_reports_a_failed_mic() {
+        let (mut c, _brain) = voice_client();
+        let mut odd = vec![MicRead::Chunk(vec![1, 2, 3])].into_iter();
+        assert!(stream_audio(&mut c, || odd.next().unwrap()).is_err());
+        let (mut c, _brain) = voice_client();
+        let mut failed = vec![MicRead::Failed("access denied".into())].into_iter();
+        assert_eq!(
+            stream_audio(&mut c, || failed.next().unwrap()),
+            Err("microphone: access denied".into())
+        );
+    }
+
+    #[test]
+    fn esc_twice_while_talking_sends_nothing_to_transcribe() {
+        use crate::safety::{UserEvent, UserEventKind};
+
+        let (mut c, mut brain) = voice_client();
+        let esc = UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t: 1.0,
+        };
+        let mut once = Some(vec![esc, esc]);
+        c.set_user_monitor(Box::new(move || once.take().unwrap_or_default()));
+        assert_eq!(stream_audio(&mut c, || MicRead::Chunk(vec![0, 0])), Ok(false));
+        // The stop itself is reported; no audio and no input.audio.end go out.
+        while let Some(m) = brain.recv(Duration::ZERO).unwrap() {
+            match m {
+                crate::transport::Incoming::Text(t) => assert!(!t.contains("input.audio.end"), "{t}"),
+                other => panic!("nothing but events after Esc twice: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_voice_run_says_what_was_heard_or_why_nothing_started() {
+        use crate::protocol::{encode, ev};
+        use serde_json::json;
+
+        let run = |event: &str, data: serde_json::Value| {
+            let (mut c, mut brain) = voice_client();
+            brain.send_text(encode(event, Some("s_1"), 0.0, 1, &data)).unwrap();
+            let mut lines = Vec::new();
+            let mut clock = [0, 0].into_iter().map(Duration::from_secs);
+            let budget = Duration::from_secs(5);
+            let r = wait_for_task_with(&mut c, budget, || clock.next().unwrap_or(budget), true, &mut |l| {
+                lines.push(l)
+            });
+            (r, lines)
+        };
+        let task = json!({"task_id": 1, "state": "done", "title": "scroll down"});
+        assert_eq!(
+            run(ev::TASK_UPDATED, task),
+            (Ok(()), vec!["heard: scroll down".to_string()])
+        );
+        let none = json!({"code": "audio", "message": "No speech heard"});
+        assert_eq!(run(ev::ERROR, none), (Err("No speech heard".into()), vec![]));
+        let stop = json!({"label": "Paused"});
+        assert_eq!(run(ev::LABEL_UPDATED, stop), (Ok(()), vec!["heard: stop".to_string()]));
     }
 
     #[test]

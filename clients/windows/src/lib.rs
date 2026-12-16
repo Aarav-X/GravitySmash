@@ -24,6 +24,7 @@ pub mod background;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod tray;
 pub mod uia;
 pub mod winlist;
 
@@ -42,6 +43,12 @@ pub const CLIENT_NAME: &str = concat!(
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
+    disclosure_for(a, "close this terminal to stop")
+}
+
+/// [`disclosure`] with the client's own last-resort stop (the terminal for
+/// `freefall-windows`, the Stop button for the tray app).
+pub fn disclosure_for(a: &Args, last_resort: &str) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
@@ -50,7 +57,7 @@ pub fn disclosure(a: &Args) -> String {
         "Freefall is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
-         click another window first, or close this terminal to stop.",
+         click another window first, or {last_resort}.",
         a.brain
     )
 }
@@ -79,17 +86,7 @@ pub fn main() -> i32 {
 
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
-    win::init()?;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
-    let monitor = win::monitor::Monitor::start()?;
-    let hooks = RunHooks {
-        // Unused without --private (full screen binds nothing).
-        target: target.unwrap_or(FAKE_TARGET),
-        // The session owns the monitor; the hooks come off when it ends.
-        user_events: Box::new(move || monitor.drain()),
-    };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    win::run(a, Default::default(), output)
 }
 
 #[cfg(not(windows))]
@@ -120,6 +117,8 @@ mod tests {
             disclosure(&full).contains("running as administrator has focus"),
             "the hooks' known gap is said"
         );
+        assert!(disclosure(&full).ends_with("or close this terminal to stop."));
+        assert!(disclosure_for(&full, "press Stop").ends_with("or press Stop."));
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
     }

@@ -60,6 +60,8 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    /// Push-to-talk chunks have their own sequence; frame seqs stay strict.
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -95,6 +97,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -180,6 +183,26 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// One push-to-talk chunk: PCM16 little endian, 24 kHz mono (media kind 2).
+    /// The brain keeps it until [`Client::end_audio`].
+    pub fn send_audio(&mut self, pcm16_le: &[u8]) -> Result<(), String> {
+        if pcm16_le.len() % 2 != 0 {
+            return Err("PCM16 audio needs an even number of bytes".into());
+        }
+        if self.stopped {
+            return Ok(());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm16_le))
+    }
+
+    /// The talk keys were let go: the brain transcribes what it got and
+    /// starts the task, or answers with an `error` (no speech, no key).
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

@@ -22,6 +22,47 @@ is done, when you stopped it with Esc twice, or when there was no `--text`
 first or the run failed (no brain, for one), with the reason on stderr; 2 for bad arguments, including a blank
 `--text`. The Linux client (`freefall-linux`) shares this runner.
 
+## Tray app (preview)
+
+`freefall-tray` puts Freefall in the notification area.
+
+**Push to talk.** Hold **Ctrl+Shift+Space** anywhere, say what you want, and
+let go. While the keys are down the default microphone records (WASAPI
+shared mode, asked for 24 kHz mono PCM16 directly, so nothing is resampled
+here) and 40 ms chunks stream to the brain; letting go sends
+`input.audio.end`, the brain transcribes it with the speech-to-text it is
+set up with and runs the request like typed text. The log shows what was
+heard, or why nothing started (no speech heard, no speech-to-text key), and
+compares seconds recorded with seconds held. The Ask window shows over other
+apps without taking focus from the one you are talking about. If Windows
+blocks the microphone, the log says which setting to turn on.
+
+**Typing.** A tap of the shortcut (under 300 ms), or a click on the tray
+icon, opens the Ask window: type a request, pick Dry-run, Background or
+Guide, optionally name one app for Private mode (its executable name, e.g.
+`notepad`), and press Enter. Spoken requests use the same mode and app.
+
+Each request runs one session with the same backends as `freefall-windows`,
+and its lines go to the window's log. Esc twice or the Stop button stops a
+task. Closing the window keeps Freefall in the tray; right-click the icon to
+quit. A second launch opens the first one's window.
+
+The Ask window is excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so
+it never appears in a frame sent to the brain. If no brain answers and a
+`freefall-brain.cmd` sits next to the app (or one folder up, as in the MSI's
+install folder), the tray starts it in its own minimized window, as
+`freefall.cmd` does; otherwise start one with `freefall serve`. The MSI does
+not ship `freefall-tray` yet. A client without UI denies every confirmation,
+and so does the tray for now: in Background mode, sends, deletes, payments and
+password entry are refused rather than asked. Drive mode is not offered until the consent
+flow exists. The decisions are in `src/tray.rs` (tested on any OS), the Win32
+side in `src/win/tray.rs` and `src/win/mic.rs`; the voice session is
+`runner::run_voice_with_output` in the core, tested against the real brain.
+
+```powershell
+cargo run --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-tray
+```
+
 If every build script fails on Windows with `LNK1104: cannot open file
 ...build_script_build-*.exe`, the checkout path is too long: files under
 `clients\target` add about 130 characters, and the linker cannot open paths
