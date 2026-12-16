@@ -1,13 +1,29 @@
-# Freefall desktop preview for Windows
+# Freefall Desktop for Windows x64
 
-1. Install 64-bit Python 3.12 from python.org with pip, Tcl/Tk and the Python launcher.
-2. Clone the repository or extract the source ZIP into a writable folder. Double-click Freefall.cmd. The first launch downloads dependencies into a local .venv folder. Leave the console open.
-3. Choose a display and click **Run demo**. The demo captures that screen locally and prints scripted actions. It needs no API key. The launcher only runs previews and never clicks or types.
-4. For a real plan, set the provider's API key in your environment before launching (for example OPENAI_API_KEY). Choose **Text task**, enter a vision-capable vendor:model and a task, then click **Preview task**. Confirm only if you want to share the task and entire selected screen with that provider. Close sensitive windows first. Restart after changing monitors.
+## Install
 
-Click **Stop** to interrupt the preview. Closing the launcher stops its child process. The CLI saves local logs under runs and task history under %USERPROFILE%\.freefall by default. These can contain sensitive text.
+Run **Freefall-Setup-x64.exe**, then open **Freefall Desktop** from Start. This unsigned preview installs Python 3.12 and the app for your Windows account. Windows may show a security warning. Only install a build from a source you trust. Close the app before upgrading or uninstalling it through Settings → Apps. Uninstalling preserves logs and task history.
 
-## Voice previews
+To run from source instead, install 64-bit Python 3.12 with pip, Tcl/Tk and the Python launcher. Extract the repository into a writable folder and double-click **Freefall.cmd**. The first launch installs dependencies in the local virtual environment.
+
+## First run
+
+Choose a display and click **Run demo**. This local scripted preview never clicks or types. Restart after changing monitors.
+
+For your own task, set the provider key in your Windows user environment variables before launching (for example `OPENAI_API_KEY`). Select **Text task**, enter a vision-capable model and a request, then click **Preview task**. Close sensitive windows first. Confirm only if you want to send the request and images of the entire selected display to your model provider. Provider charges may apply.
+
+## Mouse and keyboard control
+
+1. Open a blank Notepad document. Leave it directly behind Freefall on the selected screen.
+2. Enter a simple task such as “Click inside the blank document and type Hello”. Check **Allow mouse and keyboard control** and click **Start live**. This also works with the voice modes below.
+3. Review the confirmation. The launcher minimizes when you approve. Control applies across applications. Keys go to the focused window. The display selector controls capture and does not isolate input.
+4. **Press Esc twice within one second to stop**, or restore Freefall from the taskbar and click **Stop**. Avoid elevated windows because Windows may block input hooks there. The launcher refuses live control if the input monitor fails to start.
+
+Freefall asks before actions flagged by its safety gate. Choose **Deny** or **Allow once**. Closing the prompt or waiting a minute denies the action. Stay present during a run. Live control resets to off after each session.
+
+Logs are saved under `%LOCALAPPDATA%\Freefall Desktop\runs` for the Start menu installation or `runs` in the source checkout. Default task history lives under `%USERPROFILE%\.freefall`. These files may contain sensitive text.
+
+## Voice input
 
 Choose **Microphone** for a spoken request or **WAV file** to browse for a 16-bit PCM recording. Select the planning model and language. Automatic detection depends on the transcription service.
 
@@ -16,4 +32,4 @@ Choose **Microphone** for a spoken request or **WAV file** to browse for a 16-bi
 
 Click **Start listening** or **Preview task**, review the sharing prompt and confirm. Speak a direct request such as “Open the calendar”. The microphone can remain active until the task ends or you click **Stop**. If Windows blocks the microphone, check microphone access for desktop apps in Windows privacy settings.
 
-After a run, **Save log** exports the visible output as UTF-8 text. Review it for private content before sharing. All modes are dry runs. Live control is unavailable in this launcher.
+After a run, **Save log** exports the visible output as UTF-8 text. Review it for private content before sharing.

@@ -1,4 +1,6 @@
-"""Windows desktop preview. Keep screen capture in the existing CLI process."""
+"""Windows launcher with dry-run previews and opt-in desktop control."""
+
+import asyncio
 
 import queue
 import subprocess
@@ -6,11 +8,14 @@ import sys
 import threading
 import tkinter as tk
 import wave
+from concurrent.futures import Future
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from freefall.capture.displays import list_displays
+from freefall.config import split_spec
+from freefall.safety import KillSwitch
 
 DEMO = "Offline demo"
 CUSTOM = "Text task"
@@ -52,7 +57,9 @@ def command(provider, task, display, mode=CUSTOM, stt=SPEECH[0], language=""):
             raise ValueError("Enter a task to preview.")
         source = [f"--text={task}"]
     return [
-        sys.executable,
+        str(Path(sys.executable).with_name("python.exe"))
+        if sys.executable.lower().endswith("pythonw.exe")
+        else sys.executable,
         "-u",
         "-X",
         "utf8",
@@ -68,6 +75,71 @@ def command(provider, task, display, mode=CUSTOM, stt=SPEECH[0], language=""):
     ]
 
 
+class LiveSession:
+    """Run the CLI engine on its own event loop. Only the UI thread touches Tk."""
+
+    def __init__(self, events):
+        self.events = events
+        self.killswitch = KillSwitch()
+
+    def write(self, text):
+        self.events.put(text)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    async def confirm(self, cmd, verdict):
+        from freefall.commands import describe_command
+
+        answer = Future()
+        self.events.put((describe_command(cmd), verdict.reason, answer))
+        try:
+            return await asyncio.wait_for(asyncio.wrap_future(answer), 60)
+        except TimeoutError:
+            return False
+
+    async def execute(self, args):
+        from freefall.cli import _config_from_args, _run_async, build_parser
+
+        options = build_parser().parse_args(args[6:])
+        cfg = _config_from_args(options)
+        if sys.platform != "win32" or split_spec(cfg.provider)[0] == "fake":
+            raise ValueError("Live control requires Windows and a real model.")
+        if options.no_tap or options.no_confirm:
+            raise ValueError("Live control requires input monitoring and confirmations.")
+        options.live = True
+        options.dry_run = cfg.dry_run = False
+        cfg.confirmations = True
+        cfg.risk_check = "mutating"
+        if self.killswitch.stopped:
+            return 130
+        task = asyncio.create_task(_run_async(options, cfg, desktop=self))
+        # Interrupt even while waiting for voice, a provider response or approval.
+        while not task.done():
+            if self.killswitch.stopped:
+                task.cancel()
+                break
+            await asyncio.wait([task], timeout=0.05)
+        return await task
+
+    def run(self, args):
+        try:
+            result = asyncio.run(self.execute(args))
+        except asyncio.CancelledError:
+            result = 130
+        except (Exception, SystemExit) as exc:
+            self.write(f"Live control failed: {exc}\n")
+            result = 1
+        if self.killswitch.stopped:
+            self.write(f"Stopped: {self.killswitch.reason}\n")
+            result = 130
+        self.events.put(result)
+
+    def stop(self):
+        self.killswitch.trigger("Stopped from launcher")
+
+
 def stream(process, events):
     with process.stdout as output:
         for line in output:
@@ -79,6 +151,8 @@ class Desktop:
     def __init__(self, root, display_count=1):
         self.root = root
         self.process = None
+        self.closing = False
+        self.approval = None
         self.events = queue.Queue()
         root.title("Freefall for Windows")
         root.minsize(620, 550)
@@ -92,9 +166,11 @@ class Desktop:
             ttk.Label(panel, text=text).grid(row=row, column=0, sticky="w", padx=(0, 20), pady=8)
 
         ttk.Label(panel, text="Freefall", font=("Segoe UI", 23, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Label(panel, text="DRY RUN    /    No clicks or typing", foreground="#146953").grid(
-            row=0, column=1, sticky="e"
+        self.live = tk.BooleanVar(root, False)
+        self.control = ttk.Checkbutton(
+            panel, text="Allow mouse and keyboard control", variable=self.live, command=self.refresh
         )
+        self.control.grid(row=0, column=1, sticky="e")
         label("Mode", 1)
         self.mode = ttk.Combobox(panel, values=(DEMO, CUSTOM, MIC, WAV), state="readonly")
         self.mode.current(0)
@@ -206,7 +282,12 @@ class Desktop:
                 self.task.grid()
         if mode in (MIC, WAV):
             self.speech.grid(row=5, columnspan=2, sticky="ew", pady=6)
+        if demo:
+            self.live.set(False)
+        self.control.configure(state="disabled" if busy or demo else "normal")
         action = {DEMO: "Run demo", MIC: "Start listening"}.get(mode, "Preview task")
+        if self.live.get():
+            action = "Start live"
         self.start.configure(text=action, state="disabled" if busy else "normal")
         self.stop.configure(state="normal" if busy else "disabled")
         note = "Freefall saves task history and run logs locally."
@@ -216,9 +297,33 @@ class Desktop:
                 if self.stt.get() == SPEECH[0]
                 else "Audio goes to OpenAI for transcription. "
             ) + note
-        self.notice.configure(
-            text=("Scripted local preview. " if demo else "Close sensitive windows before sharing your screen. ") + note
+        warning = (
+            "LIVE • Freefall can click and type. Press Esc twice within one second to stop."
+            if self.live.get()
+            else "DRY RUN • No clicks or typing."
         )
+        self.notice.configure(text=f"{warning} {note}", foreground="#a52b17" if self.live.get() else "#146953")
+
+    def ask_action(self, action, reason, answer):
+        if answer.done() or self.stopping:
+            return
+        dialog = tk.Toplevel(self.root)
+        self.approval = dialog
+        dialog.title("Allow this action?")
+        dialog.attributes("-topmost", True)
+        ttk.Label(dialog, text=f"{action}\n\n{reason}", wraplength=480, padding=18).pack()
+
+        def decide(allowed=False):
+            if not answer.done():
+                answer.set_result(allowed and not self.stopping)
+            dialog.destroy()
+            self.approval = None
+
+        dialog.protocol("WM_DELETE_WINDOW", decide)
+        dialog.bind("<Escape>", lambda event: decide())
+        ttk.Button(dialog, text="Deny", command=decide).pack(side="left", padx=16, pady=12)
+        ttk.Button(dialog, text="Allow once", command=lambda: decide(True)).pack(side="right", padx=16, pady=12)
+        dialog.after(59000, decide)
 
     def run(self):
         if self.process is not None:
@@ -233,24 +338,35 @@ class Desktop:
             if sys.platform == "win32" and int(display) > len(list_displays()):
                 raise ValueError("Display disconnected. Restart Freefall to refresh the list.")
             args = command(provider, task, display, mode, self.stt.get(), LANGUAGES[self.language.get()])
+            live = self.live.get() and not demo
+            if live and split_spec(provider)[0] == "fake":
+                raise ValueError("Scripted models can only run previews.")
+            details = self.sharing()
+            if mode == MIC:
+                details += " The microphone stays active until the run ends or you press Stop."
+            if live:
+                details += "\n\nThe launcher will minimize. Freefall will control your mouse and keyboard across apps. Keystrokes go to the focused window. Press Esc twice within one second to stop."
             if not demo and not messagebox.askokcancel(
-                "Start preview?",
-                self.sharing()
-                + (" The microphone stays active until the run ends or you press Stop." if mode == MIC else "")
-                + "\n\nContinue?",
+                "Allow live control for this task?" if live else "Start preview?",
+                details + "\n\nContinue?",
                 default="cancel",
                 parent=self.root,
             ):
                 return
-            self.process = subprocess.Popen(
-                args,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            if live:
+                self.process = LiveSession(self.events)
+                worker = threading.Thread(target=self.process.run, args=(args,))
+            else:
+                self.process = subprocess.Popen(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                worker = threading.Thread(target=stream, args=(self.process, self.events), daemon=True)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Could not start", str(exc), parent=self.root)
             return
@@ -259,9 +375,11 @@ class Desktop:
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
-        self.status.configure(text="Running")
+        self.status.configure(text="Live • Esc twice to stop" if live else "Previewing")
         self.refresh()
-        threading.Thread(target=stream, args=(self.process, self.events), daemon=True).start()
+        if live:
+            self.root.iconify()
+        worker.start()
         self.root.after(60, self.poll)
 
     def poll(self):
@@ -271,11 +389,23 @@ class Desktop:
             except queue.Empty:
                 self.root.after(60, self.poll)
                 return
+            if isinstance(item, tuple):
+                self.ask_action(*item)
+                continue
             if isinstance(item, int):
+                if self.approval:
+                    self.approval.destroy()
+                    self.approval = None
+                if self.closing:
+                    self.root.destroy()
+                    return
+                if isinstance(self.process, LiveSession):
+                    self.root.deiconify()
+                self.live.set(False)
                 self.process = None
                 self.save.configure(state="normal" if self.log.get("1.0", "end-1c") else "disabled")
                 result = "Finished" if item == 0 else f"Failed (exit {item})"
-                self.status.configure(text="Stopped" if self.stopping else result)
+                self.status.configure(text="Stopped" if self.stopping or item == 130 else result)
                 self.refresh()
                 return
             self.log.configure(state="normal")
@@ -286,11 +416,18 @@ class Desktop:
     def cancel(self):
         if self.process is not None:
             self.stopping = True
-            self.process.terminate()
+            if isinstance(self.process, LiveSession):
+                self.process.stop()
+                self.status.configure(text="Stopping…")
+                self.stop.configure(state="disabled")
+            else:
+                self.process.terminate()
 
     def close(self):
+        self.closing = True
         self.cancel()
-        self.root.destroy()
+        if not isinstance(self.process, LiveSession):
+            self.root.destroy()
 
 
 if __name__ == "__main__":
