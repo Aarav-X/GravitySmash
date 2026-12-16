@@ -71,3 +71,8 @@ def test_bad_delta(monkeypatch, delta):
     with pytest.raises(ProviderError) as exc:
         collect(monkeypatch, 'data: {"choices":[{"delta":' + delta + "}]}")
     assert "private" not in str(exc.value)
+
+
+def test_unusable_accounting_trailer(monkeypatch):
+    body = 'data: {"choices":[{"delta":{"content":"ok"}}]}\ndata: {"usage":"unavailable"}'
+    assert collect(monkeypatch, body) == ["ok"]

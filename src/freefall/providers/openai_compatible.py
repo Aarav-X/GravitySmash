@@ -126,7 +126,7 @@ class OpenAICompatibleProvider:
                     self.timing.mark_token()
                     yield text
             usage = ev.get("usage")
-            if usage:
+            if isinstance(usage, dict) and usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
