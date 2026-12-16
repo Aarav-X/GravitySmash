@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Speech.Recognition;
 using System.Text;
+using System.Threading;
 
 internal static class WindowsDictation {
     private static int Main(string[] args) {
@@ -23,13 +24,26 @@ internal static class WindowsDictation {
                     engine.LoadGrammar(new DictationGrammar());
                     engine.SetInputToWaveStream(audio);
                     var text = new StringBuilder();
-                    for (int n = 0; n < 20; ++n) {
-                        var result = engine.Recognize(TimeSpan.FromSeconds(5));
-                        if (result == null) break;
-                        if (result.Confidence >= 0.35f) {
-                            if (text.Length > 0) text.Append(' ');
-                            text.Append(result.Text);
+                    bool failed = false;
+                    using (var finished = new ManualResetEvent(false)) {
+                        engine.SpeechRecognized += delegate(object sender, SpeechRecognizedEventArgs e) {
+                            if (e.Result.Confidence >= 0.35f) {
+                                lock (text) {
+                                    if (text.Length > 0) text.Append(' ');
+                                    text.Append(e.Result.Text);
+                                }
+                            }
+                        };
+                        engine.RecognizeCompleted += delegate(object sender, RecognizeCompletedEventArgs e) {
+                            failed = e.Error != null || e.Cancelled;
+                            finished.Set();
+                        };
+                        engine.RecognizeAsync(RecognizeMode.Multiple);
+                        if (!finished.WaitOne(TimeSpan.FromSeconds(25))) {
+                            engine.RecognizeAsyncCancel();
+                            return 2;
                         }
+                        if (failed) return 2;
                     }
                     Console.WriteLine(text.ToString());
                 }
