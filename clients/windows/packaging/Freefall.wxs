@@ -1,12 +1,21 @@
 <!--
   Freefall for Windows: the GUI app (freefall-app.exe), the CLI client
-  (freefall-windows.exe), and the bundled brain (a standalone CPython with the
-  brain and its pinned dependencies). WiX Toolset 5, built by build-msi.ps1,
-  which stages the files and passes Version, StageDir, and IconPath.
-  Per-machine install into Program Files; bin\ goes on PATH; Start Menu
-  shortcuts point to Freefall and Freefall Brain.
+  (freefall-windows.exe), and the bundled brain (python.org's signed
+  embeddable CPython with the brain and its pinned dependencies). WiX
+  Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
+  files and passes the four variables below.
+  Per-machine install into Program Files; bin\ goes on PATH. The Start menu
+  entry "Freefall" opens the app (freefall-app.exe), which starts the brain
+  itself; "Freefall (command line)" runs freefall.cmd, which starts the brain
+  and asks for tasks in a console. The installer shows the license, progress,
+  and a last page that says where Freefall went and how to start it. Apps and
+  features lists it.
+
+  Built on the public msi job, which also installs it, checks the Start menu
+  entries and the Apps and features entry, and removes it (check-msi.ps1).
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
       Name="Freefall"
       Manufacturer="Freefall"
@@ -19,15 +28,17 @@
     <Icon Id="FreefallIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="FreefallIcon" />
 
+    <!-- Apps and features: links. No Modify button (there is one feature):
+         WixUI_Minimal below sets ARPNOMODIFY itself, and setting it here too
+         fails the build (WIX0091, duplicate property). -->
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/walidboulanouar/freefall" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/walidboulanouar/freefall/issues" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Freefall" />
     </StandardDirectory>
 
-    <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="AppMenuFolder" Name="Freefall" />
-    </StandardDirectory>
-
-    <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall-brain.cmd, LICENSE. -->
+    <!-- Everything build-msi.ps1 staged: bin\, brain\, freefall.cmd, freefall-brain.cmd, LICENSE.txt. -->
     <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
       <Files Include="$(var.StageDir)\**" />
     </ComponentGroup>
@@ -36,29 +47,40 @@
       <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
-    <Component Id="StartMenuShortcuts" Directory="AppMenuFolder" Guid="A7F3C219-4E8B-4A1D-9B2F-6C8E1D4A5F30">
-      <Shortcut
-          Id="FreefallAppShortcut"
-          Name="Freefall"
-          Description="Freefall voice and screen assistant"
-          Target="[INSTALLFOLDER]bin\freefall-app.exe"
-          WorkingDirectory="INSTALLFOLDER"
-          Icon="FreefallIcon" />
-      <Shortcut
-          Id="FreefallBrainShortcut"
-          Name="Freefall Brain"
-          Description="Start the local Freefall brain server"
-          Target="[INSTALLFOLDER]freefall-brain.cmd"
-          WorkingDirectory="INSTALLFOLDER"
-          Icon="FreefallIcon" />
-      <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
-      <RegistryValue Root="HKLM" Key="Software\Freefall" Name="StartMenuShortcuts" Type="integer" Value="1" KeyPath="yes" />
-    </Component>
+    <!-- The Start menu entries, for all users (ProgramMenuFolder is the common
+         Start menu in a per-machine install). A shortcut's component needs a
+         registry key path under HKCU (ICE43), as in WiX's own Start menu example. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
+        <Shortcut Id="FreefallStart"
+                  Name="Freefall"
+                  Description="Freefall voice and screen assistant"
+                  Target="[INSTALLFOLDER]bin\freefall-app.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FreefallIcon" />
+        <Shortcut Id="FreefallConsole"
+                  Name="Freefall (command line)"
+                  Description="Start the Freefall brain and give it tasks in a console"
+                  Target="[INSTALLFOLDER]freefall.cmd"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FreefallIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
 
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
-      <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="StartMenuEntry" />
     </Feature>
+
+    <!-- License, progress and a last page. The last page names the folder,
+         set at run time so [INSTALLFOLDER] is the real one. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall."
+                 After="CostFinalize"
+                 Sequence="ui" />
   </Package>
 </Wix>
