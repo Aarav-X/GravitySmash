@@ -14,9 +14,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__
-from .config import Config, ConfigError, load_config, split_spec
-
-ARK_SEED = "ark:doubao-seed-2-2-turbo-261215"
+from .config import ARK_SEED, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",

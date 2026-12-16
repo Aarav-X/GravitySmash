@@ -64,6 +64,11 @@ class EnergyVAD:
     def _t(self) -> float:
         return self._total_samples / self.rate
 
+    @property
+    def paused(self) -> bool:
+        """Silence after a forced length cutoff counts even between utterances."""
+        return self._silent_samples * 1000 >= self.hangover_ms * self.rate
+
     def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
         """Process every sample. Callers can skip the growing speech snapshot between partials."""
         # Count PCM16 samples so fractional milliseconds survive across chunks.
@@ -73,6 +78,7 @@ class EnergyVAD:
         self._total_samples += samples
         db = rms_dbfs(pcm)
         voiced = db > max(self.min_db, self.noise_db + self.margin_db)
+        self._silent_samples = 0 if voiced else self._silent_samples + samples
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
@@ -90,7 +96,6 @@ class EnergyVAD:
         self._buf.extend(pcm)
         if voiced:
             self._peak_db = max(self._peak_db, db)
-        self._silent_samples = 0 if voiced else self._silent_samples + samples
         self._steady(db, voiced, samples)
         if emit_speech:
             out.append(VADEvent("speech", bytes(self._buf), self._t))
@@ -99,11 +104,7 @@ class EnergyVAD:
             # That steady sound is the room now: the next request has to rise
             # above it, and the noise alone opens nothing.
             self.noise_db = max(self.noise_db, self._steady_hi)
-        if (
-            self._silent_samples * 1000 >= self.hangover_ms * self.rate
-            or escaped
-            or len(self._buf) / 2 / self.rate >= self.max_utterance_s
-        ):
+        if self.paused or escaped or len(self._buf) / 2 / self.rate >= self.max_utterance_s:
             out.append(VADEvent("end", bytes(self._buf), self._t))
             self._active = False
             self._voiced_samples = 0
