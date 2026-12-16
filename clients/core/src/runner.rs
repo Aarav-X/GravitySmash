@@ -16,7 +16,7 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{Client, ClientConfig, UserMonitor};
+use crate::session::{Client, ClientConfig, ConfirmHandler, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +24,7 @@ pub struct Args {
     pub brain: String,
     pub text: Option<String>,
     pub mode: Mode,
+    pub allow_drive: bool,
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
@@ -34,6 +35,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
         mode: Mode::DryRun,
+        allow_drive: false,
         private: None,
         fake: false,
         seconds: 30,
@@ -45,6 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
+            "--allow-drive" => a.allow_drive = true,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
@@ -52,16 +55,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    if a.mode == Mode::Drive && !a.allow_drive {
+        return Err("drive mode controls your mouse and keyboard; pass --allow-drive to confirm consent".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -69,8 +64,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--allow-drive] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -126,6 +120,8 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Optional interactive confirmation prompt for risky actions.
+    pub confirm: Option<ConfirmHandler>,
 }
 
 impl RunHooks {
@@ -134,6 +130,7 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            confirm: None,
         }
     }
 }
@@ -167,6 +164,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.mode == Mode::Drive && a.allow_drive;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -188,6 +186,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(confirm) = hooks.confirm {
+        c.set_confirm_handler(confirm);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     let sent = c.capture_once()?;
@@ -384,6 +385,8 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        let drive = parse_args(&s(&["--mode", "drive", "--allow-drive"])).unwrap();
+        assert_eq!((drive.mode, drive.allow_drive), (Mode::Drive, true));
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(

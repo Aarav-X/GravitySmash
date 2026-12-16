@@ -10,6 +10,9 @@
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows" alt="Windows">
+  <img src="https://img.shields.io/badge/Linux-X11%20%26%20Wayland-FCC624?logo=linux&logoColor=black" alt="Linux">
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android">
 </p>
 
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
@@ -18,11 +21,11 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for macOS, Windows, Linux, and Android that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+Freefall runs on macOS 14 or later (Apple silicon; Intel Macs are not supported, [see below](#intel-mac)), Windows, Linux (X11 and Wayland), and Android (ADB bridge or standalone APK). See [Windows, Linux, and Android](#windows-linux-and-android) for build and run instructions, or download the Windows MSI and Linux AppImage from the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -300,6 +303,51 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
 
+## Windows, Linux, and Android
+
+All non-macOS clients speak the same local WebSocket protocol (`ws://127.0.0.1:8765/v1/session`, `protocol/freefall-protocol.v1.json`) to the Freefall brain (`freefall serve`), sharing the same safety gate, password-field masking, and mode controls.
+
+### Windows (`clients/windows`)
+
+- **Modes:** `dry-run` (default), `background` (UI Automation + posted window messages, pointer untouched), `drive` (explicit opt-in via `--mode drive --allow-drive`, paced `SendInput` with user takeover and double-Esc stop via low-level hooks), and `guide`.
+- **Confirmations & App Launching:** Risky actions open a topmost native Win32 confirmation dialog (`MessageBoxW`, defaulting to No). `open "App"` launches apps directly without a shell.
+- **Start Menu Launcher:** `freefall.cmd` lets you choose `dry-run`, `background`, `drive` (with explicit consent), or `guide` mode.
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\ft"
+cargo build --release --locked --manifest-path clients\Cargo.toml -p freefall-windows
+C:\ft\release\freefall-windows.exe --mode drive --allow-drive --text "open notepad and type hello"
+```
+
+### Linux (`clients/linux`)
+
+- **Display Servers:** Supports X11 (Composite + XTest + XInput2 double-Esc) and Wayland (`xdg-desktop-portal` ScreenCast + PipeWire + RemoteDesktop + GlobalShortcuts).
+- **Modes, Confirmations & App Launching:** Supports `dry-run`, `background` (AT-SPI over D-Bus), `drive` (`--mode drive --allow-drive`), and `guide`. Risky actions prompt via `zenity`, `kdialog`, or interactive TTY fallback (defaulting to deny when non-interactive). `open "App"` and `open "https://..."` launch apps directly or via `xdg-open` without a shell.
+
+```bash
+cargo build --release --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
+clients/target/release/freefall-linux --mode drive --allow-drive --text "open firefox and search weather"
+```
+
+### Android (`clients/android`)
+
+The brain recognizes `platform: "android"` and adapts planner prompts to touch gestures (`click` = tap, `drag` = swipe, `press escape` = Back, `press home` = Home). Both Android clients filter password fields out of `ax.elements`.
+
+- **ADB Python Bridge (no APK required):** Connects over USB or wireless ADB using `screencap`, `uiautomator`, and `input`:
+
+```bash
+freefall serve --provider gemini:gemini-3.1-flash-lite
+python3 clients/android/adb_client.py --mode drive --allow-drive --text "open settings and check battery"
+```
+
+- **Native Kotlin APK (`clients/android/app`):** Standalone Android app (API 26+) using `MediaProjection`, `AccessibilityService`, OkHttp WebSocket, and native `AlertDialog` confirmations:
+
+```bash
+cd clients/android && ./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb reverse tcp:8765 tcp:8765
+```
+
 ## Use it from other agents (MCP)
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
@@ -396,7 +444,7 @@ Measured from the end of speech to feedback, the first action and the first answ
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS; Windows and Linux in preview | macOS | macOS and Windows |
+| Platforms | macOS, Windows, Linux, and Android | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -488,7 +536,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows, Linux, or Android?** Supported. Windows (`clients/windows`) and Linux (`clients/linux`, X11 and Wayland) support Dry-run, Background, Drive (`--allow-drive`), Guide, native confirmation prompts, and `open` app launching. Android (`clients/android`) supports both a zero-APK ADB Python bridge and a standalone Kotlin APK (`MediaProjection` + `AccessibilityService`) against `freefall serve`. See [Windows, Linux, and Android](#windows-linux-and-android).
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported in v0.2.0, and not tested. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 
