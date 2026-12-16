@@ -15,6 +15,7 @@ from typing import TextIO
 
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
+from .redact import error_text, redact
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -198,7 +199,7 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
             return False, "FAIL no text returned within the 20-token ping limit"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        return False, f"FAIL {error_text(exc, 160)}"
 
 
 def _is_loopback(url: str) -> bool:
@@ -868,7 +869,7 @@ async def _run_async(args, cfg: Config) -> int:
                 task_text = await _voice_start(args, cfg, decider, brain, out)
             except TranscriptionFailed as exc:
                 out(
-                    f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
+                    f"speech-to-text failed: {redact(str(exc))}; check the speech-to-text service, its key and the network. Nothing to do"
                 )
                 return 3
             except VoiceDecisionFailed:
@@ -878,7 +879,7 @@ async def _run_async(args, cfg: Config) -> int:
                 )
                 return 3
             except Exception as exc:
-                out(f"voice input unavailable: {exc}")
+                out(f"voice input unavailable: {redact(str(exc))}")
                 return 2
             if task_text is None:
                 out("no utterance addressed to the agent; nothing to do")
@@ -1010,7 +1011,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
             if not first.done():
                 first.set_exception(exc)
             elif not first.cancelled():
-                out(f"voice input stopped: {exc}")
+                out(f"voice input stopped: {redact(str(exc))}")
         else:
             if not first.done():
                 if pipe.stt_failures:

@@ -126,7 +126,10 @@ def _secret_env_names() -> set[str]:
 
 def configured_secrets() -> list[str]:
     """Values of every key env var that is set, longest first."""
-    values = {os.environ.get(n, "") for n in _secret_env_names()}
+    # A pasted key often carries a stray space or CRLF: the value is set with
+    # it, while errors echo the key without it, so both forms are scrubbed.
+    raw = {os.environ.get(n, "") for n in _secret_env_names()}
+    values = raw | {v.strip() for v in raw}
     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
 
 
