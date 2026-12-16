@@ -168,6 +168,43 @@ def test_the_name_floor_leaves_them_alone(name):
     assert not floor_asks(name), name
 
 
+# Names written with a joiner instead of a space. "_" is a word character, so
+# `\b` did not see "send" in the accessibility id `send_button`, and the
+# sign-in and log-in forms allowed only spaces between the two words.
+JOINED = [
+    "send_button",
+    "btn_delete",
+    "Delete_All",
+    "pay_now",
+    "submit_form",
+    "Sign-in",
+    "Sign-In to continue",
+    "Log-in",
+]
+
+
+@pytest.mark.parametrize("text", JOINED)
+def test_joined_names_score_high_offline(text):
+    assert risky(text) and offline_score(text) == 4.0, text
+
+
+@pytest.mark.parametrize("name", ["Sign-in", "Log-in", "Delete_All"])
+def test_joined_names_trigger_the_name_floor(name):
+    assert floor_asks(name), name
+
+
+def test_an_icon_button_known_only_by_its_id_asks():
+    """No title or label: the id is the only name the gate has."""
+    t = parse_table(payload(dict(n=1, role="AXButton", title="", id="send_button", x=2, y=2, w=24, h=8)))
+    for gate in (SafetyGate(FakeDecider({"risk": 0})), SafetyGate(None)):
+        assert asyncio.run(gate.check(parse_line("press #1", elements=t))).action == "confirm"
+
+
+@pytest.mark.parametrize("text", ["payload_size", "sender_name", "postal_code", "Design-in", "Plug-in"])
+def test_joined_names_that_only_look_alike_do_not_match(text):
+    assert not risky(text) and offline_score(text) < 4.0, text
+
+
 # ---------------------------------------------- gate level (public issue #271)
 # One fixed pixel click (it names no element, so the offline check reads the
 # task) and only the task description varies. Each case runs with no decider
