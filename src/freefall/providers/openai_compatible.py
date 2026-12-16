@@ -118,7 +118,7 @@ class OpenAICompatibleProvider:
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:
-    """The `ollama:` spec, or any compatible spec at Ollama's port on this Mac."""
+    """The `ollama:` spec, or any compatible spec at Ollama's port on this computer."""
     if vendor == "ollama":
         return True
     try:

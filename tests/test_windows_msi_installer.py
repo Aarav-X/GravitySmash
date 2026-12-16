@@ -282,8 +282,8 @@ def test_mcp_needs_no_more_of_pywin32_than_is_kept():
 def test_the_lock_tool_reads_and_writes_utf8():
     # The Windows build runs check-lock and check-report, where the default
     # encoding is the ANSI code page.
-    tool = (ROOT / "scripts/dmg_brain.py").read_text(encoding="utf-8")
+    tool = (ROOT / "scripts/brain_lock.py").read_text(encoding="utf-8")
     calls = re.findall(r"\.(?:read|write)_text\((.*)", tool)
-    assert len(calls) >= 8
+    assert len(calls) >= 5
     for call in calls:
         assert 'encoding="utf-8"' in call, call

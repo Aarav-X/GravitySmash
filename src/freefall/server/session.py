@@ -443,8 +443,8 @@ class Session:
             brain="freefall/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
-            # Speech-to-text runs on this Mac (whisper-local): the app says
-            # "your voice stays on this Mac" only when its brain reports this.
+            # Speech-to-text runs on this computer (whisper-local): the app says
+            # "your voice stays on this computer" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
@@ -595,7 +595,7 @@ class Session:
                 "error",
                 code="audio",
                 message=f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
-                "a speech model on this Mac in Settings > Voice. You can still type.",
+                "a speech model on this computer in Settings > Voice. You can still type.",
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -1253,9 +1253,9 @@ class Session:
                 "live.state",
                 on=False,
                 provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
+                error="Voice stays on this computer is on: Live mode would stream your voice to its model",
             )
-            raise ValueError("live mode is off while voice stays on this Mac")
+            raise ValueError("live mode is off while voice stays on this computer")
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
@@ -1480,7 +1480,7 @@ class Session:
             from ..capture.gate import ChangeGate
 
             self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
+                make_backend("auto"),
                 pick_display(self.cfg.display),
                 self.clock,
                 self.ring,

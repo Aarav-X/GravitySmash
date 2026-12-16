@@ -162,7 +162,7 @@ def test_send_input_failure_surfaces_uipi(monkeypatch):
 @windows_only
 def test_backend_factory_selects_by_platform():
     from freefall.act.backend import make_input_backend
-    from freefall.act.quartz import DryRunBackend
+    from freefall.act.dryrun import DryRunBackend
     from freefall.act.windows import WindowsBackend
 
     assert isinstance(make_input_backend(False), DryRunBackend)

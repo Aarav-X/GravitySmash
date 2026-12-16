@@ -3,8 +3,8 @@
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
   groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>          Google Gemini generateContent with inline WAV audio
-  whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
-                          loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)
+  whisper-local[:<model>] a Whisper server on this computer (whisper.cpp or faster-whisper),
+                          loopback only: the audio never leaves the machine (README: Voice that stays on your computer)
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
@@ -221,7 +221,7 @@ class LocalURLError(ValueError):
 
 
 def loopback_url(url: str) -> str:
-    """The base URL if it points at this Mac's loopback interface, else raise.
+    """The base URL if it points at this computer's loopback interface, else raise.
 
     Only literal 127.0.0.0/8 or ::1 pass: a name such as "localhost" could be
     pointed elsewhere in /etc/hosts, and anything else would send the audio
@@ -237,7 +237,7 @@ def loopback_url(url: str) -> str:
     except ValueError:
         ok = False
     if not ok:
-        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
+        raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this computer only), got host {u.host!r}")
     if u.userinfo:
         raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
@@ -246,7 +246,7 @@ def loopback_url(url: str) -> str:
 class LocalWhisper(OpenAITranscription):
     """OpenAI-compatible transcription on a Whisper server bound to loopback.
 
-    Audio stays on this Mac: the URL must be 127.0.0.1 or ::1, redirects are
+    Audio stays on this computer: the URL must be 127.0.0.1 or ::1, redirects are
     refused (never followed), proxy settings from the environment are ignored
     (a proxy would carry the audio off the Mac), and no key is sent."""
 
@@ -256,7 +256,7 @@ class LocalWhisper(OpenAITranscription):
 
     @property
     def key_missing(self) -> bool:
-        return False  # a Whisper server on this Mac takes no key
+        return False  # a Whisper server on this computer takes no key
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -277,7 +277,7 @@ class LocalWhisper(OpenAITranscription):
         except httpx.TransportError as exc:
             raise RuntimeError(
                 f"no local speech-to-text server answers at {self.base_url} ({type(exc).__name__}). "
-                "Start it as in the README section Voice that stays on your Mac, or run: freefall doctor"
+                "Start it as in the README section Voice that stays on your computer, or run: freefall doctor"
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:
@@ -378,7 +378,7 @@ class FakeSTT:
 
 def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
+    model the brain runs itself ("Voice stays on this computer"). Live mode, which
     streams the mic to its model, is refused then."""
     return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 

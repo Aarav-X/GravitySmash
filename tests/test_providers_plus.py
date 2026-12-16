@@ -448,7 +448,6 @@ def test_doctor_lists_the_vercel_key_by_name_only(monkeypatch, capsys):
 
     monkeypatch.setenv("AI_GATEWAY_API_KEY", KEY)
     monkeypatch.setattr(cli, "_perm_checks", lambda: [])
-    monkeypatch.setattr(cli, "app_selection", lambda *a, **k: (None, None))
 
     async def no_local(cfg):
         return []

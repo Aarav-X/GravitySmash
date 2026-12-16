@@ -82,19 +82,6 @@ def app_key(name: str) -> str:
     return key.strip()
 
 
-def shown_name_hint(app: str, running) -> str | None:
-    """The name macOS shows for a running app that `app` names only by its
-    bundle ("Mail" typed, "Mail.app" running, shown as "Courrier" on a
-    French Mac), or None. Notes match the name the client reports, which is
-    the shown one, so notes under the bundle name would never be used.
-    `running`: (bundle file name, shown name) pairs."""
-    key = app_key(app)
-    for bundle, shown in running:
-        if key and app_key(bundle) == key and app_key(shown) != key:
-            return shown
-    return None
-
-
 def _check_app(name: str) -> str:
     if not isinstance(name, str) or not app_key(name):
         raise AppNotesError("app name is empty")

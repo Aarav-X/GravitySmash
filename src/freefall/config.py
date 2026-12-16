@@ -49,7 +49,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
-    # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
+    # Local Whisper server for speech-to-text (README: Voice that stays on your computer). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
 }
@@ -129,7 +129,7 @@ def _is_loopback(host: str | None) -> bool:
     try:
         ip = ipaddress.ip_address(name)
     except ValueError:
-        return False  # any other name may resolve off this Mac
+        return False  # any other name may resolve off this computer
     # ::ffff:127.0.0.1 is 127.0.0.1 (Python 3.11's is_loopback says no).
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
@@ -188,8 +188,7 @@ class Config:
     change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail
     heartbeat_s: float = 2.0  # keep a frame at least this often even if unchanged
     ring_size: int = 8
-    display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
-    exclude_bundle_ids: list[str] = field(default_factory=list)
+    display: int = 0  # 0 = display under the cursor, else the Nth display (1-based)
 
     # brain
     # 0: the mode's default, DRIVE_MAX_TURNS in Drive (and a live terminal
@@ -239,11 +238,11 @@ class Config:
     # crop, so these are crop-relative): refuse any frame lit outside this box
     # (privacy.check). For benches and tests against one fixture app.
     pointer_guard_box: str = ""
-    # ws:// to a host that is not this Mac is refused unless this is set.
+    # ws:// to a host that is not this computer is refused unless this is set.
     dexter_allow_cleartext: bool = False
 
     # voice
-    stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
+    stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this computer
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
@@ -450,20 +449,6 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k not in dropped}
 
 
-def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
-    """A working-directory config may hide more apps from capture, never fewer:
-    its exclude_bundle_ids joins the trusted list instead of replacing it (an
-    empty list would otherwise show a password manager in frames again)."""
-    out = {}
-    for key, value in data.items():
-        if str(key).replace("-", "_") == "exclude_bundle_ids":
-            trusted = cfg.exclude_bundle_ids
-            more = _checked("exclude_bundle_ids", trusted, value)
-            value = trusted + [b for b in more if b not in trusted]
-        out[key] = value
-    return out
-
-
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
@@ -474,7 +459,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
-                data = _only_adds_exclusions(cfg, _untrusted(data))
+                data = _untrusted(data)
             _apply(cfg, data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)

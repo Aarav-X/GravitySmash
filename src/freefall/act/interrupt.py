@@ -1,9 +1,8 @@
 """Listen-only OS input monitor: real user input interrupts the agent, Esc x2 kills.
 
-macOS uses a CGEvent tap (kCGEventTapOptionListenOnly); Windows uses
-WH_KEYBOARD_LL / WH_MOUSE_LL hooks. Neither modifies or blocks events. Our own
-injected events carry OUR_TAG and are ignored. On macOS the tap needs Input
-Monitoring permission; without it the tap cannot be created and we warn instead.
+Windows WH_KEYBOARD_LL / WH_MOUSE_LL hooks (interrupt_win.py), which neither
+modify nor block events. Our own injected events carry OUR_TAG and are
+ignored. Elsewhere there is no monitor: `error` says so.
 """
 
 from __future__ import annotations
@@ -14,9 +13,8 @@ import time
 from typing import Callable
 
 from ..safety.killswitch import KillSwitch
-from .quartz import OUR_TAG
 
-ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
+ESC_KEYCODE = 0x1B  # VK_ESCAPE
 
 
 class UserInputMonitor:
@@ -33,7 +31,6 @@ class UserInputMonitor:
         self.last_user_input: float | None = None  # time.monotonic
         self.user_events = 0
         self.error: str | None = None
-        self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
 
@@ -70,60 +67,8 @@ class UserInputMonitor:
                     self.killswitch.trigger(self.error)
                 self._ready.set()
             return
-        self._run_quartz()
-
-    def _run_quartz(self) -> None:
-        try:
-            import Quartz as Q
-        except Exception as exc:
-            self.error = f"pyobjc Quartz unavailable: {exc}"
-            self._ready.set()
-            return
-        kinds = {
-            Q.kCGEventKeyDown: "key_down",
-            Q.kCGEventLeftMouseDown: "mouse_down",
-            Q.kCGEventRightMouseDown: "mouse_down",
-            Q.kCGEventOtherMouseDown: "mouse_down",
-            Q.kCGEventScrollWheel: "scroll",
-            Q.kCGEventMouseMoved: "mouse_move",
-            Q.kCGEventLeftMouseDragged: "mouse_drag",
-        }
-        mask = 0
-        for t in kinds:
-            mask |= Q.CGEventMaskBit(t)
-        holder: dict = {}
-
-        def callback(proxy, etype, event, refcon):
-            if etype in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
-                if holder.get("tap") is not None:
-                    Q.CGEventTapEnable(holder["tap"], True)
-                return event
-            kind = kinds.get(etype)
-            if kind:
-                tagged = Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) == OUR_TAG
-                keycode = (
-                    Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode) if kind == "key_down" else None
-                )
-                try:
-                    self.handle(kind, keycode, tagged)
-                except Exception:
-                    pass
-            return event
-
-        tap = Q.CGEventTapCreate(
-            Q.kCGSessionEventTap, Q.kCGHeadInsertEventTap, Q.kCGEventTapOptionListenOnly, mask, callback, None
-        )
-        if tap is None:
-            self.error = "could not create event tap (grant Input Monitoring to your terminal app)"
-            self._ready.set()
-            return
-        holder["tap"] = tap
-        src = Q.CFMachPortCreateRunLoopSource(None, tap, 0)
-        self._loop = Q.CFRunLoopGetCurrent()
-        Q.CFRunLoopAddSource(self._loop, src, Q.kCFRunLoopCommonModes)
-        Q.CGEventTapEnable(tap, True)
+        self.error = "the input monitor runs on Windows only"
         self._ready.set()
-        Q.CFRunLoopRun()
 
     def start(self) -> "UserInputMonitor":
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
@@ -137,9 +82,3 @@ class UserInputMonitor:
             from .interrupt_win import stop_hook
 
             stop_hook(self)
-            return
-        if self._loop is not None:
-            import Quartz as Q
-
-            Q.CFRunLoopStop(self._loop)
-            self._loop = None

@@ -1,11 +1,9 @@
 """Screenshot pixels <-> global display points. Pure math, unit tested.
 
-The model sees a downscaled screenshot of one display (W x H pixels). CGEvent
-wants Quartz global points: origin at the main display's top-left, Y down,
+The model sees a downscaled screenshot of one display (W x H pixels). Input
+wants global display points: origin at the main display's top-left, Y down,
 secondary displays offset by their bounds origin (which can be negative).
-Retina is handled by mapping to points, never backing pixels. No Y flip is
-needed because Quartz global space is already top-left based (AppKit's
-NSScreen space is the bottom-left one).
+High-DPI is handled by mapping to points, never backing pixels.
 """
 
 from __future__ import annotations

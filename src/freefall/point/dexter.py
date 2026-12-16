@@ -100,7 +100,7 @@ def is_loopback(host: str | None) -> bool:
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
-        return False  # any other name may resolve off this Mac
+        return False  # any other name may resolve off this computer
 
 
 async def probe(url: str, key: str | None = None, timeout: float = 3.0, connect: Callable | None = None) -> str:
@@ -131,7 +131,7 @@ async def probe(url: str, key: str | None = None, timeout: float = 3.0, connect:
 
 
 def cleartext_remote(url: str) -> bool:
-    """ws:// to a host other than this Mac: frames would cross the network unencrypted."""
+    """ws:// to a host other than this computer: frames would cross the network unencrypted."""
     parts = urlsplit(url)
     return parts.scheme == "ws" and not is_loopback(parts.hostname)
 

@@ -402,27 +402,6 @@ def test_cli_json_says_plainly_when_the_config_is_broken(tmp_path, capsys):
     assert got["error"].startswith("The brain's config file has an error")
 
 
-def test_cli_hints_when_macos_shows_the_app_under_another_name(cli, monkeypatch):
-    import freefall.cli as cli_module
-
-    monkeypatch.setattr(cli_module, "_running_apps", lambda: [("Mail.app", "Courrier"), ("Safari.app", "Safari")])
-    code, out, err = cli("add", "Mail", MAIL_NOTE)
-    assert code == 0 and out == "Mail: 1 of 5 notes\n"
-    assert 'macOS shows this app as "Courrier"' in err and 'freefall notes add "Courrier"' in err
-    assert cli("add", "Safari", "Use private windows")[2] == ""  # shown as typed: no hint
-    assert cli("add", "Courrier", MAIL_NOTE)[2] == ""
-
-
-def test_shown_name_hint_matches_the_bundle_name_only():
-    from freefall.app_notes import shown_name_hint
-
-    running = [("Mail.app", "Courrier"), ("Notes.app", "Notes")]
-    assert shown_name_hint("mail", running) == "Courrier"
-    assert shown_name_hint("Courrier", running) is None
-    assert shown_name_hint("Notes", running) is None
-    assert shown_name_hint("Mailspring", running) is None
-
-
 class FakeMsvcrt:
     """msvcrt.locking as Windows behaves: a byte lock held per file handle,
     so two handles in one process exclude each other like two processes."""

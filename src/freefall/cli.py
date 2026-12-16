@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import errno
 import json
-import os
 import sys
 import time
 from contextlib import aclosing
@@ -53,8 +52,6 @@ def _config_from_args(args) -> Config:
         cfg.stt_language = normalize_language(cfg.stt_language)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
-    if getattr(args, "exclude_app", None):
-        cfg.exclude_bundle_ids = list(cfg.exclude_bundle_ids) + list(args.exclude_app)
     _apply_key_envs(cfg, getattr(args, "key_env", None))
     return cfg
 
@@ -144,40 +141,8 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
     return rows
 
 
-def _perm_checks_macos() -> list[tuple[str, str, str]]:
-    rows = []
-    try:
-        import Quartz as Q
-
-        rows.append(("Screen Recording", "ok" if Q.CGPreflightScreenCaptureAccess() else "MISSING", "capture"))
-        rows.append(
-            (
-                "Input Monitoring",
-                "ok" if Q.CGPreflightListenEventAccess() else "MISSING",
-                "user-input interrupt, Esc x2",
-            )
-        )
-        rows.append(("Post events", "ok" if Q.CGPreflightPostEventAccess() else "MISSING", "--live injection"))
-    except Exception as exc:
-        rows.append(("Quartz", f"ERROR {exc}", ""))
-    from .act.ax import is_trusted
-
-    rows.append(("Accessibility", "ok" if is_trusted() else "MISSING", "AX inspect, --live injection"))
-    try:
-        import AVFoundation as AV
-
-        status = AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeAudio)
-        names = {0: "not asked yet", 1: "restricted", 2: "DENIED", 3: "ok"}
-        rows.append(("Microphone", names.get(int(status), str(status)), "--voice"))
-    except Exception as exc:
-        rows.append(("Microphone", f"unknown ({type(exc).__name__})", "--voice"))
-    return rows
-
-
 def _perm_checks() -> list[tuple[str, str, str]]:
-    if sys.platform == "win32":
-        return _perm_checks_windows()
-    return _perm_checks_macos()
+    return _perm_checks_windows() if sys.platform == "win32" else []
 
 
 def _ping_specs(cfg: Config) -> list[str]:
@@ -247,7 +212,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
     out = []
-    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
+    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this computer's localhost.
     async with (
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
@@ -288,57 +253,8 @@ KEY_ENV_FOR = {
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
-# Freefall.app: provider names in Settings -> brain vendor. Keys live in the
-# login Keychain (service ai.freefall.app, account = env var name) and reach
-# only the brain the app starts, as that process's environment.
-APP_ID = "ai.freefall.app"
-APP_PROVIDERS = {
-    "openrouter": "openrouter",
-    "openai": "openai",
-    "anthropic": "anthropic",
-    "gemini": "gemini",
-    "deepseek": "deepseek",
-    "vercel": "vercel",
-    "vercel ai gateway": "vercel",
-    "local": "ollama",
-    "demo": "fake",
-}
-# Set by Freefall.app on the brain it starts: the key env var names it supplied
-# from the Keychain (names only, never values). Present = the app started us.
-APP_KEYS_ENV = "FREEFALL_APP_KEYS"
 
-
-def app_keychain_service() -> str:
-    return os.environ.get("FREEFALL_KEYCHAIN_SERVICE") or APP_ID
-
-
-def _run_quiet(argv: list[str]):
-    import subprocess
-
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
-    """(provider picked in Freefall.app, is its key saved in the Keychain).
-
-    Reads the app's settings and asks the Keychain whether an item exists
-    (`security find-generic-password` without -g/-w: attributes only, the key
-    is never read or printed, and there is no prompt)."""
-    r = run(["/usr/bin/defaults", "read", APP_ID, "provider"])
-    if r is None or r.returncode != 0 or not r.stdout.strip():
-        return None, None
-    name = r.stdout.strip()
-    account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
-    if account is None:
-        return name, None
-    k = run(["/usr/bin/security", "find-generic-password", "-s", app_keychain_service(), "-a", account])
-    return name, (None if k is None else k.returncode == 0)
-
-
-def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
+def selected_key_report(cfg: Config) -> list[str]:
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
     key_vendor = _key_vendor(cfg.provider)
@@ -353,99 +269,24 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
             else f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
             "request to a brain started here fails."
         )
-    if app_provider:
-        account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
-            lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
-        elif app_key_saved:
-            lines.append(
-                f"Freefall.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
-                "only to the brain the app starts. A brain you start here reads this terminal instead."
-            )
-        elif app_key_saved is False:
-            lines.append(
-                f"FAIL: Freefall.app uses {app_provider}, but no {account} is saved in the app yet, so every "
-                "request in the app fails. Paste it in Freefall > Settings > Models."
-            )
-        else:
-            lines.append(f"Freefall.app uses {app_provider}; could not check the Keychain for {account}.")
     return lines
 
 
-PERM_PANES = {
-    "Screen Recording": (
-        "Privacy_ScreenCapture",
-        "Screen & System Audio Recording",
-        "Freefall cannot see the screen, so the model gets no frames.",
-    ),
-    "Accessibility": ("Privacy_Accessibility", "Accessibility", "Freefall cannot press buttons or type in live mode."),
-    "Input Monitoring": (
-        "Privacy_ListenEvent",
-        "Input Monitoring",
-        "Esc twice (the stop key) and stop-on-touch do not work.",
-    ),
-    "Post events": ("Privacy_Accessibility", "Accessibility", "live mode cannot post clicks or keys."),
-}
-
-
-def _host_app() -> str:
-    """Plain name of the app that owns this terminal's permissions."""
-    term = os.environ.get("TERM_PROGRAM", "")
-    return {
-        "Apple_Terminal": "Terminal",
-        "iTerm.app": "iTerm",
-        "vscode": "Visual Studio Code (or Cursor)",
-        "WezTerm": "WezTerm",
-        "ghostty": "Ghostty",
-        "WarpTerminal": "Warp",
-    }.get(term, term or "your terminal app")
-
-
 def doctor_fixes(
-    perms: list[tuple[str, str, str]],
     key_vendors: set[str],
     local_up: set[str],
     cfg: Config,
-    host_app: str = "your terminal app",
-    app: tuple[str | None, bool | None] = (None, None),
 ) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
-
-    `app` is app_selection(): the provider picked in Freefall.app and whether
-    its key is saved. A keyed provider with no key fails every request, so it
-    is always a fix, never "All good"."""
+    A keyed provider with no key fails every request, so it is always a fix,
+    never "All good"."""
     fixes: list[str] = []
-    for name, status, _why in perms:
-        if name == "Microphone":
-            if status == "DENIED":
-                fixes.append(
-                    f"Microphone is blocked for {host_app}. Only needed for --voice. Turn it on in "
-                    "System Settings > Privacy & Security > Microphone, then restart the app."
-                )
-            continue
-        if status == "ok" or name not in PERM_PANES:
-            continue
-        pane, label, effect = PERM_PANES[name]
-        fixes.append(
-            f"{name} is off, so {effect} Open System Settings > Privacy & Security > {label}, turn on "
-            f"{host_app}, then quit and reopen it. Shortcut: "
-            f"open 'x-apple.systempreferences:com.apple.preference.security?{pane}'"
-        )
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if not usable:
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
-        )
-    elif not usable:
-        fixes.append(
-            "No model is reachable: no API key in the environment and no local server running. Pick one: "
-            "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-            "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
-            "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
-            "only to the brain it starts, not to this terminal. To try it with no model at all: "
-            "freefall run --provider fake:demo --text hi"
         )
     elif not _vendor_has_key(cfg, cfg.provider):
         # The key's vendor, not the spec's: claude:... and openai-responses:...
@@ -454,11 +295,9 @@ def doctor_fixes(
         env = KEY_ENV_FOR.get(key_vendor, f"the {key_vendor} key")
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
-        fix = f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
-        app_name = app[0]
-        if app_name and APP_PROVIDERS.get(app_name.lower()) != key_vendor:
-            fix += f" This is only for a brain you start in this terminal: Freefall.app uses {app_name}."
-        fixes.append(fix)
+        fixes.append(
+            f"The configured model {cfg.provider} needs {env}, which is not set. Set {env} in your environment{hint}."
+        )
     elif vendor in LOCAL_SERVERS and vendor not in local_up:
         name, start = LOCAL_SERVERS[vendor]
         try:
@@ -473,14 +312,6 @@ def doctor_fixes(
         fixes.append(
             f"The configured model {cfg.provider} runs on {name}, which is not serving any model{where}. "
             f"Start it ({start}) and load a model{hint}."
-        )
-    app_name, app_key_saved = app
-    app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
-    if app_name and app_account and app_key_saved is False:
-        fixes.append(
-            f"Freefall.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
-            f"every request in the app fails. Paste the key in Freefall > Settings > Models, or pick "
-            "Local there to use Ollama on this Mac with no key."
         )
     return fixes
 
@@ -550,22 +381,22 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                "the voice on this computer with a local Whisper server: --stt whisper-local (README: Voice that stays on your computer)."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on this computer: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            f"The local speech-to-text URL is not on this computer ({base}). Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
-        f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
+        f"Voice is set to stay on this computer, but no local Whisper server answers at {base}. "
+        f"Start one (README: Voice that stays on your computer): {LOCAL_STT_START}"
     )
 
 
@@ -657,15 +488,10 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
-    for line in selected_key_report(cfg, *selection):
+    for line in selected_key_report(cfg):
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
-        how = "start with freefall serve"
-    else:
-        how = "Freefall.app starts one by itself; by hand: freefall serve"
-    print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"))
+    print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else "not running (start with freefall serve)"))
     failed_pings = []
     if args.ping:
         print("\nPing (tiny text requests, provider charges may apply):")
@@ -681,14 +507,14 @@ def cmd_doctor(args) -> int:
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
-    print("Agent CLIs signed in on this Mac (their own status command only):")
+    print("Agent CLIs signed in on this computer (their own status command only):")
     for line in agent_accounts_check():
         print(f"  {line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
+    fixes = doctor_fixes(keys, up, cfg)
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
@@ -768,7 +594,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        backend = make_backend(args.capture_backend)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -814,9 +640,6 @@ async def _run_async(args, cfg: Config) -> int:
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
-    from .act.ax import element_chain
-    from .act.focus import make_front_app
-
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -829,10 +652,6 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch=killswitch,
         printer=out,
         cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
-        # Keyboard lines after a terminal confirmation go back to the target
-        # app first (issue #236). Live only: dry-run never asks.
-        front_app=make_front_app() if live else None,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1170,17 +989,6 @@ def cmd_replay(args) -> int:
 
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
-    if args.target == "live" and sys.platform == "win32":
-        print("bench live requires the macOS app", file=sys.stderr)
-        return 2
-    if args.target == "live":
-        from .bench_live import bench_live
-
-        cfg = _config_from_args(args)
-        try:
-            return asyncio.run(bench_live(args, cfg))
-        except KeyboardInterrupt:
-            return 130
     from .capture.backends import make_backend
     from .capture.displays import pick_display
     from .capture.gate import encode_jpeg
@@ -1188,7 +996,7 @@ def cmd_bench(args) -> int:
     cfg = _config_from_args(args)
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        backend = make_backend(args.capture_backend)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
@@ -1264,7 +1072,7 @@ class _ExactArgs(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     p = _ExactArgs(
         prog="freefall",
-        description="Voice-and-screen computer-use agent for macOS and Windows",
+        description="Voice-and-screen computer-use agent for Windows",
     )
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1278,10 +1086,7 @@ def build_parser() -> argparse.ArgumentParser:
             help="read VENDOR's key from env var ENV (e.g. anthropic=MY_CLAUDE_KEY)",
         )
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
-        sp.add_argument(
-            "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
-        )
-        sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument("--capture-backend", default="auto", choices=["auto", "mss"])
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
@@ -1293,7 +1098,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--stt",
         help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe, deepseek:asr, or parakeet:v3 or "
-        "whisper-local to keep the audio on this Mac (setup: the README section Voice that stays on your Mac)",
+        "whisper-local to keep the audio on this computer (setup: the README section Voice that stays on your computer)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     mode = r.add_mutually_exclusive_group()
@@ -1331,33 +1136,12 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser("bench", help="measure capture and provider latency")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture"])
     b.add_argument("-n", type=int, default=10)
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
-    lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
-    lb.add_argument("--runs", type=int, default=10)
-    lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
-    lb.add_argument(
-        "--clients",
-        default="headless",
-        help="comma list: headless, overlay (the client with the companion overlay the app shows)",
-    )
-    lb.add_argument("--live-provider", default="gemini-live:gemini-4-live")
-    lb.add_argument(
-        "--planner", default="gemini-computer-use:gemini-3.5-flash-lite", help="provider for the planner loop"
-    )
-    lb.add_argument("--decider", help="decider for the safety gate and check (default from config)")
-    lb.add_argument("--stt", help="speech-to-text for the planner path")
-    lb.add_argument("--freefall", help="path to the native client (default app/build/freefall-client)")
-    lb.add_argument("--fixture", help="path to FixtureApp.app (default app/build/FixtureApp.app)")
-    lb.add_argument("--wav", help="request WAV (16-bit mono); default: generated with `say`")
-    lb.add_argument("--timeout", type=float, default=40.0, help="seconds per run")
-    lb.add_argument("--pause", type=float, default=2.0, help="seconds between runs")
-    lb.add_argument("--out-dir", help="logs and results.json (default: a temp dir)")
-    lb.add_argument("--json", help="also copy results.json here")
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1", help="loopback only unless --allow-network")
@@ -1392,7 +1176,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     notes = sub.add_parser("notes", help="per-app notes: instructions the model follows in one app only")
     notes.add_argument("--config", help="TOML config path")
-    notes.add_argument("--json", action="store_true", help="one JSON object (Freefall.app reads it)")
+    notes.add_argument("--json", action="store_true", help="one JSON object")
     nsub = notes.add_subparsers(dest="notes_cmd")
     nsub.add_parser("list", help="show every app's notes (the default)")
     na = nsub.add_parser("add", help='add a note for an app: freefall notes add Mail "Sign emails with Best, Sam"')
@@ -1405,32 +1189,15 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _running_apps() -> list[tuple[str, str]]:
-    """(bundle file name, name macOS shows) for each running app; empty off
-    macOS or without AppKit."""
-    if sys.platform != "darwin":
-        return []
-    try:
-        from AppKit import NSWorkspace
-    except Exception:
-        return []
-    out = []
-    for running in NSWorkspace.sharedWorkspace().runningApplications():
-        shown, url = running.localizedName(), running.bundleURL()
-        if shown and url is not None:
-            out.append((str(url.lastPathComponent()), str(shown)))
-    return out
-
-
 def cmd_notes(args) -> int:
-    from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError, shown_name_hint
+    from .app_notes import MAX_APPS, MAX_CHARS, MAX_LINES, AppNotes, AppNotesError
 
     try:
         cfg = _config_from_args(args)
     except ConfigError as exc:
         if not getattr(args, "json", False):
             raise
-        # Freefall.app shows this line in Settings instead of a silent failure.
+        # One JSON line instead of a traceback, so a caller can show it.
         message = f"The brain's config file has an error, so notes cannot be read or changed until it is fixed: {exc}"
         print(json.dumps({"ok": False, "error": message, "app": None, "apps": {}, "enabled": True}))
         return 2
@@ -1442,12 +1209,6 @@ def cmd_notes(args) -> int:
             case "add":
                 app, lines = store.add(args.app, args.text)
                 print(f"{app}: {len(lines)} of {MAX_LINES} notes")
-                if shown := shown_name_hint(app, _running_apps()):
-                    print(
-                        f'note: macOS shows this app as "{shown}" here, and notes are matched by that name, '
-                        f'so these will not be used. Add them under it: freefall notes add "{shown}" "..."',
-                        file=sys.stderr,
-                    )
             case "remove":
                 app = store.remove(args.app)
                 if app is None:
@@ -1478,10 +1239,10 @@ def cmd_notes(args) -> int:
 
 
 def _notes_json(args, cfg, store) -> int:
-    """One JSON object for Freefall.app (Settings > Privacy): the outcome, the
+    """One JSON object: the outcome, the
     app name the notes are stored under, every app's notes, and whether notes
-    are sent at all. Exit 0 when the action worked. ASCII only (\\u escapes,
-    which Swift decodes): the output survives any locale's stdout encoding."""
+    are sent at all. Exit 0 when the action worked. ASCII only (\\u escapes):
+    the output survives any locale's stdout encoding."""
     from .app_notes import AppNotesError
 
     out = {"ok": True, "error": None, "app": None, "apps": {}, "enabled": bool(cfg.app_notes)}
@@ -1520,33 +1281,23 @@ def serve_notes(cfg: Config) -> list[str]:
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
-    from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
-            notes.append(
-                f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
-                "until you paste it in Settings > Models or pick another model"
-            )
-        else:
-            notes.append(
-                f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you export "
-                f"{env}=... before starting this brain, or pick another model. Keys saved in "
-                "Freefall.app reach only the brain the app starts"
-            )
+        notes.append(
+            f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you set "
+            f"{env} before starting this brain, or pick another model"
+        )
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
-        supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
-        notes.append(f"model {cfg.provider} uses {src}, {where}")
+        notes.append(f"model {cfg.provider} uses {src}, from this environment")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
         try:
             notes.append(
                 f"speech-to-text {cfg.stt} at {loopback_url(cfg.base_url_unchecked(LOCAL_VENDOR))}: "
-                "audio stays on this Mac"
+                "audio stays on this computer"
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
@@ -1557,40 +1308,17 @@ def serve_notes(cfg: Config) -> list[str]:
 
 def interpreter_line(executable: str | None = None, prefix: str | None = None, base_prefix: str | None = None) -> str:
     """One startup line naming the Python that runs this brain, so a log shows
-    whether the app used its bundled runtime, a venv, or another Python."""
+    whether it is the installed brain's Python, a venv, or another Python."""
     import platform
 
     exe = executable or sys.executable
     prefix = prefix or sys.prefix
     base_prefix = base_prefix or sys.base_prefix
-    p = Path(prefix)
-    if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
-        origin = "bundled in Freefall.app"
-    elif prefix != base_prefix:
+    if prefix != base_prefix:
         origin = f"venv {prefix}"
     else:
         origin = "not bundled"
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
-
-
-def exit_with_app(stdin=None) -> None:
-    """Freefall.app keeps our stdin open; when the app goes away (even a crash
-    or force quit) stdin closes and the brain it started exits with it, so a
-    stale brain with old keys never outlives the app."""
-    import signal
-    import threading
-
-    stream = stdin or sys.stdin.buffer
-
-    def watch():
-        try:
-            while stream.read(4096):
-                pass
-        except (OSError, ValueError):
-            pass
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
 def is_loopback_host(host: str) -> bool:
@@ -1656,8 +1384,6 @@ def cmd_serve(args):
     print(interpreter_line(), flush=True)
     for note in serve_notes(cfg):
         print(f"note: {note}", flush=True)
-    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
-        exit_with_app()
     from .audio import local_speech
 
     if local_speech.is_local(cfg.stt):
@@ -1698,11 +1424,10 @@ def cmd_serve(args):
 
 
 def cmd_speech_model(args):
-    """Short lines Freefall.app reads. status: "unavailable" (wrong Python), or
+    """Short lines a client can read. status: "unavailable" (wrong Python), or
     "needs-runtime" if the local-stt extra is missing, then "<spec>
     ready|missing" per model. install: "progress 0.42" lines, then "ready"
-    or "error <why>". The local-stt extra ships with the brain; nothing here
-    installs Python packages."""
+    or "error <why>". Nothing here installs Python packages."""
     import signal
     import threading
 

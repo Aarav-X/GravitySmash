@@ -23,7 +23,7 @@ class DisplayGeometry:
     """Where a captured display sits in global screen space.
 
     The main display starts at (0, 0) and Y grows downward. Geometry is in
-    Quartz points on macOS and physical pixels on Windows (scale 1).
+    physical pixels on Windows (scale 1); clients may report points.
     """
 
     display_id: int

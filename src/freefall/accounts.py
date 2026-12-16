@@ -1,4 +1,4 @@
-"""Agent CLIs signed in on this computer ("Signed in on this Mac").
+"""Agent CLIs signed in on this computer ("Signed in on this computer").
 
 Runs each CLI's own status command, all at once, each with its own
 deadline: `codex login status`, `claude auth status`, `agy login --status`.

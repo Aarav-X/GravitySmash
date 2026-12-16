@@ -392,7 +392,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
 
 
 def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, int] | None:
-    """Global Quartz point -> pixels of `frame`, or None when outside it.
+    """Global display point -> pixels of `frame`, or None when outside it.
 
     A cropped frame (target-app capture) carries `region` [x, y, w, h] in
     global points; a whole-display frame maps through its display's origin

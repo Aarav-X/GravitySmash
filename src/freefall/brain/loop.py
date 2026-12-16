@@ -65,7 +65,7 @@ LET_GO_TIMEOUT_S = 3.0
 # those keys are still the answer; any other key is a takeover.
 ANSWER_KEY = "user key_down"
 ANSWER_GRACE_S = 0.1
-RETURN_KEYCODES = frozenset({0x0D}) if sys.platform == "win32" else frozenset({36, 76})
+RETURN_KEYCODES = frozenset({0x0D})  # VK_RETURN: both Enter keys on Windows
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"

@@ -7,7 +7,6 @@ unchanged.
 """
 
 import asyncio
-import sys
 import threading
 import time
 
@@ -131,14 +130,12 @@ def approved_type_line_with_a_key_after_the_prompt(keycode, delay_s, pace_s=0.03
     return brain, backend, result
 
 
-# The Return keys the input monitor reports on each OS: Return and keypad
-# Enter (kVK_Return, kVK_ANSI_KeypadEnter) on a Mac, VK_RETURN (both Enter
-# keys) on Windows, which brain/loop.py's RETURN_KEYCODES picks by host.
-RETURN_KEYS = {"macos": [36, 76], "windows": [windows.VK_NAMES["return"]]}
+# The Return key the Windows input monitor reports: VK_RETURN (both Enter keys).
+RETURN_KEYS = {"windows": [windows.VK_NAMES["return"]]}
 
 
-def test_the_brain_reads_the_return_keys_of_its_own_os():
-    assert RETURN_KEYCODES == frozenset(RETURN_KEYS["windows" if sys.platform == "win32" else "macos"])
+def test_the_brain_reads_the_windows_return_key():
+    assert RETURN_KEYCODES == frozenset(RETURN_KEYS["windows"])
 
 
 @pytest.mark.parametrize("clock", ["fine", "windows"])

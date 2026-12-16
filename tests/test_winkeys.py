@@ -120,7 +120,6 @@ def test_setup_without_a_terminal_cancels(env, plain_dpapi):
 
 
 def test_planner_falls_back_to_the_service_that_has_a_key(env, plain_dpapi, monkeypatch):
-    monkeypatch.setattr(cli.os, "environ", env)
     monkeypatch.setattr(sys.modules["freefall.config"].os, "environ", env)
     cfg = Config()
     assert cli.windows_planner_with_a_key(cfg) is None  # no key anywhere: keep the configured planner

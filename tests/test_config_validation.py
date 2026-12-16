@@ -41,9 +41,9 @@ def test_quoted_number_is_rejected_at_load_time(tmp_path):
 
 
 def test_string_for_a_list_field_is_rejected(tmp_path):
-    # Before: the string is iterated character by character as bundle ids.
-    with pytest.raises(ValueError, match="exclude_bundle_ids"):
-        load_config(write(tmp_path, 'exclude_bundle_ids = "com.apple.Safari"\n'))
+    # Before: the string is iterated character by character as provider names.
+    with pytest.raises(ValueError, match="allowed_providers"):
+        load_config(write(tmp_path, 'allowed_providers = "fake:demo"\n'))
 
 
 def test_string_for_a_boolean_field_is_rejected(tmp_path):
@@ -68,14 +68,13 @@ def test_valid_values_still_load(tmp_path):
     cfg = load_config(
         write(
             tmp_path,
-            'provider = "fake:demo"\nmax_turns = 3\nfps = 2.5\ndry_run = false\n'
-            'exclude_bundle_ids = ["com.apple.Safari"]\n',
+            'provider = "fake:demo"\nmax_turns = 3\nfps = 2.5\ndry_run = false\nallowed_providers = ["fake:demo"]\n',
         )
     )
-    assert (cfg.provider, cfg.max_turns, cfg.fps, cfg.dry_run, cfg.exclude_bundle_ids) == (
+    assert (cfg.provider, cfg.max_turns, cfg.fps, cfg.dry_run, cfg.allowed_providers) == (
         "fake:demo",
         3,
         2.5,
         False,
-        ["com.apple.Safari"],
+        ["fake:demo"],
     )

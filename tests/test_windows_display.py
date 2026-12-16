@@ -33,7 +33,7 @@ def test_windows_capture_backend_selection():
 
     assert isinstance(backends.make_backend("auto"), backends.MSSBackend)
     assert isinstance(backends.make_backend("mss"), backends.MSSBackend)
-    with pytest.raises(backends.CaptureError, match="macOS-only"):
+    with pytest.raises(backends.CaptureError, match="unknown capture backend"):
         backends.make_backend("sck")
 
 

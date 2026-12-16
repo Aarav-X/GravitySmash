@@ -9,7 +9,6 @@ from freefall import platforms
 from freefall.act import keys, windows
 from freefall.act.events import HeldState, plan_events
 from freefall.brain import prompt
-from freefall.capture import backends
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.safety import gate
@@ -19,7 +18,7 @@ from freefall.safety import gate
 def windows_platform(monkeypatch):
     # A brain running on Windows with a client that names no platform: the
     # gate and the prompt fall back to the brain's own OS (platforms.py).
-    for module in (keys, platforms, backends):
+    for module in (keys, platforms):
         monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
 
 
@@ -98,11 +97,6 @@ def test_windows_prompt_preserves_coordinate_space_and_pointer():
     assert "Windows" in text and "ctrl+l" in text and "alt+tab" in text
     assert "Spotlight" not in text and "cmd+" not in text and "macOS" not in text
     assert prompt.GRID_NOTE in text and prompt.POINT_PROMPT in text
-
-
-def test_windows_capture_never_silently_ignores_exclusions():
-    with pytest.raises(backends.CaptureError, match="exclude-app"):
-        backends.make_backend("auto", ["secret"])
 
 
 def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):

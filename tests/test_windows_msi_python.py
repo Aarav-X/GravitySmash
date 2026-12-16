@@ -153,35 +153,32 @@ def test_ci_and_release_build_the_msi_with_a_host_python_of_the_same_minor():
 
 
 @pytest.fixture
-def dmg():
+def lock_tool():
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
-        import dmg_brain
+        import brain_lock
 
-        yield dmg_brain
+        yield brain_lock
     finally:
         sys.path.remove(str(ROOT / "scripts"))
 
 
-def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages(dmg):
+def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages(lock_tool):
     minor = ".".join(default("PythonVersion").split(".")[:2])
-    assert dmg.WINDOWS_PY_MINOR == minor
-    pins = dmg.check_target_lock("windows")  # raises on any difference
-    lock = dmg.parse_lock(dmg.WINDOWS_LOCK.read_text())
+    assert lock_tool.WINDOWS_PY_MINOR == minor
+    pins = lock_tool.check_target_lock("windows")  # raises on any difference
+    lock = lock_tool.parse_lock(lock_tool.WINDOWS_LOCK.read_text())
     assert set(lock) == set(pins) and lock["pywin32"][0] == "312" and "setuptools" in lock
     assert not any(n.startswith("pyobjc") for n in lock) and "onnxruntime" not in lock
-    # The macOS lock is unchanged: pywin32 only applies on win32.
-    assert "pywin32" not in dmg.parse_lock(dmg.LOCK.read_text())
-    dmg.check_target_lock("macos")
 
 
-def test_markers_are_evaluated_strictly(dmg):
-    assert dmg._for_platform("pywin32==312; sys_platform == 'win32'", "win32", "3.13")
-    assert not dmg._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13")
+def test_markers_are_evaluated_strictly(lock_tool):
+    assert lock_tool._for_platform("pywin32==312; sys_platform == 'win32'", "win32", "3.13")
+    assert not lock_tool._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13")
     both = "onnx-asr==0.10.0; python_version >= '3.12' and python_version < '3.14'"
-    assert dmg._for_platform(both, "win32", "3.13") and not dmg._for_platform(both, "win32", "3.14")
+    assert lock_tool._for_platform(both, "win32", "3.13") and not lock_tool._for_platform(both, "win32", "3.14")
     with pytest.raises(SystemExit, match="unsupported marker"):
-        dmg._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
+        lock_tool._for_platform("x==1; platform_machine == 'arm64'", "darwin", "3.13")
 
 
 def test_the_arm64_package_leaves_out_the_x64_only_runtime_dll():

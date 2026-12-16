@@ -14,7 +14,7 @@ from freefall.brain import Brain, BrainConfig, system_prompt
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
+from freefall.act.dryrun import DryRunBackend
 from freefall.commands import (
     NORM1000,
     PIXELS,

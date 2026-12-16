@@ -199,10 +199,10 @@ they are.
   ("Microsoft Windows"), which Windows can report instead because it ships the
   same DLLs. The SHA-256 pin on the archive fixes the files themselves. A
   failed check lists every file that did not match.
-- **Hash-locked dependencies,** as the macOS DMG does: every dependency is an
+- **Hash-locked dependencies:** every dependency is an
   exact pin in `pyproject.toml` (with `pywin32`, mcp's Windows-only
   dependency, under a `sys_platform == 'win32'` marker), installed from
-  `scripts/brain-lock-windows.txt` (`python3 scripts/dmg_brain.py lock`
+  `scripts/brain-lock-windows.txt` (`python3 scripts/brain_lock.py lock`
   regenerates it with `uv pip compile --python-platform x86_64-pc-windows-msvc
   --generate-hashes`) with `--require-hashes --no-deps`, wheels only, from
   PyPI only, with `PIP_CONFIG_FILE` set to the null device and no `PIP_*`
@@ -212,8 +212,8 @@ they are.
   its `Lib\site-packages` through a throwaway build venv, and the brain itself
   is built offline (`--no-build-isolation --no-index`) with the locked
   setuptools.
-- **Only what the brain runs,** as the macOS DMG does (`PRUNE_SITE` in
-  `scripts/dmg_brain.py`). setuptools is left out after the build: its
+- **Only what the brain runs** (`PRUNE_SITE` in
+  `scripts/brain_lock.py`). setuptools is left out after the build: its
   unsigned launchers would ship, and its `distutils-precedence.pth` would run
   at every brain start. Of pywin32 only what mcp imports stays: `pywintypes`,
   `win32api`, `win32con` and `win32job` (with `_win32sysloader` and the

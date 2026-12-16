@@ -1,3 +1,3 @@
-"""Freefall: open-source, model-agnostic voice-and-screen computer-use agent for macOS and Windows."""
+"""Freefall: open-source, model-agnostic voice-and-screen computer-use agent for Windows."""
 
 __version__ = "0.2.0"

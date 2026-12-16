@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
-from freefall.act.quartz import DryRunBackend
+from freefall.act.dryrun import DryRunBackend
 from freefall.brain import Brain, BrainConfig, timing_table
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock

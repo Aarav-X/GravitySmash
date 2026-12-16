@@ -366,7 +366,7 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
 
 def test_local_executor_refuses_element_commands():
     from freefall.act.executor import Executor
-    from freefall.act.quartz import DryRunBackend
+    from freefall.act.dryrun import DryRunBackend
     from freefall.clock import SessionClock
 
     async def run():

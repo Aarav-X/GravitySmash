@@ -400,10 +400,10 @@ def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(monkeypatch, mode):
+def test_an_opened_apps_name_never_changes_the_shared_app(monkeypatch, mode):
     """A localized name only changes which app `open` targets. What the client
-    reports back never touches the --exclude-app bundle list, the app Private
-    mode shares, or what is captured; Background drops the name entirely."""
+    reports back never touches the app Private mode shares or what is
+    captured; Background drops the name entirely."""
     from freefall.server.dispatch import WireSink
 
     as_brain_host(monkeypatch, "macos")
@@ -424,7 +424,6 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
             create["drive_consent"] = True
         async with client(mode, **create) as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            s.cfg.exclude_bundle_ids = ["com.example.hidden"]
             await send(ws, "input.text.append", text="Partagé")
             cmd = (await until(ws, "computer.commands"))["cmds"][0]
             assert cmd["line"] == 'open "Partagé"' and cmd["mode"] == mode
@@ -440,7 +439,6 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
             await ack(ws, last)
             await until(ws, "task.updated", state="done")
             assert s.target_app == "FixtureApp" and s.capture_mode == "app"
-            assert s.cfg.exclude_bundle_ids == ["com.example.hidden"]
 
     asyncio.run(run())
     opened = [r for r in results if r.command.verb == "open"]
