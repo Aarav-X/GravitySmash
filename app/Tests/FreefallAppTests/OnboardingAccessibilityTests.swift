@@ -169,3 +169,24 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let orderFront = try #require(body.firstRange(of: "makeKeyAndOrderFront(nil)"))
     #expect(activate.lowerBound < orderFront.lowerBound)
 }
+
+// MARK: - Model field must not bind live to state.model
+
+/// The onboarding/Settings Model fields bind to a local draft committed on
+/// submit. A live two-way binding to `state.model` truncated a seeded model
+/// id ("qwen4-...") to its first character on appear. Pin: no
+/// `TextField(..., text: $state.model)` may remain in the app sources.
+@Test func modelFieldsBindToDraftsNotLiveState() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let fm = FileManager.default
+    let sources = root.appendingPathComponent("Sources/FreefallApp")
+    let files = try fm.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "swift" }
+    var offenders: [String] = []
+    for f in files {
+        let text = try String(contentsOf: f, encoding: .utf8)
+        if text.contains("text: $state.model") { offenders.append(f.lastPathComponent) }
+    }
+    #expect(offenders.isEmpty, "live model bindings remain in: \(offenders)")
+}

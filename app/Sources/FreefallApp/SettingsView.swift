@@ -28,6 +28,9 @@ struct SettingsView: View {
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
+    /// Draft for the Model field (see OnboardingView): binds locally and
+    /// commits on submit, never live to `state.model`.
+    @ViewState var modelDraft = ""
 
     var body: some View {
         NavigationSplitView {
@@ -179,7 +182,9 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                    TextField("", text: $modelDraft).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                        .onAppear { modelDraft = state.model }
+                        .onSubmit { commitSettingsModelDraft() }
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
@@ -296,6 +301,15 @@ struct SettingsView: View {
         var apps = AppState.shareableApps()
         if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
         return apps
+    }
+
+    /// Commit the Settings Model field's draft (trimmed; blank falls back
+    /// to the provider default). Never writes partial text live.
+    func commitSettingsModelDraft() {
+        let v = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.model = v.isEmpty ? BrainLaunch.provider(named: state.provider).defaultModel : v
+        modelDraft = state.model
+        state.applyBrainSettings()
     }
 
     func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {

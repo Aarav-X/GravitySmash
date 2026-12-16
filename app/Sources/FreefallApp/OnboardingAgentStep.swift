@@ -262,13 +262,23 @@ extension OnboardingView {
                 if isStatic {
                     OBFieldLook(text: state.model, mono: true).frame(width: 220)
                 } else {
-                    TextField("Model", text: $state.model).font(.system(.body, design: .monospaced))
+                    TextField("Model", text: $modelDraft).font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder).frame(width: 220)
-                        .onSubmit { state.applyBrainSettings() }  // as in Settings: a running brain picks it up
+                        .onAppear { if modelDraft.isEmpty { modelDraft = state.model } }
+                        .onSubmit { commitModelDraft() }  // as in Settings: a running brain picks it up
                 }
             }
             .obControl("Model name", hint: "The model id for \(chosen.name). The default is fine.")
         }
+    }
+
+    /// Commit the Model field's draft: trimmed, falling back to the
+    /// provider's default when blank. Never writes partial text live.
+    func commitModelDraft() {
+        let v = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.model = v.isEmpty ? chosen.defaultModel : v
+        modelDraft = state.model
+        state.applyBrainSettings()
     }
 
     /// Asks the provider whether the key works (one free request, no
