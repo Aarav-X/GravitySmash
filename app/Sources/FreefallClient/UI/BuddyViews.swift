@@ -242,8 +242,8 @@ public struct ConfirmPill: View {
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.format("Freefall wants to %1$@ in %2$d seconds", summary.lowercased(), secs))
-        .accessibilityAction(named: L10n.string("Cancel"), onCancel)
-        .accessibilityAction(named: L10n.string("Do it now"), onApprove)
+        .accessibilityAction(named: Text(L10n.string("Cancel")), onCancel)
+        .accessibilityAction(named: Text(L10n.string("Do it now")), onApprove)
     }
 }
 
