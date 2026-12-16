@@ -524,6 +524,14 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if vendor == "gigaam-gguf":
+        from .audio.dev_speech import DevSpeech
+
+        try:
+            DevSpeech(split_spec(cfg.stt)[1])
+        except ValueError as exc:
+            return f"{cfg.stt}, local speech unavailable", str(exc)
+        return f"{cfg.stt}, local weights found (verified on first use)", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
