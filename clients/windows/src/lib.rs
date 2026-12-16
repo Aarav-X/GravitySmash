@@ -30,8 +30,9 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::fakes;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::runner::{self, Args};
+#[cfg(windows)]
+use freefall_client_core::runner::{FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 
@@ -53,23 +54,7 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let print = |line: String| println!("{line}");
-    let result = if a.fake {
-        let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
-    } else {
-        eprintln!("{}", disclosure(&a));
-        real(&a, print)
-    };
-    runner::exit_code(result)
+    runner::platform_main(CLIENT_NAME, disclosure, real)
 }
 
 #[cfg(windows)]
@@ -89,10 +74,6 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
-    let _ = RunHooks {
-        target: FAKE_TARGET,
-        user_events: Box::new(Vec::new),
-    };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
 

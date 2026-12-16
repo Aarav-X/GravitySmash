@@ -265,6 +265,31 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
 }
 
 #[test]
+fn table_reuse_includes_truncation_and_only_the_last_sent_table() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    let mut next = || {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements")
+    };
+    for _ in 0..freefall_client_core::privacy::MAX_ELEMENTS {
+        h.tree.borrow_mut().push(button("Search", [100, 100, 80, 30], true));
+    }
+    assert_eq!(next()["table"], "t1");
+    h.tree.borrow_mut().push(button("Later", [100, 200, 80, 30], true));
+    let truncated = next();
+    assert_eq!(truncated["table"], "t2");
+    assert_eq!(truncated["truncated"], true);
+    let same = next();
+    assert_eq!(same["table"], "t2");
+    assert_eq!(same["unchanged"], true);
+    assert!(same.get("elements").is_none());
+    h.tree.borrow_mut().pop();
+    assert_eq!(next()["table"], "t3");
+}
+
+#[test]
 fn private_capture_stops_for_good_when_the_pid_is_reused() {
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     assert!(c.capture_once().unwrap());
