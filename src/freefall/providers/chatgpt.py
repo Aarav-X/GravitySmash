@@ -6,7 +6,8 @@ line). People with a ChatGPT plan can then run Freefall without an API key.
 
 What Freefall does and does not do here:
 
-- It finds `codex` in the usual install folders, then absolute PATH folders
+- On Windows it accepts only the signed CLI bundled in the registered Codex Store package.
+- On POSIX it finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
   root or the user and not writable by others. It never installs or downloads
@@ -121,7 +122,10 @@ _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/reque
 
 SIGN_IN_HINT = "Run `codex login` in Terminal and choose Sign in with ChatGPT."
 INSTALL_HINT = (
-    "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
+    "Freefall could not find a trusted Codex CLI. Install it yourself from the Microsoft Store "
+    "and sign in to Codex. Windows requires the signed CLI bundled with the Codex app."
+    if os.name == "nt"
+    else "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
 
@@ -149,8 +153,64 @@ def _candidate_dirs(home: Path) -> list[str]:
     return dirs
 
 
+_WINDOWS = os.name == "nt"
+
+# No caller-supplied text enters PowerShell. Require the Store identity as well
+# as a valid publisher signature: a copied binary in a writable folder could
+# load a different DLL. Do not follow PATH, npm shims or app execution aliases.
+_STORE_PROBE = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$p = @(Get-AppxPackage -Name OpenAI.Codex)
+if ($p.Count -ne 1) { exit 1 }
+$p = $p[0]
+if ($p.PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76g0' -or
+    $p.SignatureKind -ne 'Store' -or $p.Status -ne 'Ok' -or $p.IsDevelopmentMode) { exit 1 }
+$exe = [IO.Path]::Combine($p.InstallLocation, 'app', 'resources', 'codex.exe')
+$sig = Get-AuthenticodeSignature -LiteralPath $exe
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'OpenAI OpCo, LLC') { exit 1 }
+[Console]::Write($exe)
+"""
+
+
+def _system_dir() -> Path:
+    import win32api
+
+    return Path(win32api.GetSystemDirectory())
+
+
+def _store_codex() -> str | None:
+    """Probe the current user's registered package using only system modules."""
+    try:
+        system = _system_dir()
+        ps = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        env = {k: os.environ[k] for k in ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP") if k in os.environ}
+        env.update(
+            SystemRoot=str(system.parent), PATH=str(system), PSModulePath=str(system / "WindowsPowerShell/v1.0/Modules")
+        )
+        result = subprocess.run(
+            [str(ps), "-NoProfile", "-NonInteractive", "-Command", _STORE_PROBE],
+            env=env,
+            cwd=system,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if result.returncode:
+            return None
+        exe = Path(result.stdout.decode("utf-8-sig").strip())
+        if exe.is_absolute() and exe.name.lower() == "codex.exe" and exe.is_file():
+            return str(exe)
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    """Store package verification is independent of POSIX ownership."""
+    if _WINDOWS:
+        return None
     if not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
@@ -161,7 +221,7 @@ def ownership_issue() -> str | None:
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
-    if ownership_issue():
+    if not hasattr(os, "getuid"):
         return False
     try:
         st = path.stat()
@@ -208,15 +268,21 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
 
     An explicit `codex_bin` / FREEFALL_CODEX_BIN must be an absolute path to
-    a trusted executable, and nothing else is tried. Otherwise the usual install
+    a trusted executable, and nothing else is tried. Windows accepts only the
+    registered Store executable. On POSIX the usual install
     folders come first, then absolute PATH folders (empty, relative and
-    current-folder entries are skipped). Every candidate must pass
+    current-folder entries are skipped). Every POSIX candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
     if ownership_issue():
         return None
     env = os.environ if env is None else env
     explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
+    if _WINDOWS:
+        verified = _store_codex()
+        if explicit and (not verified or Path(explicit) != Path(verified)):
+            return None
+        return verified
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
@@ -262,6 +328,12 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if _WINDOWS:
+        system = _system_dir()
+        out.update({k: env[k] for k in ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP") if k in env})
+        out["SYSTEMROOT"] = str(system.parent)
+        out["PATH"] = os.pathsep.join((os.path.dirname(codex), str(system)))
+        return out
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),

@@ -35,6 +35,21 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## Using your ChatGPT plan
+
+Install the Codex app from the Microsoft Store and sign in with ChatGPT.
+Start the brain with `freefall-brain.cmd --provider chatgpt: --decider local`
+(or `freefall serve --provider chatgpt: --decider local` from source).
+In a second terminal, test the connection with synthetic input:
+
+```powershell
+freefall-windows --fake --text "Say ready and finish"
+```
+
+This sends a synthetic frame to Codex. Windows uses the signed CLI in the
+registered Store package. PATH entries and npm wrappers are ignored.
+If set, `FREEFALL_CODEX_BIN` or `codex_bin` must match that executable.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |

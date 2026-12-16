@@ -31,9 +31,7 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX permissions or executable scripts")
 
 
 @pytest.fixture(autouse=True)
@@ -41,8 +39,11 @@ def _ignore_real_codex_install(monkeypatch):
     """Tests pass a fake home. Keep the real system install folders (such as
     /opt/homebrew/bin) out of the search, or a machine that has Codex
     installed finds it and tests that expect "not found" fail."""
+    probe = chatgpt._store_codex
+    monkeypatch.setattr(chatgpt, "_store_codex", lambda: None)
     real = chatgpt._candidate_dirs
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
+    return probe
 
 
 @pytest.fixture
@@ -119,7 +120,8 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """Without either trust mechanism, skip lookup and fail closed."""
+    monkeypatch.setattr(chatgpt, "_WINDOWS", False)
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -808,3 +810,68 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_windows_only_accepts_registered_codex(tmp_path, monkeypatch):
+    monkeypatch.setattr(chatgpt, "_WINDOWS", True)
+    exe = str(tmp_path / "store" / "codex.exe")
+    shadow = str(tmp_path / "codex.exe")
+    env = {"PATH": str(tmp_path)}
+    assert chatgpt.find_codex(env=env) is None
+    monkeypatch.setattr(chatgpt, "_store_codex", lambda: exe)
+    assert chatgpt.find_codex(env=env) == exe
+    assert chatgpt.find_codex(Config(codex_bin=exe), env=env) == exe
+    for bad in (shadow, "codex.exe", "codex.cmd"):
+        assert chatgpt.find_codex(Config(codex_bin=bad), env=env) is None
+        assert chatgpt.find_codex(env={**env, "FREEFALL_CODEX_BIN": bad}) is None
+
+
+def test_windows_child_env_excludes_keys_and_untrusted_search_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(chatgpt, "_WINDOWS", True)
+    system = tmp_path / "Windows" / "System32"
+    monkeypatch.setattr(chatgpt, "_system_dir", lambda: system)
+    env = dict(USERPROFILE="profile", APPDATA="data", PATH=".", OPENAI_API_KEY="secret", PSModulePath=".")
+    exe = tmp_path / "store" / "codex.exe"
+    child = chatgpt.child_env(str(exe), env)
+    assert child == dict(
+        USERPROFILE="profile",
+        APPDATA="data",
+        SYSTEMROOT=str(system.parent),
+        PATH=os.pathsep.join([str(exe.parent), str(system)]),
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell package probe")
+def test_windows_store_probe_fails_closed(tmp_path, monkeypatch, _ignore_real_codex_install):
+    import subprocess
+
+    exe = tmp_path / "codex.exe"
+    exe.touch()
+    system = tmp_path / "System32"
+    monkeypatch.setattr(chatgpt, "_system_dir", lambda: system)
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    monkeypatch.setenv("PSModulePath", ".")
+
+    def fake_run(argv, **kwargs):
+        assert Path(argv[0]) == system / "WindowsPowerShell/v1.0/powershell.exe"
+        assert "-NoProfile" in argv and "-NonInteractive" in argv
+        assert "OPENAI_API_KEY" not in kwargs["env"]
+        assert kwargs["env"]["PSModulePath"] != "."
+        return subprocess.CompletedProcess(argv, code, stdout=output)
+
+    monkeypatch.setattr(chatgpt.subprocess, "run", fake_run)
+    probe = _ignore_real_codex_install
+    code, output = 0, str(exe).encode()
+    assert probe() == str(exe)
+    code = 1
+    assert probe() is None
+    code = 0
+    for bad in (b"", b"codex.exe", b"invalid\xff", str(tmp_path / "missing" / "codex.exe").encode()):
+        output = bad
+        assert probe() is None
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("powershell.exe", 15)
+
+    monkeypatch.setattr(chatgpt.subprocess, "run", timeout)
+    assert probe() is None
