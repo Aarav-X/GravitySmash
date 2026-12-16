@@ -28,6 +28,9 @@ from ws_test_server import APP_OWNER_TOKEN, socket_dir, ws_connection
     "text, kind, extra",
     [
         ("scroll down", "scroll", dict(dy=360)),
+        ("type “hello”", "type", dict(text="hello")),
+        ("type ‘hello’", "type", dict(text="hello")),
+        ("‘hello’", "type", dict(text="hello")),
         ("Scroll up 5", "scroll", dict(dy=-600)),
         ("scroll down by 2 notches", "scroll", dict(dy=240)),
         ("scroll down a bit", "scroll", dict(dy=120)),
