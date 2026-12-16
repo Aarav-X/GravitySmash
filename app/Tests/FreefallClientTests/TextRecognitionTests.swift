@@ -66,6 +66,55 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         #expect(ms <= 300)  // brain waits 0.3 s for the element table
     }
 
+    @Test func accurateVisionIsChosenOnlyWhenFastLacksTheUsersLanguage() {
+        // Chinese is missing from the fast list on some Macs: use accurate + auto detect.
+        #expect(TextRecognition.needsAccurate(preferred: ["zh-Hans-CN"], fastSupported: ["en-US", "fr-FR"]))
+        #expect(TextRecognition.needsAccurate(preferred: ["zh-Hant-TW"], fastSupported: ["en-US", "zh-Hans"]))
+        #expect(!TextRecognition.needsAccurate(preferred: ["zh-Hant-TW"], fastSupported: ["en-US", "zh-Hant"]))
+        #expect(!TextRecognition.needsAccurate(preferred: ["zh-Hans-CN"], fastSupported: ["en-US", "zh-Hans"]))
+        #expect(!TextRecognition.needsAccurate(preferred: ["en-US"], fastSupported: ["en-US", "zh-Hans"]))
+        #expect(!TextRecognition.needsAccurate(preferred: [], fastSupported: ["en-US"]))
+        #expect(!TextRecognition.needsAccurate(preferred: ["en-US"], fastSupported: []))  // API unavailable: stay fast
+        // The recognizer carries the preference list (no Vision call here).
+        _ = VisionTextRecognizer(preferredLanguages: ["zh-Hans-CN"])
+    }
+
+    @Test func wholeScreenTextRowsRequireTheFrontmostWindowToBelongToTheTarget() async throws {
+        let app = NSRunningApplication.current
+        let target = app.processIdentifier
+        let fake = FakeRecognizer([
+            RecognizedText(text: "Visible", rect: CGRect(x: 100, y: 100, width: 80, height: 20)),
+            RecognizedText(text: "Covered", rect: CGRect(x: 300, y: 100, width: 80, height: 20)),
+        ])
+        // The second box is covered by another app's window (pid 999).
+        let owner: (CGPoint) -> pid_t? = { $0.x < 250 ? target : 999 }
+        let (entries, _, _) = ElementReader.table(of: app, mapping: unitMapping, jpeg: Data([0xFF, 0xD8]),
+                                                  recognizer: fake, windowOwner: owner)
+        let rows = entries.filter { $0.info.source == "text" }
+        #expect(rows.map(\.info.label) == ["Visible"])
+        #expect(rows.allSatisfy { $0.snapshot.pid == target })
+
+        // Without the check (Private mode uses a target-app crop), both stay.
+        let (all, _, _) = ElementReader.table(of: app, mapping: unitMapping, jpeg: Data([0xFF, 0xD8]),
+                                              recognizer: FakeRecognizer(fake.rows))
+        #expect(all.filter { $0.info.source == "text" }.count == 2)
+
+        // ClientSession asks the window owner in whole-screen capture.
+        let current = app.bundleIdentifier ?? app.localizedName ?? ""
+        guard !current.isEmpty, Apps.find(current)?.processIdentifier == target else { return }
+        var cfg = SessionConfig()
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        cfg.targetApp = current
+        cfg.textRecognizer = FakeRecognizer(fake.rows)
+        var asked: [CGPoint] = []
+        cfg.windowOwner = { p in asked.append(p); return owner(p) }
+        let s = ClientSession(config: cfg)
+        s.refreshElements(seq: 1, mapping: unitMapping, jpeg: Data([0xFF, 0xD8]))
+        await waitUntil { !s.elementReads.isEmpty }
+        #expect(asked.count == 2)
+    }
+
     @Test func visionBoxesMapFromBottomLeftNormalizedToTopLeftPixels() {
         let r = TextRecognition.frameRect(normalized: CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25), width: 1000, height: 800)
         #expect(r == CGRect(x: 250, y: 200, width: 500, height: 200))
@@ -215,6 +264,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         cfg.mode = .dryRun
         cfg.captureEnabled = false
         cfg.targetApp = name
+        cfg.windowOwner = { _ in current.processIdentifier }
         let fake = FakeRecognizer([RecognizedText(text: "Export", rect: CGRect(x: 100, y: 100, width: 80, height: 20))])
         cfg.textRecognizer = fake
         let s = ClientSession(config: cfg)
@@ -248,5 +298,40 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         let first = try #require(done.first)
         #expect(first.ok && first.via == "dry-run" && first.observed["source"] == "text")
         #expect(first.planned.contains { $0.kind == .mouseDown && $0.x == 140.5 && $0.y == 110.5 })
+    }
+
+    @MainActor @Test func textRowDrawIsShownAndHonoursPaused() async throws {
+        let current = NSRunningApplication.current
+        let name = current.bundleIdentifier ?? current.localizedName ?? ""
+        guard !name.isEmpty, Apps.find(name)?.processIdentifier == current.processIdentifier else { return }
+        var cfg = SessionConfig()
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        cfg.targetApp = name
+        cfg.textRecognitionEnabled = false
+        let s = ClientSession(config: cfg, overlay: OverlayController())
+        s.latest = unitMapping
+        s.drawLookup = { _, _, _ in (nil, []) }
+        let entry = textRow(pid: current.processIdentifier)
+        let table = s.tables.add([entry])
+        var done: [ExecOutcome] = []
+        s.events.commandDone = { _, out in done.append(out) }
+        s.queue = [WireCommand(cmdID: "d1", line: #"box #1 "Export""#, frameSeq: nil, mode: "dry-run",
+                               element: .init(table: table, n: 1))]
+        s.pump()
+        await waitUntil { done.count == 1 }
+        let first = try #require(done.first)
+        #expect(first.ok && first.via == "overlay")
+        let store = try #require(s.overlay?.drawing.store)
+        #expect(store.items.count == 1 && store.items.first?.spec.shape == .box)
+
+        // Paused drawing is refused before adding, with draw_paused.
+        store.setPaused(true)
+        s.queue = [WireCommand(cmdID: "d2", line: "circle #1", frameSeq: nil, mode: "dry-run",
+                               element: .init(table: table, n: 1))]
+        s.pump()
+        await waitUntil { done.count == 2 }
+        #expect(done.count == 2 && !done[1].ok && done[1].error?.hasPrefix("draw_paused") == true)
+        #expect(store.items.count == 1)
     }
 }

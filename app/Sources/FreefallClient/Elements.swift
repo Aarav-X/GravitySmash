@@ -1,5 +1,24 @@
 import AppKit
+import CoreGraphics
 import FreefallCore
+
+/// The frontmost on-screen window under a point (Quartz global points), from
+/// the window server. Every layer counts, except Freefall's own windows.
+public enum WindowOwnership {
+    public static func frontmostOwner(at point: CGPoint,
+                                      excluding own: pid_t = ProcessInfo.processInfo.processIdentifier) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return nil }
+        for w in list {
+            guard let owner = w[kCGWindowOwnerPID as String] as? pid_t, owner != own,
+                  ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b), r.width > 0, r.height > 0, r.contains(point) else { continue }
+            return owner
+        }
+        return nil
+    }
+}
 
 /// A recognized-text row: a box in frame pixels. There is no AX handle to
 /// re-read; the box is clicked directly.
@@ -48,7 +67,8 @@ public enum ElementReader {
     /// and AX exposes fewer than `textThreshold` entries) recognized text rows,
     /// at most `limit`.
     public static func table(of app: NSRunningApplication?, mapping: Mapping?, jpeg: Data? = nil,
-                             recognizer: TextRecognizing? = nil, limit: Int = ElementOrdering.defaultLimit)
+                             recognizer: TextRecognizing? = nil, windowOwner: ((CGPoint) -> pid_t?)? = nil,
+                             limit: Int = ElementOrdering.defaultLimit)
         -> (entries: [ElementEntry<ElementTarget>], truncated: Bool, textMs: Double?)
     {
         let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
@@ -62,7 +82,8 @@ public enum ElementReader {
             let t0 = Date()
             let foundText = recognizer.recognize(jpeg: jpeg, width: m.shotW, height: m.shotH)
             textMs = Date().timeIntervalSince(t0) * 1000
-            entries += textEntries(foundText, mapping: m, pid: pid, secureRects: SecureFields.rects(pid: pid))
+            entries += textEntries(foundText, mapping: m, pid: pid, secureRects: SecureFields.rects(pid: pid),
+                                   windowOwner: windowOwner)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)
         return (numbered, cut || wasCut, textMs)
@@ -71,6 +92,7 @@ public enum ElementReader {
     /// Turn recognized lines into table rows: clamp boxes to the frame, map
     /// them to global points, and drop any box intersecting a secure field.
     public static func textEntries(_ found: [RecognizedText], mapping m: Mapping, pid: pid_t, secureRects: [CGRect],
+                                   windowOwner: ((CGPoint) -> pid_t?)? = nil,
                                    limit: Int = TextRecognition.maxRows) -> [ElementEntry<ElementTarget>] {
         var out: [ElementEntry<ElementTarget>] = []
         for row in TextRecognition.rows(found, width: m.shotW, height: m.shotH, limit: limit) {
@@ -82,6 +104,10 @@ public enum ElementReader {
             let w = x1 - x0, h = y1 - y0
             let global = m.globalRect(x: x0, y: y0, w: w, h: h)
             guard !secureRects.contains(where: { $0.intersects(global) }) else { continue }
+            // Whole-screen capture: text in another app's frontmost window is
+            // that app's, not the target app's. Freefall's own windows are
+            // skipped by WindowOwnership; in Private mode the frame is the target.
+            if let windowOwner, windowOwner(CGPoint(x: global.midX, y: global.midY)) != pid { continue }
             let name = String(row.text.prefix(ElementContext.nameLimit))
             let info = AXElementInfo(role: "text", label: name, x: x0, y: y0, w: w, h: h, source: "text")
             let snap = ElementSnapshot(role: "text", name: name,
