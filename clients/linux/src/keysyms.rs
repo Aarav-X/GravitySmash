@@ -17,6 +17,7 @@ const NAMED: &[(&str, u32)] = &[
     ("escape", 0xff1b),
     ("esc", 0xff1b),
     ("forwarddelete", 0xffff),
+    ("del", 0xffff),
     ("home", 0xff50),
     ("left", 0xff51),
     ("up", 0xff52),
@@ -58,7 +59,7 @@ pub const MODIFIERS: [u32; 8] = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe9, 0xffea,
 pub fn char_keysym(c: char) -> Option<u32> {
     let cp = c as u32;
     match c {
-        '\n' => Some(0xff0d),
+        '\n' | '\r' => Some(0xff0d),
         '\t' => Some(0xff09),
         _ if c.is_control() => None,
         _ if (0x20..=0x7e).contains(&cp) || (0xa0..=0xff).contains(&cp) => Some(cp),
@@ -122,12 +123,15 @@ mod tests {
         assert_eq!(keysym("Return"), Ok(0xff0d));
         assert_eq!(keysym("delete"), Ok(0xff08), "macOS delete is backspace");
         assert_eq!(keysym("forwarddelete"), Ok(0xffff));
+        assert_eq!(keysym("del"), Ok(0xffff), "prompt's forward delete alias");
         assert_eq!(keysym("cmd"), Ok(0xffeb));
         assert_eq!(keysym("f12"), Ok(0xffc9));
         assert_eq!(keysym("a"), Ok(0x61));
         assert_eq!(keysym("/"), Ok(0x2f));
         assert!(keysym("f13").is_err());
         assert!(keysym("hyper").is_err());
+        assert_eq!(char_keysym('\r'), Some(0xff0d), "a lone CR is Return");
+        assert_eq!(char_keysym('\n'), Some(0xff0d));
         assert_eq!(char_keysym('é'), Some(0xe9));
         assert_eq!(char_keysym('€'), Some(0x0100_20ac));
         assert_eq!(char_keysym('\u{7}'), None);
