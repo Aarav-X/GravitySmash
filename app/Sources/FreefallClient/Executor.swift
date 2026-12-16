@@ -196,6 +196,8 @@ public final class Executor {
     static let shortcutFlags = (Keys.modifierFlags["cmd"] ?? 0) | (Keys.modifierFlags["control"] ?? 0)
     /// Private Drive: the shared app's pid once keys went to it.
     private(set) var keyPID: pid_t?
+    static let modifierNames: Set<String> = ["cmd", "control", "option", "shift", "fn", "rightcmd", "rightcontrol",
+                                             "rightoption", "rightshift", "globe"]
     static func isKey(_ e: OSEvent) -> Bool { e.kind == .keyDown || e.kind == .keyUp || e.kind == .unicode }
     static let keysOffTarget = "target_not_front: the shared app is not in front; keys would reach another app"
     static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
@@ -401,6 +403,9 @@ public final class Executor {
             if case .click(_, _, let button, let count) = cmd, button == .left, count == 1, let p = cursor, let m = mapping {
                 lastClickForFocus = PendingClick(command: cmd, mapping: m, at: p, time: clock.now())
                 observed.merge(focusAfterClick(at: p)) { a, _ in a }
+            } else if case .press(let keys) = cmd, !Set(keys).isSubset(of: Self.modifierNames) {
+                // A key that may move focus (Cmd+L, Tab): report where it went.
+                observed.merge(focusAfterClick(at: nil)) { a, _ in a }
             }
             return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
         case .background:

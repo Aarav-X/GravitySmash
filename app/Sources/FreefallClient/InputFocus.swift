@@ -201,7 +201,10 @@ extension Executor {
         for i in 0..<polls {
             if let after = field.readValue() {
                 readable = true
-                if Self.didAXInsert(text, before: before, after: after, requireCountIncrease: true) { return true }
+                // No count check: typing often replaces a selection (Cmd+L selects
+                // the whole address), so "youtube.com" over "https://www.youtube.com/"
+                // holds the text once, as before. A changed value that shows it counts.
+                if Self.didAXInsert(text, before: before, after: after, requireCountIncrease: false) { return true }
             }
             if i < polls - 1 { focusSleep(30_000) }
         }
@@ -211,14 +214,16 @@ extension Executor {
     /// After a drive-mode click: the editable input it focused, when one
     /// shows up within 'clickFocusWait' seconds. Goes to the brain's safety
     /// gate, which otherwise cannot tell a search field from a Send button.
-    func focusAfterClick(at p: CGPoint) -> [String: String] {
+    /// 'at': the click's point; nil after a key press (Cmd+L, Tab), where
+    /// the focused input is reported wherever it is.
+    func focusAfterClick(at p: CGPoint?) -> [String: String] {
         let polls = max(1, Int((clickFocusWait * 1000 / 30).rounded()))
         for i in 0..<polls {
             guard let pid = frontmostPID() else { return [:] }
             switch readFocus(pid) {
             case .unreadable:
                 return [:]
-            case .element(let f) where f.editable && !f.isSecure && f.holds(p):
+            case .element(let f) where f.editable && !f.isSecure && (p.map { f.holds($0) } ?? true):
                 return f.report
             default:
                 break

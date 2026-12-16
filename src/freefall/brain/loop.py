@@ -1476,6 +1476,10 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if res.error is None and cmd.verb == "type" and (into := verified_focus(res.observed)):
+            # Where the text went, so the next turn sees a wrong field
+            # (Brave's address bar instead of the page's search box).
+            status += f", into {element_describe(into)}"
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:

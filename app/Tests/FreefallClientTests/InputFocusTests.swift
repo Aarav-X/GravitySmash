@@ -55,6 +55,14 @@ import Testing
         #expect(ex2.execute(.click(x: 500, y: 138, button: .left, count: 1), mapping: Self.m).observed["focus_editable"] == nil)
     }
 
+    @Test func keyPressReportsTheTextInputItFocused() {
+        let bar = Field(frame: Self.addressBar, name: "Address and search bar")
+        let ex = executor(RecordingPoster()) { .element(bar.input) }
+        let out = ex.execute(.press(keys: ["cmd", "l"]), mapping: Self.m)
+        #expect(out.observed["focus_editable"] == "true" && out.observed["focus_name"] == "Address and search bar")
+        #expect(ex.execute(.press(keys: ["shift"]), mapping: Self.m).observed["focus_role"] == nil)  // a lone modifier
+    }
+
     @Test func refusesToTypeWhenFocusIsNotATextField() {
         let poster = RecordingPoster()
         let button = Field(role: "AXButton", editable: false, frame: Self.searchBox, name: "Upload")
@@ -142,6 +150,16 @@ import Testing
         var polls = 0
         box.input.readValue = { polls += 1; return polls > 2 ? "Geo News" : "" }
         #expect(ex.execute(.type(text: "Geo News"), mapping: Self.m).ok)
+    }
+
+    /// Cmd+L selects the whole address; typing replaces it.
+    @Test func acceptsTextThatReplacedASelection() {
+        let bar = Field(frame: Self.addressBar, name: "Address and search bar")
+        bar.value = "https://www.youtube.com/"
+        let ex = executor(RecordingPoster()) { .element(bar.input) }
+        var polls = 0
+        bar.input.readValue = { polls += 1; return polls > 1 ? "youtube.com" : "https://www.youtube.com/" }
+        #expect(ex.execute(.type(text: "youtube.com"), mapping: Self.m).ok)
     }
 
     @Test func passwordFieldsAreNotReadBack() {
