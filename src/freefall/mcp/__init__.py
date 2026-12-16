@@ -155,13 +155,17 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
-        """Look up one task by numeric ID, including notes and completion state. An ID from
-        before the app reconnected is an unknown task, never another one."""
+        """Look up one task by numeric ID, including notes and completion state. A finished task
+        also carries `outcome`: "asked" means the planner put a question to the user and the turn
+        ended there (not a failure), "done" means it finished. An ID from before the app reconnected
+        is an unknown task, never another one."""
         return await bridge.call("task_status", id=id)
 
     @m.tool()
     async def freefall_tasks() -> list[dict]:
-        """List this session's active, queued, done and stopped tasks."""
+        """List this session's active, queued, done and stopped tasks. A finished task carries
+        `outcome` ("done", "asked", "unverified", "max_turns", "timeout", "stopped", "stuck"
+        or "error")."""
         return await bridge.call("tasks")
 
     @m.tool()
