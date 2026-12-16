@@ -108,6 +108,7 @@ async def sse_json(
             body = await resp.aread()
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
         pending: list[str] = []
+        saw_data = False
         async for data in _sse_data(resp):
             if data is None:
                 if not pending:
@@ -115,10 +116,12 @@ async def sse_json(
                 raw = "\n".join(pending)
                 pending.clear()
             elif pending:
+                saw_data = True
                 pending.append(data)
                 continue
             else:
                 # Some compatible servers omit separators between complete objects.
+                saw_data = True
                 raw = data
             try:
                 event = json.loads(raw)
@@ -129,6 +132,8 @@ async def sse_json(
                 continue
             if isinstance(event, dict):
                 yield event
+        if not saw_data:
+            raise ProviderError(f"Empty SSE stream from {httpx.URL(url).host}: no data events")
 
 
 async def post_json(
