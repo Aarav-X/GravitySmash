@@ -98,6 +98,9 @@ public final class BuddyModel: ObservableObject {
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
     @Published public var visible = true
+    /// Settings > Safety: confirmation can be answered by voice. Shows the
+    /// hint on the pill. The brain receives the same setting as env.
+    @Published public var voiceConfirmations = true
     @Published public private(set) var burstStart: Double?
     @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
         didSet {}
@@ -132,7 +135,7 @@ public final class BuddyModel: ObservableObject {
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
-    public func set(state s: BuddyState, text: String? = nil) {
+    public func set(state s: BuddyState, text: String? = nil, keepConfirm: Bool = false) {
         let changed = s != state
         state = s
         labelText = text ?? s.word
@@ -143,7 +146,9 @@ public final class BuddyModel: ObservableObject {
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
         stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
-        if s != .waiting, let c = confirm {
+        // Only explicit keepConfirm: true (while holding the talk key to answer
+        // by voice) keeps the pill up; any other state or brain label clears it.
+        if s != .waiting, !keepConfirm, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
             confirm = nil

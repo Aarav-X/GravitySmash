@@ -47,6 +47,16 @@ import Testing
         #expect(BrainLaunch.childEnvironment(base: [BrainLaunch.ownerTokenEnv: b], keys: [:], ownerToken: a)[BrainLaunch.ownerTokenEnv] == a)
     }
 
+    @Test func childEnvironmentForwardsVoiceConfirmations() {
+        let on = BrainLaunch.childEnvironment(base: [:], keys: [:])
+        #expect(on["FREEFALL_VOICE_CONFIRMATIONS"] == nil)
+        let off = BrainLaunch.childEnvironment(base: [:], keys: [:], voiceConfirmations: false)
+        #expect(off["FREEFALL_VOICE_CONFIRMATIONS"] == "0")
+        let explicitOn = BrainLaunch.childEnvironment(base: ["FREEFALL_VOICE_CONFIRMATIONS": "0"], keys: [:],
+                                                      voiceConfirmations: true)
+        #expect(explicitOn["FREEFALL_VOICE_CONFIRMATIONS"] == "0")
+    }
+
     @Test func keyFingerprintChangesWithTheKey() {
         let a = BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one"])
         #expect(a == BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one", "OPENAI_API_KEY": ""]))

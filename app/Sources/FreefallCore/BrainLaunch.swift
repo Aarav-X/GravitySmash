@@ -85,7 +85,8 @@ public enum BrainLaunch {
     /// when the app closes its stdin, so a crashed app never leaves a brain
     /// with stale keys behind.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil,
+                                        voiceConfirmations: Bool = true) -> [String: String] {
         var env = base
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
@@ -94,6 +95,9 @@ public enum BrainLaunch {
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        if !voiceConfirmations {
+            env["FREEFALL_VOICE_CONFIRMATIONS"] = "0"
+        }
         return env
     }
 

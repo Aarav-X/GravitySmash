@@ -128,6 +128,13 @@ struct SettingsView: View {
                     Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            Toggle(isOn: $state.voiceConfirmations) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Answer confirmations by voice")
+                    Text("Hold \(state.companion.talk.display) and say \u{201C}yes\u{201D} or \u{201C}no\u{201D} while the countdown shows. Silence keeps counting down to no.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }

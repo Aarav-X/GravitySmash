@@ -149,6 +149,22 @@ import Testing
         #expect(!h.isStale(seq: nil, now: 9.0))
     }
 
+    @Test func voiceConfirmationMatchesClearYesAndNoOnly() {
+        for text in ["yes", "Yes!", "  yeah  ", "YEP.", "send it", "Send   it!", "do it",
+                     "approve", "confirm", "go ahead", "Go-ahead.", "proceed"] {
+            #expect(VoiceConfirmation.match(text) == true, "\(text)")
+        }
+        for text in ["no", "No.", "nope", "cancel", "Cancel!", "stop", "don't", "don’t", "dont",
+                     "abort", "never mind", "Never   Mind!", "nevermind"] {
+            #expect(VoiceConfirmation.match(text) == false, "\(text)")
+        }
+        for text in ["", "   ", "...", "uh", "uh maybe later", "yes please", "no thanks", "send",
+                     "yes?", "Send it?", "yes no", "yes, no", "yes and send it",
+                     "please go ahead and send the email", "background noise", "[Music]", "maybe", "sure", "okay"] {
+            #expect(VoiceConfirmation.match(text) == nil, "\(text)")
+        }
+    }
+
     @Test func heartbeatsNeverMakeACommandStale() {
         var h = FrameHistory(staleMs: 1500)
         h.record(seq: 1, ts: 0.0, changedRect: [0, 0, 872, 576])

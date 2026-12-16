@@ -48,6 +48,39 @@ public struct KillSwitch: Sendable {
     }
 }
 
+/// Strict spoken answer to an active confirmation pill: true for a clear
+/// approval, false for a clear rejection, nil for anything else (silence,
+/// noise, unclear speech, a long sentence, a mixed answer) so the countdown
+/// keeps running and its timeout still means no.
+public enum VoiceConfirmation {
+    private static let approvals: Set<String> = [
+        "yes", "yeah", "yep", "send it", "do it", "approve", "confirm", "go ahead", "proceed",
+    ]
+    private static let rejections: Set<String> = [
+        "no", "nope", "cancel", "stop", "dont", "abort", "never mind", "nevermind",
+    ]
+
+    static func normalize(_ text: String) -> String {
+        // Apostrophes inside a word (don't, don’t) disappear; other
+        // punctuation separates words so "go-ahead" and "yes!" normalize.
+        let stripped = text.lowercased()
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "’", with: "")
+        return stripped
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    public static func match(_ text: String) -> Bool? {
+        if text.contains("?") { return nil }
+        let normalized = normalize(text)
+        if approvals.contains(normalized) { return true }
+        if rejections.contains(normalized) { return false }
+        return nil
+    }
+}
+
 /// What the listen-only tap saw, reduced to what the arbiter needs.
 public struct ObservedInput: Equatable, Sendable {
     public enum Kind: String, Sendable { case keyDown, keyUp, flagsChanged, mouseDown, mouseUp, mouseMove, mouseDrag, scroll }
