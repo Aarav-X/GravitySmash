@@ -215,8 +215,10 @@ fn typed(text: String) -> Result<String, String> {
 /// tables differ). One name per key from here on: the backends resolve it,
 /// and `client.state` reports a held key under the name the brain's gate reads.
 /// `backspace` stays a key of its own (the brain's name for it is "delete",
-/// the macOS one): which key the word `delete` is on Windows and Linux is
-/// still being settled (issue #63), and Backspace must not change with it.
+/// the macOS one). On Windows the word `delete` is the forward Delete key, as
+/// in the brain (issue #63); aligning the clients' key maps with that is
+/// left to PR #280. So no name here maps to `delete`: `bksp` stays Backspace
+/// when `delete` changes.
 const KEY_ALIASES: &[(&str, &str)] = &[
     ("command", "cmd"),
     ("meta", "cmd"),
