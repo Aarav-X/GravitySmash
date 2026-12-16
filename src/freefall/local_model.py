@@ -32,9 +32,9 @@ def local_url(value: str) -> str:
         url.scheme not in {"http", "https"}
         or not _is_loopback(url.host)
         or url.userinfo
-        or url.query
-        or url.fragment
-        or url.port == 0
+        or "?" in value
+        or "#" in value
+        or (url.port is not None and not 1 <= url.port <= 65535)
     ):
         raise ValueError("Use a loopback HTTP(S) base URL without credentials, query or fragment")
     if not url.path.strip("/"):
@@ -127,15 +127,26 @@ def profile(cfg: Config) -> str:
         f"provider = {json.dumps(cfg.provider, ensure_ascii=False)}\n"
         'decider = "local"\n'
         'stt = "whisper-local"\n'
-        "dry_run = true\n\n"
+        "dry_run = true\n"
+        # Mirror planner(): otherwise the adapter falls back to OPENAI_COMPATIBLE_API_KEY.
+        "key_envs = {}\n\n"
         "[base_urls]\n"
         f"{server} = {json.dumps(url, ensure_ascii=False)}\n"
     )
 
 
+def _show(text: str) -> None:
+    """Keep a redirected Windows listing readable when a model ID exceeds its code page."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        encoding = sys.stdout.encoding
+        print(text.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
 def select_model(models: list[str]) -> str:
     for index, model in enumerate(models, 1):
-        print(f"  {index}. {model}")
+        _show(f"  {index}. {model}")
     if not models:
         raise ValueError("No models available. Load a model on the server first.")
     try:
@@ -161,7 +172,7 @@ async def run(args: argparse.Namespace) -> int:
             else:
                 print(f"{base} ({len(ids)} models)")
                 for model in ids:
-                    print(f"  {server}:{model}")
+                    _show(f"  {server}:{model}")
             return 0
         print(base)
         model = select_model(ids)
@@ -191,9 +202,9 @@ async def run(args: argparse.Namespace) -> int:
         print(json.dumps({**output, "provider": cfg.provider, "passed": passed}))
     elif passed:
         if args.save:
-            print(f'Saved. Start with freefall serve --config "{args.save}"')
+            _show(f'Saved. Start with freefall serve --config "{args.save}"')
         else:
-            print(profile(cfg), end="")
+            _show(profile(cfg).rstrip())
     else:
         print("Check failed. Confirm that the model accepts images and streams Chat Completions.")
     return 0 if passed else 1

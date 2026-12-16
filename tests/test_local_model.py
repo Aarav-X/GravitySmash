@@ -4,7 +4,7 @@ import asyncio
 import base64
 import json
 import sys
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
 from unittest.mock import Mock
 
 import httpx
@@ -119,6 +119,9 @@ def test_failed_image_check_does_not_save(server, tmp_path, capsys, response, re
         "http://user@localhost",
         "file:///tmp",
         "http://127.0.0.1:0",
+        "http://localhost:65536",
+        "http://localhost/v1?",
+        "http://localhost/v1#",
     ],
 )
 def test_reject_nonlocal_or_ambiguous_urls_before_contact(server, url):
@@ -143,6 +146,28 @@ def test_malformed_catalog_is_an_error(server, payload, capsys):
     server(lambda _: httpx.Response(200, content=json.dumps(payload)))
     assert main(["local-model", "--list"]) == 2
     assert "data list" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("vendor", local_model.SERVERS)
+def test_saved_profile_keeps_keyless_planner_after_reload(vendor, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "test-placeholder")
+    monkeypatch.delenv(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL", raising=False)
+    cfg = local_model.planner(vendor, "http://127.0.0.1:1234/v1", "test:7b")
+    path = tmp_path / "local.toml"
+    path.write_text(local_model.profile(cfg), encoding="utf-8")
+    restored = load_config(path)
+    for selection in (cfg, restored):
+        provider = get_provider(selection.provider, selection)
+        assert "authorization" not in provider.headers()
+
+
+def test_redirected_windows_listing_keeps_rows_after_unicode(server, monkeypatch):
+    server(lambda _: httpx.Response(200, json={"data": [{"id": "模型"}, {"id": "next"}]}))
+    buffer = BytesIO()
+    output = TextIOWrapper(buffer, encoding="cp1252", write_through=True)
+    monkeypatch.setattr(sys, "stdout", output)
+    assert main(["local-model", "--list"]) == 0
+    assert "ollama:next" in buffer.getvalue().decode("cp1252")
 
 
 def test_timeout_stops_a_stalled_stream(monkeypatch):

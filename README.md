@@ -157,7 +157,7 @@ freefall serve --config local.toml
 
 Listing reads the current model IDs. Choosing a model sends two short streaming requests to that server. The first repeats digits and the second reads digits from a generated JPEG. Each check reports its time and result. A mismatch can also mean the model added words to its answer. Use `--json` with `--list` or `--model` for scripts.
 
-The check uses synthetic data and a keyless connection. It opens no desktop capture or input session. Both answers must match to create a new profile. Existing files are preserved. The profile selects the local decider and uses `whisper-local` for optional voice input. Normal Freefall environment overrides apply when loading the file.
+The check uses synthetic data and a keyless connection. It opens no desktop capture or input session. Both answers must match to create a new profile. Existing files are preserved. The profile selects the local decider and uses `whisper-local` for optional voice input. It sets `key_envs = {}` so that reloading the profile keeps the same keyless connection. Normal Freefall environment overrides for the model and server URL still apply.
 
 ### Voice input
 
