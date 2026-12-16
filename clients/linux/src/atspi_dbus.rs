@@ -40,6 +40,43 @@ impl DbusSource {
     /// bus), turning toolkit accessibility on for apps that wait for it.
     /// Called only for Private mode (an element table of the bound target);
     /// full-screen sessions never connect, so they never switch it on.
+    /// Whether the session bus has the accessibility bus launcher, running or
+    /// startable. Neither starts it nor turns accessibility on.
+    pub fn bus_available() -> Result<(), String> {
+        const NAME: &str = "org.a11y.Bus";
+        let session = Connection::session().map_err(e)?;
+        const DBUS: &str = "org.freedesktop.DBus";
+        let running: bool = session
+            .call_method(
+                Some(DBUS),
+                "/org/freedesktop/DBus",
+                Some(DBUS),
+                "NameHasOwner",
+                &(NAME,),
+            )
+            .map_err(e)?
+            .body()
+            .deserialize()
+            .map_err(e)?;
+        let startable: Vec<String> = session
+            .call_method(
+                Some(DBUS),
+                "/org/freedesktop/DBus",
+                Some(DBUS),
+                "ListActivatableNames",
+                &(),
+            )
+            .map_err(e)?
+            .body()
+            .deserialize()
+            .map_err(e)?;
+        if running || startable.iter().any(|n| n == NAME) {
+            Ok(())
+        } else {
+            Err("no AT-SPI bus (install at-spi2-core)".into())
+        }
+    }
+
     pub fn connect() -> Result<DbusSource, String> {
         let session = Connection::session().map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their

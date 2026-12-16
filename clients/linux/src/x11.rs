@@ -78,6 +78,24 @@ impl X11 {
         })
     }
 
+    /// XInput 2: the Esc-twice monitor (`start_monitor`) needs it.
+    pub fn has_xinput2(&self) -> bool {
+        self.conn
+            .xinput_xi_query_version(2, 2)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|v| v.major_version >= 2)
+    }
+
+    /// XTest: drive-mode input (`XTestInput`) needs it.
+    pub fn has_xtest(&self) -> bool {
+        self.conn
+            .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     fn prop32(&self, w: Window, prop: u32, kind: impl Into<u32>, max: u32) -> Vec<u32> {
         self.conn
             .get_property(false, w, prop, kind.into(), 0, max)

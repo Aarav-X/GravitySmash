@@ -33,6 +33,7 @@ pub mod display;
 pub mod frames;
 pub mod input;
 pub mod keysyms;
+pub mod modes;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
@@ -133,6 +134,9 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--check"] {
+        return check();
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -149,6 +153,23 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// `--check`: print which modes this session can run and why the others
+/// can not. Starts no capture, binds no shortcut, turns nothing on.
+pub fn check() -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        for line in modes::report(&linux::facts()) {
+            println!("{line}");
+        }
+        0
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        eprintln!("--check runs on Linux only");
+        1
+    }
 }
 
 /// The Linux backends for this session.
@@ -252,7 +273,7 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
+                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx, !mode.posts_nothing()) {
                     Ok(()) => (Some(monitor), None),
                     Err(err) => (None, Some(err)),
                 };
@@ -268,6 +289,67 @@ mod linux {
                     monitor_error,
                 })
             }
+        }
+    }
+
+    /// What `--check` reports. Only asks: no picker, no stream, no binding.
+    pub fn facts() -> modes::Facts {
+        let server = display::detect(&|k| std::env::var(k).ok());
+        let no_bridge = std::env::var("NO_AT_BRIDGE").is_ok_and(|v| v == "1");
+        let accessibility = atspi_dbus::DbusSource::bus_available().map(|()| modes::accessibility(no_bridge));
+        let all_fail = |why: String| modes::Facts {
+            server,
+            capture: Err(why.clone()),
+            stop: Err(why.clone()),
+            accessibility: accessibility.clone(),
+            drive_input: Err(why),
+        };
+        match server {
+            DisplayServer::None => all_fail(modes::NO_SESSION.into()),
+            DisplayServer::X11 => match x11::X11::connect() {
+                Err(err) => all_fail(format!("can not open the X display: {err}")),
+                Ok(x) => modes::Facts {
+                    server,
+                    capture: Ok("X11 root window".into()),
+                    stop: match x.has_xinput2() {
+                        true => Ok("Esc twice (XInput2)".into()),
+                        false => Err("the X server lacks XInput 2".into()),
+                    },
+                    accessibility,
+                    drive_input: match x.has_xtest() {
+                        true => Ok("XTest".into()),
+                        false => Err("the X server lacks XTest".into()),
+                    },
+                },
+            },
+            DisplayServer::Wayland => match portal_dbus::Portal::connect() {
+                Err(err) => all_fail(format!("can not reach the desktop portal: {err}")),
+                Ok(p) => {
+                    let version = |iface: &str| p.version(&format!("org.freedesktop.portal.{iface}"));
+                    let lacks = |iface: &str| format!("the desktop portal has no {iface} interface");
+                    modes::Facts {
+                        server,
+                        capture: match version("ScreenCast") {
+                            None => Err(lacks("ScreenCast")),
+                            Some(_) if !cfg!(feature = "pipewire") => {
+                                Err("this build has no PipeWire support; rebuild with --features pipewire".into())
+                            }
+                            Some(v) => Ok(format!("ScreenCast portal v{v}, PipeWire")),
+                        },
+                        stop: match version("GlobalShortcuts") {
+                            None => Err(lacks("GlobalShortcuts")),
+                            Some(v) => Ok(format!(
+                                "GlobalShortcuts portal v{v} (an acting run binds the stop shortcut, and asks for one press when the desktop does not report its keys)"
+                            )),
+                        },
+                        accessibility,
+                        drive_input: match version("RemoteDesktop") {
+                            None => Err(lacks("RemoteDesktop")),
+                            Some(v) => Ok(format!("RemoteDesktop portal v{v}")),
+                        },
+                    }
+                }
+            },
         }
     }
 

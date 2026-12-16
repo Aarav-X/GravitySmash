@@ -51,6 +51,17 @@ pub fn is_xtest_device(name: &str) -> bool {
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+/// How long an acting run waits for the press that confirms a stop shortcut
+/// whose keys the compositor did not report.
+pub const CONFIRM_SECONDS: u64 = 30;
+
+/// Asks the user to prove the stop shortcut works before an acting run.
+pub fn confirm_prompt(app_id: &str) -> String {
+    format!(
+        "Your desktop did not say which keys stop Freefall. Press your stop shortcut once now to confirm it \
+         (waiting {CONFIRM_SECONDS} s). Hyprland: bind keys to the global shortcut {app_id}:{STOP_SHORTCUT_ID}."
+    )
+}
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -280,5 +291,6 @@ mod tests {
         assert!(bound_trigger(&[s(STOP_SHORTCUT_ID, "  ")]).is_err());
         assert!(bound_trigger(&[s("other", "Ctrl+Q")]).is_err());
         assert!(bound_trigger(&[]).is_err());
+        assert!(confirm_prompt(DEFAULT_APP_ID).contains("ai.freefall.app:freefall-stop"));
     }
 }
