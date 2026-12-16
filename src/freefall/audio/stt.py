@@ -402,7 +402,7 @@ def voice_stays_local(config: Config) -> bool:
 
     Live mode streams the microphone to its model and is refused in that case.
     """
-    return split_spec(config.stt)[0] in {LOCAL_VENDOR, "gigaam"} or is_local(config.stt)
+    return split_spec(config.stt)[0] in {LOCAL_VENDOR, "gigaam", "gigaam-gguf"} or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -420,6 +420,10 @@ def make_stt(spec: str, config: Config) -> STT:
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "gigaam-gguf":
+        from .dev_speech import DevSpeech
+
+        return DevSpeech(model)
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
