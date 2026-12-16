@@ -8,6 +8,7 @@ arrow polygon: (128,52) (176,140) (140,132) (128,204) (116,132) (80,140).
 Drawn at 4x and reduced for smooth edges. The same drawing as the SVG; if the SVG
 changes, change the numbers here (a test in make-icons.py --check compares them).
 """
+
 import re
 import sys
 from pathlib import Path
@@ -48,7 +49,7 @@ def main() -> int:
     if "--check" in sys.argv:
         return 0
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, size in [("32x32.png", 32), ("128x128.png", 128), ("128x128@2x.png", 256), ("icon.png", 512)]:
+    for name, size in [("32x32.png", 32), ("128x128.png", 128), ("256x256.png", 256), ("icon.png", 512)]:
         render(size).save(OUT / name)
     ico = render(256)
     ico.save(OUT / "icon.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])

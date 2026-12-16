@@ -13,7 +13,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-APP_BIN=${1:-$ROOT/clients/target/debug/freefall-app}
+APP_BIN=${1:-$ROOT/clients/app/shell/target/debug/freefall-app}
 PY=${FREEFALL_PYTHON:?set FREEFALL_PYTHON to a Python with the brain installed}
 mkdir -p "$ROOT/.scratch"
 SCRATCH=$(mktemp -d "$ROOT/.scratch/app-smoke.XXXXXXXX")

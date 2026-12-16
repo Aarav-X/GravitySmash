@@ -5,7 +5,11 @@ Reads the owner token from FREEFALL_OWNER_TOKEN, prints `PORT <n>`, serves on
 loopback until stdin closes. Uses `freefall.server.owner_proof` from the brain
 package (the brain's venv has it), so the HMAC is the brain's own.
 """
-import asyncio, json, os, sys
+
+import asyncio
+import json
+import os
+import sys
 from websockets.asyncio.server import serve
 from freefall.server import OWNER_APP_ROLE, OWNER_BRAIN_ROLE, owner_proof
 
@@ -31,12 +35,25 @@ async def h(ws):
                     return
                 drive = d.get("mode") == "drive" and d.get("drive_consent") is True
                 ws.drive = drive
-                await ws.send(env("session.created", {"session": "s1", "brain": "stub", "owner_proof": owner_proof(TOKEN, OWNER_BRAIN_ROLE, nonce)}))
+                await ws.send(
+                    env(
+                        "session.created",
+                        {"session": "s1", "brain": "stub", "owner_proof": owner_proof(TOKEN, OWNER_BRAIN_ROLE, nonce)},
+                    )
+                )
             elif t["type"] == "input.text.append":
                 mode = "drive" if getattr(ws, "drive", False) else "dry-run"
-                await ws.send(env("computer.commands", {"cmds": [
-                    {"cmd_id": "c1", "line": "click 100 100", "frame_seq": 1, "mode": mode},
-                    {"cmd_id": "c2", "line": "press escape", "frame_seq": 1, "mode": mode}]}))
+                await ws.send(
+                    env(
+                        "computer.commands",
+                        {
+                            "cmds": [
+                                {"cmd_id": "c1", "line": "click 100 100", "frame_seq": 1, "mode": mode},
+                                {"cmd_id": "c2", "line": "press escape", "frame_seq": 1, "mode": mode},
+                            ]
+                        },
+                    )
+                )
                 await asyncio.sleep(0.5)
                 await ws.send(env("task.updated", {"task_id": 1, "state": "done", "title": "click"}))
     except Exception:

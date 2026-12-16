@@ -47,8 +47,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: clients/app/ui/package-lock.json
+          package-manager-cache: false
       - name: System packages (Tauri, virtual display, accessibility bus, GTK fixture)
         run: |
           # Nothing comes from the runner's preinstalled packages.microsoft.com
@@ -66,6 +65,9 @@ jobs:
         run: |
           cargo fmt --manifest-path clients/Cargo.toml --all -- --check
           cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
+          # The shell is its own workspace (system webview libraries, own Cargo.lock).
+          cargo fmt --manifest-path clients/app/shell/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path clients/app/shell/Cargo.toml --all-targets -- -D warnings
       - name: UI type check and production build
         working-directory: clients/app/ui
         run: |
@@ -83,8 +85,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: clients/app/ui/package-lock.json
+          package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
@@ -155,8 +156,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: clients/app/ui/package-lock.json
+          package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
@@ -183,7 +183,7 @@ jobs:
         run: |
           npm --prefix clients/app/ui ci --ignore-scripts
           npm --prefix clients/app/ui run build
-          cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app --features custom-protocol
+          cargo build --locked --manifest-path clients/app/shell/Cargo.toml --features custom-protocol
       - name: The app under Xvfb with the fake brain (window, CSP, quit)
         run: clients/app/scripts/smoke-linux.sh
 
@@ -199,8 +199,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: clients/app/ui/package-lock.json
+          package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"

@@ -6,10 +6,7 @@
 # fixed with its checksum in Cargo.lock. Build with `--locked`.
 [workspace]
 resolver = "3"
-members = ["protocol", "core", "windows", "linux", "brain/pycompat", "brain/gate", "brain/lines", "app/core", "app/shell"]
-# The Tauri shell (app/shell) needs the system webview libraries (README in
-# app/), so plain `cargo test` skips it; build it with `-p freefall-app`.
-default-members = ["protocol", "core", "windows", "linux", "brain/pycompat", "brain/gate", "brain/lines", "app/core"]
+members = ["protocol", "core", "windows", "linux", "brain/pycompat", "brain/gate", "brain/lines", "app/core"]
 
 [workspace.package]
 version = "0.2.0"

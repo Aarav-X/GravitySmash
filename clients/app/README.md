@@ -43,8 +43,8 @@ FREEFALL_PYTHON=$PWD/.venv/bin/python cargo test --locked --manifest-path client
 cd clients/app/ui && npm ci && npm test && npm run build
 # Shell (needs the system libraries below)
 cd clients/app/ui && npm ci && npm run build
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
-cargo run --locked --manifest-path clients/Cargo.toml -p freefall-app -- --fake    # fake backends, in-memory keys
+cargo build --locked --manifest-path clients/app/shell/Cargo.toml --features custom-protocol
+cargo run --locked --manifest-path clients/app/shell/Cargo.toml --features custom-protocol -- --fake    # fake backends, in-memory keys
 ```
 
 `FREEFALL_PYTHON` must be a Python with the brain installed; without it the integration tests print a skip
@@ -56,8 +56,8 @@ Linux system libraries for the shell (Ubuntu 24.04; needs sudo, not run by the b
 sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
 
-Windows needs the WebView2 runtime (present on Windows 11). The shell is not a default workspace member, so
-`cargo test` without `-p freefall-app` does not need these libraries.
+Windows needs the WebView2 runtime (present on Windows 11). The shell is its own Cargo workspace (`clients/app/shell`, with its own `Cargo.lock`), outside `clients/Cargo.toml`, so
+`make ci-rust` and `cargo test` in `clients/` do not need these libraries or a Windows resource compiler.
 
 ## Phase 2: overlay, draw layer, confirm pill, Private mode
 
@@ -192,7 +192,7 @@ has run on GitHub. Tauri's own bundler downloads its tools (WiX, NSIS, linuxdepl
 | Tray icon | created without error; not seen (no tray host under Xvfb) |
 | Transparency of the overlay | not verifiable under Xvfb; the opaque overlay also hides the popover there |
 | Wayland: the global shortcut is unavailable by design; screen portal paths | not run |
-| Windows (`OsFactory`, cpal, tts, registry autostart, app list, tray, overlay) | `cargo check` for `x86_64-pc-windows-msvc` of `freefall-app-core` passes; the shell cannot be checked from Linux (its Windows resource build needs `llvm-rc`); nothing has run on Windows |
+| Windows (`OsFactory`, cpal, tts, registry autostart, app list, tray, overlay) | `cargo check` for `x86_64-pc-windows-msvc` of `freefall-app-core` passes; the shell cannot be checked from Linux (tauri-build compiles Windows resources and needs `llvm-rc`); nothing has run on Windows |
 | macOS | the shell builds only the fake backends there; the Swift app remains the macOS app; nothing run |
 | Real Linux backends through the UI (X11 capture, Esc-twice monitor) | compiled, not exercised from the UI |
 
@@ -216,5 +216,5 @@ Try the overlay by hand: `python clients/app/scripts/scripted_brain.py` (prints 
   running Secret Service (GNOME Keyring or KWallet). Without one the key panel shows the error and the
   brain starts without keys.
 - Icons are placeholders; no icns (macOS bundling), no signing.
-- npm audit lists moderate findings in test-only tooling (`@vue/test-utils` -> `js-beautify` -> `glob`,
-  `minimatch`); none ships in the app. `typescript` is 5.9.3 because `vue-tsc` 3.4.2 does not run on TypeScript 7.
+- `npm audit` is clean because package.json overrides `glob` and `minimatch` (test tooling under `@vue/test-utils`)
+  to patched exact versions. `typescript` is 5.9.3 because `vue-tsc` 3.4.2 does not run on TypeScript 7.
