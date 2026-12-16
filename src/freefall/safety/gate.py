@@ -234,8 +234,11 @@ _WIN_SHELL = (
 # cmd.exe runs the command after `for ... do` and after `if ...`, so the
 # command word is not immediately after /c.
 _WIN_CMD_FLOW = (
-    rf"(?:{_WIN_SHELL})"
     r"(?:(?:for\b[^;&|\r\n]*?\bdo\b|if\b[^;&|\r\n]*?))\s*+"
+)
+# The same two keywords work typed straight at a cmd prompt, without `cmd /c`.
+_WIN_CMD_PROMPT_FLOW = (
+    r"(?:^|[;&|({'\"\r\n])\s*+" + _WIN_CMD_FLOW
 )
 # Start-Process (also saps and start) starts the program named after it.
 _WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
@@ -255,7 +258,7 @@ _DEFENDER_OFF = (
     r"(?:d\w*+|exclusion\w*+)"
 )
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_CMD_FLOW}|{_WIN_SHELL}|{_WIN_START})\s*+"""
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_CMD_PROMPT_FLOW}|(?:{_WIN_SHELL}){_WIN_CMD_FLOW}|{_WIN_SHELL}|{_WIN_START})\s*+"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
