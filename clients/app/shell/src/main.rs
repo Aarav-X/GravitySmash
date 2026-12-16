@@ -446,9 +446,18 @@ fn main() {
             // The popover hides when it loses focus or is closed; only Quit exits.
             if let Some(w) = tauri_app.get_webview_window(POPOVER) {
                 let hide = w.clone();
+                let blur_handle = handle.clone();
                 w.on_window_event(move |e| match e {
                     WindowEvent::Focused(false) => {
-                        let _ = hide.hide();
+                        // The first-run guide stays open while it is being used.
+                        let onboarded = blur_handle
+                            .try_state::<Arc<App>>()
+                            .map(|a| a.settings.get().onboarded)
+                            .unwrap_or(true);
+                        // FREEFALL_KEEP_POPOVER=1 keeps it open for screenshots and tests.
+                        if onboarded && std::env::var_os("FREEFALL_KEEP_POPOVER").is_none() {
+                            let _ = hide.hide();
+                        }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();

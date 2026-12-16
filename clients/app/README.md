@@ -1,4 +1,4 @@
-# Freefall desktop app (Windows and Linux), Phases 1 and 2
+# Freefall desktop app (Windows and Linux), Phases 1 to 4
 
 Tauri 2 shell around the existing Rust client core. Phase 1 of `XPLAT-ROADMAP.md`.
 The Swift app in `app/` (repo root) stays the macOS app; the brain is unchanged.
@@ -85,21 +85,70 @@ headless binaries set none of it and behave as before.
 - Not done: companion that follows the pointer, draw layer per display (primary monitor only), HiDPI scaling
   of drawings beyond the core's points, password-field masking of drawings, `draw.event`.
 
+## Phase 3: voice
+
+- Push to talk: the popover's Talk button (hold) and a global shortcut (default Ctrl+Space; Ctrl+Shift+Space
+  when several keyboard layouts are set, read from `setxkbmap` on Linux). The shortcut is registered from Rust
+  with `tauri-plugin-global-shortcut` (press and release); no webview can register or listen to shortcuts.
+  Recorder in Settings; the backend validates it (one key, at least one modifier, no system combinations).
+- Wayland: no global shortcut. The UI says so and the Talk button is the way to talk. The GlobalShortcuts
+  portal is not used yet.
+- Microphone behind a `Microphone` trait: a fake, a synthetic tone (`--fake`), `pw-record`/`arecord` on
+  Linux (already 24 kHz mono PCM16), cpal (WASAPI) on Windows. It is opened on press and closed on release, and
+  let go after 60 s if the release is lost. Audio goes out as `audio_in` media frames (header `>BdI`, PCM16
+  little endian, 40 ms chunks) and `input.audio.end`, as `Audio.swift` and the brain's `media()` expect. The
+  brain transcribes it, names the task, and runs it; "No speech heard" and busy errors end the voice task.
+- Spoken replies, off by default, behind a `Speaker` trait: `spd-say` on Linux (text passed after `--`),
+  WinRT through the `tts` crate on Windows. Stopped by Esc twice, Stop and the talk key.
+- Speech to text settings: the brain's default, an on-device model, or a Whisper server on 127.0.0.1;
+  a language code; the on-device model list, download with progress and cancel, and remove, through the
+  brain's own `freefall speech-model` command. Changing these restarts the brain this app started.
+- Deviation from the plan: the `cpal` and `tts` crates are used on Windows only. On Linux they need the
+  ALSA and speech-dispatcher development headers at build time (not installable here without sudo), so Linux
+  drives `pw-record`/`arecord` and `spd-say` instead.
+
+## Phase 4: onboarding and settings
+
+- Onboarding, ported from `Onboarding.swift` as a tested state machine: Agent, What is sent, Permissions,
+  Voice, Practice, Done (upstream has the first five; Done is added as the sixth page). The disclosure and the
+  permissions page cannot be skipped; nothing is sent before the disclosure covers everyone who would receive
+  data (the backend refuses requests and the talk key until then, and the UI opens "What is sent"). The page
+  left on is saved and resumes. A permissions page that is all in order is passed over.
+- Agent page: provider cards, key paste into the credential store (never shown again), "Use my ChatGPT plan"
+  (runs `codex login status` from trusted folders only and keeps one category), the Demo model (dry run or
+  Guide only), and a practice dry run on the Practice page.
+- Permissions per OS: Linux checks the display, the portal (Wayland), AT-SPI, a tray host and a recorder;
+  Windows has nothing to grant except the microphone and says the elevated-window Esc limit.
+- Settings: models, voice, brain (start automatically), privacy (per-app notes through the brain's
+  `notes --json`, clear history, What is sent), general (language override, launch at login by XDG autostart
+  entry or the per-user Run key, daily update check and Check now through `update check --json`, run the guide
+  again). Settings are validated JSON in the app config folder, owner-only.
+- History: tasks with their result lines (the task book), search, grouped by day, Run again, Clear. Kept on
+  this computer only (JSON, owner-only).
+- Not done: update download and install (only the check), HiDPI or multi-monitor tuning, per-step timing clocks
+  in History, the Live model option.
+
 ## Status
 
 | Part | State |
 |---|---|
-| `freefall-client-core`: new draw, UI-event and confirmation tests, all existing tests | ran and passed on Linux |
-| `freefall-app-core`: unit tests, integration tests against the real brain (fake model) and a scripted brain | ran and passed on Linux |
-| UI: Vitest (37 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
-| Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay with drawings, pill, Now and Esc, click-through, auto-hide | ran; screenshots in the session notes. Tray: the tray is created without error, but no tray host runs under Xvfb, so the icon was not seen |
-| Transparency | not verifiable under Xvfb (no compositor, the overlay shows black); needs a real desktop |
-| Windows (`OsFactory`, app list, keyring, tray, overlay) | `cargo check` for `x86_64-pc-windows-msvc` of `freefall-app-core` passes (includes the Windows factory and app list); the shell cannot be checked from Linux (its Windows resource build needs `llvm-rc`); nothing has run on Windows |
+| `freefall-client-core` incl. draw, UI events, confirmations, audio | ran and passed on Linux |
+| `freefall-app-core`: 90 unit tests, 11 integration tests against the real brain (fake model), a scripted brain and its own tools | ran and passed on Linux |
+| UI: Vitest (68 tests, both languages), `vue-tsc`, `vite build` | ran and passed |
+| Tauri shell on Linux under Xvfb (no window manager, no compositor): popover, IPC, CSP, capabilities, overlay, pill, onboarding walk-through with the Demo model, history, settings, speech-model list from the real brain, shortcut recorder, Talk button and Ctrl+Space (tone microphone) through the real brain to a finished task | ran; screenshots in the session notes |
+| Real microphone capture (`pw-record`) | the program path is tested with a stand-in; the real microphone was not used in tests |
+| Spoken replies with a real speech engine | not run (a fake speaker and a script stand-in were tested) |
+| Tray icon | created without error; not seen (no tray host under Xvfb) |
+| Transparency of the overlay | not verifiable under Xvfb; the opaque overlay also hides the popover there |
+| Wayland: the global shortcut is unavailable by design; screen portal paths | not run |
+| Windows (`OsFactory`, cpal, tts, registry autostart, app list, tray, overlay) | `cargo check` for `x86_64-pc-windows-msvc` of `freefall-app-core` passes; the shell cannot be checked from Linux (its Windows resource build needs `llvm-rc`); nothing has run on Windows |
 | macOS | the shell builds only the fake backends there; the Swift app remains the macOS app; nothing run |
 | Real Linux backends through the UI (X11 capture, Esc-twice monitor) | compiled, not exercised from the UI |
 
 Under Xvfb set `GDK_BACKEND=x11 GIO_USE_PORTAL=0 GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1`
 and do not start the app inside `dbus-run-session` (the portal activation blocks window creation there).
+`FREEFALL_KEEP_POPOVER=1` keeps the popover open when it loses focus (screenshots, tests).
+`FREEFALL_BRAIN_PYTHON` points at a Python with the brain (a venv) for a development brain and the brain tools.
 Try the overlay by hand: `python clients/app/scripts/scripted_brain.py` (prints a port), then
 `FREEFALL_BRAIN_URL=ws://127.0.0.1:PORT/v1/session freefall-app --fake` and ask for anything.
 
@@ -107,7 +156,8 @@ Try the overlay by hand: `python clients/app/scripts/scripted_brain.py` (prints 
 
 - Add `--features custom-protocol` when building the shell by hand to embed the UI (`tauri build` does it).
 - Drive mode is refused by the bridge (and locked in the UI) until the consent flow exists (roadmap phase 5).
-- No push-to-talk, onboarding, settings, history, auto-update (later phases).
+- No auto-update install, signing or packaging yet (later phases).
+- `--fake` ignores the OS credential store, settings file and history file (everything is in memory).
 - GNOME needs the AppIndicator extension for a tray icon; Wayland has no free-positioned popover, so the
   popover opens where the compositor puts it.
 - The popover hides on focus loss and close; only the tray Quit exits.
