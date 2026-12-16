@@ -10,6 +10,8 @@ and answers all three the way a shell program should.
 
 from __future__ import annotations
 
+import asyncio
+import io
 import os
 import subprocess
 import sys
@@ -76,3 +78,51 @@ def test_the_pipe_case_really_writes_more_than_a_pipe_holds():
     done = run_cli("--help")
     assert done.returncode == 0
     assert len(done.stdout) > 512
+
+
+def test_the_brain_log_survives_a_code_page_that_cannot_encode_the_line(monkeypatch):
+    """The app starts the brain as `-m freefall.cli serve`, so the brain prints
+    through the same entry point. A log line carrying text the console cannot
+    encode used to end the run with a UnicodeEncodeError instead of logging it.
+    """
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.decide.fake import FakeDecider
+    from freefall.providers.fake import FakeProvider
+    from freefall.safety.gate import SafetyGate
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import DisplayGeometry, Frame
+
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", console)
+    monkeypatch.setattr(sys, "stderr", console)
+    if hasattr(cli, "_prepare_output"):
+        cli._prepare_output()  # the same preparation the entry point does for the brain
+
+    clock = SessionClock()
+    ring = FrameRing()
+    ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0)))
+    killswitch = KillSwitch()
+    brain = Brain(
+        provider=FakeProvider(script='say "\U0001fae5 ready"\ndone "ok"\n', chunk=5),
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        ring=ring,
+        executor=Executor(DryRunBackend(), clock, killswitch),
+        gate=SafetyGate(FakeDecider({"risk": 0})),
+        clock=clock,
+        killswitch=killswitch,
+        config=BrainConfig(max_turns=2),
+        printer=print,
+    )
+    asyncio.run(brain.run("t"))
+
+    logged = raw.getvalue().decode("cp1252")
+    # Unprepared, the print raised inside the brain's turn and the run logged
+    # "provider error: UnicodeEncodeError", losing the line it was printing.
+    assert "provider error" not in logged
+    assert 'say: "' in logged  # the line was logged
+    assert "\\U0001fae5" in logged  # escaped, not dropped
