@@ -347,7 +347,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
-**Doubao in mainland China.** Choose **Doubao** under Configure manually during setup or in Settings > Models. Setup checks the key against the [Beijing model list](https://docs.volcengine.com/docs/ark/models-api?lang=en) without sending a prompt. Use a Beijing Ark key with access to [Seed 2.2 Turbo](https://console.volcengine.com/ark/region:cn-beijing/model/detail?name=doubao-seed-2-2-turbo). Ark receives screenshots and task context. With an Ark key and no OpenAI key, the app and `freefall serve` also send push-to-talk recordings to the selected Ark model when `stt` equals the default `openai:gpt-4o-mini-transcribe`. Local Whisper and other `stt` values stay unchanged. The [Ark Responses API](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh) takes audio clips and returns text. Live voice uses a separate backend.
+**Doubao in mainland China.** Choose **Doubao** under Configure manually during setup or in Settings > Models. By default, setup checks the key against the [Beijing model list](https://docs.volcengine.com/docs/ark/models-api?lang=en) without sending a prompt. If you set a custom Ark base URL, the check follows the same gateway settings as the planner. Use a Beijing Ark key with access to [Seed 2.2 Turbo](https://console.volcengine.com/ark/region:cn-beijing/model/detail?name=doubao-seed-2-2-turbo). Ark receives screenshots and task context. With an Ark key and no OpenAI key, the app and `freefall serve` also send push-to-talk recordings to the selected Ark model when `stt` equals the default `openai:gpt-4o-mini-transcribe`. Local Whisper and other `stt` values stay unchanged. The [Ark Responses API](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh) takes audio clips and returns text. Live voice uses a separate backend.
 
 For the CLI, set `ARK_API_KEY` in your shell and try a dry run on a non-sensitive screen. To send microphone audio to Ark, replace `--text ...` with `--stt "$model" --voice`. The CLI can send partial clips as you speak.
 
@@ -356,7 +356,7 @@ model=ark:doubao-seed-2-2-turbo-261215
 freefall run --dry-run --provider "$model" --decider "structured:$model" --text "Locate the search box"
 ```
 
-Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
+Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
@@ -413,6 +413,7 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
+open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
@@ -428,6 +429,8 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
+| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain and opens it in the default browser. Private mode requires the shared browser. |
+| open mailto:hello@example.com?subject=Hello%20there | Start a draft in the default mail app. Only `subject` and `body` are supported. Private mode refuses mail drafts. |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 
 Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
