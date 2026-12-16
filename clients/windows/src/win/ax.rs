@@ -13,6 +13,8 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
+use std::time::Duration;
+
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
@@ -29,6 +31,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::BSTR;
 
 use super::probe;
+use crate::background;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -254,6 +257,30 @@ impl Accessibility for WinAx {
             }
         }
         .map_err(err("act"))?;
+        if let (AxAction::Insert(inserted), UiaAct::SetValue(_), Some(before_val)) = (action, &act, current)
+            && !e.is_password
+            && !inserted.is_empty()
+            && !inserted.chars().any(char::is_control)
+        {
+            let before = background::FieldSnapshot {
+                text: before_val,
+                selection: None,
+            };
+            background::verify_typed(
+                &before,
+                inserted,
+                &mut || {
+                    // SAFETY: ValuePattern readback on the already-verified non-password element.
+                    unsafe {
+                        live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                            .and_then(|p| p.CurrentValue())
+                            .ok()
+                            .map(|v| v.to_string())
+                    }
+                },
+                &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
+            )?;
+        }
         Ok(act.via())
     }
 }

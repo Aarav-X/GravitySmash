@@ -13,6 +13,16 @@ use freefall_client_core::lines::Button;
 use freefall_client_core::plan::PlannedEvent;
 
 use crate::keys::{self, Vk};
+use crate::uia::control;
+
+/// Longest field or document read back through UI Automation after background
+/// typing (#1155). Larger documents skip readback rather than copying megabytes
+/// across COM or false-failing past the truncation point.
+pub const MAX_READBACK_CHARS: usize = 65_536;
+/// How long background typing waits for the target control's UIA text to
+/// settle after posting messages, and the poll step within that window.
+pub const READBACK_WAIT_MS: u64 = 300;
+pub const READBACK_STEP_MS: u64 = 25;
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -162,6 +172,191 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
     (((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize
 }
 
+/// The target control's text before background typing (#1155), read only when
+/// UI Automation exposes a non-password text control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSnapshot {
+    pub text: String,
+    /// Selected text before typing when UIA TextPattern reports one selection
+    /// range (`Some("")` = caret with no selection, `None` = unknown, as on
+    /// ValuePattern-only controls).
+    pub selection: Option<String>,
+}
+
+/// Control types whose text can be read back to verify background typing:
+/// plain edits, editable combo boxes and documents (such as Windows 11 Notepad).
+pub fn reads_back_control(control_type: i32) -> bool {
+    matches!(control_type, control::EDIT | control::COMBO_BOX | control::DOCUMENT)
+}
+
+/// True when the planned batch contains any non-empty `Unicode` text typing.
+pub fn has_unicode_text(events: &[PlannedEvent]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, PlannedEvent::Unicode { text } if !text.is_empty()))
+}
+
+/// The literal text a background typing batch is expected to insert when
+/// readback applies, or `None` to skip verification. Skips mixed pointer/key
+/// batches (which can move focus or edit selection), control characters
+/// (`\n`, `\r`, `\t`, etc. can submit a form or move focus), and strings past
+/// `MAX_READBACK_CHARS`.
+pub fn readback_target(events: &[PlannedEvent]) -> Option<String> {
+    let mut expected = String::new();
+    for e in events {
+        match e {
+            PlannedEvent::Unicode { text } => expected.push_str(text),
+            PlannedEvent::Sleep { .. } => {}
+            _ => return None,
+        }
+    }
+    if expected.is_empty() || expected.chars().any(char::is_control) || expected.chars().count() > MAX_READBACK_CHARS {
+        return None;
+    }
+    Some(expected)
+}
+
+pub fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// True when `before` and `after` represent the same text (after normalizing
+/// Windows CR/CRLF line endings), used to decide whether `WM_CHAR` left a
+/// field untouched before attempting a safe `ValuePattern::SetValue` fallback.
+pub fn is_unchanged(before: &str, after: &str) -> bool {
+    normalize_newlines(before) == normalize_newlines(after)
+}
+
+fn common_prefix_bytes(a: &str, b: &str) -> usize {
+    let mut n = 0;
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        if ca != cb {
+            break;
+        }
+        n += ca.len_utf8();
+    }
+    n
+}
+
+fn common_suffix_bytes(a: &str, b: &str) -> usize {
+    let mut n = 0;
+    for (ca, cb) in a.chars().rev().zip(b.chars().rev()) {
+        if ca != cb {
+            break;
+        }
+        n += ca.len_utf8();
+    }
+    n
+}
+
+/// Whether `after` equals `before` with `expected` inserted at the caret (or
+/// replacing the pre-existing selection). Catches silent `PostMessageW` drops
+/// when a control ignores background `WM_CHAR` (#1155).
+pub fn typed_text_arrived(before: &FieldSnapshot, after: &str, expected: &str) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    let before_text = normalize_newlines(&before.text);
+    let after_text = normalize_newlines(after);
+    let p = common_prefix_bytes(&before_text, &after_text);
+    let s = common_suffix_bytes(&before_text, &after_text);
+
+    let (deleted, required_sel) = match before.selection.as_deref() {
+        Some(raw_sel) => {
+            let sel = normalize_newlines(raw_sel);
+            if after_text.len() + sel.len() != before_text.len() + expected.len() {
+                return false;
+            }
+            (sel.len(), Some(sel))
+        }
+        None => {
+            if after_text == before_text
+                || after_text.len() < expected.len()
+                || after_text.len() > before_text.len() + expected.len()
+            {
+                return false;
+            }
+            (before_text.len() + expected.len() - after_text.len(), None)
+        }
+    };
+
+    let lo = before_text.len().saturating_sub(s + deleted);
+    let hi = p
+        .min(before_text.len().saturating_sub(deleted))
+        .min(after_text.len().saturating_sub(expected.len()));
+    let mut pos = lo;
+    while pos <= hi {
+        let Some(rel) = after_text[pos..hi + expected.len()].find(expected) else {
+            return false;
+        };
+        let i = pos + rel;
+        let ok = after_text.is_char_boundary(i)
+            && after_text.is_char_boundary(i + expected.len())
+            && match required_sel.as_deref() {
+                Some("") => before_text.is_char_boundary(i),
+                Some(sel) => before_text.get(i..i + sel.len()) == Some(sel),
+                None => before_text.is_char_boundary(i) && before_text.is_char_boundary(i + deleted),
+            };
+        if ok {
+            return true;
+        }
+        let step = after_text[i..].chars().next().map_or(1, char::len_utf8);
+        pos = i + step;
+    }
+    false
+}
+
+/// Poll the target control's text after background typing until `expected` has
+/// arrived or `READBACK_WAIT_MS` passes (#1155). Returns `Ok(())` immediately
+/// when `read_after` yields `None` (the control is a password field, disappeared,
+/// or UIA cannot inspect it). Error messages never include field or typed text.
+pub fn verify_typed(
+    before: &FieldSnapshot,
+    expected: &str,
+    read_after: &mut dyn FnMut() -> Option<String>,
+    sleep: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    let mut waited = 0u64;
+    loop {
+        let Some(after) = read_after() else {
+            return Ok(());
+        };
+        if typed_text_arrived(before, &after, expected) {
+            return Ok(());
+        }
+        if waited >= READBACK_WAIT_MS {
+            return Err("type_not_delivered: typed text did not arrive in the target control".into());
+        }
+        let step = READBACK_STEP_MS.min(READBACK_WAIT_MS - waited);
+        sleep(step);
+        waited += step;
+    }
+}
+
+/// Build the full value for a `ValuePattern::SetValue` fallback when background
+/// `WM_CHAR` left the control completely unchanged (#1155). Allowed only when
+/// the field is empty or `TextPattern` verified an empty selection at the end
+/// of the document, so existing text is never overwritten or shifted.
+pub fn value_fallback_text(
+    current_value: &str,
+    expected: &str,
+    caret_at_end: bool,
+    strip_trailing_cr: bool,
+) -> Option<String> {
+    let base = if strip_trailing_cr {
+        current_value.strip_suffix('\r').unwrap_or(current_value)
+    } else {
+        current_value
+    };
+    if base.is_empty() {
+        return Some(expected.to_string());
+    }
+    if caret_at_end {
+        return Some(format!("{base}{expected}"));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +493,94 @@ mod tests {
                 Msg::Char { unit: b'c' as u16 },
             ]
         );
+    }
+
+    #[test]
+    fn readback_target_filters_pure_text_batches() {
+        assert_eq!(
+            readback_target(&[PlannedEvent::Unicode { text: "Hello".into() }]).as_deref(),
+            Some("Hello")
+        );
+        assert_eq!(
+            readback_target(&[
+                PlannedEvent::Unicode { text: "ab".into() },
+                PlannedEvent::Sleep { ms: 5 },
+                PlannedEvent::Unicode { text: "cd".into() },
+            ])
+            .as_deref(),
+            Some("abcd")
+        );
+        assert!(has_unicode_text(&[PlannedEvent::Unicode { text: "hi\n".into() }]));
+        assert!(!has_unicode_text(&[PlannedEvent::KeyDown { key: "a".into() }]));
+        assert_eq!(readback_target(&[PlannedEvent::Unicode { text: "hi\n".into() }]), None);
+        assert_eq!(
+            readback_target(&[
+                PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
+                PlannedEvent::Unicode { text: "hi".into() },
+            ]),
+            None
+        );
+        assert_eq!(
+            readback_target(&[PlannedEvent::Unicode {
+                text: "x".repeat(MAX_READBACK_CHARS + 1),
+            }]),
+            None
+        );
+        assert!(reads_back_control(control::EDIT));
+        assert!(reads_back_control(control::COMBO_BOX));
+        assert!(reads_back_control(control::DOCUMENT));
+        assert!(!reads_back_control(control::WINDOW));
+    }
+
+    #[test]
+    fn typed_text_arrived_and_verify_typed_catch_silent_drops() {
+        let snap = |text: &str, sel: Option<&str>| FieldSnapshot {
+            text: text.into(),
+            selection: sel.map(str::to_string),
+        };
+        assert!(typed_text_arrived(&snap("", Some("")), "Hello", "Hello"));
+        assert!(typed_text_arrived(&snap("\r", Some("")), "Hello\r", "Hello"));
+        assert!(typed_text_arrived(&snap("ab", Some("")), "a😀b", "😀"));
+        assert!(typed_text_arrived(&snap("abcdef", Some("cd")), "abXYef", "XY"));
+        assert!(!typed_text_arrived(&snap("\r", Some("")), "\r", "Hello"));
+        assert!(!typed_text_arrived(&snap("", None), "", "Hello"));
+        assert!(!typed_text_arrived(&snap("Hello", None), "Hello", "Hello"));
+
+        let mut sleeps = Vec::new();
+        let err = verify_typed(&snap("", None), "secret-text", &mut || Some("".into()), &mut |ms| {
+            sleeps.push(ms)
+        })
+        .unwrap_err();
+        assert_eq!(sleeps.iter().sum::<u64>(), READBACK_WAIT_MS);
+        assert!(err.starts_with("type_not_delivered: "), "{err}");
+        assert!(!err.contains("secret-text"), "never leak typed text: {err}");
+
+        let mut polls = vec![Some("".into()), Some("Hello".into())].into_iter();
+        let mut sleeps = Vec::new();
+        assert!(
+            verify_typed(&snap("", None), "Hello", &mut || polls.next().flatten(), &mut |ms| {
+                sleeps.push(ms)
+            })
+            .is_ok()
+        );
+        assert_eq!(sleeps, vec![READBACK_STEP_MS]);
+
+        // Unreadable control (e.g. password field skipped): does not false-fail.
+        assert!(verify_typed(&snap("", None), "Hello", &mut || None, &mut |_| {}).is_ok());
+    }
+
+    #[test]
+    fn value_fallback_text_never_clobbers_middle_edits() {
+        assert_eq!(value_fallback_text("", "Hello", false, false).as_deref(), Some("Hello"));
+        assert_eq!(value_fallback_text("\r", "Hello", true, true).as_deref(), Some("Hello"));
+        assert_eq!(
+            value_fallback_text("abc\r", "Hello", true, true).as_deref(),
+            Some("abcHello")
+        );
+        assert_eq!(
+            value_fallback_text("abc\r\n", "Hello", true, false).as_deref(),
+            Some("abc\r\nHello")
+        );
+        assert_eq!(value_fallback_text("abc", "Hello", false, false), None);
     }
 }
