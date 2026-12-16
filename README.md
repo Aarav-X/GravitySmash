@@ -478,6 +478,20 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
+**My Ollama-compatible endpoint requires a Bearer key.** If you use an authenticated gateway with the `ollama:<model>` provider, set its URL and the name of its key environment variable in the brain's config (`~/.config/freefall/config.toml`):
+
+```toml
+[base_urls]
+ollama = "http://127.0.0.1:12345/v1"
+
+[keys]
+ollama = "OLLAMA_API_KEY"
+```
+
+Replace the example URL with your gateway URL. Set the key in the environment of the process that starts the brain. The TOML value is the variable name. This lets `openai-compatible:<model>` use its own `OPENAI_COMPATIBLE_API_KEY`. For a gateway on another host, use HTTPS.
+
+If you already store the key for this Ollama gateway in `OPENAI_COMPATIBLE_API_KEY`, you can use `ollama = "OPENAI_COMPATIBLE_API_KEY"` under `[keys]`.
+
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.

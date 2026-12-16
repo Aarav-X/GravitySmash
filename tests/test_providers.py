@@ -182,6 +182,25 @@ def test_registry_and_config(monkeypatch, tmp_path):
     assert load_config(toml).max_turns == 4
 
 
+def test_ollama_gateway_uses_a_separate_key_env(mock, monkeypatch, tmp_path):
+    seen = mock(lambda _: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    monkeypatch.setenv("OLLAMA_API_KEY", "fixture-ollama")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "fixture-compatible")
+    monkeypatch.delenv("FREEFALL_OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", raising=False)
+    path = tmp_path / "freefall.toml"
+    path.write_text(
+        '[base_urls]\nollama = "http://127.0.0.1:12345/v1"\n[keys]\nollama = "OLLAMA_API_KEY"\n',
+        encoding="utf-8",
+    )
+    config = load_config(path)
+
+    assert collect(get_provider("ollama:fixture", config), images=()) == ["ok"]
+    assert collect(get_provider("openai-compatible:fixture", config), images=()) == ["ok"]
+    assert seen[0].url.port == 12345
+    assert [r.headers["authorization"] for r in seen] == ["Bearer fixture-ollama", "Bearer fixture-compatible"]
+
+
 def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypatch, tmp_path, capsys):
     import freefall.config as config
 
