@@ -173,7 +173,6 @@ def models_root() -> Path:
         p = Path(root).expanduser()
         if not p.is_dir():
             # Invalid dir: warn and fallback to default
-            import sys
             print(
                 f"warning: FREEFALL_MODELS_DIR=\"{root}\" is not a directory, using default",
                 file=sys.stderr,
@@ -274,10 +273,12 @@ def install(
                 finally:
                     part.unlink(missing_ok=True)
 
+
             def read(path: Path) -> Iterable[bytes]:
                 with path.open("rb") as f:
                     while chunk := f.read(CHUNK):
                         yield chunk
+
 
             sources = [target, *(d / model.folder / remote for d in (other_copies() if copies is None else copies))]
             try:
