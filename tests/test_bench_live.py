@@ -353,3 +353,12 @@ def test_failed_report_preserves_prior_run(tmp_path, monkeypatch):
         bench_live._write_report(path, [])
     assert path.read_text() == "previous"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_summary_rates_weight_by_active_time():
+    rows = [run(i=i) for i in range(3)]
+    rows[0].active_s, rows[0].frames_to_model = 10, 20
+    rows[1].active_s, rows[1].frames_to_model = 50, 10
+    summary = bench_live.summary(rows)[0]
+    assert summary["frames_per_min"] == 30 and summary["measured_runs"] == 2
+    assert bench_live.summary(rows[2:])[0]["frames_per_min"] is None

@@ -578,6 +578,10 @@ def summary(results: list[RunResult]) -> list[dict]:
             "guard_held": sum(r.guard_held for r in rs),
             "guard_blocked": sum(r.guard_blocked for r in rs),
         }
+        measured = [r for r in rs if r.active_s > 0]
+        active = sum(r.active_s for r in measured)
+        row["measured_runs"] = len(measured)
+        row["frames_per_min"] = round(60 * sum(r.frames_to_model for r in measured) / active, 1) if active else None
         for k in keys:
             row[k] = _latency_stats(getattr(r, k) for r in rs)
         out.append(row)
