@@ -21,6 +21,18 @@ def test_direct_vad_callers_still_receive_immutable_speech_snapshots():
     assert early.kind == speech.kind == "speech" and end.kind == "end"
     assert isinstance(early.pcm, bytes) and early.pcm == SPEECH * 2
     assert speech.pcm == end.pcm == SPEECH * 2 + SILENCE
+    assert speech.pcm is end.pcm  # both events describe the same immutable final snapshot
+
+
+def test_steady_noise_ends_speech_even_when_no_partial_is_due():
+    vad = EnergyVAD(rate=RATE)
+    noise = b"\x00\x02" * (RATE // 4)
+    assert [e.kind for e in vad.feed(SPEECH, emit_speech=False)] == ["start"]
+    assert not vad.feed(noise, emit_speech=False)
+    assert not vad.feed(noise, emit_speech=False)
+    (end,) = vad.feed(noise, emit_speech=False)
+    assert end.kind == "end" and end.pcm == SPEECH + noise * 3
+    assert not vad.feed(noise, emit_speech=False)
 
 
 @pytest.mark.parametrize("blocked", [False, True])
