@@ -28,6 +28,9 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # After `open`: where the app's window is when the frame cannot show it
+    # ("other_display" or "covered"), as the app client reports it; None: shown or unknown.
+    window: str | None = None
 
 
 class Executor:

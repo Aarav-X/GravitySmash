@@ -145,6 +145,52 @@ public enum CaptureSource: String, Equatable, Sendable {
     }
 }
 
+/// Where an app's window is, seen from a whole-screen frame of one display.
+/// `open` reports it so the planner learns at once that the frame cannot show
+/// the app it just opened (public #1051): without it, `open` and the app's
+/// shortcuts all return ok while the frame never changes, and the planner
+/// repeats them turn after turn.
+public enum WindowPlacement: String, Equatable, Sendable {
+    /// Most of the app's front window is on another display.
+    case otherDisplay = "other_display"
+    /// Other windows hide nearly all of it on the captured display.
+    case covered
+
+    /// A window smaller than this (points) is a menu bar extra, a palette or
+    /// a launch splash, not the window the planner means to work in.
+    static let minSide = 100.0
+    /// Below this share of its area on the captured display: other display.
+    static let onDisplayShare = 0.5
+    /// Below this share of its part on the display left visible: covered.
+    static let visibleShare = 0.15
+    /// Samples per side of the visible-share grid.
+    static let grid = 12
+
+    /// `stack`: every on-screen window, front to back, the app's own marked
+    /// `isTarget` (Executor.clickStack). `display`: the captured display, in
+    /// the same Quartz global points. Nil when the frame shows the window, and
+    /// when nothing is known: no window of the app on screen yet (launching,
+    /// minimized, hidden or on another Space) is not reported as hidden.
+    public static func of(stack: [StackedWindow], display: DisplayGeometry) -> WindowPlacement? {
+        guard let front = stack.first(where: { $0.isTarget && $0.w >= minSide && $0.h >= minSide }) else { return nil }
+        let x0 = max(front.x, display.x), y0 = max(front.y, display.y)
+        let x1 = min(front.x + front.w, display.x + display.widthPt), y1 = min(front.y + front.h, display.y + display.heightPt)
+        let onDisplay = max(0, x1 - x0) * max(0, y1 - y0)
+        if onDisplay < onDisplayShare * front.w * front.h { return .otherDisplay }
+        // Sample the window's part on this display: a point counts as visible
+        // when the frontmost window there is any of the app's own.
+        var visible = 0
+        for i in 0..<grid {
+            for j in 0..<grid {
+                let px = x0 + (Double(i) + 0.5) * (x1 - x0) / Double(grid)
+                let py = y0 + (Double(j) + 0.5) * (y1 - y0) / Double(grid)
+                if stack.first(where: { $0.contains(px, py) })?.isTarget == true { visible += 1 }
+            }
+        }
+        return Double(visible) < visibleShare * Double(grid * grid) ? .covered : nil
+    }
+}
+
 /// One on-screen window (Quartz global points), whether the target owns it,
 /// and its owning app's name (kCGWindowOwnerName) when known.
 public struct StackedWindow: Equatable, Sendable {

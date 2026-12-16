@@ -318,7 +318,16 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
+        if cmd.verb == "open" and s.mode in ("background", "drive") and isinstance(observed, dict):
+            window = observed.get("window")
+            if window in OPEN_WINDOW_HIDDEN:
+                result.window = window
         return result
+
+
+# Where an opened app's window can be when the frame cannot show it (the
+# app client's `open` result, observed.window): the only values kept.
+OPEN_WINDOW_HIDDEN = ("other_display", "covered")
 
 
 # Client refusals the planner can work around. Nothing was posted for any of

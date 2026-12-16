@@ -399,6 +399,65 @@ def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("mode", "window", "told"),
+    [
+        ("background", "covered", "other windows cover its window"),
+        ("background", "other_display", "its window is on another display"),
+        ("drive", "other_display", "its window is on another display"),
+        ("background", None, None),
+        ("background", "somewhere_else", None),  # an unknown value is dropped
+    ],
+)
+def test_open_tells_the_planner_when_the_frame_cannot_show_the_app(monkeypatch, mode, window, told):
+    """#1051: `open` returned ok for an app whose window was covered (Background)
+    or on another display (Drive), so its shortcuts changed nothing on the
+    captured screen and the planner repeated open and the shortcut for 5-20
+    turns. The app client now reports where the window is, and the next turn
+    is told to stop and ask the user instead."""
+    from freefall.server.dispatch import WireSink
+
+    as_brain_host(monkeypatch, "macos")
+    seen, results = [], []
+    planner(monkeypatch, [['open "Chrome"'], ['done "asked the user to show Chrome"']], seen)
+    execute = WireSink.execute
+
+    async def recording(self, cmd, frame):
+        res = await execute(self, cmd, frame)
+        results.append(res)
+        return res
+
+    monkeypatch.setattr(WireSink, "execute", recording)
+    observed = {"open": "app"} if window is None else {"open": "app", "window": window}
+
+    async def run():
+        create = {"platform": "macos", "drive_consent": True} if mode == "drive" else {"platform": "macos"}
+        async with client(mode, **create) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="find the privacy setting in Chrome")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == 'open "Chrome"'
+            if mode == "drive":
+                await send(ws, "client.state", frontmost_app="Chrome")
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed=observed)]
+            )
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "asked the user to show Chrome"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    opened = [r for r in results if r.command.verb == "open"]
+    assert len(opened) == 1 and opened[0].window == (window if told else None)
+    feedback = seen[1][1]
+    if told:
+        assert f'open "Chrome" (ok, but {told})' in feedback
+        assert "Do not open it again or repeat its shortcuts" in feedback and "Tell the user with say" in feedback
+    else:
+        assert "Do not open it again" not in feedback and "ok, but" not in feedback
+
+
 @pytest.mark.parametrize("mode", ["background", "drive"])
 def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(monkeypatch, mode):
     """A localized name only changes which app `open` targets. What the client

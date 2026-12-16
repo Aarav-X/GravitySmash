@@ -250,7 +250,7 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {"type": "object", "description": "Facts the client read back: via (x-observed-via). After open: open (app, folder, url or draft); opened_app, the opened app's display name (Drive only); window, other_display or covered when the opened app's window is on another display or hidden behind other windows, so a whole-screen frame cannot show it (absent when the frame shows it or the client cannot tell)."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
     },

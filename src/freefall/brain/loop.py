@@ -166,6 +166,18 @@ class BrainConfig:
     background: bool = False
 
 
+# After `open`: the app client says the frame cannot show the opened app's
+# window (ExecResult.window), what the planner is told, and what to ask the user.
+OPEN_WINDOW_HIDDEN = {
+    "other_display": "its window is on another display",
+    "covered": "other windows cover its window",
+}
+OPEN_WINDOW_ASK = {
+    "other_display": "move the window to this display",
+    "covered": "bring the window to the front",
+}
+
+
 # Shortcuts the system handles, not the app in front, per platform. Key names
 # are the parsed ones: win and super are `cmd`, alt is `option`, ctrl is
 # `control`. control+space is left out on purpose: in an editor it is the
@@ -1303,6 +1315,9 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        hidden = res.window if cmd.verb == "open" and res.error is None else None
+        if hidden in OPEN_WINDOW_HIDDEN:
+            status += f", but {OPEN_WINDOW_HIDDEN[hidden]}"
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
@@ -1313,6 +1328,17 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+            if hidden in OPEN_WINDOW_HIDDEN:
+                # The frame cannot show the app (public #1051): its keys and
+                # shortcuts return ok while nothing changes, and the planner
+                # would open it and press them again turn after turn.
+                timing.extra["window"] = hidden
+                self._log("open_window_hidden", line=cmd.raw, window=hidden)
+                self.feedback.append(
+                    f"{cmd.as_written} ran, but {OPEN_WINDOW_HIDDEN[hidden]}, so the screen you see does not show "
+                    "it and nothing you do in it will show here. Do not open it again or repeat its shortcuts. "
+                    f"Tell the user with say to {OPEN_WINDOW_ASK[hidden]}, and do nothing else this turn."
+                )
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
