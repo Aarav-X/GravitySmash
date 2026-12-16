@@ -1,4 +1,4 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands: a small multilingual grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
@@ -70,6 +70,21 @@ _PAGE_SCROLL = re.compile(
 _PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
 _ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
+# Exact Mandarin dictation only. Reuse the same platform and browser checks.
+_ZH_COMMANDS = {
+    "向下滚动": "scroll down",
+    "向上滚动": "scroll up",
+    "向下翻页": "page down",
+    "向上翻页": "page up",
+    "下一个标签页": "next tab",
+    "上一个标签页": "previous tab",
+    "放大": "zoom in",
+    "缩小": "zoom out",
+    "在本页查找": "find",
+    "刷新页面": "reload",
+    "新建标签页": "new tab",
+    "撤销": "undo",
+}
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
 # Common app shortcuts, English and Spanish, by exact phrasing only: anything
@@ -215,6 +230,7 @@ def match(
             if link := instant_link(quoted or rest):
                 return Intent("open", text=link)
     s = request.replace("’", "'").rstrip(" .!").strip()
+    s = _ZH_COMMANDS.get(s.removesuffix("。"), s)
     if not s:
         return None
     low = s.lower()
