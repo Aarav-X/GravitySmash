@@ -48,6 +48,7 @@ def _clear_keys(monkeypatch):
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
         "TYPESAFE_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -130,6 +131,17 @@ def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
     cfg = Config(provider="deepseek:deepseek-flash", decider="local")
     serve_notes(cfg)
     assert cfg.stt == Config().stt
+
+
+def test_serve_dictates_with_voxtral_only_when_mistral_is_the_planner(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("MISTRAL_API_KEY", "x")
+    cfg = Config(provider="mistral:mistral-small-latest", decider="local")
+    assert any("mistral:voxtral-mini-latest" in n for n in serve_notes(cfg))
+    assert cfg.stt == "mistral:voxtral-mini-latest"
+    other = Config(provider="fake:demo", decider="local")
+    serve_notes(other)
+    assert other.stt == Config().stt
 
 
 def test_serve_says_where_the_key_came_from(monkeypatch):
