@@ -209,6 +209,21 @@ def test_answer_and_card_links_become_plain_text():
     assert draw.strip_links("no [link] here (ok)") == "no [link] here (ok)"
 
 
+def test_answer_and_card_reject_links_that_leave_only_blank_text():
+    # "[](https://example.org)" strips to nothing, so an empty-text check that
+    # runs before strip_links admits it; serialization then drops the empty
+    # text and the wire form no longer round-trips. The link-free text must
+    # be blank-checked after stripping.
+    a = parse_line('answer "[](https://example.org)"')
+    assert isinstance(a, Rejected), a
+    c = parse_line('card 5 5 "[](https://example.org)"')
+    assert isinstance(c, Rejected), c
+    # Non-empty text still strips to its link-free form.
+    a = parse_line('answer "[doc](https://example.org)"')
+    assert isinstance(a, Command) and a.args["text"] == "doc"
+    assert parse_line(a.raw) == a or isinstance(parse_line(a.raw), Command)
+
+
 def test_drawn_words_never_ask_for_a_secret():
     for line in [
         'label 5 5 "Enter your password"',
