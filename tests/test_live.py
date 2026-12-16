@@ -1092,6 +1092,28 @@ def test_gemini_text_on_the_interrupted_message_does_not_start_the_next_reply():
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Okay, I stopped."]
 
 
+def test_gemini_deduplicates_output_transcription_and_model_text():
+    b = GeminiLiveBackend(api_key="k")
+    b.session = StubGeminiSession(
+        [
+            {
+                "serverContent": {
+                    "modelTurn": {"parts": [{"text": "Hello"}]},
+                    "outputTranscription": {"text": "Hello"},
+                }
+            },
+            {"serverContent": {"modelTurn": {"parts": [{"text": " again"}]}, "turnComplete": True}},
+            {"serverContent": {"modelTurn": {"parts": [{"text": "Next turn"}]}, "turnComplete": True}},
+        ]
+    )
+
+    async def run():
+        return [e for e in [ev async for ev in b.events()] if e.kind == "transcript_out"]
+
+    transcripts = asyncio.run(run())
+    assert [e.text for e in transcripts] == ["Hello", "Next turn"]
+
+
 def test_gemini_backend_resamples_audio_to_16khz():
     b = GeminiLiveBackend(api_key="k")
     b.session = AsyncMock()
