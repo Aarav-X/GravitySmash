@@ -108,6 +108,11 @@ _BROWSER_NAMES = frozenset(
         "orion",
         "zen",
         "zen browser",
+        # Tor/Mullvad: exact names only, "Mullvad" alone is the VPN app.
+        "tor browser",
+        "torbrowser",
+        "mullvad browser",
+        "mullvadbrowser",
         "duckduckgo",
         "librewolf",
         "waterfox",
