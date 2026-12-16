@@ -100,9 +100,40 @@ def _key_vendor(spec: str) -> str | None:
     }.get(vendor, vendor)
 
 
-def _vendor_has_key(cfg: Config, spec: str) -> bool:
+def _app_supplied_keys() -> set[str] | None:
+    """Env var names supplied from the Freefall.app Keychain, or None outside the app."""
+    raw = os.environ.get(APP_KEYS_ENV)
+    return None if raw is None else set(filter(None, raw.split(",")))
+
+
+def _vendor_key_source(cfg: Config, vendor: str, supplied: set[str] | None = None) -> str | None:
+    """Matching env var name for `vendor`, restricted to `supplied` when launched by Freefall.app."""
+    for name in cfg.key_envs.get(vendor, []):
+        if supplied is not None and name not in supplied:
+            continue
+        if os.environ.get(name):
+            return name
+    return None
+
+
+def _vendor_has_key(cfg: Config, spec: str, supplied: set[str] | None = None) -> bool:
     key_vendor = _key_vendor(spec)
-    return key_vendor is None or cfg.api_key(key_vendor) is not None
+    return key_vendor is None or _vendor_key_source(cfg, key_vendor, supplied) is not None
+
+
+def strip_unapproved_app_keys(cfg: Config) -> None:
+    """When Freefall.app started this brain (FREEFALL_APP_KEYS is set), drop
+    any inherited key env var not supplied by the app so neither providers,
+    the safety decider, nor STT can silently read it from the environment."""
+    supplied = _app_supplied_keys()
+    if supplied is None:
+        return
+    from .config import DEFAULT_KEY_ENVS
+
+    known = {name for envs in (*DEFAULT_KEY_ENVS.values(), *cfg.key_envs.values()) for name in envs}
+    for name in list(os.environ):
+        if name not in supplied and (name in known or name.upper().endswith("_API_KEY")):
+            del os.environ[name]
 
 
 # ---------------------------------------------------------------------- doctor
@@ -1490,23 +1521,23 @@ def _notes_json(args, cfg, store) -> int:
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
-    if not _vendor_has_key(cfg, cfg.decider):
+    supplied = _app_supplied_keys()
+    if not _vendor_has_key(cfg, cfg.decider, supplied):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
     if (
-        not _vendor_has_key(cfg, cfg.stt)
+        not _vendor_has_key(cfg, cfg.stt, supplied)
         and _key_vendor(cfg.provider) == "deepseek"
-        and _vendor_has_key(cfg, cfg.provider)
+        and _vendor_has_key(cfg, cfg.provider, supplied)
     ):
         # Only when DeepSeek is the planner: it already gets the screen, so
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
-    from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
-    if not _vendor_has_key(cfg, cfg.provider):
+    if not _vendor_has_key(cfg, cfg.provider, supplied):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
+        if supplied is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"
@@ -1518,9 +1549,8 @@ def serve_notes(cfg: Config) -> list[str]:
                 "Freefall.app reach only the brain the app starts"
             )
     elif key_vendor is not None:
-        src = cfg.api_key_source(key_vendor)
-        supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+        src = _vendor_key_source(cfg, key_vendor, supplied)
+        where = "from Freefall.app (Keychain)" if supplied is not None and src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
@@ -1579,6 +1609,7 @@ def cmd_serve(args):
     from .server import serve
 
     cfg = _config_from_args(args)
+    strip_unapproved_app_keys(cfg)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     print(interpreter_line(), flush=True)

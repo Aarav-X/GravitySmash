@@ -273,4 +273,24 @@ import Testing
         #expect(priv?["capture"] as? String == "app")
         #expect(priv?["confirmations"] as? Bool == false)
     }
+
+    /// A remote safety decider reported in session.created keeps the app from claiming everything stays local.
+    @Test func connectedBrainDeciderCountsAsARecipient() {
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false, decider: "local").isEmpty)
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false, decider: "heuristic").isEmpty)
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      decider: "openai:gpt-6-luna") == ["OpenAI"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      decider: "structured:openrouter:google/gemini-2.5-flash")
+            == ["OpenRouter (Google model)"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      decider: "jev:openrouter:typesafe/jev-1.14") == ["OpenRouter"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      decider: "nemotron", deciderBaseURL: "http://127.0.0.1:8000/v1").isEmpty)
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      decider: "nemotron", deciderBaseURL: "http://gpu-box.lan:8000/v1")
+            == ["the Nemotron server at gpu-box.lan"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: true,
+                                      decider: "openai:gpt-6-luna") == ["OpenAI"])
+    }
 }

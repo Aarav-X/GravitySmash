@@ -79,15 +79,24 @@ public enum BrainLaunch {
         return out
     }
 
-    /// Environment for the brain the app starts: the app's own environment,
-    /// plus the Keychain keys (child process only; never arguments, files or
-    /// the WebSocket), plus the key names (never values) so the brain can say
-    /// where its key came from, plus the exit-with-app switch: the brain quits
-    /// when the app closes its stdin, so a crashed app never leaves a brain
-    /// with stale keys behind.
+    private static let extraKeyEnvs: Set<String> = ["FREEFALL_DEXTER_KEY"]
+
+    /// Inherited API key environment variables stripped before launching an
+    /// app-owned brain, so only keys supplied from the Keychain reach it.
+    static func isInheritedAPIKeyEnv(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper) || extraKeyEnvs.contains(upper)
+    }
+
+    /// Environment for the brain the app starts: the app's own environment
+    /// with inherited API key variables stripped, plus the Keychain keys
+    /// (child process only; never arguments, files or the WebSocket), plus the
+    /// key names (never values) so the brain can say where its key came from,
+    /// plus the exit-with-app switch: the brain quits when the app closes its
+    /// stdin, so a crashed app never leaves a brain with stale keys behind.
     public static func childEnvironment(base: [String: String], keys: [String: String],
                                         ownerToken: String? = nil) -> [String: String] {
-        var env = base
+        var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }

@@ -49,10 +49,83 @@ public enum Disclosure {
         return "\(company) (\(routed) model)"
     }
 
+    private static let selfHostedVendors: Set<String> = ["ollama", "lmstudio", "vllm", "openai-compatible"]
+
+    private static func serverLabel(_ vendor: String) -> String {
+        switch vendor {
+        case "ollama": return "Ollama"
+        case "lmstudio": return "LM Studio"
+        case "vllm": return "vLLM"
+        case "nemotron": return "Nemotron"
+        default: return "model"
+        }
+    }
+
+    static func remoteServer(baseURL: String?, label: String) -> String? {
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(label) server at \(raw)" }
+        return isLoopback(host: host) ? nil : "the \(label) server at \(host)"
+    }
+
+    /// Which config `base_urls.<vendor>` entry applies to `decider`, when it is
+    /// a self-hosted server (`ollama`, `lmstudio`, `vllm`, `openai-compatible`, `nemotron`).
+    public static func deciderServerVendor(_ spec: String?) -> String? {
+        guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let kind = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+        let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        let target = kind == "structured"
+            ? rest.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first?
+                .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+            : kind
+        return (selfHostedVendors.contains(target) || target == "nemotron") ? target : nil
+    }
+
+    /// The remote company or self-hosted server a connected brain's `decider`
+    /// sends data to; nil when it runs offline (`local`, `heuristic`, `none`,
+    /// `fake`) or on a loopback self-hosted server.
+    public static func deciderRecipient(_ spec: String?, baseURL: String? = nil) -> String? {
+        guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let kind = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+        let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        switch kind {
+        case "local", "heuristic", "none", "fake":
+            return nil
+        case "openai-decisions", "decisions":
+            return "OpenAI"
+        case "structured":
+            guard !rest.isEmpty else { return nil }
+            let inner = rest.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            let vendor = inner[0].trimmingCharacters(in: .whitespaces).lowercased()
+            let innerModel = inner.count > 1 ? inner[1].trimmingCharacters(in: .whitespaces) : nil
+            if ["local", "heuristic", "none", "fake"].contains(vendor) { return nil }
+            if selfHostedVendors.contains(vendor) {
+                return remoteServer(baseURL: baseURL, label: serverLabel(vendor))
+            }
+            guard let company = company(vendor: vendor) else { return nil }
+            if let innerModel, let routed = modelCompany(innerModel), routed != company {
+                return "\(company) (\(routed) model)"
+            }
+            return company
+        case "jev", "typesafe":
+            if rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
+            return "TypeSafe"
+        case "nemotron":
+            return remoteServer(baseURL: baseURL, label: "Nemotron")
+        default:
+            if selfHostedVendors.contains(kind) {
+                return remoteServer(baseURL: baseURL, label: serverLabel(kind))
+            }
+            return company(vendor: kind)
+        }
+    }
+
     /// Who receives data while Freefall runs: the planner's company (with the
     /// model's company when a router forwards it), the Live model's (pass it
-    /// only while Live is on), and OpenAI when its key is saved
-    /// (push-to-talk speech-to-text and the safety check).
+    /// only while Live is on), OpenAI when its key is saved (push-to-talk
+    /// speech-to-text and the safety check), and the connected brain's safety
+    /// decider when it runs remotely (`session.created.decider`).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
@@ -60,7 +133,8 @@ public enum Disclosure {
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                  decider: String? = nil, deciderBaseURL: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
@@ -69,6 +143,7 @@ public enum Disclosure {
             add(company(vendor: String(vendor)))
         }
         if openAIKey { add("OpenAI") }
+        add(deciderRecipient(decider, baseURL: deciderBaseURL))
         return out
     }
 
@@ -84,9 +159,7 @@ public enum Disclosure {
     /// The Local model's server when it is not on this Mac ("the Ollama
     /// server at gpu-box.lan"); nil for the default or a loopback address.
     public static func localServer(baseURL: String?) -> String? {
-        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the Ollama server at \(raw)" }
-        return isLoopback(host: host) ? nil : "the Ollama server at \(host)"
+        remoteServer(baseURL: baseURL, label: "Ollama")
     }
 
     /// The Ollama base URL the brain the app starts will use: the
