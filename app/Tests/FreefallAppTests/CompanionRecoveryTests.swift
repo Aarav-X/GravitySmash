@@ -37,6 +37,22 @@ struct CompanionRecoveryTests {
         return s
     }
 
+    @Test func switchingFromGuideToDriveReconnectsBeforePushToTalk() {
+        let state = onboardingState()
+        state.driveConsent = true
+        state.mode = .guide
+        let first = session(state)
+        state.status = .connected
+        state.ensureBrain = { _, _ in }  // leave the new connection in progress
+
+        state.mode = .drive
+        #expect(state.effectiveMode == .drive)
+        #expect(state.status == .connecting)
+        first.events.disconnected("Old session closed")
+        #expect(state.status == .connecting)
+        #expect(!state.live)
+    }
+
     @Test func aLostConnectionRetriesByItselfThenSaysItGaveUp() {
         let (state, starts, delays) = app()
         let s = session(state)
