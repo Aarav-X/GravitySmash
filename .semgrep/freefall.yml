@@ -1,0 +1,319 @@
+# Freefall's own static rules for the brain (src/freefall), run by `make ci-rules`.
+# Each rule guards one promise from CONTRIBUTING.md or SECURITY.md that no
+# general linter knows about. A finding is a question for the review, not a
+# verdict: if the new code is right, add its module to the rule's list here,
+# in the same pull request, where the reviewer sees it.
+#
+# Every `exclude` below is a module that did this on main when the rule was
+# written (9f629e4), listed one by one. On that commit the rules report nothing.
+# Tests: tests/semgrep/freefall.py (`make ci-rules` runs `semgrep --test` first).
+rules:
+  # 1a. OS input comes from act/ only.
+  - id: freefall-os-input-outside-act
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This posts a click or a key to the OS from outside src/freefall/act/.
+      Anything that injects input goes through act/executor.py, the safety
+      gate and the kill switch (CONTRIBUTING.md, rule 2), so dry-run stays the
+      default and Esc twice stops it. Build a Command and let the brain run it.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/act/
+    pattern-either:
+      - pattern: $Q.CGEventPost(...)
+      - pattern: $Q.CGEventPostToPid(...)
+      - pattern: $Q.CGWarpMouseCursorPosition(...)
+      - pattern: $U.SendInput(...)
+      - pattern: $U.keybd_event(...)
+      - pattern: $U.SetCursorPos(...)
+      - pattern: $A.AXUIElementPerformAction(...)
+      - pattern: $A.AXUIElementSetAttributeValue(...)
+      - pattern: import pyautogui
+      - pattern: import pynput
+      - pattern: import keyboard
+      - pattern: import mouse
+
+  # 1b. Commands reach an executor or the client only after the gate.
+  - id: freefall-input-skips-gate
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This runs or sends a command without the safety gate in front of it.
+      Only brain/loop.py calls the executor (after SafetyGate.assess, the
+      confirmation and the stop check), and only server/dispatch.py sends
+      `computer.commands` to a client. From anywhere else, hand the lines to
+      the brain (Brain.run or Brain.raw) so the gate sees them first.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/act/              # the executor and its backends
+        - src/freefall/brain/loop.py     # calls the executor after the gate
+        - src/freefall/server/dispatch.py  # WireSink: the executor for remote clients
+        - src/freefall/cli.py            # builds the executor and hands it to the brain
+    pattern-either:
+      - patterns:
+          - pattern: $X.execute($CMD, $FRAME)
+          - pattern-not: $X.execute("...", ...)  # SQL (tasks/__init__.py)
+      - pattern: $S.request($ID, "computer.commands", ...)
+      - pattern: $S.emit("computer.commands", ...)
+      - pattern: Executor(...)
+      - pattern: QuartzBackend(...)
+      - pattern: WindowsBackend(...)
+      - pattern: live_backend(...)
+      - pattern: make_input_backend(...)
+
+  # 2. Keys never reach a log.
+  - id: freefall-secret-in-log
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A key or a token reaches print or a log here. stderr is kept as
+      brain.log and run logs are shared in bug reports (CONTRIBUTING.md,
+      rule 6; providers never put keys in errors). Log the vendor or the
+      variable's name, or pass the text through redact.redact().
+    paths:
+      include:
+        - src/freefall/
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: os.environ[$NAME]
+              - pattern: os.environ.get($NAME, ...)
+              - pattern: os.getenv($NAME, ...)
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i).*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL).*
+      - pattern: $CFG.api_key(...)
+      - pattern: $OBJ._key
+      - pattern: $OBJ.api_key
+      - pattern: $OBJ._api_key
+      - pattern: $OBJ._token
+      - pattern: $OBJ._secret
+      - pattern: $OBJ._password
+    pattern-sanitizers:
+      - pattern: redact(...)
+      - pattern: redact_provider_text(...)
+      - pattern: error_text(...)
+      - pattern: $R.redact(...)
+      - pattern: $R.redact_provider_text(...)
+      - pattern: $R.error_text(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+    pattern-sinks:
+      - pattern: print(...)
+      - pattern: log(...)
+      - pattern: $O.print(...)
+      - pattern: $O._log(...)
+      - pattern: logging.$LEVEL(...)
+      - pattern: $LOGGER.debug(...)
+      - pattern: $LOGGER.info(...)
+      - pattern: $LOGGER.warning(...)
+      - pattern: $LOGGER.error(...)
+      - pattern: $LOGGER.exception(...)
+      - pattern: sys.stderr.write(...)
+      - pattern: sys.stdout.write(...)
+
+  - id: freefall-config-in-log
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A whole config object or header set is printed or logged. The config
+      carries the key map and base URLs with credentials, and headers carry
+      Authorization. Log the one field you mean (cfg.provider), or pass the
+      text through redact.redact().
+    paths:
+      include:
+        - src/freefall/
+    # Taint mode, not f-string patterns: in a file with a match statement
+    # (server/session.py) Semgrep parses f-strings another way and patterns
+    # like f"...{cfg}..." stop matching, silently. The objects are named one
+    # by one, without a metavariable, to stay far from Semgrep's limit of
+    # 10,000 matches per file (also silent).
+    mode: taint
+    options:
+      taint_assume_safe_functions: true  # describe(cfg) is not the config
+    pattern-sources:
+      - pattern: cfg
+      - pattern: config
+      - pattern: self.cfg
+      - pattern: headers
+      - pattern: os.environ
+      - patterns:
+          - pattern-either:
+              - pattern: $WRAP(cfg)
+              - pattern: $WRAP(config)
+              - pattern: $WRAP(self.cfg)
+              - pattern: $WRAP(headers)
+              - pattern: $WRAP(os.environ)
+          - metavariable-regex:
+              metavariable: $WRAP
+              regex: ^(vars|asdict|dataclasses\.asdict|repr|str|dict)$
+    pattern-sanitizers:
+      # One field or one entry is not the whole object.
+      - pattern: cfg.$FIELD
+      - pattern: config.$FIELD
+      - pattern: self.cfg.$FIELD
+      - pattern: headers.$FIELD
+      - pattern: headers[...]
+      - pattern: os.environ.$FIELD
+      - pattern: os.environ[...]
+    pattern-sinks:
+      - pattern: print(...)
+      - pattern: log(...)
+      - pattern: $O.print(...)
+      - pattern: $O._log(...)
+      - pattern: logging.$LEVEL(...)
+      - pattern: $LOGGER.debug(...)
+      - pattern: $LOGGER.info(...)
+      - pattern: $LOGGER.warning(...)
+      - pattern: $LOGGER.error(...)
+      - pattern: $LOGGER.exception(...)
+      - pattern: sys.stderr.write(...)
+      - pattern: sys.stdout.write(...)
+
+  # 3. The brain talks to the network from a short list of modules.
+  - id: freefall-network-outside-allowlist
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A network client is imported in a module that had none. Screen frames
+      and the microphone are in this process, so every place that can open a
+      connection is on a list: providers/, decide/ and live/ (the model
+      endpoints the user configured, checked by safety/egress.py) and the
+      modules excluded in .semgrep/freefall.yml. No remote telemetry or
+      analytics, ever (CONTRIBUTING.md, rule 4). If this one is needed, say
+      where it connects in the pull request and add the module to that list.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/providers/        # planner endpoints (providers/_http.py)
+        - src/freefall/decide/           # safety checker endpoints
+        - src/freefall/live/             # Live endpoints
+        - src/freefall/audio/stt.py           # speech-to-text endpoint
+        - src/freefall/audio/voice.py         # text-to-speech endpoint
+        - src/freefall/audio/local_speech.py  # model download for on-device speech
+        - src/freefall/point/dexter.py   # the user's dexter-server
+        - src/freefall/catalog.py        # provider model lists
+        - src/freefall/update.py         # signed update manifest
+        - src/freefall/redact.py         # reads the proxy settings, opens nothing
+        - src/freefall/cli.py            # doctor: pings, loopback port check
+        - src/freefall/mcp/__init__.py   # local socket to the brain
+        - src/freefall/server/__init__.py  # the brain's own loopback server
+        - src/freefall/server/session.py   # provider errors (httpx exception types)
+        - src/freefall/bench_live.py     # loopback benchmark server
+    pattern-either:
+      - pattern: import httpx
+      - pattern: import requests
+      - pattern: import aiohttp
+      - pattern: import urllib3
+      - pattern: import websockets
+      - pattern: import urllib.request
+      - pattern: import http.client
+      - pattern: import socket
+      - pattern: import smtplib
+      - pattern: import ftplib
+
+  # 4. Hints go into the planner prompt as written.
+  - id: freefall-unfenced-hint
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A new hint for the planner prompt. Hints are appended to the prompt as
+      they are, so text that comes from the screen, an app, a tool, a file or
+      another model must not be able to pass for instructions. Fence it the
+      way memory_hint and history_hint do (server/session.py: markers
+      stripped from the text, then wrapped and labelled untrusted data), or,
+      for one short value, label it `untrusted` in the hint. A fixed string
+      belongs in a CONSTANT.
+    paths:
+      include:
+        - src/freefall/
+    patterns:
+      - pattern-either:
+          - pattern: $B.hints.append($HINT)
+          - pattern: $B.hints.extend($HINT)
+          - pattern: $B.hints.insert($I, $HINT)
+          - pattern: $B.hints += $HINT
+          - pattern: $B.private_hints.append($HINT)
+          - pattern: $B.private_hints.extend($HINT)
+      # Fenced by a helper, labelled, or a constant.
+      - pattern-not-inside: |
+          $HINT = memory_hint(...)
+          ...
+      - pattern-not-inside: |
+          $HINT = history_hint(...)
+          ...
+      - pattern-not-inside: |
+          $HINT = routines.handoff(...)
+          ...
+      - metavariable-pattern:
+          metavariable: $HINT
+          patterns:
+            - pattern-not-regex: untrusted
+            - pattern-not-regex: ^[A-Z][A-Z0-9_]*$
+            # On main when this rule was written (the Guide's own history).
+            - pattern-not-regex: ^"Earlier in this conversation \(oldest first\)
+      # Also on main when this rule was written, kept as they are (not
+      # reviewed here; the first one puts an accessibility label in a hint
+      # without a label).
+      - pattern-not: 'self.hints.append(f"Element under the cursor: {...}")'
+      - pattern-not: 'self.hints.append(f"User most likely means: {...}{...}")'
+      - pattern-not: $B.hints.extend(self.draw_notes)
+
+  # 5. New processes start from a short list of modules, never through a shell.
+  - id: freefall-subprocess-outside-allowlist
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A new place that starts a process. The brain reads the screen and takes
+      text from apps and models, so every module that can run a program is on
+      a list (the excludes of this rule in .semgrep/freefall.yml). Use a fixed
+      argv with an absolute path or a known tool, never text from a model, and
+      add the module to that list in the same pull request.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/accounts.py          # the user's agent CLIs (codex, claude): login state
+        - src/freefall/act/focus.py         # lsappinfo, open -b (fixed paths)
+        - src/freefall/bench_live.py        # benchmark: say, afconvert, the fixture app
+        - src/freefall/cli.py               # doctor: security, fixed argv
+        - src/freefall/providers/chatgpt.py # the codex app-server the user installed
+    pattern-either:
+      - pattern: subprocess.$F(...)
+      - pattern: asyncio.create_subprocess_exec(...)
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: os.posix_spawn(...)
+      - pattern: os.posix_spawnp(...)
+      - pattern: os.startfile(...)
+      - pattern: pty.spawn(...)
+      - patterns:
+          - pattern: os.$F(...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(exec|spawn)[lv]p?e?$
+
+  - id: freefall-shell
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A command line run through a shell. No module of the brain does this:
+      with shell=True (or os.system, os.popen, create_subprocess_shell) one
+      quote in a file name, a window title or a model's answer becomes a
+      command. Pass an argv list.
+    paths:
+      include:
+        - src/freefall/
+    pattern-either:
+      - pattern: $F(..., shell=True, ...)
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)

@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# swift, install, gitleaks, audit, workflows, leak-scan, semgrep, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -262,6 +262,33 @@ jobs:
           python-version: "3.12"
       - name: No machine paths or personal emails in the tree
         run: make ci-leaks
+
+  # Freefall's own static rules for the brain (.semgrep/freefall.yml): input
+  # that skips the safety gate, keys in logs, new network clients, unfenced
+  # prompt hints, new processes. The pull request's code is read, never run.
+  # Semgrep comes from its own image, pinned by digest, so its dependencies
+  # stay out of the tools lock (dependabot does not bump this pin). CI only,
+  # so no make target; CONTRIBUTING.md has the same commands for a laptop.
+  semgrep:
+    name: semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The rules pass their own tests
+        run: >-
+          semgrep --test --metrics=off --disable-version-check
+          --config .semgrep/freefall.yml tests/semgrep/freefall.py
+      - name: No finding in the brain
+        run: |
+          semgrep scan --metrics=off --disable-version-check --error \
+            --config .semgrep/freefall.yml --json-output=semgrep.json .
+          # A scan that looked at nothing also has no findings: count the files.
+          python3 -c 'import json, sys; n = len(json.load(open("semgrep.json"))["paths"]["scanned"]); print(n, "files scanned"); sys.exit(n < 50)'
 
   dependency-review:
     name: dependency-review
