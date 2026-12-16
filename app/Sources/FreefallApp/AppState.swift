@@ -412,7 +412,8 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        tasks = store === UserDefaults.standard ? HistoryStore.load() : []
+        retireUnfinishedTasks()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -578,6 +579,28 @@ final class AppState: ObservableObject {
 
     // MARK: - Session
 
+    private func saveHistory() {
+        if defaults === UserDefaults.standard { HistoryStore.save(tasks, session: brainSession) }
+    }
+
+    // Tasks belong to one brain session and cannot resume on a new connection.
+    private func retireUnfinishedTasks() {
+        brainSession = nil
+        var changed = false
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            tasks[i].state = "stopped"
+            changed = true
+        }
+        if changed { saveHistory() }
+    }
+
+    private func closeSession() {
+        let old = session
+        session = nil
+        old?.close()
+        retireUnfinishedTasks()
+    }
+
     private var connectionAttempt = UUID()
 
     /// Start the local brain if needed (and allowed), then open the session.
@@ -586,8 +609,7 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
-        session?.close()
-        session = nil
+        closeSession()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
@@ -704,8 +726,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
-        session?.close()
-        session = nil
+        closeSession()
         var cfg = SessionConfig()
         if let own = brain.ownerConnection(for: url) {
             // Only the brain this app started, at the address it bound.
@@ -788,6 +809,8 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.session = nil
+            self.retireUnfinishedTasks()
             self.status = .unreachable(why)
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
@@ -803,7 +826,10 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            self.taskUpdated(t)
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -1101,7 +1127,7 @@ final class AppState: ObservableObject {
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
         demoProgress(t)
     }
 
@@ -1119,7 +1145,7 @@ final class AppState: ObservableObject {
         tasks[i].steps[j].act = c.disp
         tasks[i].steps[j].app = c.app
         tasks[i].steps[j].check = c.fb
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
     }
 }
 

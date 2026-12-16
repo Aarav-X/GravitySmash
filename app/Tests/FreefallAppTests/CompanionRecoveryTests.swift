@@ -122,3 +122,25 @@ struct CompanionRecoveryTests {
         #expect(state.answer == "The invoice total is 120 EUR." && !state.answerIsProblem)
     }
 }
+
+extension CompanionRecoveryTests {
+    @Test func droppedSessionRetiresUnfinishedTasksAndIgnoresLateUpdates() {
+        let (state, _, _) = app()
+        let old = session(state)
+        old.events.connected(SessionCreated(session: "old"))
+        state.tasks = []
+        for phase in ["active", "queued", "done"] {
+            TaskBook.update(TaskUpdated(taskID: phase, state: phase, title: phase),
+                            session: "old", mode: "drive", in: &state.tasks)
+        }
+        #expect(state.current != nil)
+        old.events.disconnected("lost")
+        #expect(state.current == nil)
+        #expect(state.tasks.map(\.state) == ["done", "stopped", "stopped"])
+        let next = session(state)
+        next.events.connected(SessionCreated(session: "next"))
+        old.events.task(TaskUpdated(taskID: "active", state: "active", title: "late"))
+        #expect(state.current == nil)
+        #expect(state.tasks.count == 3)
+    }
+}
