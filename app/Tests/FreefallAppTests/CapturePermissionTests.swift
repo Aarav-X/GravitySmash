@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import FreefallApp
 @testable import FreefallClient
-import FreefallCore
+@testable import FreefallCore
 
 /// Drive the real local capture-failure callback into the app. No capture,
 /// permission dialog, microphone, socket or brain process is started.
