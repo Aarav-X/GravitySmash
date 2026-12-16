@@ -1406,3 +1406,115 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+# ------------------------------------------------------------ local-realtime
+def _local_backend(**kw):
+    from freefall.live.local import LocalRealtimeBackend
+
+    b = LocalRealtimeBackend("qwen3-omni", silence_ms=300, **kw)
+    b._ws = AsyncMock()
+    return b
+
+
+def _sent(b):
+    return [json.loads(c.args[0]) for c in b._ws.send.await_args_list]
+
+
+def test_local_realtime_needs_no_key_and_uses_ws_on_loopback():
+    cfg = Config()
+    b = make_backend("local-realtime:qwen3-omni", cfg)
+    assert b.name == "local-realtime:qwen3-omni"
+    assert b.url() == "ws://127.0.0.1:8000/v1/realtime?model=qwen3-omni"
+    assert b._key is None
+    s = b.session_update("sys", [])["session"]
+    assert s["audio"]["input"]["turn_detection"] is None and "transcription" not in s["audio"]["input"]
+    with pytest.raises(ValueError, match="model name"):
+        make_backend("local-realtime:", cfg)
+
+
+def test_local_realtime_commits_turns_and_sends_one_screen_per_turn():
+    async def run():
+        b = _local_backend()
+        full = Frame(jpeg(320, 160), 320, 160, 0)
+        crop = Frame(jpeg(16, 16), 16, 16, 1, meta={"crop": [8, 8, 16, 16]})
+        assert not await b.send_frame(crop, "update")  # full screens only
+        for _ in range(3):  # frames are held, not streamed
+            assert await b.send_frame(full)
+        assert [m["type"] for m in _sent(b)] == []
+        await b.send_audio(tone(0.5), 24000)
+        await b.send_audio(tone(0.5, amp=0.0), 24000)
+        types = [m["type"] for m in _sent(b)]
+        assert types.count("conversation.item.create") == 1  # just the newest screen
+        assert types[-3:] == ["conversation.item.create", "input_audio_buffer.commit", "response.create"]
+        image = [m for m in _sent(b) if m["type"] == "conversation.item.create"][0]["item"]["content"]
+        assert [part["type"] for part in image] == ["input_image"]  # no input_text
+        events = [b._local.get_nowait(), b._local.get_nowait()]
+        assert events == [LiveEvent("activity", active=True), LiveEvent("activity", active=False)]
+        # Speaking during the reply cancels it (barge-in).
+        await b.send_audio(tone(0.5), 24000)
+        assert _sent(b)[-1]["type"] == "response.cancel"
+        await b.send_text("note")  # local servers take no text items
+        assert _sent(b)[-1]["type"] == "response.cancel"
+
+    asyncio.run(run())
+
+
+def test_local_realtime_short_noise_is_not_a_turn():
+    async def run():
+        b = _local_backend()
+        await b.send_audio(tone(0.1), 24000)
+        await b.send_audio(tone(1.0, amp=0.0), 24000)
+        return _sent(b)
+
+    assert [m["type"] for m in asyncio.run(run())] == ["input_audio_buffer.append", "input_audio_buffer.append"]
+
+
+def test_local_realtime_tool_result_carries_the_new_screen():
+    async def run():
+        b = _local_backend()
+        assert await b.send_frame(Frame(jpeg(320, 160), 320, 160, 0))
+        await b.send_tool_result("c1", "act", {"ok": True})
+        return [m["type"] for m in _sent(b)]
+
+    assert asyncio.run(run()) == ["conversation.item.create", "conversation.item.create", "response.create"]
+
+
+def test_local_realtime_events_merge_turns_and_server_events():
+    reply = dict(type="response.output_audio_transcript.delta", delta="hi")
+    done = dict(type="response.done", response=dict(status="completed"))
+
+    async def run():
+        b = _local_backend()
+        b._ws = Mock(recv=AsyncMock(side_effect=[json.dumps(reply), json.dumps(done)]))
+        b._replying = True
+        await b._local.put(LiveEvent("activity", active=True))
+        events = b.events()
+        got = [await anext(events) for _ in range(3)]
+        await events.aclose()
+        return got, b._replying
+
+    got, replying = asyncio.run(run())
+    assert LiveEvent("activity", active=True) in got
+    assert LiveEvent("transcript_out", text="hi") in got and got[-1] == LiveEvent("turn_complete")
+    assert replying is False
+
+
+@pytest.mark.parametrize(
+    ("url", "local"),
+    [
+        (None, True),
+        ("http://127.0.0.1:9000/v1", True),
+        ("http://[::1]:8000/v1", True),
+        ("http://localhost:8000/v1", False),  # a name may resolve elsewhere
+        ("http://192.168.1.20:8000/v1", False),  # your own server, but not this Mac
+    ],
+)
+def test_local_realtime_stays_on_this_mac_only_on_loopback(url, local):
+    from freefall.live.local import stays_on_this_mac
+
+    cfg = Config()
+    if url:
+        cfg.base_urls["local-realtime"] = url
+    assert stays_on_this_mac("local-realtime:qwen3-omni", cfg) is local
+    assert not stays_on_this_mac("openai-realtime:gpt-realtime-2.1", cfg)

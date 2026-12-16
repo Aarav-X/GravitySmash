@@ -140,7 +140,23 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai", localVendor]
+    /// A realtime model you host (src/freefall/live/local.py), e.g. Qwen3-Omni on oMLX.
+    public static let localVendor = "local-realtime"
+    public static let localDefaultURL = "http://127.0.0.1:8000/v1"
+
+    /// Whether `spec` is a local-realtime model whose server listens on this
+    /// Mac's loopback interface (a literal 127.x or ::1 address, as the brain
+    /// checks it). Then Live may run while the voice stays on this Mac.
+    /// `baseURL` is `base_urls.local-realtime` as the brain reads it, nil for the default.
+    public static func staysOnMac(_ spec: String?, baseURL: String?) -> Bool {
+        guard let s = spec, s.split(separator: ":").first.map({ $0.lowercased() }) == localVendor,
+              let host = URLComponents(string: baseURL ?? localDefaultURL)?.host?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "[]")) else { return false }
+        if host == "::1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
+    }
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

@@ -42,6 +42,20 @@ import Testing
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
     }
 
+    @Test func localRealtimeStaysOnTheMacOnlyOnLoopback() {
+        let spec = "local-realtime:qwen3-omni"
+        #expect(LiveProviders.forApp(spec) == spec)
+        #expect(LiveProviders.staysOnMac(spec, baseURL: nil))
+        #expect(LiveProviders.staysOnMac(spec, baseURL: "http://127.0.0.1:9000/v1"))
+        #expect(LiveProviders.staysOnMac(spec, baseURL: "http://[::1]:8000/v1"))
+        // A name could resolve elsewhere; another machine is not this Mac.
+        #expect(!LiveProviders.staysOnMac(spec, baseURL: "http://localhost:8000/v1"))
+        #expect(!LiveProviders.staysOnMac(spec, baseURL: "http://192.168.1.20:8000/v1"))
+        #expect(!LiveProviders.staysOnMac(spec, baseURL: "http://127.0.0.1.example.com/v1"))
+        #expect(!LiveProviders.staysOnMac("openai-realtime:gpt-realtime-2.1", baseURL: nil))
+        #expect(!LiveProviders.staysOnMac(nil, baseURL: nil))
+    }
+
     @Test func readsTheSpeechModelTool() {
         let s = LocalSpeechModel.status(line: "whisper:turbo missing")
         #expect(s?.id == "whisper:turbo" && s?.state == .missing)
