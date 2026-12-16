@@ -69,6 +69,8 @@ class EnergyVAD:
         # Count PCM16 samples so fractional milliseconds survive across chunks.
         if not pcm:
             return []
+        if len(pcm) % 2:
+            raise ValueError("PCM16 audio must contain whole samples")
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
