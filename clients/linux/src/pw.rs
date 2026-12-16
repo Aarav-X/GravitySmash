@@ -65,18 +65,15 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
 
 /// Copies `len` bytes at `start` from a borrowed `memfd` using `pread`.
 /// Duplicates the descriptor via `F_DUPFD_CLOEXEC` before constructing a `File`
-/// so PipeWire's descriptor ownership is respected and never closed here.
-/// Refuses negative descriptors, zero lengths, or ranges past the end of the
-/// file without mapping memory that could `SIGBUS`.
-pub fn copy_from_fd(fd: RawFd, start: usize, len: usize) -> Option<Vec<u8>> {
-    if fd < 0 || len == 0 {
+/// so the caller's descriptor ownership is respected and never closed here.
+/// Refuses zero lengths or ranges past the end of the file without mapping
+/// memory that could `SIGBUS`.
+pub fn copy_from_fd(fd: BorrowedFd<'_>, start: usize, len: usize) -> Option<Vec<u8>> {
+    if len == 0 {
         return None;
     }
     let offset = u64::try_from(start).ok()?;
-    // SAFETY: PipeWire keeps `fd` open for the duration of this dequeued buffer.
-    // Duplicating it creates an owned descriptor for `File` without closing `fd`.
-    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-    let file = std::fs::File::from(borrowed.try_clone_to_owned().ok()?);
+    let file = std::fs::File::from(fd.try_clone_to_owned().ok()?);
     let file_len = file.metadata().ok()?.len();
     pixels::span_in(start, len, file_len)?;
     let mut out = vec![0u8; len];
@@ -94,8 +91,14 @@ fn read_buffer(d: &mut spa::buffer::Data, offset: usize, len: usize) -> Result<V
         }
         spa::buffer::DataType::MemFd => {
             let raw = d.as_raw();
+            let fd = RawFd::try_from(raw.fd)
+                .ok()
+                .filter(|&fd| fd >= 0)
+                .ok_or(Skip::ShortBuffer)?;
             let start = pixels::buffer_start(raw.mapoffset, raw.maxsize, offset, len).ok_or(Skip::ShortBuffer)?;
-            copy_from_fd(raw.fd as RawFd, start, len).ok_or(Skip::ShortBuffer)
+            // SAFETY: PipeWire keeps `raw.fd` open for the duration of this dequeued buffer.
+            let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+            copy_from_fd(borrowed, start, len).ok_or(Skip::ShortBuffer)
         }
         _ => Err(Skip::NotMapped),
     }
@@ -400,7 +403,7 @@ impl PipeWireFrames {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
 
     use super::*;
 
@@ -412,14 +415,13 @@ mod tests {
             .write_all(&(0u8..100).collect::<Vec<_>>())
             .unwrap();
         let f = std::fs::File::open(&path).unwrap();
-        let fd = f.as_raw_fd();
+        let fd = f.as_fd();
         assert_eq!(copy_from_fd(fd, 10, 5), Some(vec![10, 11, 12, 13, 14]));
         // Reading again proves the borrowed fd was not closed and offset was untouched.
         assert_eq!(copy_from_fd(fd, 95, 5), Some(vec![95, 96, 97, 98, 99]));
-        // Past the end of the file, empty length, or invalid fd: safely refused.
+        // Past the end of the file or empty length: safely refused.
         assert_eq!(copy_from_fd(fd, 98, 5), None);
         assert_eq!(copy_from_fd(fd, 0, 0), None);
-        assert_eq!(copy_from_fd(-1, 0, 5), None);
         drop(f);
         let _ = std::fs::remove_file(&path);
     }
