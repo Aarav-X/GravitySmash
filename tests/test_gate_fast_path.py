@@ -287,6 +287,17 @@ def test_names_it_does_not_understand_fail_closed(name):
     assert not fast_name_ok(name)
 
 
+def test_windows_one_line_fields_are_fast_and_textareas_are_not(monkeypatch):
+    # The Windows client reports a multi-line Edit as "textarea" (uia.rs
+    # element_role), like AXTextArea on the Mac: documents, chat and notes
+    # boxes always get the decider's look.
+    as_brain_host(monkeypatch, "windows")
+    g = SafetyGate(None, platform="windows")
+    assert g.fast_field(el(3, "field", "Search"))
+    assert not g.fast_field(el(3, "textarea", "Message"))
+    assert not g.fast_field(el(3, "document", "Page"))
+
+
 def test_a_secure_subrole_is_never_fast():
     field = el(3, "AXTextField", "Notes", subrole="AXSecureTextField")
     assert not SafetyGate(None, platform="macos").fast_field(field)

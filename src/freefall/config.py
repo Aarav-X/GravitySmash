@@ -96,6 +96,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # another company than the one the user chose.
         "provider",
         "stt",
+        "stt_base_url",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
@@ -244,6 +245,9 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
+    # Optional dedicated base URL for cloud speech-to-text (independent of the
+    # main planner's base_urls). Set via user config or FREEFALL_STT_BASE_URL.
+    stt_base_url: str = ""
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
@@ -296,6 +300,16 @@ class Config:
                 return value
         return None
 
+    def stt_api_key(self, vendor: str) -> str | None:
+        """Dedicated cloud STT key (`FREEFALL_STT_API_KEY`) when set, else `vendor`'s key."""
+        dedicated = (os.environ.get("FREEFALL_STT_API_KEY") or "").strip()
+        if dedicated and any(ord(c) < 32 or ord(c) >= 127 for c in dedicated):
+            raise ValueError("FREEFALL_STT_API_KEY must contain printable ASCII characters only")
+        return dedicated or self.api_key(vendor)
+
+    def has_stt_base_url_override(self) -> bool:
+        return bool((os.environ.get("FREEFALL_STT_BASE_URL") or self.stt_base_url or "").strip())
+
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
         for name in self.key_envs.get(vendor, []):
@@ -308,6 +322,14 @@ class Config:
         if url:
             check_base_url(vendor, url)
         return url
+
+    def stt_base_url_for(self, vendor: str) -> str:
+        """Dedicated cloud STT base URL (`FREEFALL_STT_BASE_URL` / `stt_base_url`) when set, else `vendor`'s URL."""
+        override = (os.environ.get("FREEFALL_STT_BASE_URL") or self.stt_base_url or "").strip()
+        if override:
+            check_base_url("stt", override)
+            return override.rstrip("/")
+        return self.base_url(vendor)
 
     def base_url_unchecked(self, vendor: str) -> str:
         """The configured URL before check_base_url. Only for callers with a

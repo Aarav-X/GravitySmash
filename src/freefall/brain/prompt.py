@@ -135,14 +135,38 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+_WINDOWS_START_LINE = "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+_WINDOWS_OPEN_LINES = (
+    '- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Edge", open "Downloads"). '
+    "Never use the Windows key (win) or alt+tab for that: system-wide shortcuts do not reach the app you are working in.\n"
+    "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document."
+)
+WINDOWS_OPEN_COMMAND_LINE = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
+    "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press ctrl+v)\n"
+)
+
 # Background mode acts inside one app at a time without the user's focus or
-# pointer. Said every turn, because a model's habit is Spotlight first.
+# pointer. Said every turn, because a model's habit is Spotlight/Start first.
 BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
     'Mission Control) do nothing: open or switch apps with open "Name", and click inside a window before '
     "typing or pressing keys there."
 )
+WINDOWS_BACKGROUND_HINT = (
+    "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
+    "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Start, Alt+Tab, "
+    'Task View) do nothing: open or switch apps with open "Name", and click inside a window before '
+    "typing or pressing keys there."
+)
+
+
+def background_hint(platform: str | None = None) -> str:
+    """Platform-specific background-mode hint for app clients."""
+    return WINDOWS_BACKGROUND_HINT if resolve_platform(platform) == "windows" else BACKGROUND_HINT
+
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
@@ -283,6 +307,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    elif app_client and not guide and platform == "windows":
+        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
+            "wait MS ", WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

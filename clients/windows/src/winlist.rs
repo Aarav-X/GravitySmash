@@ -63,6 +63,40 @@ pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 /// The process that draws every Store app frame.
 pub const FRAME_HOST_IMAGE: &str = "ApplicationFrameHost.exe";
 
+/// Top-level windows of the Windows shell that explorer.exe owns besides its
+/// folder windows: the desktop (Progman, WorkerW), the taskbars, and the
+/// desktop window's own class.
+pub const SHELL_CLASSES: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "#32769",
+];
+
+/// The window class is one of the shell's desktop or taskbar windows.
+pub fn is_shell_window(class: &str) -> bool {
+    SHELL_CLASSES.contains(&class)
+}
+
+/// Window classes of a File Explorer folder window.
+pub const FOLDER_CLASSES: [&str; 2] = ["CabinetWClass", "ExploreWClass"];
+
+/// The windows UI Automation reads for a target, from its windows as
+/// (hwnd, class) in the order given. File Explorer owns the desktop and the
+/// taskbars too; reading those returns the desktop icons instead of the open
+/// folder, so while the target has a folder window the shell's windows (and
+/// any window whose class could not be read) are left out. Without a folder
+/// window nothing changes, for File Explorer and every other app.
+pub fn ax_windows(windows: &[(isize, &str)]) -> Vec<isize> {
+    let folder = windows.iter().any(|(_, class)| FOLDER_CLASSES.contains(class));
+    windows
+        .iter()
+        .filter(|(_, class)| !folder || !(class.is_empty() || is_shell_window(class)))
+        .map(|(h, _)| *h)
+        .collect()
+}
+
 /// The image path names the Store frame host (any folder, any case).
 pub fn is_frame_host_image(image_path: &str) -> bool {
     image_path
@@ -357,6 +391,78 @@ mod tests {
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::{ax_windows, is_shell_window};
+
+    #[test]
+    fn desktop_taskbar_and_desktop_window_classes_are_the_shell() {
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "#32769",
+        ] {
+            assert!(is_shell_window(class), "{class}");
+        }
+        for class in [
+            "CabinetWClass",
+            "ExploreWClass",
+            "Notepad",
+            "Chrome_WidgetWin_1",
+            "progman",
+            "",
+        ] {
+            assert!(!is_shell_window(class), "{class}");
+        }
+    }
+
+    #[test]
+    fn file_explorer_reads_its_folder_window_not_the_desktop_icons() {
+        // explorer.exe owns the desktop and the taskbars as well as the open
+        // folder; the element table must come from the folder window.
+        let explorer = [
+            (1, "Progman"),
+            (2, "Shell_TrayWnd"),
+            (3, "CabinetWClass"),
+            (4, "WorkerW"),
+            (5, "Shell_SecondaryTrayWnd"),
+            (6, "CabinetWClass"),
+        ];
+        assert_eq!(ax_windows(&explorer), vec![3, 6]);
+    }
+
+    #[test]
+    fn without_a_folder_window_explorer_keeps_every_window() {
+        // Windows 11 explorer.exe also owns XAML helper windows; with no folder
+        // open, the desktop is still the thing to read, not a helper window.
+        let no_folder = [
+            (1, "Progman"),
+            (2, "Shell_TrayWnd"),
+            (3, "XamlExplorerHostIslandWindow"),
+        ];
+        assert_eq!(ax_windows(&no_folder), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn with_a_folder_window_an_unnamed_window_is_left_out_too() {
+        // A class that could not be read may be one of the shell's windows.
+        let explorer = [(1, "Progman"), (2, ""), (3, "CabinetWClass"), (4, "ExploreWClass")];
+        assert_eq!(ax_windows(&explorer), vec![3, 4]);
+    }
+
+    #[test]
+    fn other_apps_and_a_shell_only_target_are_unchanged() {
+        let notepad = [(7, "Notepad"), (8, "#32770")];
+        assert_eq!(ax_windows(&notepad), vec![7, 8]);
+        // Nothing but the desktop: still read it rather than nothing.
+        let desktop = [(1, "Progman"), (2, "Shell_TrayWnd")];
+        assert_eq!(ax_windows(&desktop), vec![1, 2]);
+        assert!(ax_windows(&[]).is_empty());
     }
 }
 

@@ -22,7 +22,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import background_hint
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -591,12 +591,17 @@ class Session:
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
-            await self.emit(
-                "error",
-                code="audio",
-                message=f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
-                "a speech model on this Mac in Settings > Voice. You can still type.",
-            )
+            if resolve_platform(self.platform) == "windows":
+                msg = (
+                    f"No key for {exc.vendor_label} speech to text. Add it in Settings > Voice or Settings > Models, "
+                    "or pick a speech model on this PC in Settings > Voice. You can still type."
+                )
+            else:
+                msg = (
+                    f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
+                    "a speech model on this Mac in Settings > Voice. You can still type."
+                )
+            await self.emit("error", code="audio", message=msg)
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
             self.last_error = str(exc)
@@ -887,8 +892,13 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
-        if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
-            b.hints.append(BACKGROUND_HINT)
+        if (
+            planning
+            and not self.local
+            and self.mode == "background"
+            and resolve_platform(self.platform) in ("macos", "windows")
+        ):
+            b.hints.append(background_hint(self.platform))
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []

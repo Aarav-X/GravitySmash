@@ -48,6 +48,11 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
+    brain_with_token(None)
+}
+
+/// The fake brain started as the app starts its own: with an owner token.
+fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -55,7 +60,12 @@ fn brain() -> Option<FakeBrain> {
     let root = repo();
     let data = root.join(".scratch/fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
+    let mut cmd = Command::new(python);
+    cmd.env_remove(freefall_client_core::owner::OWNER_TOKEN_ENV);
+    if let Some(token) = token {
+        cmd.env(freefall_client_core::owner::OWNER_TOKEN_ENV, token);
+    }
+    let mut child = cmd
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
@@ -259,4 +269,49 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+#[test]
+fn the_apps_brain_and_the_app_prove_the_owner_token_to_each_other() {
+    let token = freefall_client_core::owner::random_hex().unwrap();
+    let Some(b) = brain_with_token(Some(&token)) else {
+        return;
+    };
+    // The app that started it: the brain proves the token back.
+    let (backends, _) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.owner_token = Some(token.clone());
+    let mut c = Client::new(cfg, t, backends);
+    let created = c.start(Duration::from_secs(5)).unwrap();
+    assert!(created.owner_proof.is_some());
+    run_demo(&mut c);
+
+    // Another local program without the token gets no session.
+    let (backends, _) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut other = Client::new(ClientConfig::new("freefall-test/0.1"), t, backends);
+    assert!(other.start(Duration::from_secs(5)).is_err());
+
+    // A wrong token: the brain refuses it, and its answer could not prove anything.
+    let (backends, _) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.owner_token = Some("x".repeat(64));
+    let mut wrong = Client::new(cfg, t, backends);
+    assert!(wrong.start(Duration::from_secs(5)).is_err());
+}
+
+#[test]
+fn a_brain_that_cannot_prove_the_owner_token_gets_nothing() {
+    // A brain started without the app's token (another program on the port).
+    let Some(b) = brain() else { return };
+    let (backends, h) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.owner_token = Some(freefall_client_core::owner::random_hex().unwrap());
+    let mut c = Client::new(cfg, t, backends);
+    let err = c.start(Duration::from_secs(5)).unwrap_err();
+    assert_eq!(err, freefall_client_core::session::UNVERIFIED_BRAIN);
+    assert!(h.posted.borrow().is_empty());
 }

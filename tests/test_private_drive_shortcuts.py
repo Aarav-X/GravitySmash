@@ -44,6 +44,16 @@ def test_ordinary_shortcuts_still_run(keys):
     assert not private_drive_shortcut(parse_line('type "cmd+shift+3"', width=100, height=100), "macos")
 
 
+@pytest.mark.parametrize("keys", ["win", "win+shift+s", "win+d", "win+e", "win+r", "alt+tab", "ctrl+escape"])
+def test_private_drive_on_windows_refuses_every_windows_key_chord(keys):
+    assert private_drive_shortcut(press(keys), "windows"), keys
+
+
+@pytest.mark.parametrize("keys", ["ctrl+v", "ctrl+c", "ctrl+l", "ctrl+shift+s", "alt+f4", "return"])
+def test_ordinary_windows_shortcuts_still_run(keys):
+    assert not private_drive_shortcut(press(keys), "windows"), keys
+
+
 def test_a_screenshot_chord_is_refused_with_the_rest_of_its_turn(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     scripts = [
