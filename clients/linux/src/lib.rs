@@ -133,19 +133,41 @@ static RELEASED: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBoo
 static QUIT: std::sync::LazyLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
+/// Block the talk signals process-wide and consume them on one `sigwait`
+/// thread that only flips the atomic flags. Signal handlers would
+/// interrupt blocking session I/O (socket and portal reads fail with
+/// EINTR when the key is released mid-turn); `sigwait` never does.
 #[cfg(target_os = "linux")]
-extern "C" fn on_press(_sig: i32) {
-    PRESS.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(target_os = "linux")]
-extern "C" fn on_release(_sig: i32) {
-    RELEASED.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(target_os = "linux")]
-extern "C" fn on_quit(_sig: i32) {
-    QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+fn install_signal_thread() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    // Force the flag allocations on this thread, before any signal lands.
+    PRESS.store(false, Ordering::SeqCst);
+    RELEASED.store(false, Ordering::SeqCst);
+    QUIT.store(false, Ordering::SeqCst);
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for sig in [libc::SIGUSR1, libc::SIGUSR2, libc::SIGINT, libc::SIGTERM] {
+            libc::sigaddset(&mut set, sig);
+        }
+        if libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0 {
+            return Err("could not block hold-to-talk signals".into());
+        }
+        std::thread::spawn(move || {
+            loop {
+                let mut sig: i32 = 0;
+                if libc::sigwait(&set, &mut sig) != 0 {
+                    continue;
+                }
+                match sig {
+                    libc::SIGUSR1 => PRESS.store(true, Ordering::SeqCst),
+                    libc::SIGUSR2 => RELEASED.store(true, Ordering::SeqCst),
+                    _ => QUIT.store(true, Ordering::SeqCst),
+                }
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Desktop notification for the lines a detached resident user must see
@@ -165,16 +187,7 @@ fn notify(line: &str) {
 #[cfg(target_os = "linux")]
 fn run_resident(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    // Force the flag allocations on this thread, then install handlers.
-    PRESS.store(false, Ordering::SeqCst);
-    RELEASED.store(false, Ordering::SeqCst);
-    QUIT.store(false, Ordering::SeqCst);
-    unsafe {
-        libc::signal(libc::SIGUSR1, on_press as *const () as usize);
-        libc::signal(libc::SIGUSR2, on_release as *const () as usize);
-        libc::signal(libc::SIGINT, on_quit as *const () as usize);
-        libc::signal(libc::SIGTERM, on_quit as *const () as usize);
-    }
+    install_signal_thread()?;
     output("resident: ready, hold your talk key to speak".into());
     notify("Freefall ready: hold your talk key and speak");
     loop {
