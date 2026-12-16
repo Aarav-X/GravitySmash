@@ -19,6 +19,10 @@ Adapter conventions (all providers, including the OpenAI ones):
   position in the reply and the attempt it belongs to. The brain then runs
   each line once (`brain/stream_guard.py`). Plain `str` deltas are taken as
   they come.
+- When the reply stopped at the output limit (max_tokens, finish reason
+  "length", MAX_TOKENS), set `self.timing.truncated`. The last line of a cut
+  reply is usually half written (`click 640 3` for `click 640 300`), so the
+  brain does not run it.
 """
 
 from __future__ import annotations
@@ -91,6 +95,8 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # The reply stopped at the output token limit, not where the model ended it.
+    truncated: bool = False
 
     def mark_headers(self) -> None:
         if self.headers_at is None:
