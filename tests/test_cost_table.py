@@ -25,48 +25,58 @@ def test_cost_script_two_row_data_file(tmp_path: Path) -> None:
         "workload": {
             "description": "Synthetic two-row test workload.",
             "requests_per_hour": 10,
-            "frames_per_request": 2,
+            "frames_per_turn": 1,
             "tokens_per_frame": 1000,
             "text_input_tokens_per_request": 1000,
             "output_tokens_per_request": 500,
             "decider_checks_per_hour": 50,
             "decider_input_tokens": 200,
             "decider_output_tokens": 100,
-            "speech_minutes_per_hour": 0,
+            "speech_minutes_per_hour": 10,
         },
         "models": [
             {
+                "role": "planner",
                 "provider": "CloudCo",
                 "model": "cloudco:fast",
                 "input_per_1m_usd": 2.0,
                 "output_per_1m_usd": 10.0,
-                "speech_per_min_usd": 0.0,
+                "image_token_multiplier": 1.5,
                 "local": False,
                 "source_url": "https://example.com/pricing",
-                "price_date": "2026-12-15",
-                "notes": "Paid cloud model",
+                "price_date": "2026-12-16",
+                "notes": "Paid cloud planner",
             },
             {
+                "role": "planner",
                 "provider": "Local",
                 "model": "ollama:vision",
                 "input_per_1m_usd": 0.0,
                 "output_per_1m_usd": 0.0,
-                "speech_per_min_usd": 0.0,
+                "image_token_multiplier": 1.0,
                 "local": True,
                 "source_url": "https://ollama.com/",
-                "price_date": "2026-12-15",
+                "price_date": "2026-12-16",
                 "notes": "Runs locally on 16 GB+ Apple Silicon",
             },
         ],
     }
 
-    # Input: 10 * (1000 + 2*1000) + 50 * 200 = 40,000 tokens
-    # Output: 10 * 500 + 50 * 100 = 10,000 tokens
-    # CloudCo cost: 0.04 * $2.00 + 0.01 * $10.00 = $0.18
-    total_in, total_out = mod.compute_hourly_tokens(two_row_data["workload"])
-    assert (total_in, total_out) == (40_000, 10_000)
-    assert mod.compute_hourly_cost(two_row_data["workload"], two_row_data["models"][0]) == pytest.approx(0.18)
+    # Planner input (1.5x image multiplier): 10 * (1000 + 1*1000*1.5) = 25,000 tokens
+    # Planner output: 10 * 500 = 5,000 tokens
+    # CloudCo cost: 0.025 * $2.00 + 0.005 * $10.00 = $0.10
+    p_in, p_out = mod.compute_planner_tokens(two_row_data["workload"], 1.5)
+    assert (p_in, p_out) == (25_000, 5_000)
+    assert mod.compute_hourly_cost(two_row_data["workload"], two_row_data["models"][0]) == pytest.approx(0.10)
     assert mod.compute_hourly_cost(two_row_data["workload"], two_row_data["models"][1]) == 0.0
+
+    # Decider and speech roles compute independently
+    decider_entry = {"role": "decider", "input_per_1m_usd": 1.0, "output_per_1m_usd": 4.0, "local": False}
+    # 50 * 200 = 10,000 in ($0.01) + 50 * 100 = 5,000 out ($0.02) = $0.03
+    assert mod.compute_hourly_cost(two_row_data["workload"], decider_entry) == pytest.approx(0.03)
+
+    speech_entry = {"role": "speech", "speech_per_min_usd": 0.003, "local": False}
+    assert mod.compute_hourly_cost(two_row_data["workload"], speech_entry) == pytest.approx(0.03)
 
     data_file = tmp_path / "cost_data.json"
     out_file = tmp_path / "COSTS.md"
@@ -75,8 +85,8 @@ def test_cost_script_two_row_data_file(tmp_path: Path) -> None:
     assert mod.main(["--data", str(data_file), "--output", str(out_file)]) == 0
     rendered = out_file.read_text(encoding="utf-8")
     assert "`cloudco:fast`" in rendered
-    assert "**$0.18/hr**" in rendered
-    assert "[pricing](https://example.com/pricing) (2026-12-15)" in rendered
+    assert "**$0.10/hr**" in rendered
+    assert "[pricing](https://example.com/pricing) (2026-12-16)" in rendered
     assert "`ollama:vision`" in rendered
     assert "**$0.00/hr**" in rendered
     assert mod.main(["--data", str(data_file), "--output", str(out_file), "--check"]) == 0

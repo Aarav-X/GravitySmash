@@ -3,40 +3,39 @@
 # What an hour of Freefall costs
 
 This page estimates what one active hour of Freefall costs across supported providers
-using published per-token unit prices. Actual spend varies with screen activity, prompt
-caching, and whether you run a local decider (`--decider local`).
+using published unit prices. Planner, decider, and speech (STT) run as separate models,
+so add one row from each role to estimate your full session cost.
 
 ## Workload assumptions
 
-One active hour of desktop assistance: 30 planner requests, 2 changed 1280x720 frames attached per request (~1,000 image tokens each), 1,200 text input tokens and 350 output tokens per request, plus 120 lightweight decider checks (2 per minute, 400 input and 40 output tokens each) and 0 speech minutes (text/hotkey input).
+One active hour of desktop assistance: 30 planner turns with Freefall's default frames_per_turn=1 (1 changed 1280x720 frame per turn, ~1,000 base image tokens, scaled by any model-specific image_token_multiplier), 1,200 text input tokens and 350 output tokens per turn; 120 separate decider checks (2/min, 400 input + 40 output tokens each); and 10 minutes of voice input (STT).
 
-- **Planner requests:** 30 requests/hour
-- **Screen frames:** 2 changed frames/request (~1,000 image tokens/frame at 1280×720)
-- **Planner text tokens:** 1,200 input + 350 output tokens/request
-- **Decider checks:** 120 checks/hour (400 input + 40 output tokens/check; `$0` if using `--decider local`)
-- **Speech minutes:** 0 minutes/hour
-- **Hourly totals:** **144,000 input tokens** and **15,300 output tokens**
+- **Planner turns:** 30 turns/hour, `frames_per_turn=1` (~1,000 base image tokens/frame at 1280×720, scaled by each model's image-token multiplier)
+- **Planner text tokens:** 1,200 input + 350 output tokens/turn (**66,000 input** + **10,500 output** tokens/hour at 1.0× image multiplier)
+- **Decider checks (separate model):** 120 checks/hour (400 input + 40 output tokens/check = **48,000 input** + **4,800 output** tokens/hour)
+- **Voice input (STT, separate model):** 10 speech minutes/hour (`$0` if using text/hotkeys only)
 
-## Estimated hourly cost by provider
+## Estimated hourly cost by role and provider
 
-| Provider | Model | Input ($/1M) | Output ($/1M) | Est. hourly cost | Price source & date | Notes |
-| --- | --- | ---: | ---: | ---: | --- | --- |
-| OpenAI | `openai:gpt-4o-mini` | $0.15 | $0.60 | **$0.03/hr** | [pricing](https://openai.com/api/pricing/) (2026-12-15) | Fast budget cloud option via Responses API |
-| OpenAI | `openai:gpt-4o` | $2.50 | $10.00 | **$0.51/hr** | [pricing](https://openai.com/api/pricing/) (2026-12-15) | Higher-accuracy multimodal Responses API |
-| Anthropic | `anthropic:claude-haiku-4-5` | $1.00 | $5.00 | **$0.22/hr** | [pricing](https://www.anthropic.com/pricing) (2026-12-15) | Low-latency Messages API option |
-| Anthropic | `anthropic:claude-sonnet-4-5` | $3.00 | $15.00 | **$0.66/hr** | [pricing](https://www.anthropic.com/pricing) (2026-12-15) | Strong UI reasoning via Messages API |
-| Google Gemini | `gemini:gemini-2.5-flash` | $0.30 | $2.50 | **$0.08/hr** | [pricing](https://ai.google.dev/gemini-api/docs/pricing) (2026-12-15) | Low-cost multimodal streaming option |
-| Google Gemini | `gemini:gemini-2.5-pro` | $1.25 | $10.00 | **$0.33/hr** | [pricing](https://ai.google.dev/gemini-api/docs/pricing) (2026-12-15) | Complex multi-step desktop tasks (<=200k context tier) |
-| OpenRouter | `openrouter:anthropic/claude-haiku-4-5` | $1.00 | $5.00 | **$0.22/hr** | [pricing](https://openrouter.ai/pricing) (2026-12-15) | Pass-through model rate (credit purchase fee not included) |
-| ChatGPT Plan | `chatgpt:` | $0.00 | $0.00 | **$0.00/hr** | [pricing](https://openai.com/chatgpt/pricing/) (2026-12-15) | $0 marginal API cost; included in ChatGPT plan (subject to plan rate limits) |
-| Local (Ollama / LM Studio / vLLM) | `ollama:<vision-model>` | $0.00 | $0.00 | **$0.00/hr** | [pricing](https://ollama.com/) (2026-12-15) | $0 API cost; runs locally (recommended: Apple Silicon 16 GB+ unified memory or 12 GB+ VRAM GPU) |
+| Role | Provider | Model | Unit price | Est. hourly cost | Price source & date | Notes |
+| --- | --- | --- | --- | ---: | --- | --- |
+| Planner | OpenRouter (default) | `openrouter:google/gemini-3.1-flash-lite` | $0.25 in / $1.50 out per 1M | **$0.03/hr** | [pricing](https://openrouter.ai/pricing) (2026-12-16) | Freefall CLI default planner; pass-through model rate (credit purchase fee not included) |
+| Planner | Google Gemini | `gemini:gemini-3.1-flash-lite` | $0.25 in / $1.50 out per 1M | **$0.03/hr** | [pricing](https://ai.google.dev/gemini-api/docs/pricing) (2026-12-16) | Direct Gemini API streaming |
+| Planner | Anthropic (app default) | `anthropic:claude-haiku-5-5` | $0.10 in / $0.50 out per 1M | **$0.01/hr** | [pricing](https://www.anthropic.com/pricing) (2026-12-16) | Default macOS app model (<=100k prompt tier) |
+| Planner | OpenAI | `openai:gpt-6-luna` | $0.10 in / $0.50 out per 1M | **$0.01/hr** | [pricing](https://openai.com/api/pricing/) (2026-12-16) | Standard tier; applies OpenAI mini-class image-token multiplier (1.62x) |
+| Planner | ChatGPT Plan | `chatgpt:` | $0.00 in / $0.00 out per 1M | **$0.00/hr** | [pricing](https://openai.com/chatgpt/pricing/) (2026-12-16) | $0 marginal API cost; included in ChatGPT plan (subject to plan rate limits) |
+| Planner | Local (Ollama / LM Studio / vLLM) | `ollama:<vision-model>` | $0.00 in / $0.00 out per 1M | **$0.00/hr** | [pricing](https://ollama.com/) (2026-12-16) | $0 API cost; runs locally (recommended: Apple Silicon 16 GB+ unified memory or 12 GB+ VRAM GPU) |
+| Decider | OpenAI (default decider) | `openai:gpt-6-luna` | $0.10 in / $0.50 out per 1M | **$0.007/hr** | [pricing](https://openai.com/api/pricing/) (2026-12-16) | Default --decider; priced separately on 120 checks/hr |
+| Decider | Local heuristics | `local` | $0.00 in / $0.00 out per 1M | **$0.00/hr** | [pricing](https://github.com/walidboulanouar/freefall#use-any-model) (2026-12-16) | $0 offline decider (--decider local) |
+| Speech | OpenAI STT (default) | `openai:gpt-4o-mini-transcribe` | $0.0030/min | **$0.03/hr** | [pricing](https://openai.com/api/pricing/) (2026-12-16) | Default stt model ($0.003/min; gpt-transcribe is $0.0045/min, gpt-live-transcribe is $0.017/min) |
 
 ## Local models (`$0/hr` API cost)
 
-Running a local vision model through `ollama:`, `lmstudio:`, or `vllm:` has **`$0` API cost**
-and keeps every frame on your machine. Plan for hardware capable of running a 7B–14B multimodal
-model comfortably (for example, an Apple Silicon Mac with 16 GB+ unified memory or a discrete
-GPU with 12 GB+ VRAM); your only ongoing cost is electricity.
+Running a local vision model through `ollama:`, `lmstudio:`, or `vllm:` alongside
+`--decider local` has **`$0` API cost** and keeps every frame on your machine. Plan for
+hardware capable of running a 7B–14B multimodal model comfortably (for example, an Apple
+Silicon Mac with 16 GB+ unified memory or a discrete GPU with 12 GB+ VRAM); your only
+ongoing cost is electricity.
 
 ## Updating this table
 
