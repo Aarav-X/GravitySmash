@@ -469,10 +469,11 @@ class SessionBrain(Brain):
             return False
         return await super()._settle()
 
-    async def _watch_app_response(self, timing):
+    async def _watch_app_response(self, timing: ActionTiming) -> None:
         # Don't attribute a later screen change to an action the client refused.
-        if not recoverable(timing.extra.get("error"), self.executor.s.mode):
-            await super()._watch_app_response(timing)
+        if isinstance(self.executor, WireSink) and recoverable(timing.extra.get("error"), self.executor.s.mode):
+            return
+        await super()._watch_app_response(timing)
 
     async def report(self, timing):
         c = timing.clocks()
