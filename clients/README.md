@@ -37,6 +37,9 @@ consent flow, so the headless binaries refuse it).
 
 ## Linux client
 
+The AppImage starts its bundled brain on the default loopback endpoint when needed.
+Use `Freefall.AppImage --brain URL` to connect to a different brain without starting the bundled one.
+
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
 ```
