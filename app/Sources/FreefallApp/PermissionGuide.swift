@@ -263,7 +263,9 @@ final class GuidePanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
-        sharingType = .none  // setup chrome, never part of what the model sees
+        // Shows in screen recordings and screenshots, so a walkthrough can show the card.
+        // Freefall's own capture already leaves its windows out of the model's frames.
+        sharingType = .readOnly
     }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
