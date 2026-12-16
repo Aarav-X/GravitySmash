@@ -476,7 +476,14 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, groqHears: groqHearsVoice)
+    }
+
+    /// Groq transcribes the voice: its key is the only voice key and the voice is not kept on this Mac
+    /// (no local Whisper server, no speech model on this Mac: both pass --stt, which the brain never switches).
+    var groqHearsVoice: Bool {
+        BrainLaunch.groqHearsVoice(openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"),
+                                   groqKey: KeychainStore.has(account: "GROQ_API_KEY"), voiceLocal: voiceKeptLocal)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -559,9 +566,11 @@ final class AppState: ObservableObject {
 
     /// Keychain accounts handed to the brain we start, as environment variables
     /// of that process only: the selected provider's, the Live model's, and
-    /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
+    /// OpenAI's (speech-to-text, safety checker), and Groq's only when it
+    /// transcribes (`groqHearsVoice`). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                     groqHears: groqHearsVoice)
     }
 
     /// What to say when the app uses a brain it did not start.

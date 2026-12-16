@@ -320,7 +320,7 @@ def _stt_capture(monkeypatch, spec, env=None):
     from freefall.audio import stt as stt_mod
     from freefall.config import Config
 
-    for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY"):
+    for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY", "GROQ_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
@@ -421,3 +421,47 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 1, "the long one never left the Mac"
+
+
+def test_groq_stt_posts_to_groq_with_its_key(monkeypatch):
+    text, seen = _stt_capture(monkeypatch, "groq:whisper-large-v3-turbo", {"GROQ_API_KEY": "groq-key"})
+    assert text == "open notes"
+    assert seen["url"] == "https://api.groq.com/openai/v1/audio/transcriptions"
+    assert seen["auth"] == "Bearer groq-key"
+
+
+def _voice_config(monkeypatch, tmp_path, keys, toml="", env=None, overrides=None):
+    from freefall.config import load_config
+
+    for name in ("OPENAI_API_KEY", "GROQ_API_KEY", "FREEFALL_STT"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {**keys, **(env or {})}.items():
+        monkeypatch.setenv(name, value)
+    path = tmp_path / "config.toml"
+    path.write_text(toml)
+    return load_config(path, overrides)
+
+
+def test_unset_stt_uses_groq_only_when_it_is_the_only_voice_key(monkeypatch, tmp_path):
+    from freefall.config import DEFAULT_STT, GROQ_STT
+
+    assert _voice_config(monkeypatch, tmp_path, {}).stt == DEFAULT_STT
+    assert _voice_config(monkeypatch, tmp_path, {"GROQ_API_KEY": "g"}).stt == GROQ_STT
+    # Both keys: OpenAI, as before.
+    assert _voice_config(monkeypatch, tmp_path, {"GROQ_API_KEY": "g", "OPENAI_API_KEY": "o"}).stt == DEFAULT_STT
+
+
+def test_a_chosen_stt_is_never_switched_to_groq(monkeypatch, tmp_path):
+    from freefall.config import DEFAULT_STT
+
+    groq_only = {"GROQ_API_KEY": "g"}
+    # Chosen in config.toml, even when it is the default value.
+    assert _voice_config(monkeypatch, tmp_path, groq_only, toml=f'stt = "{DEFAULT_STT}"\n').stt == DEFAULT_STT
+    # Chosen with --stt, with FREEFALL_STT, or as the local Whisper server (the app's "Voice stays on this Mac").
+    assert _voice_config(monkeypatch, tmp_path, groq_only, overrides={"stt": DEFAULT_STT}).stt == DEFAULT_STT
+    assert _voice_config(monkeypatch, tmp_path, groq_only, env={"FREEFALL_STT": DEFAULT_STT}).stt == DEFAULT_STT
+    assert _voice_config(monkeypatch, tmp_path, groq_only, overrides={"stt": "whisper-local"}).stt == "whisper-local"
+    # A speech model on this computer (the app's Settings > Voice model) stays on this computer.
+    assert _voice_config(monkeypatch, tmp_path, groq_only, overrides={"stt": "parakeet:v3"}).stt == "parakeet:v3"
+    # A flag left unset (None) is not a choice.
+    assert _voice_config(monkeypatch, tmp_path, groq_only, overrides={"stt": None}).stt.startswith("groq:")
