@@ -1,0 +1,116 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import App from '../src/App.vue'
+import type { Api } from '../src/api'
+import { lang, setLang } from '../src/i18n'
+import type { Boot, BrainStatus, TaskInfo } from '../src/types'
+
+function fakeApi(over: Partial<Api> = {}) {
+  let onTask: (t: TaskInfo) => void = () => {}
+  let onBrain: (s: BrainStatus) => void = () => {}
+  const boot: Boot = {
+    lang: 'en', fake: true, backend: 'fake', modes: ['dry-run', 'background', 'guide', 'drive'], gated: ['drive'],
+    brain: { state: 'connected' },
+  }
+  const api = {
+    boot: vi.fn(async () => boot),
+    ask: vi.fn(async () => 1),
+    stopTask: vi.fn(async () => true),
+    listTasks: vi.fn(async () => [] as TaskInfo[]),
+    brainStatus: vi.fn(async () => ({ state: 'started' }) as BrainStatus),
+    keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: false })),
+    keySet: vi.fn(async () => {}),
+    keyRemove: vi.fn(async () => {}),
+    onTask: vi.fn(async (f) => { onTask = f; return () => {} }),
+    onBrain: vi.fn(async (f) => { onBrain = f; return () => {} }),
+    ...over,
+  } as unknown as Api
+  return { api, emitTask: (t: TaskInfo) => onTask(t), emitBrain: (s: BrainStatus) => onBrain(s), boot }
+}
+
+beforeEach(() => setLang('en'))
+
+describe('App', () => {
+  it('asks with the chosen mode', async () => {
+    const { api } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.get('[data-mode="guide"]').trigger('click')
+    await w.get('input[type="text"]').setValue('open settings')
+    await w.get('form').trigger('submit')
+    expect(api.ask).toHaveBeenCalledWith('open settings', 'guide')
+  })
+
+  it('shows task updates from the backend and Stop calls stop_task', async () => {
+    const { api, emitTask } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    emitTask({ id: 7, text: 'run', mode: 'dry-run', state: 'running', lines: ['session s1 with freefall/0.2'], error: null })
+    await flushPromises()
+    expect(w.text()).toContain('session s1')
+    await w.get('.task button').trigger('click')
+    expect(api.stopTask).toHaveBeenCalledWith(7)
+    emitTask({ id: 7, text: 'run', mode: 'dry-run', state: 'stopped', lines: [], error: null })
+    await flushPromises()
+    expect(w.text()).toContain('Stopped')
+    expect(w.find('.task button').exists()).toBe(false)
+  })
+
+  it('translates a refusal from Rust by its code', async () => {
+    const { api } = fakeApi({ ask: vi.fn(async () => { throw { code: 'busy', detail: null } }) } as Partial<Api>)
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.get('input[type="text"]').setValue('x')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('A task is already running')
+  })
+
+  it('follows the backend language, Dutch included', async () => {
+    const { api, boot } = fakeApi()
+    boot.lang = 'nl'
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    expect(lang.value).toBe('nl')
+    expect(w.text()).toContain('Nog geen taken.')
+    expect(w.get('input[type="text"]').attributes('placeholder')).toContain('Vraag Freefall')
+  })
+
+  it('shows the brain line and retries a failed connection', async () => {
+    const { api, emitBrain } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    emitBrain({ state: 'disconnected', detail: 'nothing answers' })
+    await flushPromises()
+    expect(w.text()).toContain('Brain not reachable')
+    const retry = w.findAll('button').find((b) => b.text() === 'Check again')!
+    await retry.trigger('click')
+    await flushPromises()
+    expect(api.brainStatus).toHaveBeenCalledWith(true)
+    expect(w.text()).toContain('Brain started by Freefall')
+  })
+
+  it('never shows a stored key: only whether it is set', async () => {
+    const { api } = fakeApi({ keyStatus: vi.fn(async () => ({ OPENAI_API_KEY: true })) } as Partial<Api>)
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.findAll('header button')[0]!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('Saved in the system credential store')
+    expect(w.find('input[type="password"]').exists()).toBe(false)
+  })
+
+  it('clears a typed key after saving it', async () => {
+    const { api } = fakeApi()
+    const w = mount(App, { props: { api } })
+    await flushPromises()
+    await w.findAll('header button')[0]!.trigger('click')
+    await flushPromises()
+    const input = w.get('input[type="password"]')
+    await input.setValue('<TEST_KEY>')
+    await w.findAll('.key button')[0]!.trigger('click')
+    await flushPromises()
+    expect(api.keySet).toHaveBeenCalledWith('OPENAI_API_KEY', '<TEST_KEY>')
+    expect((w.get('input[type="password"]').element as HTMLInputElement).value).toBe('')
+  })
+})

@@ -1,0 +1,24 @@
+[package]
+name = "freefall-app-core"
+description = "Freefall desktop app, OS-neutral part: brain launcher, session bridge, key storage, i18n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+freefall-client-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# OS credential store: Keychain, Credential Manager, Secret Service (pure Rust
+# D-Bus, so no libdbus at build time). Keys never leave it except as the
+# brain's environment.
+keyring = { version = "=3.6.3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+# The real OS backends, by target.
+[target.'cfg(target_os = "linux")'.dependencies]
+freefall-linux = { path = "../../linux" }
+
+[target.'cfg(windows)'.dependencies]
+freefall-windows = { path = "../../windows" }

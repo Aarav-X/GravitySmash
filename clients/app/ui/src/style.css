@@ -1,0 +1,31 @@
+:root { color-scheme: light dark; font: 14px/1.4 system-ui, sans-serif; }
+body { margin: 0; background: Canvas; color: CanvasText; }
+.app { display: flex; flex-direction: column; gap: 12px; padding: 12px; height: 100vh; box-sizing: border-box; }
+header { display: flex; justify-content: space-between; align-items: center; }
+h1 { font-size: 16px; margin: 0; }
+h2 { font-size: 13px; margin: 0 0 6px; }
+.ask { display: flex; gap: 8px; }
+.ask input { flex: 1; padding: 8px; }
+button { padding: 6px 10px; cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.6; }
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.mode { text-align: left; border: 1px solid GrayText; border-radius: 6px; background: transparent; color: inherit; }
+.mode[aria-checked='true'] { border-color: Highlight; outline: 2px solid Highlight; }
+.mode small { display: block; color: GrayText; }
+.tasks { flex: 1; overflow: auto; }
+.tasks ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.task { border: 1px solid GrayText; border-radius: 6px; padding: 6px 8px; }
+.task .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.task pre { margin: 6px 0 0; max-height: 80px; overflow: auto; font-size: 11px; white-space: pre-wrap; }
+.state-running { color: Highlight; }
+.state-failed { color: #b00020; }
+.error { color: #b00020; margin: 0; }
+.error small, .muted { color: GrayText; }
+.status { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: GrayText; }
+.dot.ok { background: #1a7f37; }
+.dot.bad { background: #b00020; }
+.keys { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.keys .key { display: flex; gap: 6px; align-items: center; }
+.keys input { flex: 1; min-width: 0; }
+.privacy { font-size: 11px; color: GrayText; margin: 0; }
