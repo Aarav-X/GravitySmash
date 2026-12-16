@@ -10,6 +10,11 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+if __package__:
+    from .bench_click_timing import click_timing, speed_click_timing
+else:
+    from bench_click_timing import click_timing, speed_click_timing
+
 
 @dataclass(frozen=True)
 class Sample:
@@ -18,6 +23,7 @@ class Sample:
     family: str
     outcome: str
     identity: tuple = ()
+    withheld: str | None = None
 
 
 def percentile(values, q):
@@ -34,7 +40,7 @@ def normalize(data, select=None, metric=None):
     rows = {}
     complete = True
 
-    def put(case, repeat, ok, t, family, reason, identity=()):
+    def put(case, repeat, ok, t, family, reason, identity=(), *, withheld=None):
         if not isinstance(family, str) or not family or not isinstance(reason, str):
             raise ValueError("invalid family or status")
         if not isinstance(case, str) or not case or type(repeat) is not int or repeat < 1 or type(ok) is not bool:
@@ -44,7 +50,7 @@ def normalize(data, select=None, metric=None):
         key = (case, repeat)
         if key in rows:
             raise ValueError("duplicate trial")
-        rows[key] = Sample(ok, t, family, reason, identity)
+        rows[key] = Sample(ok, None if withheld else t, family, reason, identity, withheld)
 
     if data.get("schema") == "click-v1":
         kind = "click"
@@ -55,9 +61,9 @@ def normalize(data, select=None, metric=None):
         if select not in names:
             raise ValueError("select one provider per side with --left and --right")
         signature = {k: data[k] for k in ("suite_sha256", "prompt_sha256", "seed", "timeout_s", "warmup")}
-        for r in data["trials"]:
-            if r["provider"] != select:
-                continue
+        trials = [r for r in data["trials"] if r["provider"] == select]
+        withheld = click_timing(data, select, trials)
+        for r in trials:
             if type(r["scripted"]) is not bool or type(r["first_correct"]) is not bool:
                 raise ValueError("invalid click flags")
             ok = r["status"] == "passed"
@@ -72,6 +78,7 @@ def normalize(data, select=None, metric=None):
                 r["family"],
                 r["status"],
                 (r["frame_sha256"], r["intent"], r["family"], r["space"], r["scripted"]),
+                withheld=withheld,
             )
         planned = data["summary"][select]["trials"]
         repeats = data["runs"]
@@ -93,9 +100,11 @@ def normalize(data, select=None, metric=None):
         for name, trials in data["results"].items():
             if select and select != name:
                 continue
+            full = len(trials) == args["runs"] and all(r["run"] <= args["runs"] for r in trials)
+            complete &= full
+            withheld = speed_click_timing(trials, complete=full) if name == "click" and clock == "action_ms" else None
             for r in trials:
-                put(name, r["run"], r["ok"], r.get(clock), name, r.get("state", "unknown"))
-            complete &= len(trials) == args["runs"] and all(r["run"] <= args["runs"] for r in trials)
+                put(name, r["run"], r["ok"], r.get(clock), name, r.get("state", "unknown"), withheld=withheld)
     elif "runs" in data and "summary" in data:
         kind = "live"
         clock = metric or "end_to_verified_ms"
@@ -150,7 +159,7 @@ def interval(groups, seed):
 
 def describe(rows):
     times = [s.ms for s in rows.values() if s.success and s.ms is not None]
-    return dict(
+    result = dict(
         n=len(rows),
         passed=sum(s.success for s in rows.values()),
         timed=len(times),
@@ -158,6 +167,10 @@ def describe(rows):
         p95_ms=percentile(times, 0.95),
         failures=Counter(s.outcome for s in rows.values() if not s.success),
     )
+    withheld = {s.withheld for s in rows.values() if s.withheld}
+    if withheld:
+        result["timing_withheld"] = sorted(withheld)
+    return result
 
 
 def compare(left, right, seed=1):
@@ -240,6 +253,9 @@ def markdown(data):
     lines.extend(
         ["", f"Matched {data['paired']}, left only {len(data['left_only'])}, right only {len(data['right_only'])}."]
     )
+    for side in ("left", "right"):
+        for reason in data[side].get("timing_withheld", []):
+            lines.append(f"Some {side} timings were withheld ({reason}).")
     if "delta_pp" in data:
         lines.append(
             f"Right minus left: {data['delta_pp']} pp. Median paired latency change "
@@ -266,7 +282,7 @@ def main(argv=None):
         a = normalize(json.loads(args.a.read_text(encoding="utf-8")), args.left, args.metric)
         b = normalize(json.loads(args.b.read_text(encoding="utf-8")), args.right, args.metric)
         data = compare(a, b, args.seed)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         p.error(str(exc) if type(exc) is ValueError else "invalid report or selector")
     print(json.dumps(data, indent=2) if args.json else markdown(data))
     return int("delta_pp" not in data)
