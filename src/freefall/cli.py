@@ -706,10 +706,10 @@ def watch_user_input(brain, executor, loop, *, is_prompt_input=None):
     would include)."""
     executor.user_event_count = lambda: brain.takeovers
 
-    def on_user_input(kind, keycode=None):
-        # Stamped here, on the monitor's thread, when the key is pressed: the
-        # loop may be busy and handle it much later (Brain._answers_prompt).
-        at = time.monotonic()
+    def on_user_input(kind, keycode=None, at=None):
+        # Preserve the monitor's original event time even if the loop is busy.
+        if at is None:
+            at = time.monotonic()
         # The monitor checks Esc twice before this callback. Only mouse events
         # that answer the desktop client's own dialog can be prompt input here.
         if is_prompt_input and kind in ("mouse_move", "mouse_down"):
@@ -950,6 +950,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    from .audio.early import early_enabled
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -975,7 +976,14 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
-    pipe = VoicePipeline(stt, decider, partial_every_s=cfg.partial_every_s, on_intent=on_intent, on_final=on_final)
+    pipe = VoicePipeline(
+        stt,
+        decider,
+        partial_every_s=cfg.partial_every_s,
+        on_intent=on_intent,
+        on_final=on_final,
+        early=early_enabled(cfg),
+    )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 

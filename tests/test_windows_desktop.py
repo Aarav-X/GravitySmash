@@ -374,8 +374,9 @@ def test_prompt_mouse_classifier_is_scoped_and_fails_closed(monkeypatch):
     hook("mouse_down")
     assert loop.call_soon_threadsafe.call_count == 1
     hook("scroll")
-    hook("key_down", ESC_KEYCODE)
+    hook("key_down", ESC_KEYCODE, 0.0)
     assert loop.call_soon_threadsafe.call_count == 3
+    loop.call_soon_threadsafe.assert_called_with(brain.interrupt, "user key_down", ESC_KEYCODE, 0.0)
     classifier.side_effect = OSError("target unavailable")
     hook("mouse_down")
     assert loop.call_soon_threadsafe.call_count == 4

@@ -614,7 +614,8 @@ class Window:
             answer = asyncio.get_running_loop().create_future()
             self.events.put(("confirm", (answer, describe_command(cmd), verdict.reason)))
             try:
-                return await asyncio.wait_for(answer, 60) and not run.stop.stopped
+                async with asyncio.timeout(60):
+                    return await answer and not run.stop.stopped
             except TimeoutError:
                 return False
 
