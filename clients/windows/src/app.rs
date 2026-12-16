@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use freefall_client_core::lines::{self, Line};
+use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
@@ -37,6 +39,8 @@ pub enum ToUi {
     },
     /// The task ended: hide the companion.
     Idle,
+    /// Guide mode ink to draw (global physical pixels), or `Ink::Clear`.
+    Ink(Ink),
 }
 
 /// Window -> worker thread.
@@ -184,6 +188,52 @@ pub fn icon_pixels(size: u32) -> Vec<u32> {
         }
     }
     px
+}
+
+/// One v1 ink line on screen, in global physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ink {
+    Circle { center: [f64; 2], radius: f64 },
+    Arrow { from: [f64; 2], to: [f64; 2] },
+    Highlight { rect: [f64; 4] },
+    Clear,
+}
+
+/// A Guide line (`circle X Y R`, `arrow X1 Y1 X2 Y2`, `highlight X Y W H`,
+/// `clear`, in frame pixels) placed on screen with its frame's mapping. Only
+/// lines the core accepts as ink (lines::parse) are drawn.
+pub fn ink(line: &str, m: &Mapping) -> Option<Ink> {
+    if !matches!(lines::parse(line), Ok(Line::Ink { .. })) {
+        return None;
+    }
+    let mut words = line.split_whitespace();
+    let verb = words.next()?;
+    let n: Vec<i64> = words.map(|w| w.parse().ok()).collect::<Option<_>>()?;
+    let at = |x: i64, y: i64| m.to_global(x, y).ok().map(|(x, y)| [x, y]);
+    let scale = m.region[2] / m.frame[0].max(1) as f64;
+    match (verb, n.as_slice()) {
+        ("circle", [x, y, r]) => Some(Ink::Circle {
+            center: at(*x, *y)?,
+            radius: *r as f64 * scale,
+        }),
+        ("arrow", [x, y, u, v]) => Some(Ink::Arrow {
+            from: at(*x, *y)?,
+            to: at(*u, *v)?,
+        }),
+        ("highlight", [x, y, w, h]) => {
+            let [l, t] = at(*x, *y)?;
+            Some(Ink::Highlight {
+                rect: [
+                    l,
+                    t,
+                    *w as f64 * scale,
+                    *h as f64 * m.region[3] / m.frame[1].max(1) as f64,
+                ],
+            })
+        }
+        ("clear", []) => Some(Ink::Clear),
+        _ => None,
+    }
 }
 
 pub fn provider_name(model: &str) -> String {
@@ -442,6 +492,45 @@ mod tests {
         assert_eq!(alpha(16, 16), 255);
         assert_eq!(px[16 * 32 + 16] & 0x00FF_FFFF, 0x00FF_FFFF, "a white dot in the middle");
         assert_eq!(px[16 * 32 + 4] & 0x00FF_FFFF, 0x003B_8AF5, "Freefall blue around it");
+    }
+
+    #[test]
+    fn guide_ink_lands_where_the_frame_pixels_are_on_screen() {
+        // A 960x540 frame of a 1920x1080 display whose origin is (100, 0).
+        let m = Mapping {
+            region: [100.0, 0.0, 1920.0, 1080.0],
+            frame: [960, 540],
+        };
+        assert_eq!(
+            ink("circle 10 20 5", &m),
+            Some(Ink::Circle {
+                center: [121.0, 41.0],
+                radius: 10.0
+            })
+        );
+        assert_eq!(
+            ink("arrow 0 0 10 0", &m),
+            Some(Ink::Arrow {
+                from: [101.0, 1.0],
+                to: [121.0, 1.0]
+            })
+        );
+        assert_eq!(
+            ink("highlight 10 20 30 40", &m),
+            Some(Ink::Highlight {
+                rect: [121.0, 41.0, 60.0, 80.0]
+            })
+        );
+        assert_eq!(ink("clear", &m), Some(Ink::Clear));
+        for not_ink in [
+            "click 10 20",
+            "circle 10 20 0",
+            "circle 5000 20 5",
+            "box 1 2 3 4",
+            "say \"circle 1 2 3\"",
+        ] {
+            assert_eq!(ink(not_ink, &m), None, "{not_ink}");
+        }
     }
 
     #[test]

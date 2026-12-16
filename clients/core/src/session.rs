@@ -52,8 +52,9 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// they answer or the countdown runs out, and returns whether they approved.
 pub type ConfirmAsker = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 /// Sees each command just before it runs, with the global point (physical
-/// pixels) where its pointer goes, if it has one, so a UI can show where it acts.
-pub type CommandObserver = Box<dyn FnMut(&WireCommand, Option<[f64; 2]>)>;
+/// pixels) where its pointer goes, if it has one, and its frame's mapping, so
+/// a UI can show where it acts or draw what Guide mode points at.
+pub type CommandObserver = Box<dyn FnMut(&WireCommand, Option<[f64; 2]>, Option<Mapping>)>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -401,9 +402,9 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             if self.observer.is_some() {
-                let point = self.screen_point(&c);
+                let (point, mapping) = (self.screen_point(&c), self.mapping_for(&c));
                 if let Some(observe) = self.observer.as_mut() {
-                    observe(&c, point);
+                    observe(&c, point, mapping);
                 }
             }
             let result = self.execute(&c);
@@ -416,12 +417,19 @@ impl<T: Transport> Client<T> {
     /// Where a command's pointer goes on screen, from its batch frame's mapping.
     fn screen_point(&self, c: &WireCommand) -> Option<[f64; 2]> {
         let line = lines::parse(&c.line).ok()?;
+        plan::plan(&line, &self.mapping_for(c)?)
+            .ok()?
+            .iter()
+            .find_map(|e| match e {
+                plan::PlannedEvent::MouseMove { x, y } => Some([*x, *y]),
+                _ => None,
+            })
+    }
+
+    /// The mapping of the frame a command was written for.
+    fn mapping_for(&self, c: &WireCommand) -> Option<Mapping> {
         let seq = c.frame_seq.or(c.seq)?;
-        let (_, mapping) = self.frames.iter().find(|(s, _)| *s == seq)?;
-        plan::plan(&line, mapping).ok()?.iter().find_map(|e| match e {
-            plan::PlannedEvent::MouseMove { x, y } => Some([*x, *y]),
-            _ => None,
-        })
+        self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m)
     }
 
     fn send_results(&mut self) -> Result<(), String> {

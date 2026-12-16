@@ -995,7 +995,10 @@ fn the_observer_sees_each_command_before_it_runs() {
     brain.expect(ev::FRAME_META);
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let log = seen.clone();
-    c.set_command_observer(Box::new(move |cmd, at| log.borrow_mut().push((cmd.line.clone(), at))));
+    c.set_command_observer(Box::new(move |cmd, at, m| {
+        assert_eq!(m.is_some(), at.is_some() || cmd.cmd_id == "b", "{cmd:?}");
+        log.borrow_mut().push((cmd.line.clone(), at))
+    }));
     brain.say(
         ev::COMMANDS,
         json!({"frame_seq": 1, "cmds": [

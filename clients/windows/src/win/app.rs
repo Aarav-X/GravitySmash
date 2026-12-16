@@ -19,9 +19,10 @@ use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLOR_BTNFACE, CreateBitmap, CreateDIBSection, CreateSolidBrush,
-    DEFAULT_GUI_FONT, DIB_RGB_COLORS, DeleteObject, Ellipse, EndPaint, FillRect, GetStockObject, HBRUSH,
-    InvalidateRect, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLOR_BTNFACE, CreateBitmap, CreateDIBSection, CreatePen,
+    CreateSolidBrush, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DeleteObject, Ellipse, EndPaint, FillRect, GetStockObject,
+    HBRUSH, InvalidateRect, LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Rectangle, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -79,6 +80,9 @@ const KEY: COLORREF = COLORREF(0x00FF00FF); // magenta: transparent in the compa
 struct Ui {
     main: HWND,
     overlay: HWND,
+    /// Guide ink, a click-through window over the whole virtual screen.
+    ink: HWND,
+    inks: Vec<app::Ink>,
     confirm: HWND,
     worker: Sender<ToWorker>,
     from_worker: Receiver<ToUi>,
@@ -349,7 +353,12 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 .unwrap_or(false)
         }));
         let show = ui.clone();
-        c.set_command_observer(Box::new(move |cmd, at| show(ToUi::Point(at, cmd.line.clone()))));
+        c.set_command_observer(Box::new(move |cmd, at, mapping| {
+            match mapping.and_then(|m| app::ink(&cmd.line, &m)) {
+                Some(ink) => show(ToUi::Ink(ink)),
+                None => show(ToUi::Point(at, cmd.line.clone())),
+            }
+        }));
         let created = c.start(Duration::from_secs(5))?;
         ui(ToUi::Status(match target {
             Some((_, name)) => format!("Connected to {}; sharing and reading only {name}", created.brain),
@@ -937,10 +946,12 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             }
             set_text(ui.main, ID_ASK, "");
             append_history(ui.main, &format!("> {text}"));
+            draw_ink(ui, app::Ink::Clear);
             let _ = ui.worker.send(ToWorker::Target(ui.front));
             let _ = ui.worker.send(ToWorker::Task(text));
         }
         ID_STOP => {
+            draw_ink(ui, app::Ink::Clear);
             let _ = ui.voice.send(None);
             let _ = ui.worker.send(ToWorker::Stop);
         }
@@ -1044,6 +1055,7 @@ fn drain_worker(ui: &mut Ui) {
                 reply,
             } => show_confirm(ui, summary, seconds, reply),
             ToUi::Idle => show_point(ui, None, String::new()),
+            ToUi::Ink(ink) => draw_ink(ui, ink),
         }
     }
 }
@@ -1253,6 +1265,89 @@ fn freefall_icon(size: i32) -> HICON {
     }
 }
 
+/// `[x, y, w, h]` of all monitors together, physical pixels.
+fn virtual_screen() -> [i32; 4] {
+    // SAFETY: plain metrics.
+    unsafe {
+        [
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        ]
+    }
+}
+
+/// Add Guide ink (shown until `clear`, the next ask or Stop).
+fn draw_ink(ui: &mut Ui, ink: app::Ink) {
+    match ink {
+        app::Ink::Clear => ui.inks.clear(),
+        other => ui.inks.push(other),
+    }
+    let [x, y, w, h] = virtual_screen();
+    // SAFETY: our own layered window.
+    unsafe {
+        if ui.inks.is_empty() {
+            let _ = ShowWindow(ui.ink, SW_HIDE);
+        } else {
+            let _ = SetWindowPos(ui.ink, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = InvalidateRect(Some(ui.ink), None, true);
+        }
+    }
+}
+
+extern "system" fn ink_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg != WM_PAINT {
+        // SAFETY: default handling.
+        return unsafe { DefWindowProcW(h, msg, wp, lp) };
+    }
+    let inks = with_ui(|ui| ui.inks.clone()).unwrap_or_default();
+    let [ox, oy, _, _] = virtual_screen();
+    let p = |q: [f64; 2]| (q[0] as i32 - ox, q[1] as i32 - oy);
+    // SAFETY: painting our own window between BeginPaint and EndPaint; the
+    // pen is created and deleted here, the null brush is a stock object.
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let dc = BeginPaint(h, &mut ps);
+        let key = CreateSolidBrush(KEY);
+        FillRect(dc, &ps.rcPaint, key);
+        let pen = CreatePen(PS_SOLID, 4, COLORREF(0x00F5_8A3B));
+        let old_pen = SelectObject(dc, pen.into());
+        let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        for ink in &inks {
+            match *ink {
+                app::Ink::Circle { center, radius } => {
+                    let ((x, y), r) = (p(center), radius as i32);
+                    let _ = Ellipse(dc, x - r, y - r, x + r, y + r);
+                }
+                app::Ink::Arrow { from, to } => {
+                    let ((x1, y1), (x2, y2)) = (p(from), p(to));
+                    let _ = MoveToEx(dc, x1, y1, None);
+                    let _ = LineTo(dc, x2, y2);
+                    // The head: two 14 px strokes at 30 degrees from the shaft.
+                    let back = ((y1 - y2) as f64).atan2((x1 - x2) as f64);
+                    for turn in [-0.52, 0.52] {
+                        let a = back + turn;
+                        let _ = MoveToEx(dc, x2, y2, None);
+                        let _ = LineTo(dc, x2 + (14.0 * a.cos()) as i32, y2 + (14.0 * a.sin()) as i32);
+                    }
+                }
+                app::Ink::Highlight { rect } => {
+                    let (x, y) = p([rect[0], rect[1]]);
+                    let _ = Rectangle(dc, x, y, x + rect[2] as i32, y + rect[3] as i32);
+                }
+                app::Ink::Clear => {}
+            }
+        }
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        let _ = DeleteObject(pen.into());
+        let _ = DeleteObject(key.into());
+        let _ = EndPaint(h, &ps);
+    }
+    LRESULT(0)
+}
+
 fn register(name: PCWSTR, proc_: WNDPROC, background: HBRUSH) -> Result<(), String> {
     // SAFETY: a class for this module's windows.
     unsafe {
@@ -1326,6 +1421,7 @@ fn run_inner() -> Result<(), String> {
     register(w!("FreefallMain"), Some(main_proc), face)?;
     register(w!("FreefallConfirm"), Some(confirm_proc), face)?;
     register(w!("FreefallCompanion"), Some(overlay_proc), HBRUSH::default())?;
+    register(w!("FreefallInk"), Some(ink_proc), HBRUSH::default())?;
     let main = window(
         WINDOW_EX_STYLE::default(),
         w!("FreefallMain"),
@@ -1379,6 +1475,16 @@ fn run_inner() -> Result<(), String> {
     )?;
     // SAFETY: our own layered window; magenta pixels are transparent.
     unsafe { SetLayeredWindowAttributes(overlay, KEY, 0, LWA_COLORKEY) }.map_err(|e| e.to_string())?;
+    let ink = window(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        w!("FreefallInk"),
+        "",
+        WS_POPUP,
+        virtual_screen(),
+        None,
+    )?;
+    // SAFETY: as the companion.
+    unsafe { SetLayeredWindowAttributes(ink, KEY, 0, LWA_COLORKEY) }.map_err(|e| e.to_string())?;
 
     // Ctrl+Space, or Ctrl+Shift+Space when another program has it (as on a
     // Mac with more than one keyboard layout).
@@ -1436,6 +1542,8 @@ fn run_inner() -> Result<(), String> {
         *u.borrow_mut() = Some(Ui {
             main,
             overlay,
+            ink,
+            inks: Vec::new(),
             confirm,
             worker: to_worker,
             from_worker: ui_rx,
