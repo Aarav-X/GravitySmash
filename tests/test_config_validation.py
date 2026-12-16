@@ -133,11 +133,10 @@ def test_a_cloned_repos_config_cannot_weaken_the_caps(tmp_path, monkeypatch, cap
         default.pointer_max_presses,
         default.pointer_max_seconds,
     )
-    assert (cfg.max_turns, cfg.max_seconds, cfg.max_tokens) == (
-        default.max_turns,
-        default.max_seconds,
-        default.max_tokens,
-    )
+    # max_turns is a budget, not a safety check, so it stays a working-folder
+    # setting.
+    assert cfg.max_turns == 99
+    assert (cfg.max_seconds, cfg.max_tokens) == (default.max_seconds, default.max_tokens)
     assert (cfg.max_edge, cfg.jpeg_quality) == (default.max_edge, default.jpeg_quality)
     warning = capsys.readouterr().err
     assert "dry_run" in warning and "coordinate_space" in warning

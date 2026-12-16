@@ -124,8 +124,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "coordinate_space",
         "pointer_max_presses",
         "pointer_max_seconds",
-        # How far and how long one task may go, and what a turn may cost.
-        "max_turns",
+        # How long one task may run and what a turn may cost. max_turns is a
+        # budget rather than a safety check, and it stays a working-folder
+        # setting.
         "max_seconds",
         "max_tokens",
         "frames_per_turn",
