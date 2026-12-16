@@ -25,13 +25,15 @@ public enum KeyCheck {
         /// Whether to save without asking again.
         public var saves: Bool { self == .valid || self == .limited || self == .notVerified }
 
-        public var message: String {
+        public var message: String { localizedMessage(in: .en) }
+
+        public func localizedMessage(in locale: AppLocale) -> String {
             switch self {
-            case .valid: return "Key checked and saved in the Keychain."
-            case .limited: return "Key accepted and saved, but the company says it is over its limit or out of credit."
-            case .refused: return "The company refused this key. Check it and paste it again."
-            case .unreachable: return "Could not check the key (no connection?). Save it anyway, or try again."
-            case .notVerified: return "Saved in the Keychain, not verified: your custom base URL could not confirm the key."
+            case .valid: return L10n.string("keyCheck.valid", locale: locale)
+            case .limited: return L10n.string("keyCheck.limited", locale: locale)
+            case .refused: return L10n.string("keyCheck.refused", locale: locale)
+            case .unreachable: return L10n.string("keyCheck.unreachable", locale: locale)
+            case .notVerified: return L10n.string("keyCheck.notVerified", locale: locale)
             }
         }
     }

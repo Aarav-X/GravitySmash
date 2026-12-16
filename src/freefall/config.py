@@ -231,6 +231,9 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # UI display language for CLI messages and help (e.g. "en", "zh-CN"); "" or
+    # "auto" follows the system locale. Env: FREEFALL_UI_LANGUAGE.
+    ui_language: str = ""
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
@@ -497,6 +500,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if cfg.ui_language:
+        from .i18n.detect import normalize_locale
+
+        try:
+            cfg.ui_language = normalize_locale(cfg.ui_language, strict=True)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
     return cfg
 
 

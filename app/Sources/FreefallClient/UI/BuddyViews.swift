@@ -1,3 +1,4 @@
+import FreefallCore
 import SwiftUI
 
 /// The Drop: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
@@ -142,12 +143,14 @@ public struct LabelPill: View {
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
+    public var locale: AppLocale = .en
     public var onStop: () -> Void
 
-    public init(state: BuddyState, text: String, time: Double = 0, onStop: @escaping () -> Void) {
+    public init(state: BuddyState, text: String, time: Double = 0, locale: AppLocale = .en, onStop: @escaping () -> Void) {
         self.state = state
         self.text = text
         self.time = time
+        self.locale = locale
         self.onStop = onStop
     }
 
@@ -164,7 +167,7 @@ public struct LabelPill: View {
                 .frame(width: 18, height: 18)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop task")
+            .accessibilityLabel(L10n.string("buddy.pill.stopTask", locale: locale))
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
@@ -172,7 +175,7 @@ public struct LabelPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall, \(text)")
+        .accessibilityLabel(L10n.format("buddy.pill.label", ["text": text], locale: locale))
     }
 
     @ViewBuilder var labelText: some View {
@@ -198,22 +201,25 @@ public struct ConfirmPill: View {
     public let remaining: Double
     public let total: Double
     public var hovering = false
+    public var locale: AppLocale = .en
     public var onApprove: () -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false,
+    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false, locale: AppLocale = .en,
                 onApprove: @escaping () -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
         self.remaining = remaining
         self.total = total
         self.hovering = hovering
+        self.locale = locale
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
 
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
+        let spokenSummary = locale == .en ? summary.lowercased() : summary
         HStack(spacing: 8) {
             ZStack {
                 Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
@@ -224,12 +230,13 @@ public struct ConfirmPill: View {
             }
             .frame(width: 22, height: 22)
             Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text(L10n.format("buddy.confirm.inSeconds", ["seconds": "\(secs)"], locale: locale))
+                .font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button("Cancel", action: onCancel)
+            Button(L10n.string("buddy.confirm.cancel", locale: locale), action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
-            Button("Now", action: onApprove)
+            Button(L10n.string("buddy.confirm.now", locale: locale), action: onApprove)
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
                 .keyboardShortcut(.defaultAction)
         }
@@ -239,9 +246,9 @@ public struct ConfirmPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
-        .accessibilityAction(named: "Cancel", onCancel)
-        .accessibilityAction(named: "Do it now", onApprove)
+        .accessibilityLabel(L10n.format("buddy.announce.confirm", ["summary": spokenSummary, "seconds": "\(secs)"], locale: locale))
+        .accessibilityAction(named: L10n.string("buddy.confirm.cancel", locale: locale), onCancel)
+        .accessibilityAction(named: L10n.string("buddy.confirm.doItNow", locale: locale), onApprove)
     }
 }
 

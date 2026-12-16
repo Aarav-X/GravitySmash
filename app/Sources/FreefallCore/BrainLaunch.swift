@@ -13,6 +13,16 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+
+        public func localizedKeyHint(in locale: AppLocale) -> String {
+            switch vendor {
+            case "openrouter": return L10n.string("brain.hint.openrouter", locale: locale)
+            case "ollama": return L10n.string("brain.hint.local", locale: locale)
+            case "chatgpt": return L10n.string("brain.hint.chatgpt", locale: locale)
+            case "fake": return L10n.string("brain.hint.demo", locale: locale)
+            default: return keyHint
+            }
+        }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -107,13 +117,17 @@ public enum BrainLaunch {
 
     /// Plain words when the app talks to a brain it did not start: keys saved
     /// in the app are not pushed to it.
-    public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
+    public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool,
+                                         locale: AppLocale = .en) -> String {
         let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
         if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
+            return L10n.format("brain.externalWithKey", [
+                "url": brainURL,
+                "provider": p.name,
+                "account": account,
+            ], locale: locale)
         }
-        return note
+        return L10n.format("brain.external", ["url": brainURL], locale: locale)
     }
 
     /// Scrub key values and common token shapes from text shown in the UI.
@@ -226,6 +240,13 @@ public enum BrainLaunch {
             ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
         ]
 
+        public static func localizedLanguages(in locale: AppLocale) -> [(code: String, name: String)] {
+            languages.map { item in
+                let key = item.code.isEmpty ? "voiceLang.auto" : "voiceLang.\(item.code)"
+                return (item.code, L10n.string(key, locale: locale))
+            }
+        }
+
         /// Extra `serve` arguments. Only known codes pass, so a stored value
         /// can never inject another flag.
         public var serveArguments: [String] {
@@ -293,6 +314,10 @@ public enum BrainLaunch {
 
     public static let notInstalledMessage =
         "Freefall could not find its brain. In the Freefall folder, run: make app"
+
+    public static func notInstalledMessage(in locale: AppLocale) -> String {
+        L10n.string("brain.notInstalled", locale: locale)
+    }
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download, not

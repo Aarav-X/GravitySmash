@@ -34,12 +34,13 @@ struct Keycap: View {
 struct ModeSegments: View {
     @Binding var mode: InputMode
     var driveAllowed: Bool
+    var locale: AppLocale = .en
     var body: some View {
         HStack(spacing: 2) {
             ForEach(InputMode.allCases, id: \.self) { m in
                 let disabled = m == .drive && !driveAllowed
                 Button { if !disabled { mode = m } } label: {
-                    Text(m.title)
+                    Text(m.title(in: locale))
                         .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
                         .foregroundStyle(disabled ? P.ink3 : P.ink)
                         .frame(maxWidth: .infinity)
@@ -53,8 +54,8 @@ struct ModeSegments: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
-                .accessibilityLabel(m.title)
+                .help(disabled ? L10n.string("mode.drive.disabledHelp", locale: locale) : m.note(in: locale))
+                .accessibilityLabel(m.title(in: locale))
                 .accessibilityAddTraits(mode == m ? .isSelected : [])
             }
         }
@@ -65,20 +66,23 @@ struct ModeSegments: View {
 }
 
 extension InputMode {
-    var title: String {
+    var title: String { title(in: .en) }
+    var note: String { note(in: .en) }
+
+    func title(in locale: AppLocale) -> String {
         switch self {
-        case .dryRun: return "Dry-run"
-        case .background: return "Background"
-        case .drive: return "Drive"
-        case .guide: return "Guide"
+        case .dryRun: return L10n.string("mode.dryRun.title", locale: locale)
+        case .background: return L10n.string("mode.background.title", locale: locale)
+        case .drive: return L10n.string("mode.drive.title", locale: locale)
+        case .guide: return L10n.string("mode.guide.title", locale: locale)
         }
     }
-    var note: String {
+    func note(in locale: AppLocale) -> String {
         switch self {
-        case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Acts in your apps while you keep working. Your pointer stays put."
-        case .drive: return "Uses your real mouse and keyboard. Move to take over."
-        case .guide: return "Explains, points and draws. You do the clicking; it never acts."
+        case .dryRun: return L10n.string("mode.dryRun.note", locale: locale)
+        case .background: return L10n.string("mode.background.note", locale: locale)
+        case .drive: return L10n.string("mode.drive.note", locale: locale)
+        case .guide: return L10n.string("mode.guide.note", locale: locale)
         }
     }
 }

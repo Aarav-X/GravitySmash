@@ -10,6 +10,7 @@ struct ShortcutRecorder: View {
     /// The other Freefall shortcuts: a new one must differ from each.
     var others: [Shortcut?]
     var clearable: Bool
+    var locale: AppLocale = .en
     var onSet: (Shortcut?) -> Void
 
     @ViewState private var recording = false
@@ -19,16 +20,18 @@ struct ShortcutRecorder: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
-                Keycap(text: recording ? "Press keys" : current?.display ?? "None")
-                Button(recording ? "Cancel" : "Change") { recording ? stop() : start() }
+                Keycap(text: recording ? L10n.string("settings.shortcuts.pressKeys", locale: locale)
+                    : (current?.display ?? L10n.string("settings.shortcuts.none", locale: locale)))
+                Button(recording ? L10n.string("settings.shortcuts.cancel", locale: locale)
+                    : L10n.string("settings.shortcuts.change", locale: locale)) { recording ? stop() : start() }
                 if clearable, current != nil, !recording {
-                    Button("Remove") {
+                    Button(L10n.string("settings.shortcuts.remove", locale: locale)) {
                         problem = nil
                         onSet(nil)
                     }
                 }
             }
-            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {
+            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }, locale: locale) }) {
                 Text(p.message).font(T.caption).foregroundStyle(p.blocking ? P.cutaway : P.hold)
                     .multilineTextAlignment(.trailing).frame(maxWidth: 280, alignment: .trailing)
             }
@@ -45,7 +48,7 @@ struct ShortcutRecorder: View {
                 stop()
                 return nil
             }
-            let c = ShortcutRules.conflict(s, others: others.compactMap { $0 })
+            let c = ShortcutRules.conflict(s, others: others.compactMap { $0 }, locale: locale)
             problem = c
             if !(c?.blocking ?? false) { onSet(s) }
             stop()

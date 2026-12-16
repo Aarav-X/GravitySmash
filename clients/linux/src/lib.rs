@@ -50,6 +50,7 @@ pub mod x11;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::fakes;
+use freefall_client_core::i18n::{self, Locale};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
@@ -62,14 +63,10 @@ pub const CLIENT_NAME: &str = "freefall-linux/0.1";
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
-        Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        Some(name) => i18n::format(a.lang, "disclosure.private_app", &[("name", name)]),
+        None => i18n::t(a.lang, "disclosure.full_screen").to_string(),
     };
-    format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
-         Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
-        a.brain
-    )
+    i18n::format(a.lang, "disclosure.linux", &[("what", &what), ("brain", &a.brain)])
 }
 
 /// The real backends for one run, with the app instance `--private` resolved
@@ -82,20 +79,21 @@ pub struct Real {
 
 /// Acting modes need a way for the user to stop the agent.
 pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<ChannelMonitor, String> {
+    require_monitor_in(Locale::En, mode, monitor)
+}
+
+pub fn require_monitor_in(lang: Locale, mode: Mode, monitor: Option<ChannelMonitor>) -> Result<ChannelMonitor, String> {
     match monitor {
         Some(m) => Ok(m),
         None if mode.posts_nothing() => Ok(ChannelMonitor::idle()),
-        None => Err(format!(
-            "{} mode needs a way to stop the agent (Esc twice on X11, a bound stop shortcut on Wayland), and none is available",
-            mode.as_str()
-        )),
+        None => Err(i18n::format(lang, "linux.require_monitor", &[("mode", mode.as_str())])),
     }
 }
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
-    let monitor = require_monitor(a.mode, real.monitor)?;
+    let monitor = require_monitor_in(a.lang, a.mode, real.monitor)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
@@ -114,7 +112,7 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_args_for_cli(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -129,7 +127,7 @@ pub fn main() -> i32 {
         eprintln!("{}", disclosure(&a));
         run_real(&a, print)
     };
-    runner::exit_code(result)
+    runner::exit_code_in(a.lang, result)
 }
 
 /// The Linux backends for this session.
@@ -141,7 +139,7 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (mode, private);
-        Err("the real Linux backends run on Linux only; use --fake here".into())
+        Err(i18n::t(Locale::En, "linux.only").to_string())
     }
 }
 
@@ -285,6 +283,13 @@ mod tests {
         assert!(disclosure(&full).contains("full screen") && disclosure(&full).contains("Esc twice"));
         let private = runner::parse_args(&["--private".to_string(), "gedit".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of gedit"));
+        let zh = runner::parse_args(&["--lang".to_string(), "zh-CN".to_string(), "--fake".to_string()]).unwrap();
+        assert!(disclosure(&zh).contains("整个屏幕") && disclosure(&zh).contains("连按两次 Esc"));
+        assert!(
+            require_monitor_in(Locale::ZhCn, Mode::Background, None)
+                .unwrap_err()
+                .contains("急停监听")
+        );
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
         assert!(require_monitor(Mode::Guide, None).is_ok());

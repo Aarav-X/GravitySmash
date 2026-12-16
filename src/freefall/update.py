@@ -567,9 +567,11 @@ def cmd_update(args) -> int:
 
 
 def _sentence(out: dict) -> str:
+    from .i18n import t
+
     if out["status"] == "downloaded":
-        return f"Freefall {out['version']} downloaded and verified: {out['path']}"
-    return f"Freefall {out['version']} is available (you have {out['current']}). Notes: {out['notes_url']}"
+        return t("update.downloaded", version=out["version"], path=out["path"])
+    return t("update.available", version=out["version"], current=out["current"], notes_url=out["notes_url"])
 
 
 def _own_version() -> str:
@@ -579,17 +581,19 @@ def _own_version() -> str:
 
 
 def add_parser(sub) -> None:
-    u = sub.add_parser("update", help="check GitHub for a signed newer release, or download and verify it")
+    from .i18n import t
+
+    u = sub.add_parser("update", help=t("update.cmd.help"))
     usub = u.add_subparsers(dest="update_cmd", required=True)
-    for name, text in (
-        ("check", "say whether a verified newer release exists (one GET)"),
-        ("download", "download the installer and verify it; prints its path"),
+    for name, help_key in (
+        ("check", "update.cmd.check"),
+        ("download", "update.cmd.download"),
     ):
-        sp = usub.add_parser(name, help=text)
-        sp.add_argument("--json", action="store_true", help="print one JSON object")
-        sp.add_argument("--current", help="the installed version (default: this brain's)")
-        sp.add_argument("--platform", choices=PLATFORMS, help="default: this computer")
+        sp = usub.add_parser(name, help=t(help_key))
+        sp.add_argument("--json", action="store_true", help=t("update.arg.json"))
+        sp.add_argument("--current", help=t("update.arg.current"))
+        sp.add_argument("--platform", choices=PLATFORMS, help=t("update.arg.platform"))
         if name == "download":
-            sp.add_argument("--to", required=True, metavar="DIR", help="folder for the verified file (created 0700)")
-            sp.add_argument("--progress", action="store_true", help="JSON progress lines on stderr")
+            sp.add_argument("--to", required=True, metavar="DIR", help=t("update.arg.to"))
+            sp.add_argument("--progress", action="store_true", help=t("update.arg.progress"))
         sp.set_defaults(func=cmd_update)

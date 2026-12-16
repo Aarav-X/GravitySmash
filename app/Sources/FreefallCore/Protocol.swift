@@ -171,6 +171,16 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     /// The saved choice, or nil (cloud) when it names no model here.
     public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
 
+    public func localizedNote(in locale: AppLocale) -> String {
+        switch id {
+        case "parakeet:v3": return L10n.string("speech.model.parakeet", locale: locale)
+        case "canary:180m-flash": return L10n.string("speech.model.canary", locale: locale)
+        case "whisper:small": return L10n.string("speech.model.whisperSmall", locale: locale)
+        case "whisper:turbo": return L10n.string("speech.model.whisperTurbo", locale: locale)
+        default: return note
+        }
+    }
+
     /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
     public static func status(line: String) -> (id: String, state: SpeechModelState)? {
         let parts = line.split(separator: " ").map(String.init)
@@ -692,4 +702,11 @@ public enum Freefall {
     public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
+
+    public static func instantExamples(in locale: AppLocale) -> [String] {
+        switch locale {
+        case .en: return instantExamples
+        case .zhHans: return ["向下滚动", "下一个标签页", "放大", "打开 Safari", "再来一次"]
+        }
+    }
 }

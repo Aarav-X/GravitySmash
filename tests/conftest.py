@@ -148,3 +148,16 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture(autouse=True)
+def _tests_use_english_ui_by_default(monkeypatch: pytest.MonkeyPatch):
+    """Keep existing CLI tests independent of the developer's LANG setting;
+    i18n tests override FREEFALL_UI_LANGUAGE / set_locale explicitly."""
+    from freefall.i18n import set_locale
+
+    monkeypatch.setenv("FREEFALL_UI_LANGUAGE", "en")
+    monkeypatch.delenv("FREEFALL_LANG", raising=False)
+    set_locale("en")
+    yield
+    set_locale("en")

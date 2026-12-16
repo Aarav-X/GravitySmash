@@ -52,7 +52,11 @@ _TASKY = re.compile(
 )
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+"
+    r"|请帮我\s*|帮我\s*|麻烦\s*|请\s*|嘿\s*freefall[，,\s]*)+",
+    re.I,
+)
 # For trailing words (also app, folder and key below), match only the last
 # separator and strip the rest. On a miss, \s+ retries at every space in a run.
 _PLEASE_SUFFIX = re.compile(r"\splease[.!]*$", re.I)
@@ -60,35 +64,60 @@ _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
+_ZH_SCROLL = re.compile(
+    r"^(?:向|往)(上|下)(?:滚动|滚|滑动|滑)(?:(\d{1,3})[次格行步]?|(一点点|一点|多一点|很多|一下))?$"
+)
 _NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+_ZH_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5}
 _PAGE_SCROLL = re.compile(
     r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
     r"(?:(half)\s+(?:a\s+|of\s+a\s+)?|(a|one|two|three|four|five|\d{1,2})\s+(?:full\s+|whole\s+|entire\s+)?)"
     r"(?:page|screen)s?$",
     re.I,
 )
-_PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
-_ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
-_TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
-_ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
-_CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
-# Common app shortcuts, English and Spanish, by exact phrasing only: anything
-# longer ("find Jev on this page", "go back to the inbox") goes to the model.
-# Each is one key chord, so nothing is typed and no text field is involved.
+_ZH_PAGE_SCROLL = re.compile(r"^(?:向|往)(上|下)(?:翻|滚|滚动)(?:(半)|([一二两三四五]|\d{1,2}))?(?:整)?(?:页|屏)$")
+_PAGE_KEY = re.compile(r"^page\s+(up|down)$|^(上|下)(?:一页|翻页)$", re.I)
+_ANOTHER_PAGE = re.compile(
+    r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$|^再(?:翻|来)一(?:整)?(?:页|屏)$",
+    re.I,
+)
+_TAB = re.compile(
+    r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$"
+    r"|^(?:切(?:换)?到)?(下|上)(?:一)?个标签页?$",
+    re.I,
+)
+_ZOOM = re.compile(r"^zoom\s+(in|out)$|^(放大|缩小)(?:页面)?$", re.I)
+_CLICK = re.compile(
+    r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$"
+    r"|^(双击|右键|右键点击|右击|单击|点击)(?:这里|一下)?$",
+    re.I,
+)
+# Common app shortcuts, English, Spanish and Chinese, by exact phrasing only:
+# anything longer ("find Jev on this page", "go back to the inbox",
+# "在页面中查找张三") goes to the model. Each is one key chord, so nothing is
+# typed and no text field is involved.
 _SHORTCUT_PHRASES = {
     "find": (
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
         r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
+        r"|查找|页面内查找|在(?:当前|此|这[个一]?)?页面中?查找|打开查找栏?|搜索(?:当前|此|这[个一]?)?页面"
     ),
-    "back": r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar",
-    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar",  # a bare "forward" could mean an email
+    "back": (
+        r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar"
+        r"|后退|返回(?:上一页)?|回到上一页"
+    ),
+    "forward": r"go\s+forward|(?:ir\s+)?adelante|avanzar|前进(?:一页)?",  # a bare "forward" could mean an email
     "reload": (
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
+        r"|(?:刷新|重新加载)(?:(?:当前|此|这[个一]?)?页面)?"
     ),
-    "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
-    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "new_tab": (
+        r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a"
+        r"|(?:打开|新建)(?:一个)?新?标签页?|新标签页"
+    ),
+    "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?|撤销(?:刚才的操作|这步|操作)?|撤回",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -152,8 +181,10 @@ def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
 
 
 _REPEAT = re.compile(
-    r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
-    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
+    r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more"
+    r"|再来一次|继续|继续滚动|再滚一次)"
+    r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more"
+    r"|再多一点|再滚一点|多一点|再来一点))$",
     re.I,
 )
 
@@ -179,7 +210,7 @@ def _quoted(s: str) -> str | None:
     s = s.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
         return s[1:-1]
-    if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
+    if len(s) >= 2 and ((s[0] == "“" and s[-1] == "”") or (s[0] == "「" and s[-1] == "」")):
         return s[1:-1]
     return None
 
@@ -214,7 +245,7 @@ def match(
         if quoted is not None or not any(c.isspace() for c in rest):
             if link := instant_link(quoted or rest):
                 return Intent("open", text=link)
-    s = request.replace("’", "'").rstrip(" .!").strip()
+    s = request.replace("’", "'").rstrip(" .!。！").strip()
     if not s:
         return None
     low = s.lower()
@@ -228,7 +259,7 @@ def match(
     rest = (verb_match.group(2) or "").strip()
 
     # Quoted words are text to act on, never a shortcut ("search 'undo'").
-    if not any(q in s for q in "\"'“”‘«»"):
+    if not any(q in s for q in "\"'“”‘«»「」『』"):
         m = _SHORTCUT.match(low.lstrip("¡¿").strip())
         if m and m.lastgroup:
             if m.lastgroup in BROWSER_ONLY and not is_browser(app):
@@ -280,6 +311,19 @@ def match(
             notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
         return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
+    m = _ZH_SCROLL.match(s)
+    if m:
+        sign = 1 if m.group(1) == "下" else -1
+        notches = DEFAULT_NOTCHES
+        if m.group(2):
+            notches = int(m.group(2))
+            if not 1 <= notches <= MAX_NOTCHES:
+                return None
+        elif m.group(3):
+            word = m.group(3)
+            notches = 8 if word == "很多" else DEFAULT_NOTCHES if word in {"多一点", "一下"} else 1
+        return Intent("scroll", dy=sign * notches * NOTCH_PX)
+
     m = _PAGE_SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1
@@ -290,9 +334,21 @@ def match(
             return None
         return Intent("scroll", pages=float(sign * n))
 
+    m = _ZH_PAGE_SCROLL.match(s)
+    if m:
+        sign = 1 if m.group(1) == "下" else -1
+        if m.group(2):
+            return Intent("scroll", pages=sign * 0.5)
+        count_tok = m.group(3)
+        n = 1 if not count_tok else (_ZH_NUM.get(count_tok) or int(count_tok))
+        if not 1 <= n <= MAX_PAGES:
+            return None
+        return Intent("scroll", pages=float(sign * n))
+
     m = _PAGE_KEY.match(low)
     if m:
-        return Intent("scroll", pages=1.0 if m.group(1) == "down" else -1.0)
+        direction = m.group(1) or m.group(2)
+        return Intent("scroll", pages=1.0 if direction in {"down", "下"} else -1.0)
 
     if _ANOTHER_PAGE.match(low):
         if last_scroll is not None and now is not None:
@@ -305,13 +361,15 @@ def match(
 
     m = _TAB.match(low)
     if m:
-        keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
+        direction = m.group(1) or m.group(2)
+        keys = ("control", "tab") if direction in {"next", "下"} else ("control", "shift", "tab")
         return Intent("press", keys=keys)
 
     m = _ZOOM.match(low)
     if m:
+        direction = m.group(1) or m.group(2)
         shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
-        return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
+        return Intent("press", keys=(shortcut, "=") if direction in {"in", "放大"} else (shortcut, "-"))
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
@@ -327,9 +385,10 @@ def match(
     m = _CLICK.match(low)
     if m:
         modifier = m.group(1)
-        if modifier == "double":
+        zh_click = m.group(2)
+        if modifier == "double" or zh_click == "双击":
             return Intent("click", count=2)
-        if modifier == "right":
+        if modifier == "right" or zh_click in {"右键", "右键点击", "右击"}:
             return Intent("click", button="right")
         return Intent("click")
 

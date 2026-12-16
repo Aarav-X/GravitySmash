@@ -81,12 +81,12 @@ final class UpdateController: NSObject {
 
     var menuTitle: String {
         switch phase {
-        case .idle: return "Check for Updates…"
-        case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
-        case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
-        case .installing: return "Installing…"
+        case .idle: return state.t("update.menu.idle")
+        case .checking: return state.t("update.menu.checking")
+        case .available(let o): return state.t("update.menu.available", ["version": o.version])
+        case .downloading(let o, let pct): return state.t("update.menu.downloading", ["version": o.version, "pct": "\(pct)"])
+        case .ready(let o, _): return state.t("update.menu.ready", ["version": o.version])
+        case .installing: return state.t("update.menu.installing")
         }
     }
 
@@ -114,7 +114,7 @@ final class UpdateController: NSObject {
     func check(_ trigger: UpdateCheck.Trigger) {
         guard phase == .idle, UpdateCheck.shouldCheck(trigger, dailyOptIn: state.updateDaily, lastCheck: lastCheck) else { return }
         guard let r = runner() else {
-            if trigger == .user { fail(BrainLaunch.notInstalledMessage, releases: nil) }
+            if trigger == .user { fail(BrainLaunch.notInstalledMessage(in: state.locale), releases: nil) }
             return
         }
         phase = .checking
@@ -140,7 +140,7 @@ final class UpdateController: NSObject {
         case .notifyOnly:
             if case .available(let o) = outcome {
                 phase = .available(o)
-                state.updateNote = "Freefall \(o.version) is available (you have \(o.current))."
+                state.updateNote = state.t("update.note.available", ["version": o.version, "current": o.current])
             }
         case .tellUser(let words):
             switch outcome {
@@ -155,10 +155,12 @@ final class UpdateController: NSObject {
 
     func askToDownload(_ o: UpdateCheck.Offer) {
         state.updateNote = nil
-        let a = alert("Freefall \(o.version) is available (you have \(o.current)). Download?",
-                      "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. "
-                      + "Freefall checks its signature before anything is installed.",
-                      buttons: ["Download", "Later", "Release notes"])
+        let size = ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)
+        let a = alert(
+            state.t("update.askDownload.title", ["version": o.version, "current": o.current]),
+            state.t("update.askDownload.info", ["size": size]),
+            buttons: [state.t("update.button.download"), state.t("update.button.later"), state.t("update.button.releaseNotes")]
+        )
         switch a {
         case .alertFirstButtonReturn: download(o)
         case .alertThirdButtonReturn: if let u = o.notesURL { NSWorkspace.shared.open(u) }
@@ -167,7 +169,7 @@ final class UpdateController: NSObject {
     }
 
     func download(_ o: UpdateCheck.Offer) {
-        guard let r = runner() else { return fail(BrainLaunch.notInstalledMessage, releases: nil) }
+        guard let r = runner() else { return fail(BrainLaunch.notInstalledMessage(in: state.locale), releases: nil) }
         phase = .downloading(o, percent: 0)
         let dir = installer.updatesDir.path, current = self.current, app = appURL, installer = self.installer
         work.async { [weak self] in
@@ -180,9 +182,10 @@ final class UpdateController: NSObject {
             }
             guard case .downloaded(let got) = outcome, let path = got.path else {
                 DispatchQueue.main.async {
-                    self?.phase = .idle
-                    if case .failed(let why, let u) = outcome { self?.fail(why, releases: u ?? o.releasesURL) }
-                    else { self?.fail(UpdateCheck.unreadable, releases: o.releasesURL) }
+                    guard let self else { return }
+                    self.phase = .idle
+                    if case .failed(let why, let u) = outcome { self.fail(why, releases: u ?? o.releasesURL) }
+                    else { self.fail(self.state.t("update.unreadable"), releases: o.releasesURL) }
                 }
                 return
             }
@@ -206,9 +209,10 @@ final class UpdateController: NSObject {
     }
 
     func askToRestart(_ o: UpdateCheck.Offer, _ s: UpdateInstaller.Staged) {
-        var info = "Freefall \(o.version) is downloaded and verified. Freefall quits and opens again."
+        var info = state.t("update.askRestart.info", ["version": o.version])
         if let note = s.note { info += "\n\n" + note }
-        let a = alert("Ready. Restart and install?", info, buttons: ["Restart", "Later"], safeDefault: 1)
+        let a = alert(state.t("update.askRestart.title"), info,
+                      buttons: [state.t("update.button.restart"), state.t("update.button.later")], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) {
             tell(why, releases: nil)
@@ -219,8 +223,7 @@ final class UpdateController: NSObject {
 
     func install(_ s: UpdateInstaller.Staged) {
         guard !appURL.path.contains("/AppTranslocation/") else {
-            return fail("macOS is running Freefall from a temporary copy. Move Freefall to Applications, open it "
-                        + "from there, then check again.", releases: nil)
+            return fail(state.t("update.translocation"), releases: nil)
         }
         phase = .installing
         state.session?.close()
@@ -258,9 +261,12 @@ final class UpdateController: NSObject {
 
     func askToRollback() {
         guard let old = installer.rollbackVersion else { return }
-        let a = alert("Go back to Freefall \(old)?",
-                      "Freefall \(current)'s brain did not start twice in a row. Going back restores the version you "
-                      + "had before the update.", buttons: ["Go back to \(old)", "Keep \(current)"], safeDefault: 1)
+        let a = alert(
+            state.t("update.rollback.title", ["old": old]),
+            state.t("update.rollback.info", ["current": current]),
+            buttons: [state.t("update.rollback.goBack", ["old": old]), state.t("update.rollback.keep", ["current": current])],
+            safeDefault: 1
+        )
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) { return tell(why, releases: nil) }
         state.session?.close()
@@ -277,14 +283,16 @@ final class UpdateController: NSObject {
     // MARK: - Words
 
     func fail(_ words: String, releases: URL?) {
-        if alert("Freefall could not update", words, buttons: releases == nil ? ["OK"] : ["OK", "View releases"])
+        let buttons = releases == nil ? [state.t("update.button.ok")] : [state.t("update.button.ok"), state.t("update.button.viewReleases")]
+        if alert(state.t("update.failed.title"), words, buttons: buttons)
             == .alertSecondButtonReturn, let releases {
             NSWorkspace.shared.open(releases)
         }
     }
 
     func tell(_ words: String, releases: URL?) {
-        if alert(words, "", buttons: releases == nil ? ["OK"] : ["OK", "View releases"]) == .alertSecondButtonReturn,
+        let buttons = releases == nil ? [state.t("update.button.ok")] : [state.t("update.button.ok"), state.t("update.button.viewReleases")]
+        if alert(words, "", buttons: buttons) == .alertSecondButtonReturn,
            let releases {
             NSWorkspace.shared.open(releases)
         }
