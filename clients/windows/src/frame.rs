@@ -181,6 +181,26 @@ pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
     (stride as u32, out)
 }
 
+/// Why Windows.Graphics.Capture cannot start, or None when it can.
+/// `session` is this process's Windows session id; `supported` is what
+/// `GraphicsCaptureSession::IsSupported` returned. Session 0 (an SSH or
+/// service logon) has no desktop and no DWM, so the call fails there with
+/// "the specified service is not installed": that is not an old Windows.
+pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>) -> Option<String> {
+    if session == Some(0) {
+        return Some(
+            "capture: this process runs in Windows session 0 (an SSH or service logon), which has no desktop \
+             to capture; run freefall-windows from a signed-in desktop session, or use --fake"
+                .into(),
+        );
+    }
+    match supported {
+        Ok(true) => None,
+        Ok(false) => Some("capture: Windows.Graphics.Capture is not supported here (Windows 10 1903 or later)".into()),
+        Err(e) => Some(format!("capture: Windows.Graphics.Capture is unavailable: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +425,21 @@ mod tests {
         assert_eq!(stride, 12);
         assert_eq!(&buf[..9], &[1, 2, 3, 1, 2, 3, 1, 2, 3]);
         assert_eq!(buf.len(), 24);
+    }
+
+    #[test]
+    fn capture_in_session_zero_names_the_session_not_the_windows_version() {
+        let why = capture_unavailable(Some(0), Err("the specified service is not installed".into())).unwrap();
+        assert!(why.contains("session 0"), "{why}");
+        assert!(!why.contains("1903"), "{why}");
+    }
+
+    #[test]
+    fn capture_reports_the_real_error_and_the_version_only_when_unsupported() {
+        assert_eq!(capture_unavailable(Some(7), Ok(true)), None);
+        assert_eq!(capture_unavailable(None, Ok(true)), None);
+        assert!(capture_unavailable(Some(7), Ok(false)).unwrap().contains("1903"));
+        let why = capture_unavailable(Some(7), Err("0x80070424".into())).unwrap();
+        assert!(why.contains("0x80070424") && !why.contains("1903"), "{why}");
     }
 }

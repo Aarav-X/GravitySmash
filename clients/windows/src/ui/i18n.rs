@@ -1,0 +1,880 @@
+//! Interface language: Chinese (the default) or English.
+//!
+//! The layouts in `ui` are written in English and stay English, so tests
+//! read the same everywhere. The renderer turns each piece of text into
+//! the chosen language as it measures and draws it (`tr`), and the window
+//! code does the same for native text: menus, titles, placeholders.
+//!
+//! A text is looked up whole first, then against templates with slots
+//! (`{0}` takes any text, translated in turn; `{n}` takes a number), then
+//! line by line, part by part around " · ", and sentence by sentence.
+//! What is not in the tables (names, the user's own words, the brain's
+//! answers) is shown as it is.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::Zh, Lang::En];
+
+    /// The language's own name, as the Language popup lists it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Zh => "中文",
+            Lang::En => "English",
+        }
+    }
+}
+
+/// English until the app reads the settings, so headless code and tests
+/// see the layouts' own text.
+static CURRENT: AtomicU8 = AtomicU8::new(1);
+
+pub fn set(lang: Lang) {
+    CURRENT.store(
+        match lang {
+            Lang::Zh => 0,
+            Lang::En => 1,
+        },
+        Ordering::Relaxed,
+    );
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
+pub fn current() -> Lang {
+    if CURRENT.load(Ordering::Relaxed) == 0 {
+        Lang::Zh
+    } else {
+        Lang::En
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+/// `text` in the current language.
+pub fn tr(text: &str) -> Cow<'_, str> {
+    if current() == Lang::En || !text.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Cow::Borrowed(text);
+    }
+    if let Some(hit) = CACHE.with(|c| c.borrow().get(text).cloned()) {
+        return Cow::Owned(hit);
+    }
+    let out = translate(Lang::Zh, text);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 4096 {
+            c.clear();
+        }
+        c.insert(text.to_string(), out.clone());
+    });
+    Cow::Owned(out)
+}
+
+/// `text` in `lang`, without the cache.
+pub fn translate(lang: Lang, text: &str) -> String {
+    match lang {
+        Lang::En => text.to_string(),
+        Lang::Zh => zh(text, 0).unwrap_or_else(|| text.to_string()),
+    }
+}
+
+fn exact(text: &str) -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    MAP.get_or_init(|| ZH.iter().copied().collect()).get(text).copied()
+}
+
+/// The Chinese for `text`, or None when nothing in it is known.
+fn zh(text: &str, depth: u8) -> Option<String> {
+    if depth > 6 || text.is_empty() {
+        return None;
+    }
+    if text.contains('\n') {
+        let lines: Vec<String> = text
+            .split('\n')
+            .map(|l| zh(l, depth).unwrap_or_else(|| l.to_string()))
+            .collect();
+        let out = lines.join("\n");
+        return (out != text).then_some(out);
+    }
+    let body = text.trim();
+    if body.len() != text.len() {
+        let lead = &text[..text.len() - text.trim_start().len()];
+        let trail = &text[text.trim_end().len()..];
+        return zh(body, depth).map(|t| format!("{lead}{t}{trail}"));
+    }
+    if let Some(t) = exact(text) {
+        return Some(t.to_string());
+    }
+    for (en, cn) in TEMPLATES {
+        if let Some(caps) = matches(en, text) {
+            return Some(fill(cn, &caps, depth));
+        }
+    }
+    if depth > 0 {
+        for (en, cn) in LISTS {
+            if let Some(caps) = matches(en, text) {
+                return Some(fill(cn, &caps, depth));
+            }
+        }
+    }
+    for sep in [" \u{b7} ", " \u{2014} "] {
+        if text.contains(sep) {
+            let parts: Vec<String> = text
+                .split(sep)
+                .map(|p| zh(p, depth).unwrap_or_else(|| p.to_string()))
+                .collect();
+            let out = parts.join(sep);
+            return (out != text).then_some(out);
+        }
+    }
+    let sentences = sentences(text);
+    if sentences.len() > 1 {
+        // The longest run of sentences that is known as a whole, from each
+        // start: a notice of several sentences may be followed by another.
+        let mut any = false;
+        let mut out = String::new();
+        let mut i = 0;
+        while i < sentences.len() {
+            let found = (i + 1..=sentences.len()).rev().find_map(|j| {
+                if j - i == sentences.len() {
+                    return None;
+                }
+                zh(&sentences[i..j].join(" "), depth).map(|t| (j, t))
+            });
+            match found {
+                Some((j, t)) => {
+                    any = true;
+                    out.push_str(&t);
+                    i = j;
+                }
+                None => {
+                    if !out.is_empty() && !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    out.push_str(sentences[i]);
+                    out.push(' ');
+                    i += 1;
+                }
+            }
+        }
+        return any.then(|| out.trim_end().to_string());
+    }
+    None
+}
+
+/// Split after ". ", "? " and "! ", keeping the mark with its sentence.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let b = text.as_bytes();
+    for i in 0..b.len().saturating_sub(1) {
+        if matches!(b[i], b'.' | b'?' | b'!') && b[i + 1] == b' ' {
+            out.push(&text[start..=i]);
+            start = i + 2;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+#[derive(Debug)]
+enum Piece<'a> {
+    Lit(&'a str),
+    Any,
+    Num,
+    Raw,
+}
+
+fn pieces(t: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let mut rest = t;
+    while let Some(i) = rest.find('{') {
+        if i > 0 {
+            out.push(Piece::Lit(&rest[..i]));
+        }
+        let end = rest[i..].find('}').map(|e| i + e).unwrap_or(rest.len() - 1);
+        out.push(match &rest[i..=end] {
+            "{n}" => Piece::Num,
+            "{q}" => Piece::Raw,
+            _ => Piece::Any,
+        });
+        rest = &rest[end + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(Piece::Lit(rest));
+    }
+    out
+}
+
+/// The slots' text when `text` fits the template `en` exactly.
+fn matches<'t>(en: &str, text: &'t str) -> Option<Vec<(&'t str, bool)>> {
+    fn go<'t>(p: &[Piece], text: &'t str, caps: &mut Vec<(&'t str, bool)>) -> bool {
+        match p.first() {
+            None => text.is_empty(),
+            Some(Piece::Lit(l)) => text.strip_prefix(*l).is_some_and(|r| go(&p[1..], r, caps)),
+            Some(slot) => {
+                let num = matches!(slot, Piece::Num);
+                for (i, _) in text.char_indices().skip(1).chain(std::iter::once((text.len(), ' '))) {
+                    let (cap, rest) = text.split_at(i);
+                    if num && !cap.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
+                        break;
+                    }
+                    caps.push((cap, num || matches!(slot, Piece::Raw)));
+                    if go(&p[1..], rest, caps) {
+                        return true;
+                    }
+                    caps.pop();
+                }
+                false
+            }
+        }
+    }
+    let p = pieces(en);
+    let mut caps = Vec::new();
+    go(&p, text, &mut caps).then_some(caps)
+}
+
+fn fill(cn: &str, caps: &[(&str, bool)], depth: u8) -> String {
+    let mut out = cn.to_string();
+    for (i, (cap, keep)) in caps.iter().enumerate() {
+        let t = if *keep {
+            cap.to_string()
+        } else {
+            zh(cap, depth + 1).unwrap_or_else(|| cap.to_string())
+        };
+        out = out.replacen(&format!("{{{i}}}"), &t, 1);
+    }
+    out
+}
+
+/// Templates, tried in order after the whole-text table. In the English
+/// `{n}` takes a number, `{q}` any text kept as it is (what the user typed,
+/// a name on screen) and any other `{…}` any text; in the Chinese the
+/// slots are `{0}`, `{1}` in the English order.
+const TEMPLATES: &[(&str, &str)] = &[
+    // brain
+    (
+        "Using the brain already running at {q}.",
+        "正在使用已在 {0} 运行的大脑。",
+    ),
+    (
+        "Your {0} key is saved in Freefall, but this brain was started outside the app and uses its own environment ({1}).",
+        "你的 {0} 密钥已保存在 Freefall 中，但这个大脑是在应用外启动的，使用它自己的环境（{1}）。",
+    ),
+    (
+        "Port {n} is taken by another program. Quit it, or change the brain URL in Settings.",
+        "端口 {0} 已被其他程序占用。请退出该程序，或在“设置”中更改大脑地址。",
+    ),
+    ("The brain stopped: {q}", "大脑已停止：{0}"),
+    ("The brain did not start: {q}", "大脑未能启动：{0}"),
+    ("The brain didn't answer: {q}", "大脑没有回应：{0}"),
+    // models and keys
+    ("{0} needs a key before it can work.", "{0} 需要密钥才能工作。"),
+    ("{0} needs a key.", "{0} 需要密钥。"),
+    ("Your {0} key is already saved.", "你的 {0} 密钥已保存。"),
+    ("Use {0}", "使用 {0}"),
+    ("Paste your {0} key", "粘贴你的 {0} 密钥"),
+    (
+        "Get one at {0}. Kept as {1} in Windows Credential Manager.",
+        "在 {0} 获取。以 {1} 保存在 Windows 凭据管理器中。",
+    ),
+    // disclosure
+    ("{0} ({1} model)", "{0}（{1} 模型）"),
+    ("the Ollama server at {0}", "位于 {0} 的 Ollama 服务器"),
+    (
+        "Freefall sends your screen and the text of the app you are using to {0}, while it is running.",
+        "Freefall 运行时，会把你的屏幕和正在使用的应用中的文字发送给{0}。",
+    ),
+    ("New since you last agreed: {0}.", "自你上次同意后新增：{0}。"),
+    ("Data goes to {0}", "数据发送给{0}"),
+    // model and popover
+    (
+        "Private: only {q}, and it stays on this PC",
+        "隐私：仅 {0}，且留在这台电脑上",
+    ),
+    ("Private: sending only {q} to {1}", "隐私：仅将 {0} 发送给{1}"),
+    (
+        "Private: {q} only, shared with {1} when you ask",
+        "隐私：仅 {0}，在你提问时与{1}共享",
+    ),
+    (
+        "Sending your screen and app text to {0}",
+        "正在把你的屏幕和应用文字发送给{0}",
+    ),
+    (
+        "Shared with {0} when you ask: your screen and app text",
+        "在你提问时与{0}共享：你的屏幕和应用文字",
+    ),
+    (
+        "Freefall asked to confirm \u{201C}{q}\u{201D}. Confirmations aren't on Windows yet, so it was declined.",
+        "Freefall 请求确认“{0}”。Windows 版尚不支持确认，因此已拒绝。",
+    ),
+    ("Pointed at \u{201C}{q}\u{201D}", "指向了“{0}”"),
+    ("Said \u{201C}{q}\u{201D}", "说了“{0}”"),
+    ("Typed \u{201C}{q}\u{201D}", "输入了“{0}”"),
+    ("Typed \"{q}\"", "输入了“{0}”"),
+    ("Pressed {q}", "按下了 {0}"),
+    ("Waited {n} ms", "等待了 {0} 毫秒"),
+    ("Opened {q}", "打开了 {0}"),
+    ("Held {q}", "按住了 {0}"),
+    ("Let go of {q}", "松开了 {0}"),
+    ("{n} min", "{0} 分钟"),
+    ("{n} h", "{0} 小时"),
+    ("{n} m", "{0} 分钟"),
+    ("{n} d", "{0} 天"),
+    ("{n} actions", "{0} 个操作"),
+    ("{n} action", "{0} 个操作"),
+    ("Today {0}", "今天 {0}"),
+    ("Yesterday {0}", "昨天 {0}"),
+    ("Version {0}", "版本 {0}"),
+    ("Freefall: {0}", "Freefall：{0}"),
+    // onboarding
+    ("Planned {n} steps.", "已规划 {0} 步。"),
+    ("Planned {n} step.", "已规划 {0} 步。"),
+    ("Or try \u{201C}{0}\u{201D} on your screen", "或在你的屏幕上试试“{0}”"),
+    ("Results for {q}: {q}", "“{0}”的搜索结果：{1}"),
+];
+
+/// Joins inside a slot only ("OpenAI and Google"), so that a sentence
+/// with "and" in it is never cut in two.
+const LISTS: &[(&str, &str)] = &[("{0}, {1}", "{0}、{1}"), ("{0} and {1}", "{0}和{1}")];
+
+/// Whole texts.
+const ZH: &[(&str, &str)] = &[
+    // providers and companies
+    ("Local", "本地"),
+    ("Demo", "演示"),
+    ("Demo model", "演示模型"),
+    (
+        "One key for many models: openrouter.ai/keys",
+        "一个密钥即可使用多种模型：openrouter.ai/keys",
+    ),
+    (
+        "Runs on this PC with Ollama, no key needed",
+        "用 Ollama 在这台电脑上运行，无需密钥",
+    ),
+    (
+        "A scripted model for a first look: no key, no network",
+        "用于初次体验的脚本模型：无需密钥，不联网",
+    ),
+    ("Alibaba Cloud", "阿里云"),
+    ("Moonshot AI", "月之暗面"),
+    ("Zhipu AI", "智谱 AI"),
+    ("Microsoft", "微软"),
+    ("Amazon", "亚马逊"),
+    ("Google", "谷歌"),
+    // brain
+    (
+        "Freefall could not find its brain. Put freefall-app.exe in the Freefall folder, next to its .venv.",
+        "Freefall 找不到它的大脑。请把 freefall-app.exe 放到 Freefall 文件夹中，与 .venv 放在一起。",
+    ),
+    (
+        "Freefall's built-in brain is damaged. Download Freefall again and replace it.",
+        "Freefall 内置的大脑已损坏。请重新下载 Freefall 并替换它。",
+    ),
+    (
+        "The brain's Python setup is incomplete. In the Freefall folder, run: uv sync",
+        "大脑的 Python 环境不完整。请在 Freefall 文件夹中运行：uv sync",
+    ),
+    (
+        "The brain needs Python 3.11 or newer. In the Freefall folder, run: uv sync",
+        "大脑需要 Python 3.11 或更高版本。请在 Freefall 文件夹中运行：uv sync",
+    ),
+    (
+        "The brain did not start. See brain.log in Freefall's data folder (Settings > Privacy).",
+        "大脑未能启动。请查看 Freefall 数据文件夹中的 brain.log（设置 > 隐私）。",
+    ),
+    (
+        "Starting the Freefall brain on this PC\u{2026}",
+        "正在这台电脑上启动 Freefall 大脑\u{2026}",
+    ),
+    (
+        "Enter a valid ws:// or wss:// address in Settings > Brain.",
+        "请在“设置 > 大脑”中输入有效的 ws:// 或 wss:// 地址。",
+    ),
+    // choice
+    (
+        "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done.",
+        "这是演示模型。它只是脚本演示：会展示计划和将要操作的位置，但从不点击或输入。要真正完成工作，请选择一个真实模型。",
+    ),
+    (
+        "Demo runs on this PC and never acts. It shows a plan and where it would act. Pick a real model to get work done.",
+        "演示模型在这台电脑上运行，从不实际操作。它会展示计划和将要操作的位置。要真正完成工作，请选择一个真实模型。",
+    ),
+    ("Pick a real model", "选择真实模型"),
+    (
+        "Paste it in Settings > Models, or pick another model.",
+        "请在“设置 > 模型”中粘贴，或选择其他模型。",
+    ),
+    ("Paste it in Settings > Models.", "请在“设置 > 模型”中粘贴。"),
+    // disclosure
+    (
+        "Freefall reads your screen and the text of the app you are using on this PC only, while it is running.",
+        "Freefall 运行时，只在这台电脑上读取你的屏幕和正在使用的应用中的文字。",
+    ),
+    ("Data stays on this PC", "数据留在这台电脑上"),
+    // history
+    ("Today", "今天"),
+    ("Yesterday", "昨天"),
+    ("Earlier", "更早"),
+    ("No tasks yet", "还没有任务"),
+    ("did not finish", "未完成"),
+    (
+        "No actions: the brain answered without acting.",
+        "没有操作：大脑只作了回答，没有执行操作。",
+    ),
+    ("Replay in Dry-run", "以演练模式重放"),
+    ("Copy log", "复制日志"),
+    ("Copied", "已复制"),
+    ("Couldn't copy", "无法复制"),
+    // key check
+    (
+        "Key checked and saved in Windows Credential Manager.",
+        "密钥已验证，并保存在 Windows 凭据管理器中。",
+    ),
+    (
+        "Key accepted and saved, but the company says it is over its limit or out of credit.",
+        "密钥有效并已保存，但服务商表示它已超出限额或余额不足。",
+    ),
+    (
+        "The company refused this key. Check it and paste it again.",
+        "服务商拒绝了这个密钥。请检查后重新粘贴。",
+    ),
+    (
+        "Could not check the key (no connection?). Save it anyway, or try again.",
+        "无法验证密钥（没有网络？）。你可以直接保存，或者重试。",
+    ),
+    (
+        "Saved in Windows Credential Manager, not verified: your custom base URL could not confirm the key.",
+        "已保存在 Windows 凭据管理器中，但未验证：你的自定义 Base URL 无法确认这个密钥。",
+    ),
+    // status and modes
+    ("I understand", "我知道了"),
+    ("Not connected", "未连接"),
+    ("Connecting", "正在连接"),
+    ("Connected", "已连接"),
+    ("Not reachable", "无法连接"),
+    ("Ready", "就绪"),
+    (
+        "Background: click into an app, then open Freefall",
+        "后台：先点进一个应用，再打开 Freefall",
+    ),
+    (
+        "Your screen and app text stay on this PC",
+        "你的屏幕和应用文字留在这台电脑上",
+    ),
+    ("Listening", "正在聆听"),
+    ("Thinking", "正在思考"),
+    ("Working", "正在工作"),
+    ("Paused", "已暂停"),
+    ("Waiting for you", "等你操作"),
+    ("Error", "出错"),
+    ("Done", "完成"),
+    ("timed out", "超时"),
+    ("timed out before the task ended", "任务结束前已超时"),
+    (
+        "It took too long, so Freefall stopped. Try a smaller step.",
+        "用时太长，Freefall 已停止。请尝试更小的一步。",
+    ),
+    ("cannot reach the brain", "无法连接大脑"),
+    (
+        "Freefall can't reach its brain on this PC. Start it, then try again.",
+        "Freefall 无法连接这台电脑上的大脑。请启动它，然后重试。",
+    ),
+    (
+        "The Freefall brain isn't running on this PC. Start it (Freefall Brain in the Start menu), then retry.",
+        "这台电脑上没有运行 Freefall 大脑。请启动它（开始菜单中的 Freefall Brain），然后重试。",
+    ),
+    ("task stopped", "任务已停止"),
+    ("The brain stopped this task.", "大脑停止了这个任务。"),
+    ("Clicked", "已点击"),
+    ("Looked closer", "仔细看了看"),
+    ("Pointed", "已指向"),
+    ("Double-clicked", "已双击"),
+    ("Scrolled", "已滚动"),
+    ("Dragged", "已拖动"),
+    ("Moved", "已移动"),
+    ("Pressed", "已按键"),
+    ("Focused", "已聚焦"),
+    ("Dry-run", "演练"),
+    ("Background", "后台"),
+    ("Drive", "接管"),
+    ("Guide", "指引"),
+    (
+        "Shows what it would do. Nothing is clicked.",
+        "展示它会怎么做，不会点击任何东西。",
+    ),
+    (
+        "Acts in your apps while you keep working. Your pointer stays put.",
+        "在你继续工作的同时操作你的应用，鼠标指针保持不动。",
+    ),
+    (
+        "Uses your real mouse and keyboard. Move to take over.",
+        "使用你真实的鼠标和键盘。移动鼠标即可接手。",
+    ),
+    (
+        "Explains, points and draws. You do the clicking; it never acts.",
+        "讲解、指示并标注。由你来点击，它从不操作。",
+    ),
+    // onboarding
+    ("Agent", "智能体"),
+    ("What is sent", "发送内容"),
+    ("Try it", "试一试"),
+    ("Watch it search a practice app.", "看它在练习应用中搜索。"),
+    ("You said: search the directory for Jev.", "你说：在通讯录中搜索 Jev。"),
+    ("Clicking the search field", "正在点击搜索框"),
+    ("Typing Jev", "正在输入 Jev"),
+    ("Pressing Search", "正在按“搜索”"),
+    ("Done. Your pointer never moved.", "完成。你的鼠标指针一直没动。"),
+    ("scroll down", "向下滚动"),
+    (
+        "Find the most obvious button on screen and say what it does. Dry run: do not change anything.",
+        "找到屏幕上最显眼的按钮，并说明它的作用。演练：不要改变任何东西。",
+    ),
+    ("Continue", "继续"),
+    ("Planning on your screen", "正在你的屏幕上规划"),
+    (
+        "Ran instantly. Dry run, nothing moved.",
+        "已立即运行。演练模式，没有任何移动。",
+    ),
+    ("Nothing was clicked.", "没有点击任何东西。"),
+    ("Pick your agent", "选择你的智能体"),
+    (
+        "It plans every step. Paste a key for a model you use, or run one on this PC.",
+        "它负责规划每一步。粘贴你所用模型的密钥，或在这台电脑上运行一个模型。",
+    ),
+    ("What is sent, and to whom", "发送什么，发给谁"),
+    (
+        "Nothing leaves your PC until you agree.",
+        "在你同意之前，任何内容都不会离开你的电脑。",
+    ),
+    ("Try it safely", "安全地试一试"),
+    (
+        "Optional. A practice app, right here; nothing on your PC is touched.",
+        "可选。这里有一个练习应用，不会动你电脑上的任何东西。",
+    ),
+    ("On", "开"),
+    ("Off", "关"),
+    ("Back", "返回"),
+    ("Skip", "跳过"),
+    ("Agree to what is sent first", "请先同意发送内容"),
+    (
+        "Ollama on this PC. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.",
+        "在这台电脑上使用 Ollama。无需密钥，不上云。请安装 Ollama 并拉取一次模型；Freefall 不会替你下载。",
+    ),
+    ("Model", "模型"),
+    ("Just looking? Use the Demo model", "只是看看？使用演示模型"),
+    ("Key saved, not verified", "密钥已保存，未验证"),
+    ("Key saved in Credential Manager", "密钥已保存在凭据管理器中"),
+    ("Replace", "替换"),
+    ("Checking", "正在验证"),
+    ("Check and save", "验证并保存"),
+    ("Save without checking", "不验证直接保存"),
+    (
+        "Could not save to Credential Manager. Try again.",
+        "无法保存到凭据管理器。请重试。",
+    ),
+    (
+        "Dry-run and Guide send your whole screen. Background sends only the app you were in when you opened Freefall (Private mode). Freefall's own windows are never in the pictures.",
+        "演练和指引模式会发送你的整个屏幕。后台模式只发送你打开 Freefall 时所在的应用（隐私模式）。Freefall 自己的窗口从不出现在截图中。",
+    ),
+    ("This PC only", "仅限这台电脑"),
+    ("Your screen", "你的屏幕"),
+    ("Show me", "演示给我看"),
+    ("Run again", "再运行一次"),
+    ("Or try a dry run on your own screen", "或在你自己的屏幕上试试演练"),
+    ("Mode", "模式"),
+    ("Background: acts for you", "后台：替你操作"),
+    ("Guide: points, you click", "指引：它来指，你来点"),
+    (
+        "Press Esc twice to stop everything, any time.",
+        "随时按两次 Esc 停止一切。",
+    ),
+    ("Press Esc twice to stop at any time.", "随时按两次 Esc 即可停止。"),
+    (
+        "It never sends, deletes, pays or types a password on its own: on Windows it declines those for now.",
+        "它从不擅自发送、删除、付款或输入密码：在 Windows 上目前会拒绝这些操作。",
+    ),
+    ("Open Freefall at sign-in", "登录时打开 Freefall"),
+    ("Show the companion", "显示伙伴"),
+    (
+        "The Drop beside your pointer, with what Freefall is doing.",
+        "鼠标指针旁的小水滴，显示 Freefall 正在做什么。",
+    ),
+    (
+        "opens Freefall from any app, even when its taskbar icon is hidden.",
+        "可在任何应用中打开 Freefall，即使任务栏图标已隐藏。",
+    ),
+    ("Practice: Directory", "练习：通讯录"),
+    ("Search people", "搜索联系人"),
+    ("Search", "搜索"),
+    ("No search yet", "尚未搜索"),
+    ("\u{201C}Search the directory for Jev\u{201D}", "“在通讯录中搜索 Jev”"),
+    // popover
+    ("Retry", "重试"),
+    ("Other models", "其他模型"),
+    ("Press", "按"),
+    ("to ask from any app", "即可在任何应用中提问"),
+    ("Esc twice stops", "按两次 Esc 停止"),
+    ("OK", "好"),
+    (
+        "Drive mode isn't on Windows yet: it needs your consent screen first.",
+        "Windows 版尚无接管模式：它需要先有你的授权界面。",
+    ),
+    ("What happened", "发生了什么"),
+    ("Answer", "回答"),
+    ("Dismiss", "关闭"),
+    ("Copy", "复制"),
+    ("Now", "当前"),
+    ("Stop", "停止"),
+    ("Recent", "最近"),
+    ("See all", "查看全部"),
+    (
+        "Nothing yet. Ask for something above.",
+        "还没有内容。在上方提出你的请求。",
+    ),
+    ("History", "历史记录"),
+    ("Settings", "设置"),
+    ("Quit", "退出"),
+    ("Ask Freefall to do something", "让 Freefall 帮你做点什么"),
+    // settings
+    ("General", "通用"),
+    ("Models", "模型"),
+    ("Safety", "安全"),
+    ("Shortcuts", "快捷键"),
+    ("Privacy", "隐私"),
+    ("About", "关于"),
+    ("Behaviour", "行为"),
+    ("Follow my pointer when idle", "空闲时跟随鼠标指针"),
+    ("Startup", "启动"),
+    ("Setup", "设置向导"),
+    ("Onboarding", "新手引导"),
+    (
+        "Opens the first-run setup from the start. Your settings and consent stay.",
+        "从头打开首次运行设置。你的设置和同意记录会保留。",
+    ),
+    ("Run onboarding again", "重新运行引导"),
+    ("Language", "语言"),
+    ("Interface language", "界面语言"),
+    ("Brain", "大脑"),
+    ("Start the brain automatically", "自动启动大脑"),
+    (
+        "When nothing answers at a local brain URL, Freefall starts one with your model and keys.",
+        "当本地大脑地址没有响应时，Freefall 会用你的模型和密钥启动一个大脑。",
+    ),
+    ("Provider and model", "服务商和模型"),
+    ("API keys", "API 密钥"),
+    ("Key", "密钥"),
+    ("Saved in Credential Manager", "已保存在凭据管理器中"),
+    ("Paste the key", "粘贴密钥"),
+    ("Save", "保存"),
+    (
+        "Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.",
+        "密钥保存在 Windows 凭据管理器中。Freefall 只会把所选模型的密钥（以及用于安全检查的 OpenAI 密钥）作为进程环境变量，交给它在这台电脑上启动的大脑：从不经过网络，从不写入文件或日志。保存密钥或更换模型会重启该大脑。你自己启动的大脑或远程大脑使用它们自己的环境。",
+    ),
+    ("Esc twice, always on", "按两次 Esc，始终有效"),
+    ("Confirmations", "确认"),
+    (
+        "Freefall declines anything the brain asks to confirm (send, delete, pay, password) until confirmation pills come to Windows.",
+        "在 Windows 版支持确认按钮之前，Freefall 会拒绝大脑请求确认的任何操作（发送、删除、付款、密码）。",
+    ),
+    ("Allow Drive mode", "允许接管模式"),
+    (
+        "Not on Windows yet: Drive needs its consent screen and a test on a real desktop first.",
+        "Windows 版暂不支持：接管模式需要先有授权界面，并在真实桌面上测试。",
+    ),
+    ("Keys", "按键"),
+    ("Open Freefall", "打开 Freefall"),
+    ("Stop everything", "停止一切"),
+    (
+        "Esc twice always stops everything and cannot be changed. Where an input method uses Ctrl+Space, Freefall takes Ctrl+Alt+Space instead.",
+        "按两次 Esc 总能停止一切，且无法更改。如果输入法占用了 Ctrl+Space，Freefall 会改用 Ctrl+Alt+Space。",
+    ),
+    ("What leaves your PC", "什么会离开你的电脑"),
+    ("Dry-run and Guide", "演练和指引"),
+    (
+        "Your screen and the text of the app you're in, each time you ask.",
+        "每次提问时，你的屏幕和当前应用中的文字。",
+    ),
+    (
+        "Only the app you were in when you opened Freefall (Private mode).",
+        "只有你打开 Freefall 时所在的应用（隐私模式）。",
+    ),
+    ("Freefall's own windows", "Freefall 自己的窗口"),
+    (
+        "The popover and the companion are never in the pictures.",
+        "弹出面板和伙伴从不出现在截图中。",
+    ),
+    ("On this PC", "在这台电脑上"),
+    ("Settings and history.", "设置和历史记录。"),
+    ("Open folder", "打开文件夹"),
+    ("Clear history", "清除历史记录"),
+    (
+        "Freefall sees your screen and works in your apps when you ask. Open source, MIT licensed.",
+        "在你需要时，Freefall 能看懂你的屏幕并在你的应用中工作。开源，MIT 许可。",
+    ),
+    // app notices, tray and windows
+    (
+        "Ctrl+Space switches your input method, so Freefall opens with Ctrl+Alt+Space on this PC.",
+        "Ctrl+Space 用于切换输入法，因此在这台电脑上用 Ctrl+Alt+Space 打开 Freefall。",
+    ),
+    (
+        "Another app holds Ctrl+Space, so Freefall opens with Ctrl+Alt+Space on this PC.",
+        "另一个应用占用了 Ctrl+Space，因此在这台电脑上用 Ctrl+Alt+Space 打开 Freefall。",
+    ),
+    (
+        "No shortcut is free for Freefall; open it from its icon in the taskbar corner.",
+        "没有可供 Freefall 使用的快捷键；请从任务栏角落的图标打开它。",
+    ),
+    ("History\u{2026}", "历史记录\u{2026}"),
+    ("Settings\u{2026}", "设置\u{2026}"),
+    ("Quit Freefall", "退出 Freefall"),
+    ("Freefall companion", "Freefall 伙伴"),
+    (
+        "Voice isn't on Windows yet. Type what you want, then press Enter.",
+        "Windows 版暂不支持语音。请输入你想做的事，然后按 Enter。",
+    ),
+    (
+        "Read what is sent and to whom, then press I understand.",
+        "请阅读发送什么、发给谁，然后点“我知道了”。",
+    ),
+    ("Freefall History", "Freefall 历史记录"),
+    ("Freefall Settings", "Freefall 设置"),
+    ("Set up Freefall", "设置 Freefall"),
+    (
+        "Background mode acts in one app: click into it, then open Freefall again.",
+        "后台模式只在一个应用中操作：请先点进该应用，再重新打开 Freefall。",
+    ),
+    ("Freefall could not start", "Freefall 无法启动"),
+    ("that app has closed", "那个应用已关闭"),
+    ("the app", "该应用"),
+    ("no display", "没有显示器"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn z(s: &str) -> String {
+        translate(Lang::Zh, s)
+    }
+
+    #[test]
+    fn english_is_unchanged() {
+        assert_eq!(translate(Lang::En, "Settings"), "Settings");
+        assert_eq!(tr("Settings"), "Settings");
+    }
+
+    #[test]
+    fn whole_texts_and_spacing() {
+        assert_eq!(z("Settings"), "设置");
+        assert_eq!(z("   Back"), "   返回");
+        assert_eq!(z("Freefall"), "Freefall");
+        assert_eq!(z("some words from a user"), "some words from a user");
+    }
+
+    #[test]
+    fn templates_fill_and_translate_slots() {
+        assert_eq!(z("Use OpenAI"), "使用 OpenAI");
+        assert_eq!(
+            z("Port 8765 is taken by another program. Quit it, or change the brain URL in Settings."),
+            "端口 8765 已被其他程序占用。请退出该程序，或在“设置”中更改大脑地址。"
+        );
+        assert_eq!(z("Data goes to OpenAI and Google"), "数据发送给OpenAI和谷歌");
+        assert_eq!(
+            z("Data goes to OpenRouter, Google and OpenAI"),
+            "数据发送给OpenRouter、谷歌和OpenAI"
+        );
+        assert_eq!(z("3 min"), "3 分钟");
+        assert_eq!(z("Planned 4 steps."), "已规划 4 步。");
+        // A number slot takes only a number.
+        assert_eq!(z("many min"), "many min");
+    }
+
+    #[test]
+    fn lines_parts_and_sentences() {
+        assert_eq!(
+            z("Today 14:02 \u{b7} Dry-run \u{b7} 3 actions \u{b7} 1.2 s"),
+            "今天 14:02 \u{b7} 演练 \u{b7} 3 个操作 \u{b7} 1.2 s"
+        );
+        assert_eq!(z("Settings\nHistory"), "设置\n历史记录");
+        assert_eq!(
+            z("Planned 2 steps. Nothing was clicked."),
+            "已规划 2 步。没有点击任何东西。"
+        );
+        assert_eq!(
+            z("OpenAI needs a key. Paste it in Settings > Models."),
+            "OpenAI 需要密钥。请在“设置 > 模型”中粘贴。"
+        );
+        assert_eq!(
+            z(
+                "Freefall sends your screen and the text of the app you are using to OpenAI, while it is running. Press Esc twice to stop at any time."
+            ),
+            "Freefall 运行时，会把你的屏幕和正在使用的应用中的文字发送给OpenAI。随时按两次 Esc 即可停止。"
+        );
+        // An unknown sentence stays, the known one is translated.
+        assert_eq!(
+            z("Something odd. Nothing was clicked."),
+            "Something odd. 没有点击任何东西。"
+        );
+    }
+
+    #[test]
+    fn what_the_user_typed_is_kept() {
+        assert_eq!(z("Typed \u{201C}Done\u{201D}"), "输入了“Done”");
+        assert_eq!(z("Said \u{201C}Settings\u{201D}"), "说了“Settings”");
+    }
+
+    #[test]
+    fn a_long_notice_then_a_sentence() {
+        let t = format!("{} Your OpenAI key is already saved.", crate::ui::choice::DEMO_NOTICE);
+        assert!(z(&t).starts_with("这是演示模型。"), "{}", z(&t));
+        assert!(z(&t).ends_with("你的 OpenAI 密钥已保存。"));
+    }
+
+    #[test]
+    fn a_sentence_with_and_is_not_split() {
+        assert_eq!(z("cats and dogs"), "cats and dogs");
+    }
+
+    #[test]
+    fn every_template_parses() {
+        for (en, cn) in TEMPLATES.iter().chain(LISTS) {
+            let slots = pieces(en).iter().filter(|p| !matches!(p, Piece::Lit(_))).count();
+            for i in 0..slots {
+                assert!(cn.contains(&format!("{{{i}}}")), "{en}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_duplicate_keys() {
+        let mut seen = std::collections::HashSet::new();
+        for (en, _) in ZH {
+            assert!(seen.insert(*en), "duplicate {en}");
+        }
+    }
+
+    #[test]
+    fn settings_default_to_chinese() {
+        assert_eq!(Lang::default(), Lang::Zh);
+        assert_eq!(serde_json::to_string(&Lang::En).unwrap(), "\"en\"");
+    }
+}
