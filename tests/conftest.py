@@ -46,13 +46,6 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_data_dir.py::test_brain_tightens_a_dir_others_could_only_read": POSIX_MODES,
     "tests/test_data_dir.py::test_cli_then_brain_works_on_a_fresh_home": "Path.home() on Windows ignores the HOME the test sets",
     "tests/test_data_dir.py::test_task_store_creates_a_private_data_dir": POSIX_MODES,
-    # tests/test_elements.py
-    "tests/test_elements.py::test_denied_element_text_never_reaches_the_client": TMP_PATH,
-    "tests/test_elements.py::test_element_command_cannot_bypass_confirmation": TMP_PATH,
-    "tests/test_elements.py::test_element_command_reaches_the_client_with_its_table": TMP_PATH,
-    "tests/test_elements.py::test_planner_gets_the_table_and_acts_by_id": TMP_PATH,
-    "tests/test_elements.py::test_stale_element_result_replans_on_a_newer_frame": TMP_PATH,
-    "tests/test_elements.py::test_tables_only_from_a_target_app_client": TMP_PATH,
     # tests/test_safety_tasks_capture.py
     "tests/test_safety_tasks_capture.py::test_run_logs_are_owner_only": POSIX_MODES,
 }
