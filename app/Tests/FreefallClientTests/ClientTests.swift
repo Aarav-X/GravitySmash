@@ -927,4 +927,46 @@ import Testing
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
     }
+
+    // MARK: Background type: the pid-events fallback has to prove the text landed
+
+    @Test func backgroundTypePidEventsIsOnlyOkWhenTheTextIsReadBack() {
+        final class TypingPoster: EventPoster {
+            var text = ""
+            var drop = false
+            var seen: [OSEvent] = []
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                seen.append(e)
+                if !drop, e.kind == .unicode, let t = e.text { text += t }
+            }
+        }
+        let poster = TypingPoster()
+        let ex = Executor(mode: .background, poster: poster)
+        ex.targetPIDLookup = { _ in 4242 }
+        ex.typeValueReadBack = { _ in poster.text }
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        // AX insert cannot be confirmed (no real app at pid 4242), so the text
+        // goes out as pid events; the read-back shows it landed.
+        let landed = ex.execute(.type(text: "hello"), mapping: nil)
+        #expect(landed.ok && landed.via == "pid-events")
+        #expect(poster.text == "hello")
+        #expect(landed.observed["value"] == "hello")
+
+        // Events are posted but the focused field never changes: do not claim
+        // success. The planner gets an error so it can re-focus and retry.
+        poster.text = ""
+        poster.drop = true
+        poster.seen.removeAll()
+        let lost = ex.execute(.type(text: "hello"), mapping: nil)
+        #expect(!lost.ok && lost.error == "type_not_delivered" && lost.via == "pid-events")
+        #expect(poster.seen.contains { $0.kind == .unicode })
+
+        // Without a readable AX value there is no honest check to make: keep
+        // the old pid-events behaviour for apps that do not expose one.
+        ex.typeValueReadBack = { _ in nil }
+        let unreadable = ex.execute(.type(text: "hello"), mapping: nil)
+        #expect(unreadable.ok && unreadable.via == "pid-events")
+    }
 }
