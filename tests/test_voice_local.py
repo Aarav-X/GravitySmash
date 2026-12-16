@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 from freefall.audio import write_wav
+from freefall.audio.local_speech import LocalSpeechError
 from freefall.audio.stt import (
     LocalURLError,
     LocalWhisper,
@@ -298,7 +299,7 @@ def test_local_transcription_refuses_redirects(offline, monkeypatch):
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", bounce.url)
     try:
         cfg = Config(stt="whisper-local")
-        with pytest.raises(RuntimeError, match="redirect"):
+        with pytest.raises(LocalSpeechError, match="redirect"):
             asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
         assert len(bounce.posts()) == 1 and target.posts() == []  # never followed
     finally:
@@ -312,8 +313,23 @@ def test_local_transcription_says_what_to_do_when_no_server_runs(offline, monkey
         port = s.getsockname()[1]  # closed again: nothing listens there
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", f"http://127.0.0.1:{port}/v1")
     cfg = Config(stt="whisper-local")
-    with pytest.raises(RuntimeError, match="no local speech-to-text server answers"):
+    with pytest.raises(LocalSpeechError, match="No local Whisper server") as exc:
         asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+    assert "No local Whisper server. Check Settings" in str(exc.value)[:40]
+    assert "Start it as in the README" not in str(exc.value)
+
+
+def test_local_whisper_http_error_is_user_facing_and_scrubbed(offline, monkeypatch):
+    fake = FakeWhisper(status=503, text="secret-upstream-detail")
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", fake.url)
+    try:
+        cfg = Config(stt="whisper-local")
+        with pytest.raises(LocalSpeechError, match="Local Whisper error") as exc:
+            asyncio.run(make_stt(cfg.stt, cfg).transcribe(b"\0\0" * 1600, 16000))
+        assert "secret-upstream-detail" not in str(exc.value)
+        assert "HTTP 503" in str(exc.value)
+    finally:
+        fake.close()
 
 
 def test_cloud_transcription_gets_the_language_too(monkeypatch):

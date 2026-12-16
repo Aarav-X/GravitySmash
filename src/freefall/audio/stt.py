@@ -32,7 +32,7 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
-from .local_speech import LocalTranscription, is_local
+from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
@@ -275,16 +275,20 @@ class LocalWhisper(OpenAITranscription):
             async with self._client() as c:
                 resp = await c.post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
         except httpx.TransportError as exc:
-            raise RuntimeError(
-                f"no local speech-to-text server answers at {self.base_url} ({type(exc).__name__}). "
-                "Start it as in the README section Voice that stays on your Mac, or run: freefall doctor"
+            # LocalSpeechError is shown to the user: keep the actionable part
+            # within the app's 40-character error bubble.
+            raise LocalSpeechError(
+                f"No local Whisper server. Check Settings > Voice, or type. ({self.base_url}: {type(exc).__name__})"
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:
-            raise RuntimeError(f"local speech-to-text answered with a redirect (HTTP {resp.status_code}); refused")
+            raise LocalSpeechError(f"Local Whisper redirect refused (HTTP {resp.status_code}). Nothing was sent.")
         if resp.status_code >= 400:
-            raise RuntimeError(f"local STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+            raise LocalSpeechError(f"Local Whisper error (HTTP {resp.status_code}). Try again or type.")
+        try:
+            return (resp.json().get("text") or "").strip()
+        except (ValueError, AttributeError):
+            raise LocalSpeechError("Local Whisper returned an unreadable answer.") from None
 
 
 async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
