@@ -82,6 +82,50 @@ impl Microphone for FakeMic {
     }
 }
 
+/// A synthetic microphone for `--fake` runs: a 300 Hz tone at real-time speed
+/// while open. It never touches a real device.
+#[derive(Default)]
+pub struct ToneMic {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Microphone for ToneMic {
+    fn start(&mut self, mut sink: SampleSink) -> Result<(), String> {
+        if self.thread.is_some() {
+            return Ok(());
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        self.stop = Some(tx);
+        self.thread = Some(std::thread::spawn(move || {
+            let mut n = 0usize;
+            while matches!(
+                rx.recv_timeout(std::time::Duration::from_millis(40)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                let block: Vec<i16> = (0..960)
+                    .map(|i| (((n + i) as f64 * 2.0 * std::f64::consts::PI * 300.0 / 24_000.0).sin() * 12_000.0) as i16)
+                    .collect();
+                n += 960;
+                sink(&block);
+            }
+        }));
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.stop.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+    fn running(&self) -> bool {
+        self.thread.is_some()
+    }
+    fn label(&self) -> &'static str {
+        "tone"
+    }
+}
+
 /// A program that writes raw 24 kHz mono s16le PCM to its stdout. The
 /// program is started on `start` and killed on `stop`.
 pub struct CommandMic {
@@ -307,6 +351,24 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_tone_mic_makes_real_time_audio_and_stops() {
+        let mut m = ToneMic::default();
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        m.start(Box::new(move |s| {
+            c.fetch_add(s.len(), Ordering::SeqCst);
+        }))
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        m.stop();
+        let got = n.load(Ordering::SeqCst);
+        assert!((2000..=8000).contains(&got), "{got}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(n.load(Ordering::SeqCst), got, "nothing after stop");
+        assert!(!m.running());
+    }
 
     #[test]
     fn the_fake_mic_delivers_only_while_open() {

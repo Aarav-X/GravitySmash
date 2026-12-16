@@ -10,9 +10,11 @@
 //! - [`i18n`]: Dutch and English strings.
 
 pub mod audio;
+pub mod autostart;
 pub mod brain;
 pub mod brain_cli;
 pub mod bridge;
+pub mod history;
 pub mod hotkey;
 pub mod i18n;
 pub mod keys;

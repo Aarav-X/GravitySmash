@@ -25,6 +25,9 @@ serde_json.workspace = true
 # `tray-icon` is the tray/menu-bar item. Default features keep wry (the system
 # webview), the X11 backend and compression; no devtools, no plugins.
 tauri = { version = "=2.13.1", features = ["tray-icon"] }
+# Global shortcut for push to talk (press and release events). Registered from
+# Rust only: no webview can register or listen to shortcuts.
+tauri-plugin-global-shortcut = "=2.4.1"
 
 [build-dependencies]
 tauri-build = { version = "=2.8.1", features = [] }
