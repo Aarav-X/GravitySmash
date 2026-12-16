@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any, AsyncIterator
 
 import httpx
@@ -12,7 +13,18 @@ from ..config import _is_loopback
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming
 
-DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+# Read timeout is generous by default: a planning request carries a full
+# screen frame, and slow links routinely need more than a minute.
+# Override with FREEFALL_HTTP_READ_TIMEOUT (seconds).
+def _default_timeout() -> httpx.Timeout:
+    try:
+        read = float(os.environ.get("FREEFALL_HTTP_READ_TIMEOUT", "180"))
+    except ValueError:
+        read = 180.0
+    return httpx.Timeout(connect=10.0, read=read, write=60.0, pool=10.0)
+
+
+DEFAULT_TIMEOUT = _default_timeout()
 USER_AGENT = "freefall/0.1"
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
