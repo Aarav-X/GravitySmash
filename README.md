@@ -191,6 +191,8 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
+Each Live `act` call accepts up to 12 command lines. A longer request fails before any line runs, so the model can split it into smaller calls without repeating a partial action.
+
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
 ## The macOS app
