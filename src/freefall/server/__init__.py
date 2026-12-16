@@ -77,11 +77,12 @@ class Hub:
                     SyntaxError,
                     struct.error,
                     OSError,
-                ):
+                ) as exc:
+                    msg = str(exc) if isinstance(exc, ValueError) and str(exc) else "Invalid event or busy session"
                     await s.emit(
                         "error",
                         code="bad_event",
-                        message="Invalid event or busy session",
+                        message=msg,
                     )
         except (ValueError, TypeError, KeyError, IndexError, RecursionError, TimeoutError):
             await ws.close(1008, "invalid session.create or missing consent")
