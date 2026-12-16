@@ -207,7 +207,7 @@ pub fn run_with_output(
         Some(text) => {
             c.send_text(text)?;
             let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+            wait_for_task(&mut c, text, Duration::from_secs(a.seconds), || start.elapsed())
         }
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -261,15 +261,104 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
         .collect()
 }
 
-/// Answer the brain until the task ends. `Ok` when it is done or the user
-/// pressed Esc twice (their own stop, reported as a line); an error when the
-/// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
-/// huge `--seconds` never overflows an `Instant`.
+/// Where a submitted request ends. A `task.updated` describes the task list,
+/// not the request: the planner's own `task done` lines mark tasks done (its
+/// own task among them) long before its last line ran. So a run that showed a
+/// busy label (Thinking) ends at the next idle label (Listening or Paused),
+/// with the state of the request's task. Instant commands show Working while
+/// their lines run and end the same way. Peers that send no busy label, and an
+/// instant command refused before it acts, end on that task's done or stopped
+/// as before. The idle
+/// label the brain sends on connect, before any busy one, ends nothing.
+struct RunEnd<'a> {
+    /// The submitted text: the request's task is the first active one with this title.
+    text: &'a str,
+    /// That task's id, once seen.
+    ours: Option<serde_json::Value>,
+    /// Its latest state; before it is known, the latest done or stopped of a
+    /// task with the request's title.
+    state: Option<String>,
+    /// A busy label came after the last idle one.
+    busy: bool,
+    /// A busy label or the request's task came: the request started.
+    started: bool,
+}
+
+impl<'a> RunEnd<'a> {
+    fn new(text: &'a str) -> Self {
+        RunEnd {
+            text,
+            ours: None,
+            state: None,
+            busy: false,
+            started: false,
+        }
+    }
+
+    /// The run's result when `event` ends it.
+    fn see(&mut self, event: &BrainEvent) -> Option<Result<(), String>> {
+        match event {
+            BrainEvent::Label(l) if matches!(l.label.as_str(), "Listening" | "Paused") => {
+                // A stop or a cancelled job says idle first and stopped next:
+                // then the task's own update ends the run.
+                if std::mem::take(&mut self.busy) {
+                    return self.outcome();
+                }
+            }
+            BrainEvent::Label(_) => {
+                self.busy = true;
+                self.started = true;
+            }
+            BrainEvent::TaskUpdated(t) => {
+                if self.ours.is_none() && t.state == "active" && t.title == self.text {
+                    self.ours = Some(t.task_id.clone());
+                    self.started = true;
+                }
+                // Another job on this session (an MCP run the brain started
+                // in its place) is never this request's result.
+                let mine = match &self.ours {
+                    Some(id) => *id == t.task_id,
+                    None => t.title == self.text,
+                };
+                if mine && (self.ours.is_some() || matches!(t.state.as_str(), "done" | "stopped")) {
+                    self.state = Some(t.state.clone());
+                }
+                if mine && !self.busy {
+                    return self.outcome();
+                }
+            }
+            // The brain refused the request before any task started; nothing
+            // else will come. Other errors (a bad event, a busy session) are
+            // not definitive and leave the wait alone.
+            BrainEvent::Error(e) if !self.started && matches!(e.code.as_str(), "missing_key" | "dry_run_only") => {
+                return Some(Err(e.message.clone()));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn outcome(&self) -> Option<Result<(), String>> {
+        match self.state.as_deref() {
+            Some("done") => Some(Ok(())),
+            Some("stopped") => Some(Err("task stopped".into())),
+            _ => None,
+        }
+    }
+}
+
+/// Answer the brain until the request `text` ends ([`RunEnd`]). `Ok` when its
+/// task is done or the user pressed Esc twice (their own stop, reported as a
+/// line); an error when the brain stopped or refused it or `budget` ran out.
+/// Polls take the remaining budget, so a huge `--seconds` never overflows an
+/// `Instant`.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
+    text: &str,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
+    let mut end = RunEnd::new(text);
     let mut last_frame = Duration::ZERO;
     loop {
         let remaining = budget.saturating_sub(elapsed());
@@ -284,12 +373,8 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
-            }
+        if let Some(outcome) = event.as_ref().and_then(|e| end.see(e)) {
+            return outcome;
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -364,7 +449,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, "test", budget, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -373,6 +458,343 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    const ASK: &str = "What colour is the picture?";
+
+    /// One brain event for [`run_events`]: a label, a task update (id, state,
+    /// title), a say line or an error (code, message).
+    enum B {
+        L(&'static str),
+        T(u64, &'static str, &'static str),
+        Say,
+        E(&'static str, &'static str),
+    }
+    use B::{E, L, Say, T};
+
+    /// Submit [`ASK`], send `events` as the brain would, and wait. Returns the
+    /// outcome, the say lines received and the frames sent while waiting.
+    fn run_events(events: &[B], budget: Duration) -> (Result<(), String>, Vec<String>, u32) {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        c.send_text(ASK).unwrap();
+        for (i, e) in events.iter().enumerate() {
+            let (kind, data) = match e {
+                L(label) => (ev::LABEL_UPDATED, json!({"label": label})),
+                T(id, state, title) => (
+                    ev::TASK_UPDATED,
+                    json!({"task_id": id, "state": state, "title": title, "notes": [], "origin": "user"}),
+                ),
+                Say => (ev::SAY, json!({"text": "Your answer is blue"})),
+                E(code, message) => (ev::ERROR, json!({"code": code, "message": message})),
+            };
+            brain
+                .send_text(encode(kind, Some("s_1"), 1.0, i as u64 + 2, &data))
+                .unwrap();
+        }
+        let grabs = *h.grabs.borrow();
+        // A fake clock: every read moves a quarter second, so frames refresh
+        // and the budget runs out without sleeping.
+        let mut now = Duration::ZERO;
+        let outcome = wait_for_task(&mut c, ASK, budget, || {
+            now += Duration::from_millis(250);
+            now
+        });
+        let frames = *h.grabs.borrow() - grabs;
+        (outcome, c.said.clone(), frames)
+    }
+
+    fn answered(events: &[B]) {
+        let (outcome, said, _) = run_events(events, Duration::from_secs(60));
+        assert_eq!((outcome, said.len()), (Ok(()), 1));
+    }
+
+    fn stopped(events: &[B]) {
+        let (outcome, said, _) = run_events(events, Duration::from_secs(60));
+        assert_eq!((outcome, said.len()), (Err("task stopped".into()), 0));
+    }
+
+    #[test]
+    fn a_planned_request_ends_at_idle_not_at_a_task_done() {
+        // The brain's order: Listening on connect, the request's task, then
+        // Thinking; the planner's lines; the final task update, then Listening.
+        // Plain request.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // A second task added and left queued.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(2, "queued", "second job"),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // Another task marked done before the answer.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(2, "queued", "second job"),
+            T(2, "done", "second job"),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // The planner marks its own task done first, then answers.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // Another task becomes the active one and is done.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(2, "queued", "second job"),
+            T(1, "queued", ASK),
+            T(2, "active", "second job"),
+            T(2, "done", "second job"),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // A note first (the task is sent again), then its own done.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "active", ASK),
+            T(1, "done", ASK),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // A second task with the same title.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(2, "queued", ASK),
+            T(2, "done", ASK),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // The connect-time Listening arrives after the task, before Thinking.
+        answered(&[
+            T(1, "active", ASK),
+            L("Listening"),
+            L("Thinking"),
+            T(1, "done", ASK),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        // Task ids count across the brain's sessions.
+        answered(&[
+            L("Listening"),
+            T(7, "active", ASK),
+            L("Thinking"),
+            T(3, "done", ASK),
+            Say,
+            T(7, "done", ASK),
+            L("Listening"),
+        ]);
+    }
+
+    #[test]
+    fn a_planned_request_that_runs_out_of_turns_fails() {
+        // max_turns after the planner's own done: stopped, then Listening.
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+        // ... after another task's done.
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(2, "queued", "second job"),
+            T(2, "done", "second job"),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+        // ... after a note only (this one already failed before).
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "active", ASK),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+        // Stopped by the app or cancelled: idle first, then the stopped task.
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            L("Paused"),
+            T(1, "stopped", ASK),
+        ]);
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            L("Listening"),
+            T(1, "stopped", ASK),
+        ]);
+    }
+
+    #[test]
+    fn a_stop_after_an_early_done_fails_when_stopped_comes_first() {
+        // After the planner's own early done, a stop or a cancel that
+        // publishes the stopped task before its idle label fails the run.
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            T(1, "stopped", ASK),
+            L("Paused"),
+        ]);
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+        // An early done, the answer, the final done, then Listening: success.
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Thinking"),
+            T(1, "done", ASK),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+    }
+
+    #[test]
+    fn an_instant_command_that_shows_working_ends_at_listening() {
+        answered(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Working"),
+            Say,
+            T(1, "done", ASK),
+            L("Listening"),
+        ]);
+        stopped(&[
+            L("Listening"),
+            T(1, "active", ASK),
+            L("Working"),
+            T(1, "stopped", ASK),
+            L("Listening"),
+        ]);
+    }
+
+    #[test]
+    fn a_done_task_without_the_final_idle_is_still_pending() {
+        // The run is not over until Listening: frames keep going, then the budget ends it.
+        let (outcome, said, frames) = run_events(
+            &[
+                L("Listening"),
+                T(1, "active", ASK),
+                L("Thinking"),
+                T(2, "done", "second job"),
+                T(1, "done", ASK),
+            ],
+            Duration::from_secs(3),
+        );
+        assert_eq!((outcome, said.len()), (Err(TASK_TIMEOUT.into()), 0));
+        assert!(frames >= 1);
+    }
+
+    #[test]
+    fn an_instant_command_ends_on_its_task() {
+        // Without a busy label (an instant command refused before it acts, or
+        // a peer that sends no labels) the task's update ends the run.
+        answered(&[L("Listening"), T(1, "active", ASK), Say, T(1, "done", ASK)]);
+        stopped(&[L("Listening"), T(1, "active", ASK), T(1, "stopped", ASK)]);
+        // Another task's update does not end it.
+        answered(&[T(1, "active", ASK), T(2, "done", "second job"), Say, T(1, "done", ASK)]);
+    }
+
+    #[test]
+    fn a_request_the_brain_refuses_before_it_starts_fails_at_once() {
+        for code in ["missing_key", "dry_run_only"] {
+            let message = "No key for the model. Add it in Settings.";
+            let (outcome, said, frames) = run_events(&[L("Listening"), E(code, message)], Duration::from_secs(3));
+            // The brain's own words, and no frame after the refusal.
+            assert_eq!((outcome, said.len(), frames), (Err(message.into()), 0, 0));
+        }
+        // Other errors, and refusals once the task runs, do not end the wait.
+        for events in [
+            &[L("Listening"), E("bad_event", "Invalid event or busy session")][..],
+            &[
+                T(1, "active", ASK),
+                L("Thinking"),
+                E("missing_key", "No key"),
+                L("Listening"),
+            ][..],
+        ] {
+            let (outcome, _, _) = run_events(events, Duration::from_secs(3));
+            assert_eq!(outcome, Err(TASK_TIMEOUT.into()));
+        }
+    }
+
+    #[test]
+    fn another_tasks_run_is_not_this_requests_result() {
+        // An MCP run_task reached the session first: the brain refuses the
+        // request as busy and runs the other job to its end. Its done and the
+        // final Listening are not this request's; the budget ends the wait.
+        // (Five seconds, so the fake clock reaches the final Listening.)
+        let (outcome, said, _) = run_events(
+            &[
+                L("Listening"),
+                T(1, "active", "other job"),
+                L("Thinking"),
+                E("bad_event", "Invalid event or busy session"),
+                Say,
+                T(1, "done", "other job"),
+                L("Listening"),
+            ],
+            Duration::from_secs(5),
+        );
+        assert_eq!((outcome, said.len()), (Err(TASK_TIMEOUT.into()), 1));
+        // The request's own task still counts before its id is known, as when
+        // its first update is already its done.
+        answered(&[L("Listening"), L("Working"), Say, T(1, "done", ASK), L("Listening")]);
     }
 
     #[test]
