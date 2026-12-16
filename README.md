@@ -22,10 +22,22 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
+</p>
+
+<p align="center">
+  <sub>Special thanks to</sub><br>
+  <a href="https://looot.ai/?utm_source=freefall&utm_medium=readme&utm_campaign=sponsor&utm_content=readme-top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/looot-banner-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/sponsors/looot-banner-light.png">
+      <img src="assets/sponsors/looot-banner-light.png" width="640" alt="looot: Give your agent a wallet. 4,500+ APIs to spend it on. Start with $2 free.">
+    </picture>
+  </a><br>
+  <a href="https://github.com/loootai/looot">Star looot on GitHub</a>
 </p>
 
 One line in Terminal (checks the SHA-256 before it installs anything, no sudo):
@@ -417,7 +429,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | click, double click, right click | at the pointer when you release the talk shortcut (⌃Space by default) |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
-| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain and opens it in the default browser. Private mode requires the shared browser. |
+| open example.com, open github.com/trending | The Mac app adds `https://` to a bare domain with a real top-level domain and opens it in the default browser. One spoken full stop is dropped ("Open Amazon.com."); an app name such as "Open Notes." still opens the app. Private mode requires the shared browser. |
 | open mailto:hello@example.com?subject=Hello%20there | Start a draft in the default mail app. Only `subject` and `body` are supported. Private mode refuses mail drafts. |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 
@@ -477,6 +489,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
 **Windows or Linux?** In preview. Freefall runs on macOS 14 or later, and v0.2.0 adds a Windows preview (an MSI installer, not signed yet) and a Linux preview (an AppImage for X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases). Both still need more testing on real machines, so expect rough edges and please report what you find.
+
+<a id="intel-mac"></a>**Intel Mac?** Not supported in v0.2.0, and not tested. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 
 ## Roadmap
 
