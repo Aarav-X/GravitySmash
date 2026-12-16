@@ -35,3 +35,44 @@ def test_one_consumer_sees_only_changes_and_stop_detaches_it_before_the_next_fra
             await s.close()
 
     asyncio.run(run())
+
+
+def test_stop_detaches_before_waiting_for_cleanup_and_keeps_the_turn_until_acknowledged():
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="fake"), FakeWS())
+        started, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        notifications = []
+
+        async def work():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaning.set()
+                await release.wait()
+
+        async def stopped():
+            notifications.append((s.turn_busy(), s.job.done()))
+
+        try:
+            await s.create(dict(modes=["dry-run"]))
+            activity = AsyncMock()
+            activity.stopped = stopped
+            s.frame_activity = activity
+            s.job = asyncio.create_task(work())
+            await started.wait()
+            stopping = asyncio.create_task(s.stop())
+            await cleaning.wait()
+            assert s.frame_activity is None and s.turn_busy()
+            s.media(HEADER.pack(1, 0, 1) + jpeg())
+            activity.changed.assert_not_called()
+            assert not notifications
+            release.set()
+            await stopping
+            assert notifications == [(True, True)]
+            assert s.can_start_frame_activity()
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))

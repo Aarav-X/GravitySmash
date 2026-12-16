@@ -90,7 +90,8 @@ import Testing
         let focusProps = (stateProps?["ax_focus"] as? [String: Any])?["properties"] as? [String: Any]
         #expect(try keys(state.ax_focus!) == Set(focusProps?.keys ?? [:].keys))
         #expect(try keys(state).isSubset(of: known("ClientState")))
-        let meta = FrameMeta(seq: 1, width: 2, height: 3, display: 1, scale: 2, changedRect: [], region: [0, 0, 1, 1], windows: 1)
+        let meta = FrameMeta(seq: 1, width: 2, height: 3, display: 1, scale: 2, changedRect: [], region: [0, 0, 1, 1], windows: 1,
+                             captured: 0.5)
         #expect(try keys(meta).isSubset(of: known("FrameMeta")))
         let watch = WatchControl(id: "w1", action: "start", question: "Done?", followUp: "Open it", ttl: 60)
         #expect(try keys(watch) == known("WatchControl"))

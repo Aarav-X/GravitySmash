@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from brain_host import as_brain_host
 from freefall.config import Config
 from freefall.decide import Answer
 from freefall.decide.fake import FakeDecider
@@ -364,9 +365,14 @@ def test_capability_and_cost_only_for_opted_in_visual_backends(monkeypatch):
     asyncio.run(run())
 
 
-def test_follow_up_is_a_user_task_and_a_denied_confirmation_posts_nothing(monkeypatch):
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_follow_up_is_a_user_task_and_a_denied_confirmation_posts_nothing(monkeypatch, platform):
+    as_brain_host(monkeypatch, platform)
+
     async def run():
-        s, fake = await setup(monkeypatch, mode="background", target_app="FixtureApp", app_notes=False)
+        s, fake = await setup(
+            monkeypatch, mode="background", platform=platform, target_app="FixtureApp", app_notes=False
+        )
         try:
             fake.answers["watch"] = 1
             planner = FakeProvider(script=[confirmed_combo(s) + "\n", 'done "OK"\n'])
