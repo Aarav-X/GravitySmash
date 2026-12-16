@@ -7,7 +7,7 @@
 //! (`clients/linux/scripts/e2e.sh`) exercises it on a Linux runner.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -487,12 +487,13 @@ impl X11Capture {
             let rgb = rgb?;
             let clip = keep
                 .iter()
-                .map(|k| pixels::to_canvas(*k, plan.region, size))
-                .find(|c| {
-                    let r = pixels::to_canvas(w.rect.map(|v| v as f64), plan.region, size);
-                    c[0] >= r[0] && c[1] >= r[1] && c[0] + c[2] <= r[0] + r[2] && c[1] + c[3] <= r[1] + r[3]
+                .find(|r| {
+                    r[0] <= w.rect[0]
+                        && r[1] <= w.rect[1]
+                        && r[0] + r[2] >= w.rect[0] + w.rect[2]
+                        && r[1] + r[3] >= w.rect[1] + w.rect[3]
                 })
-                .ok_or("window outside the plan")?;
+                .map(|r| pixels::to_canvas(*r, plan.region, size));
             let dx = (w.rect[0] as f64 - plan.region[0]).round() as i64;
             let dy = (w.rect[1] as f64 - plan.region[1]).round() as i64;
             reads.push((w.frame, (rgb, cw, ch, dx, dy, clip)));
@@ -588,6 +589,9 @@ impl Capture for X11Capture {
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    /// Keycodes borrowed for keysyms that are not on the keyboard:
+    /// keysym -> (keycode, keysyms_per_keycode). Cleared on release.
+    spares: RefCell<HashMap<u32, (u8, u8)>>,
 }
 
 impl XTestInput {
@@ -596,7 +600,10 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            spares: RefCell::new(HashMap::new()),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
@@ -619,12 +626,35 @@ impl XTestInput {
         Ok(())
     }
 
+    fn map_spare(&self, spare: u8, per: u8, sym: u32) -> Result<(), String> {
+        self.x
+            .conn
+            .change_keyboard_mapping(1, spare, per.max(1), &vec![sym; per.max(1) as usize])
+            .map_err(e)?
+            .check()
+            .map_err(e)
+    }
+
     fn key(&self, keysym: u32, press: bool) -> Result<(), String> {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
         } else {
             xproto::KEY_RELEASE_EVENT
         };
+        // A borrowed keycode is now in the keyboard map, so lookup would find
+        // it as an ordinary key and never restore the free keycode. Release
+        // the exact spare and clear its mapping instead.
+        if !press
+            && let Some((spare, per)) = self.spares.borrow_mut().remove(&keysym)
+        {
+            let release = self.fake(kind, spare, 0, 0);
+            let sync = self.x.conn.sync().map_err(e);
+            let restore = self.map_spare(spare, per, 0);
+            release?;
+            sync?;
+            restore?;
+            return Ok(());
+        }
         if let Some((code, shift)) = self.x.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
             let shift_code = if shift {
                 self.x.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
@@ -640,6 +670,9 @@ impl XTestInput {
             }
             return Ok(());
         }
+        if !press {
+            return Ok(());
+        }
         // Not on the keyboard: borrow an unused keycode for this keysym, as
         // xdotool does, and give it back after the release.
         let (min, per, syms) = self.x.keyboard_map()?;
@@ -651,23 +684,13 @@ impl XTestInput {
             .find(|(_, c)| c.iter().all(|s| *s == 0))
             .map(|(i, _)| min + i as u8)
             .ok_or("bad_command: no free keycode for this character")?;
-        let set = |sym: u32| -> Result<(), String> {
-            self.x
-                .conn
-                .change_keyboard_mapping(1, spare, per, &vec![sym; per_n])
-                .map_err(e)?
-                .check()
-                .map_err(e)
-        };
-        if press {
-            set(keysym)?;
-            self.x.conn.sync().map_err(e)?;
-            self.fake(kind, spare, 0, 0)?;
-        } else {
-            self.fake(kind, spare, 0, 0)?;
-            self.x.conn.sync().map_err(e)?;
-            set(0)?;
+        self.map_spare(spare, per, keysym)?;
+        self.x.conn.sync().map_err(e)?;
+        if let Err(err) = self.fake(kind, spare, 0, 0) {
+            let _ = self.map_spare(spare, per, 0);
+            return Err(err);
         }
+        self.spares.borrow_mut().insert(keysym, (spare, per));
         Ok(())
     }
 }
@@ -750,7 +773,7 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         | xinput::XIEventMask::RAW_KEY_RELEASE
         | xinput::XIEventMask::RAW_BUTTON_PRESS
         | xinput::XIEventMask::RAW_BUTTON_RELEASE
-        | xinput::XIEventMask::RAW_MOTION;
+        | x11rb::protocol::xinput::XIEventMask::RAW_MOTION;
     // Raw events are selected on the root for all master devices (id 1).
     x.conn
         .xinput_xi_select_events(
