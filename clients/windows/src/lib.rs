@@ -47,9 +47,14 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let drive_note = if a.mode == freefall_client_core::protocol::Mode::Drive {
+        " Drive mode is active: Freefall controls your mouse and keyboard; move the mouse or press any key to take over."
+    } else {
+        ""
+    };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
-         Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
+         Windows draws a yellow border around what is shared.{drive_note} Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain
@@ -122,6 +127,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        confirm: Some(Box::new(win::confirm_prompt)),
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -131,6 +137,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        confirm: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -156,6 +163,13 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+        let drive = runner::parse_args(&[
+            "--mode".to_string(),
+            "drive".to_string(),
+            "--allow-drive".to_string(),
+        ])
+        .unwrap();
+        assert!(disclosure(&drive).contains("Drive mode is active"));
     }
 
     #[test]

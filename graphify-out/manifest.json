@@ -1,0 +1,3252 @@
+{
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Package.swift": {
+    "mtime": 1797454556.909794,
+    "ast_hash": "94a2f8cfe31e0a84d00be6e2b88a9b2d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\bench_pointer.py": {
+    "mtime": 1797454557.0446155,
+    "ast_hash": "2c56721aff97e889e8aaebb364db6584",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\brain_ctl.py": {
+    "mtime": 1797454557.0446155,
+    "ast_hash": "91ad1bcfaa3c029c0b06112bb87333a4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\bundle.sh": {
+    "mtime": 1797454557.0456161,
+    "ast_hash": "161f0e2c7ea21899bc6429978d86fbbc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\compare_ui.py": {
+    "mtime": 1797454557.0466275,
+    "ast_hash": "9c9866cadf11f49c035c491e96c9dcf1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\draw-shots.sh": {
+    "mtime": 1797454557.0486217,
+    "ast_hash": "92b6a978c0ad4494f5e2ddf0ace7bd45",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\e2e_background.sh": {
+    "mtime": 1797454557.0486217,
+    "ast_hash": "9521adb140bbeea5710613b72954ccc3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\e2e_guide.sh": {
+    "mtime": 1797454557.049613,
+    "ast_hash": "a53b1ac80a1c32643639cd90d8f6fbd6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\e2e_update.sh": {
+    "mtime": 1797454557.049613,
+    "ast_hash": "5bf6af82c9a049c23c751871bdc463b9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\frame_guard.py": {
+    "mtime": 1797454557.0506234,
+    "ast_hash": "fad5c8a85b3e842f487df2926e4a5747",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\local-identity.sh": {
+    "mtime": 1797454557.0516028,
+    "ast_hash": "cafaca0cfe53d9abdce5097f0f297670",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\make_icon.swift": {
+    "mtime": 1797454557.0526016,
+    "ast_hash": "2ede1aa6145c17fa4379159222add81c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\test.sh": {
+    "mtime": 1797454557.0536025,
+    "ast_hash": "39e6bd05c8d0693ef800cfc06da1c5d7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\scripts\\ui-shots.sh": {
+    "mtime": 1797454557.0546002,
+    "ast_hash": "70ea7ca4b64abc09e9e75cb529befde2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FixtureApp\\main.swift": {
+    "mtime": 1797454556.923199,
+    "ast_hash": "c685405ef44aae601b988cdb4a7a42b3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\freefall-client\\Connect.swift": {
+    "mtime": 1797454556.9892702,
+    "ast_hash": "bb4c678ae650281c4b05b0aadffe9d0c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\freefall-client\\DrawShotsCommand.swift": {
+    "mtime": 1797454556.9892702,
+    "ast_hash": "2d09807d81276c2d161ba7fc2925ef63",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\freefall-client\\main.swift": {
+    "mtime": 1797454556.993303,
+    "ast_hash": "e324a15433f4348a25410f7d3a7f983c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\freefall-client\\OverlayDemo.swift": {
+    "mtime": 1797454556.9902668,
+    "ast_hash": "56cb2a8bc57601cb5107822aa1d1281b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\freefall-client\\Probe.swift": {
+    "mtime": 1797454556.991304,
+    "ast_hash": "70e82ecf1117493e3b407196f86fcc22",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\freefall-client\\Update.swift": {
+    "mtime": 1797454556.9923031,
+    "ast_hash": "ee7c741f67214e83a5f91a388db1473c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\AppNotesModel.swift": {
+    "mtime": 1797454556.9241982,
+    "ast_hash": "b811e92d1fdb4b54273bde8181ca070b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\AppState.swift": {
+    "mtime": 1797454556.9241982,
+    "ast_hash": "5458de0b217fcd4e833c5e5f0608ef3d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\ChatGPTPlanOption.swift": {
+    "mtime": 1797454556.925198,
+    "ast_hash": "16ea88a4000587a56f118ef8e5d00151",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\Components.swift": {
+    "mtime": 1797454556.926198,
+    "ast_hash": "5b1543e3789d352c769eb032aff1c6cd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\HistoryView.swift": {
+    "mtime": 1797454556.926198,
+    "ast_hash": "febd9b8e791105efbe00160f8d925473",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\main.swift": {
+    "mtime": 1797454556.9377117,
+    "ast_hash": "87c3078f25a87b6db6c01930f3ffdc64",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\OnboardingAgentStep.swift": {
+    "mtime": 1797454556.9272006,
+    "ast_hash": "f7494175dae36fabd00cb85b2cd7d248",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\OnboardingArt.swift": {
+    "mtime": 1797454556.9272006,
+    "ast_hash": "e735fbde1601b8b35672f85d1dbc1099",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\OnboardingRender.swift": {
+    "mtime": 1797454556.9281988,
+    "ast_hash": "c003ded6b2d86c09e16f58be20b886be",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\OnboardingStyle.swift": {
+    "mtime": 1797454556.929201,
+    "ast_hash": "7f2e20ed4d33976fc73a2347c7540031",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\OnboardingView.swift": {
+    "mtime": 1797454556.9302003,
+    "ast_hash": "b7765ad4220ad8f2a78509c9618e9a99",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\OnboardingVoiceStep.swift": {
+    "mtime": 1797454556.9302003,
+    "ast_hash": "ee2ba3d060194308906f5061e32a37e2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\PopoverView.swift": {
+    "mtime": 1797454556.9317064,
+    "ast_hash": "e4167fc7f964fb237e9e0865f98e059d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\SelfTest.swift": {
+    "mtime": 1797454556.9317064,
+    "ast_hash": "8fb4b5558cd4fbe0fdd2e63f8a825573",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\SettingsView.swift": {
+    "mtime": 1797454556.9327154,
+    "ast_hash": "ba69d9b76ff8dc214afb4f089c441dfe",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\ShareView.swift": {
+    "mtime": 1797454556.933723,
+    "ast_hash": "dd3fd0e7e98d9e0be1d0e7d74a3d0951",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\ShortcutRecorder.swift": {
+    "mtime": 1797454556.9347126,
+    "ast_hash": "15ce85400cec00d3a6fbfa189c00aa04",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\Shots.swift": {
+    "mtime": 1797454556.9347126,
+    "ast_hash": "f81fff4274579605892c683e93266099",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\SpeechModel.swift": {
+    "mtime": 1797454556.9357152,
+    "ast_hash": "37cb6b20f20edd2a1912aaeb7f70ad7b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\UpdateController.swift": {
+    "mtime": 1797454556.9357152,
+    "ast_hash": "04a3564817bb823fe95b603d78b885cd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallApp\\ViewState.swift": {
+    "mtime": 1797454556.9367127,
+    "ast_hash": "7403f8c552af9d2d7ec5980d330678ec",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\ApplicationNames.swift": {
+    "mtime": 1797454556.9387157,
+    "ast_hash": "dc535837fc923f8e8017a6010c497271",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Audio.swift": {
+    "mtime": 1797454556.9397144,
+    "ast_hash": "f6013611198616e1b4640c95e03e8bc1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\AX.swift": {
+    "mtime": 1797454556.9387157,
+    "ast_hash": "e28efccc79b70ca3effbb34f7f45be39",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\BrainConnection.swift": {
+    "mtime": 1797454556.9407115,
+    "ast_hash": "2a6cc894e6ca7fefe8a6072bd5795399",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\BrainProcess.swift": {
+    "mtime": 1797454556.9417117,
+    "ast_hash": "042972b84de17786d05714ee6297ef7b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Capture.swift": {
+    "mtime": 1797454556.9417117,
+    "ast_hash": "3cb59607f1f4f4b40b1fac71cce72734",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\ClientSession.swift": {
+    "mtime": 1797454556.9432206,
+    "ast_hash": "ac4a15b27d6219a8c87d3e59a6059aaf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Companion.swift": {
+    "mtime": 1797454556.9442255,
+    "ast_hash": "d2a238a0690dabc9664c8ff1bd96c8eb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Displays.swift": {
+    "mtime": 1797454556.9442255,
+    "ast_hash": "5b47080cbeda8ea9588310abe687f957",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Elements.swift": {
+    "mtime": 1797454556.9457064,
+    "ast_hash": "e2463fd6242cd8aaf2d3d0114b3030cf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\EventPoster.swift": {
+    "mtime": 1797454556.9467056,
+    "ast_hash": "65fbaf4f83ae428abfe98d8c8828032a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Executor.swift": {
+    "mtime": 1797454556.9477096,
+    "ast_hash": "e9457b4ef866eb77de36024d7b991ea9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\FrameGate.swift": {
+    "mtime": 1797454556.9487123,
+    "ast_hash": "76d88cb5101b166d96ddf721d8db7a99",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\InjectedInput.swift": {
+    "mtime": 1797454556.9497097,
+    "ast_hash": "fa7f75b59fa2df6b5cbc91cddcab51e8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\InputTap.swift": {
+    "mtime": 1797454556.9507086,
+    "ast_hash": "eb95c56d5d2cd09dddf550f5f7019c6c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\KeyboardLayout.swift": {
+    "mtime": 1797454556.9514673,
+    "ast_hash": "68ffc3929e60b43e7556e91f9bf2bd6e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\KeychainDraft.swift": {
+    "mtime": 1797454556.9514673,
+    "ast_hash": "7eaf1073479241941970fb0974af7ef0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\KeychainWrite.swift": {
+    "mtime": 1797454556.9524765,
+    "ast_hash": "fe77671c60d4b2356b8cc2065bf7b768",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\LiveSupport.swift": {
+    "mtime": 1797454556.9524765,
+    "ast_hash": "9444487d3d9038909085e3cb305a06ce",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\OwnWindows.swift": {
+    "mtime": 1797454556.953475,
+    "ast_hash": "12c320c59e6860799a511015322fb715",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\PermissionAdvance.swift": {
+    "mtime": 1797454556.9540544,
+    "ast_hash": "176ff8dd07c7bfe450a5e3486fc2485c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\ProcessIdentity+Darwin.swift": {
+    "mtime": 1797454556.9540544,
+    "ast_hash": "2f5d435c4329e8d6e988c50316ddd298",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\SecureFieldMask.swift": {
+    "mtime": 1797454556.955304,
+    "ast_hash": "e0064639aa3e87a7387ab2d18c86b27f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\Speech.swift": {
+    "mtime": 1797454556.9563127,
+    "ast_hash": "90f71b6c49eeea78012259dbe1921209",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\BuddyModel.swift": {
+    "mtime": 1797454556.9573102,
+    "ast_hash": "3264190d3f70ecb0f49caea471aec458",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\BuddyViews.swift": {
+    "mtime": 1797454556.9573102,
+    "ast_hash": "d116f6b43639d36ea898e53574d5531b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\DemoStage.swift": {
+    "mtime": 1797454556.9583094,
+    "ast_hash": "1842a130bb9e9e8f6208954bdcb99af2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\DrawLayer.swift": {
+    "mtime": 1797454556.959965,
+    "ast_hash": "f575a8882b2549dfddc39beb4c2b0308",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\DrawOverlay.swift": {
+    "mtime": 1797454556.959965,
+    "ast_hash": "df2116615df9e763a0661ca53386361e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\DrawShots.swift": {
+    "mtime": 1797454556.9609728,
+    "ast_hash": "bcb7f726f00961e30a1c944ac2e728c5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\Flight.swift": {
+    "mtime": 1797454556.9609728,
+    "ast_hash": "8125114c6dbc6a2c5b5d7b44ef44a8ae",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\Overlay.swift": {
+    "mtime": 1797454556.9619713,
+    "ast_hash": "22e86106d319ee8f8511b8ecbc984f87",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\Theme.swift": {
+    "mtime": 1797454556.9629729,
+    "ast_hash": "d83ce9eb7d105bfe3d36f8e83adb4d6e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallClient\\UI\\ViewState.swift": {
+    "mtime": 1797454556.9639726,
+    "ast_hash": "7403f8c552af9d2d7ec5980d330678ec",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\AgentAccounts.swift": {
+    "mtime": 1797454556.965973,
+    "ast_hash": "259a478125b340e7bbdefbd96f11a8bf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\AppNotes.swift": {
+    "mtime": 1797454556.965973,
+    "ast_hash": "1337d5061a613542174e10b69174a95e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\BrainLaunch.swift": {
+    "mtime": 1797454556.9669745,
+    "ast_hash": "ba6ad96767d57ba7101483192dc88d55",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\CapturePlan.swift": {
+    "mtime": 1797454556.9679713,
+    "ast_hash": "d2a260d507ed56a56ea1e1273376a61c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\ChatGPTPlan.swift": {
+    "mtime": 1797454556.9679713,
+    "ast_hash": "788dc4a643014ffd7c8481ff11872217",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\CommandBox.swift": {
+    "mtime": 1797454556.9689727,
+    "ast_hash": "bcc7853fb71ac4515ad438ce7d4acb39",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Commands.swift": {
+    "mtime": 1797454556.9689727,
+    "ast_hash": "827858c7f11843edbd35915eab52c7b5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Companion.swift": {
+    "mtime": 1797454556.9699724,
+    "ast_hash": "a3a9acc7c402f71ed21d0efee3967b18",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\CompanionNotice.swift": {
+    "mtime": 1797454556.970978,
+    "ast_hash": "6a635c469042834cd62c659c6bb5e997",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Disclosure.swift": {
+    "mtime": 1797454556.9719734,
+    "ast_hash": "fff4b46e5e4e5a17eb843aef3dfd22f9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Draw.swift": {
+    "mtime": 1797454556.9719734,
+    "ast_hash": "d753e6c91e15326860e105041cd35974",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\DrawGeometry.swift": {
+    "mtime": 1797454556.9729736,
+    "ast_hash": "d9ec02d86bdff581325a3fa84a0f0a1c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\ElementContext.swift": {
+    "mtime": 1797454556.9739718,
+    "ast_hash": "286b29871b039831b715870b5993c46e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\ElementTable.swift": {
+    "mtime": 1797454556.974974,
+    "ast_hash": "1c3e69a018604759c25a625ce045419a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\EventPlan.swift": {
+    "mtime": 1797454556.974974,
+    "ast_hash": "30876d4bbdcf43cf5c7881ffcd315923",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\JSONValue.swift": {
+    "mtime": 1797454556.9759834,
+    "ast_hash": "83350ee30699c48ca29d72f70b47bbe3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\KeyCheck.swift": {
+    "mtime": 1797454556.9769838,
+    "ast_hash": "8e531b7b13587ee39deb20286ae4bc47",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Keys.swift": {
+    "mtime": 1797454556.9786093,
+    "ast_hash": "6ff46e4e9eea52dec0a51a8c36ac605a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Mapping.swift": {
+    "mtime": 1797454556.9799724,
+    "ast_hash": "6170e69d4204d52bb75774735fbef8ba",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\MediaFrame.swift": {
+    "mtime": 1797454556.9809744,
+    "ast_hash": "f833b1a8e9cf2d308b2c2cf6e0ba6b05",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Memory.swift": {
+    "mtime": 1797454556.9809744,
+    "ast_hash": "f32f72f37e4522901f0bf5ed6c69066a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\ModelChoice.swift": {
+    "mtime": 1797454556.9819818,
+    "ast_hash": "a4f8d52d35c36ebaebd83f708fa4c5b3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Onboarding.swift": {
+    "mtime": 1797454556.982984,
+    "ast_hash": "2cdb529015923b4d43d354da1b4e4604",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\OpenTarget.swift": {
+    "mtime": 1797454556.983971,
+    "ast_hash": "53270674ec27e76f67440a6609f75d77",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Protocol.swift": {
+    "mtime": 1797454556.9848318,
+    "ast_hash": "34009e9c6814740ac1afe1d5eb3c7ba6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Safety.swift": {
+    "mtime": 1797454556.9848318,
+    "ast_hash": "893953bd113d815a26d32c40b03c83b2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\SeenCommands.swift": {
+    "mtime": 1797454556.9862626,
+    "ast_hash": "71b1d9735e81a84f5e4e313598efdeef",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\Shortcuts.swift": {
+    "mtime": 1797454556.9862626,
+    "ast_hash": "362f3abf4616f16d2a2189faeb7c4c3f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\SpeechInstall.swift": {
+    "mtime": 1797454556.98727,
+    "ast_hash": "c77a633afd11c16f140bf582eac617f3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\UpdateCheck.swift": {
+    "mtime": 1797454556.98727,
+    "ast_hash": "18b244a09d9f76ee8d1c813d184a5587",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Sources\\FreefallCore\\UpdateInstall.swift": {
+    "mtime": 1797454556.9882703,
+    "ast_hash": "fdacc0bb853eca2094a061c2daba16c2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\CompanionRecoveryTests.swift": {
+    "mtime": 1797454556.995313,
+    "ast_hash": "5f38c72e1faf14a16ecd92de50020307",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\ForeignBrainTests.swift": {
+    "mtime": 1797454556.996313,
+    "ast_hash": "9d793425b4563b14bf235340172b77d0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\HistoryViewTests.swift": {
+    "mtime": 1797454556.997305,
+    "ast_hash": "6a3e6c979228835254443a328fb6cfcb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\LiveReconnectFailureTests.swift": {
+    "mtime": 1797454556.997305,
+    "ast_hash": "65ff0d1606134782b351df0d4f45407b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\MenuBarActivityTests.swift": {
+    "mtime": 1797454556.99831,
+    "ast_hash": "ce842ebb3d09f6ffda88e4f473b7b37e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\OnboardingAccessibilityTests.swift": {
+    "mtime": 1797454556.9993055,
+    "ast_hash": "08363f3a323a5156e44dc1269d8f8ded",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\OnboardingManualProvidersTests.swift": {
+    "mtime": 1797454556.9993055,
+    "ast_hash": "42417f3a535f0f2b45dcb0e1ff1d5376",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\OnboardingModelChangeTests.swift": {
+    "mtime": 1797454557.0003057,
+    "ast_hash": "a7744c07056081021314d508bd336eb5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\PopoverLayoutTests.swift": {
+    "mtime": 1797454557.001303,
+    "ast_hash": "85bfc46ccd8ae858e13a068a3a38cc0e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\ShotsSettingsTests.swift": {
+    "mtime": 1797454557.001303,
+    "ast_hash": "79242f83215076709c8c4352976dfbaa",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\SpeechModelsTests.swift": {
+    "mtime": 1797454557.0023031,
+    "ast_hash": "db4d5e2d5b4b9e5709f70e5954e60d00",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\TaskBookTests.swift": {
+    "mtime": 1797454557.003304,
+    "ast_hash": "1ac196b48a10bc0e8a811c9c92ebd5bf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallAppTests\\UpdateSettingsTests.swift": {
+    "mtime": 1797454557.0043032,
+    "ast_hash": "ecb4ccfd0fba9c97902cbe597c96dff6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\ApplicationNamesTests.swift": {
+    "mtime": 1797454557.0054574,
+    "ast_hash": "c11b4f2ed36928dfbfa612d576c6cc72",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\AXSearchTests.swift": {
+    "mtime": 1797454557.0054574,
+    "ast_hash": "a46a3fc9c316a4a9ff5fb8ccd63cdd87",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\BackgroundSelectAllTests.swift": {
+    "mtime": 1797454557.0068223,
+    "ast_hash": "4d70e168eecc8a27316a0489c963ed52",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\BrainProcessTests.swift": {
+    "mtime": 1797454557.0068223,
+    "ast_hash": "33cc86372e2a0da94e464ae62804fbb7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\BrainProofTests.swift": {
+    "mtime": 1797454557.0078528,
+    "ast_hash": "34bac77a8a2c7abcef3e811541847b90",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\CaptureStartTests.swift": {
+    "mtime": 1797454557.0078528,
+    "ast_hash": "124e07613f30fb9ded86d071d4301703",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\ClientTests.swift": {
+    "mtime": 1797454557.0098503,
+    "ast_hash": "3d6c69028424bb9a0b5174788602b7c6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\CompanionClientTests.swift": {
+    "mtime": 1797454557.0098503,
+    "ast_hash": "f8a427946fbadff822f2125689ed4ed8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\ConfirmPillTests.swift": {
+    "mtime": 1797454557.0108542,
+    "ast_hash": "9f4d8be8939e5337ffcfdf029426478c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\DiscreteMicrophoneTests.swift": {
+    "mtime": 1797454557.0108542,
+    "ast_hash": "79e077f30db00013564a4395f35538b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\DrawClientTests.swift": {
+    "mtime": 1797454557.0118444,
+    "ast_hash": "0d6e887d66bd767419a6767ed9da6ce7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\FlightDispatchTests.swift": {
+    "mtime": 1797454557.0128512,
+    "ast_hash": "b1ca927791e185a5a0aa6e3249a7302f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\FrameGateDriftTests.swift": {
+    "mtime": 1797454557.0128512,
+    "ast_hash": "af783088584f77b3d3d554aa955c9602",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\GuideEndToEndTests.swift": {
+    "mtime": 1797454557.0138414,
+    "ast_hash": "f3d861c154d27a3742d7e0fc43d8f515",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\GuideTests.swift": {
+    "mtime": 1797454557.0138414,
+    "ast_hash": "2e288a4fec200540bb53e1741a5c1414",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\InstantClientTests.swift": {
+    "mtime": 1797454557.0148444,
+    "ast_hash": "5eed6514376d0b14c633a86c2e67df5e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\KeychainDraftTests.swift": {
+    "mtime": 1797454557.0158415,
+    "ast_hash": "514250875daf9d3610e94d95fcd5f6e8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\KeysEndToEndTests.swift": {
+    "mtime": 1797454557.0168524,
+    "ast_hash": "d6276ef4fd8ebd86404cd0313259bde1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\MaskTests.swift": {
+    "mtime": 1797454557.0178504,
+    "ast_hash": "044022a8bcaa6bda24dc768f3400a0e3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\PermissionAdvanceTests.swift": {
+    "mtime": 1797454557.0188522,
+    "ast_hash": "4d0dbf566fb69d6c597ba569feb06519",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\PlanningTakeoverTests.swift": {
+    "mtime": 1797454557.0198405,
+    "ast_hash": "46deb475192c0d58247c35e7d862f08c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\ProcessIdentityTests.swift": {
+    "mtime": 1797454557.0198405,
+    "ast_hash": "94e92f4647775485ae820f8d08cc9d05",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\SecureFieldMaskLiveTests.swift": {
+    "mtime": 1797454557.0208452,
+    "ast_hash": "a12a30eb0c587dfd287fdbac4c39d45d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\SecureFieldMaskTests.swift": {
+    "mtime": 1797454557.0208452,
+    "ast_hash": "ddcc0e7e8599220a6b9f12a86ce1fbd8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\SecureFieldWebFocusTests.swift": {
+    "mtime": 1797454557.0218568,
+    "ast_hash": "8ecb537616a3016080bfe26a090a0afd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\SpokenReplyTests.swift": {
+    "mtime": 1797454557.0228527,
+    "ast_hash": "8ae6a55654182d5d10450dbc7a0d34ee",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallClientTests\\TransientTargetsEndToEndTests.swift": {
+    "mtime": 1797454557.0228527,
+    "ast_hash": "340091b3f2e3c5dfeb27561a55569dbc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\AgentAccountsTests.swift": {
+    "mtime": 1797454557.0248523,
+    "ast_hash": "8621ebeb9798ea6dd32f8cc4f6999bd1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\AppNotesTests.swift": {
+    "mtime": 1797454557.0248523,
+    "ast_hash": "fa4e14946e60acb5aa29bd8e367b76ca",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\BrainLaunchTests.swift": {
+    "mtime": 1797454557.0258546,
+    "ast_hash": "1ae12223f596047042e02c8ec1c92009",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\BrainURLTests.swift": {
+    "mtime": 1797454557.0258546,
+    "ast_hash": "7916b95bf17ec557b3d6c56dbd515ce6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\CapturePlanTests.swift": {
+    "mtime": 1797454557.0258546,
+    "ast_hash": "55d39950abd4276a533965c82b8911a4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ChatGPTPlanTests.swift": {
+    "mtime": 1797454557.0268526,
+    "ast_hash": "03421a1642dbde17c9589d8bcfbfa30a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\CommandBoxTests.swift": {
+    "mtime": 1797454557.0278506,
+    "ast_hash": "8bdac65f2ef35febbf587b6167626340",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\CompanionNoticeTests.swift": {
+    "mtime": 1797454557.0278506,
+    "ast_hash": "1e6c9dcb6002a35a909cd1299c2e3ba5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\CompanionTests.swift": {
+    "mtime": 1797454557.0289097,
+    "ast_hash": "eaeb47e311345ef5e7a9603aa07d49fb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\DisclosureTests.swift": {
+    "mtime": 1797454557.0289097,
+    "ast_hash": "48b3e5b6133429b9d066cf8b814be0b9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\DrawTests.swift": {
+    "mtime": 1797454557.0301366,
+    "ast_hash": "39e8b417227c56e123cea82b15ce95cb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ElementContextTests.swift": {
+    "mtime": 1797454557.0301366,
+    "ast_hash": "dc2490f2e673af524590dc91cbb08cc4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ElementTableTests.swift": {
+    "mtime": 1797454557.0311444,
+    "ast_hash": "e07c0cdeeb867b23d3b7e4ccd48fd65d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\GuideParserTests.swift": {
+    "mtime": 1797454557.0311444,
+    "ast_hash": "03e37158e7284f1c7891f2d329df0a80",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\KeyCheckTests.swift": {
+    "mtime": 1797454557.0321424,
+    "ast_hash": "2b0ab54c99bf6016d867d4b02d56b2ef",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\LiveProtocolTests.swift": {
+    "mtime": 1797454557.0326343,
+    "ast_hash": "6c7b0064b53922d11d28c500643fa097",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\MappingAndPlanTests.swift": {
+    "mtime": 1797454557.0326343,
+    "ast_hash": "dbed112febcd898b85814135cbde21a4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ModelChoiceTests.swift": {
+    "mtime": 1797454557.0336418,
+    "ast_hash": "f72ba4e788e852cb310fe497947eb88f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\OnboardingFlowTests.swift": {
+    "mtime": 1797454557.034639,
+    "ast_hash": "2bfcc8a5f634c80a79c9476683d1f7fa",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\OpenCommandTests.swift": {
+    "mtime": 1797454557.034639,
+    "ast_hash": "297f993ecc0f59eb7e57702f7366c126",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ParserTests.swift": {
+    "mtime": 1797454557.0356383,
+    "ast_hash": "1f8457a08d55587ff8d286e7741d18b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\PointerToleranceTests.swift": {
+    "mtime": 1797454557.0356383,
+    "ast_hash": "ba2f702b452b0d58b9c3682f1fb3438e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ProtocolSpecTests.swift": {
+    "mtime": 1797454557.0366383,
+    "ast_hash": "6b3733695c36df425488c58d2dff8ba4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\ProtocolTests.swift": {
+    "mtime": 1797454557.0366383,
+    "ast_hash": "cdb42a9e9870deee8fb11008b4ca8c46",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\SafetyTests.swift": {
+    "mtime": 1797454557.0376382,
+    "ast_hash": "d50c2d6fd6a2c136a5c35b151775827b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\SeenCommandsTests.swift": {
+    "mtime": 1797454557.0390277,
+    "ast_hash": "45555673e0ba3e5da2ea77d84630309f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\SpeechInstallTests.swift": {
+    "mtime": 1797454557.0400681,
+    "ast_hash": "0fb5843338c814e04bf13452b145ea28",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\SystemShortcutsTests.swift": {
+    "mtime": 1797454557.0410616,
+    "ast_hash": "276ffb195a505fde2e9b000d216eea72",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\TransientTargetsTests.swift": {
+    "mtime": 1797454557.0410616,
+    "ast_hash": "f1aa78812bdfe9a148138ef38a4a56a9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\UpdateCheckTests.swift": {
+    "mtime": 1797454557.0420544,
+    "ast_hash": "038bc06f60ecc3d0414a6556832d9975",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\app\\Tests\\FreefallCoreTests\\UpdateInstallTests.swift": {
+    "mtime": 1797454557.0420544,
+    "ast_hash": "04c4e264c035c263aac8254b3a2a4383",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\endpoint-baseline.json": {
+    "mtime": 1797454557.0965884,
+    "ast_hash": "41cbd3404c4438dab35fb8364845cb17",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\endpoint-step4-endpointing.json": {
+    "mtime": 1797454557.0965884,
+    "ast_hash": "8122a4ddf0dbeb10aef151daf5e4aa69",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-baseline.json": {
+    "mtime": 1797454557.0976,
+    "ast_hash": "1ca5f0cd595fd14565286e18af59c16d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-browser-only-shortcuts.json": {
+    "mtime": 1797454557.0989048,
+    "ast_hash": "d438df3457935ce16f51c18d0cb7b04f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-codex-baseline.json": {
+    "mtime": 1797454557.0998974,
+    "ast_hash": "51c5cdd1e67cd208d14f2bb7507c89bf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-codex-step3-warm-provider.json": {
+    "mtime": 1797454557.100906,
+    "ast_hash": "db09f79ac8c8f0b24c5621d4889b6945",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-step2-target-feedback.json": {
+    "mtime": 1797454557.1015978,
+    "ast_hash": "f92bc3c1ffbb2f0805000ddc88912e72",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-step5-local-shortcuts.json": {
+    "mtime": 1797454557.1015978,
+    "ast_hash": "71d8d23c239c75dea1d6f28683a5bea9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-step9-after-busy.json": {
+    "mtime": 1797454557.1026213,
+    "ast_hash": "6fafc2ca0b036cfb97bf15626b2f2dd9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-step9-after.json": {
+    "mtime": 1797454557.1036143,
+    "ast_hash": "eafb6e8cfc786efff8ed045501456ee5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-step9-before-busy.json": {
+    "mtime": 1797454557.1036143,
+    "ast_hash": "99ea1591f274543c3db401b56c9388d3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\benchmarks\\speed-step9-before.json": {
+    "mtime": 1797454557.1046216,
+    "ast_hash": "e4a3929b1101884ff2caf425002eab34",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\adb_client.py": {
+    "mtime": 1797455029.8633766,
+    "ast_hash": "2c20cd6dbeb0ef92b6340cb61dfb9ff3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\build.gradle.kts": {
+    "mtime": 1797455029.8663673,
+    "ast_hash": "435c2552f106754fa755f59dcde713d4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\settings.gradle.kts": {
+    "mtime": 1797455029.8653793,
+    "ast_hash": "ef6ba0c2c2ea6c398bcfaf660918627b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\app\\build.gradle.kts": {
+    "mtime": 1797455029.8673673,
+    "ast_hash": "3908cdd010ef275b0ede8d2e2f217576",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\app\\src\\main\\java\\run\\freefall\\android\\FreefallAccessibilityService.kt": {
+    "mtime": 1797455029.8736198,
+    "ast_hash": "5e37e784615832293dd656feea312d3a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\app\\src\\main\\java\\run\\freefall\\android\\FreefallWsClient.kt": {
+    "mtime": 1797455029.8761353,
+    "ast_hash": "65fb405ef8904898c3f29c58254ed02d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\app\\src\\main\\java\\run\\freefall\\android\\MainActivity.kt": {
+    "mtime": 1797455029.8771489,
+    "ast_hash": "87cc6f9b95353c4056b591865dabaef5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\android\\app\\src\\main\\java\\run\\freefall\\android\\ScreenCaptureService.kt": {
+    "mtime": 1797455029.8736198,
+    "ast_hash": "a22df880b53418054ec1cd2ca546cabf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\src\\deny.rs": {
+    "mtime": 1797454557.1118336,
+    "ast_hash": "323db2adef1c9dfa0370a96fcacde676",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\src\\keys.rs": {
+    "mtime": 1797454557.1128392,
+    "ast_hash": "b5f71e485c727ded60170e98a3f254ec",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\src\\lib.rs": {
+    "mtime": 1797454557.1138406,
+    "ast_hash": "3a7bcd85c88ab199ffc2d6e02e2433ac",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\src\\pypatterns.rs": {
+    "mtime": 1797454557.1138406,
+    "ast_hash": "48f04e8d75b730a0b6bd7e03f2d7eace",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\src\\rules.rs": {
+    "mtime": 1797454557.11484,
+    "ast_hash": "79ee12210ecc2a077b7709f389409020",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\tests\\backtracking.rs": {
+    "mtime": 1797454557.1158388,
+    "ast_hash": "96051aef600ac2dae5e81853344989a6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\tests\\parity.rs": {
+    "mtime": 1797454557.13886,
+    "ast_hash": "26cacf562b1dfc799b76c5ba2a31ff0f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\tests\\pending_rust.json": {
+    "mtime": 1797454557.13886,
+    "ast_hash": "45eefd01e4173fad9a3794fe2c3ef501",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\tests\\fixtures\\backtracking.json": {
+    "mtime": 1797454557.1168342,
+    "ast_hash": "dcc886cdbe41a24e2c0096a39c1d8673",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\gate\\tests\\fixtures\\gate_cases.json": {
+    "mtime": 1797454557.137419,
+    "ast_hash": "56b644e7b0d6189b6fa1d5b7e7514616",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\commands.rs": {
+    "mtime": 1797454557.1408653,
+    "ast_hash": "b002dd62ae6382c6e2280ce9e4f67ff1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\draw.rs": {
+    "mtime": 1797454557.1420763,
+    "ast_hash": "d65b27c07ef1f78cc528c9403a3346e1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\elements.rs": {
+    "mtime": 1797454557.1420763,
+    "ast_hash": "4fb9503a52e017beb0e40f360837888d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\events.rs": {
+    "mtime": 1797454557.1435857,
+    "ast_hash": "aab2cb9136e6303afdb383705b0e7ec3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\keys.rs": {
+    "mtime": 1797454557.1445928,
+    "ast_hash": "53c43967cc0e58a037a4835ab93c3d69",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\lib.rs": {
+    "mtime": 1797454557.1445928,
+    "ast_hash": "3a97d22a46fe94f0ba0f1de6cfcdd38c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\links.rs": {
+    "mtime": 1797454557.145591,
+    "ast_hash": "0e1a737fcd37a4bcf0d3d609ef696195",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\src\\mapping.rs": {
+    "mtime": 1797454557.146591,
+    "ast_hash": "d6e191248c73f55b704581099a8a42eb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\tests\\act_parity.rs": {
+    "mtime": 1797454557.1487343,
+    "ast_hash": "10a660021f150053789bb908e64a8de0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\tests\\parity.rs": {
+    "mtime": 1797454557.169431,
+    "ast_hash": "48f4505f04a0e0eb8d854694e0ecf8fe",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\lines\\tests\\fixtures\\lines_cases.json": {
+    "mtime": 1797454557.167447,
+    "ast_hash": "9dab48fd56aadb29bb05595eaf85a523",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\pycompat\\src\\lib.rs": {
+    "mtime": 1797454557.1714463,
+    "ast_hash": "bcd87bc85621d8ce783d4598dce51894",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\pycompat\\src\\pattern.rs": {
+    "mtime": 1797454557.1727674,
+    "ast_hash": "6c637cfeca5888f486fec4971b221474",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\pycompat\\src\\pyclass.rs": {
+    "mtime": 1797454557.1737947,
+    "ast_hash": "c400ae8630248966b92b7858c25726eb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\pycompat\\src\\re.rs": {
+    "mtime": 1797454557.1737947,
+    "ast_hash": "a55b9d5381a4c97c30aba1121b8bb601",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\brain\\pycompat\\src\\text.rs": {
+    "mtime": 1797454557.1747956,
+    "ast_hash": "66686677bceb6745e0010b43b4aa5f98",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\backend.rs": {
+    "mtime": 1797455029.5710711,
+    "ast_hash": "d2a91ad9f381d86408a918bdbcfd3c1e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\fakes.rs": {
+    "mtime": 1797454557.17958,
+    "ast_hash": "a2a3e9f122f245533daa4df3df989559",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\lib.rs": {
+    "mtime": 1797454557.180578,
+    "ast_hash": "dd24d0096eb41225775ab1774e3ee2c1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\lines.rs": {
+    "mtime": 1797454557.181578,
+    "ast_hash": "df8c5b1eb49081c8bcbaebccaa4faf14",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\media.rs": {
+    "mtime": 1797454557.181578,
+    "ast_hash": "f3e273e0194cd19ce029a4f0e298962d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\plan.rs": {
+    "mtime": 1797454557.18258,
+    "ast_hash": "e1cae66bdb9cafe8413c5d721574a38c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\privacy.rs": {
+    "mtime": 1797454557.1835775,
+    "ast_hash": "7f345f7a9f7b8bddea489fc6b60fc5e4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\runner.rs": {
+    "mtime": 1797455029.6831293,
+    "ast_hash": "07dae2888435dc54072fd32e2c36dfe3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\safety.rs": {
+    "mtime": 1797454557.1845808,
+    "ast_hash": "1b22c6a9a25944383c8de6b89e6e14e5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\session.rs": {
+    "mtime": 1797455029.6343713,
+    "ast_hash": "836687b109f0ca25ac540f24d26d7fc0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\src\\transport.rs": {
+    "mtime": 1797454557.186818,
+    "ast_hash": "745f32467dcff1aa3730962c3f075317",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\tests\\brain_e2e.rs": {
+    "mtime": 1797455029.7352097,
+    "ast_hash": "ef5d3ee76e481375dc963d3414536e3a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\tests\\session_fake.rs": {
+    "mtime": 1797454557.1894433,
+    "ast_hash": "8914687fa125ddde43eeff9a31f84f2a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\tests\\spec.rs": {
+    "mtime": 1797454557.1904378,
+    "ast_hash": "6b573ab3a244f470f4bb04829866aeab",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\fixtures\\gtk_fixture.py": {
+    "mtime": 1797454557.1933842,
+    "ast_hash": "0ffe92f8e5c21bfdda01166a36391db0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\packaging\\AppRun": {
+    "mtime": 1797454557.1943817,
+    "ast_hash": "e974cb218d18d5158bed647683acd4af",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\packaging\\build-appimage.sh": {
+    "mtime": 1797454557.1943817,
+    "ast_hash": "64795a179df85221e7b0461709e1ba26",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\scripts\\e2e.sh": {
+    "mtime": 1797454557.196652,
+    "ast_hash": "362e31c02df96fe8480f45b4fd2b8af9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\atspi.rs": {
+    "mtime": 1797454557.1992297,
+    "ast_hash": "6d5a5c888655ab3c621b7dc78f62d0d2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\atspi_dbus.rs": {
+    "mtime": 1797454557.1992297,
+    "ast_hash": "69094ad6326d500ea2edff0665275e0a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\ax.rs": {
+    "mtime": 1797454557.200231,
+    "ast_hash": "b4980b5dd56c85f6b7837ce3c586054c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\display.rs": {
+    "mtime": 1797454557.2012298,
+    "ast_hash": "52a52c263befb04f6af21345791bb72d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\input.rs": {
+    "mtime": 1797455029.7841766,
+    "ast_hash": "8c446fc5c66849437487027773c6e492",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\keysyms.rs": {
+    "mtime": 1797454557.2032304,
+    "ast_hash": "d99c3100de078e9d3b69b0d025f802d9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\lib.rs": {
+    "mtime": 1797455029.8230157,
+    "ast_hash": "c55ad326a2a6382b7534ec9b589ddf4a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\main.rs": {
+    "mtime": 1797454557.2042263,
+    "ast_hash": "acccd85b7f72ecc3c2909520042150fa",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\monitor.rs": {
+    "mtime": 1797454557.2052257,
+    "ast_hash": "2249076a07a98c6dd5804714e1472364",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\pixels.rs": {
+    "mtime": 1797454557.2052257,
+    "ast_hash": "f6882675d164ecdabd0066860eb5cfcd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\portal.rs": {
+    "mtime": 1797454557.2064626,
+    "ast_hash": "12e227946c10ba5f34a93686b57673fa",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\portal_dbus.rs": {
+    "mtime": 1797455029.7864294,
+    "ast_hash": "9fb46761afb792aceeaef51d1ff18e3a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\proc.rs": {
+    "mtime": 1797454557.2084613,
+    "ast_hash": "3c94ae6325165863ed960f01fc90ad37",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\pw.rs": {
+    "mtime": 1797454557.2094657,
+    "ast_hash": "6f64559f887e840ab27fc8559a6c5cb9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\target.rs": {
+    "mtime": 1797454557.2094657,
+    "ast_hash": "002dbe24e8c484bbd4a0744265165e55",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\windows.rs": {
+    "mtime": 1797454557.2104642,
+    "ast_hash": "276f2eb94b99ae7752bf747b548fceb8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\src\\x11.rs": {
+    "mtime": 1797455029.7854378,
+    "ast_hash": "ad21568a591207a451cc83db67e4b7fa",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\tests\\xvfb_e2e.rs": {
+    "mtime": 1797455029.7352097,
+    "ast_hash": "8044dbd6b7a8fd0b11bbc8e12ce38b84",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\protocol\\src\\brain.rs": {
+    "mtime": 1797454557.214463,
+    "ast_hash": "266a793e1bb4266ce6becd17bd4650b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\protocol\\src\\lib.rs": {
+    "mtime": 1797455029.760442,
+    "ast_hash": "ee041eae11266221f330e4db696763b0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\protocol\\tests\\spec.rs": {
+    "mtime": 1797454557.2154617,
+    "ast_hash": "b209672378ea2a8a5b1f0e5712674402",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\scripts\\fake_brain.py": {
+    "mtime": 1797454557.2177076,
+    "ast_hash": "c49bac3bac9b49c574a94e0e43ea4be7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\packaging\\build-msi.ps1": {
+    "mtime": 1797454557.2210536,
+    "ast_hash": "e68c9c61f18abd497039359afc18beee",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\packaging\\check-msi.ps1": {
+    "mtime": 1797454557.2220614,
+    "ast_hash": "6c6c57cb08d2863e8c1937a7124924be",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\background.rs": {
+    "mtime": 1797454557.225059,
+    "ast_hash": "e1422322b963794e392d9b4b1dc60ac3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\brain.rs": {
+    "mtime": 1797454557.22606,
+    "ast_hash": "6828ef3280749dbd5fb0083fbf41cdbd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\frame.rs": {
+    "mtime": 1797454557.2272608,
+    "ast_hash": "13859eb6e7f9faddb468a85ef237ffe5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\hooks.rs": {
+    "mtime": 1797454557.2272608,
+    "ast_hash": "639c0e1c6a52fd9ef92d9eacd059604f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\keys.rs": {
+    "mtime": 1797454557.228259,
+    "ast_hash": "b92cf0bba8e5feb349cd258e0ae4193c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\lib.rs": {
+    "mtime": 1797455029.7162075,
+    "ast_hash": "b8065db61f6922c348b20f32264dfeb5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\main.rs": {
+    "mtime": 1797454557.2302675,
+    "ast_hash": "d7be02e5c080256ba1052ae81db37477",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\uia.rs": {
+    "mtime": 1797454557.2302675,
+    "ast_hash": "e3c5be9d7a37537f9077e9e4eb19046e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\winlist.rs": {
+    "mtime": 1797454557.2357664,
+    "ast_hash": "62f8bc628ac9c1d53cd818ff0a7accb9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\bin\\fixture.rs": {
+    "mtime": 1797454557.22606,
+    "ast_hash": "06b9b77261f1f9e76c3146bcd84855ee",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\ax.rs": {
+    "mtime": 1797454557.2312627,
+    "ast_hash": "7b24f4dae5f7d978c26b2706f2c4fda8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\capture.rs": {
+    "mtime": 1797454557.2320952,
+    "ast_hash": "c7a21121a3107f342f9e8202af6efce4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\input.rs": {
+    "mtime": 1797455029.6941524,
+    "ast_hash": "f7a7a0d4d0263105ffc2493c3971a7bb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\jpeg.rs": {
+    "mtime": 1797454557.2327578,
+    "ast_hash": "1d92280da0b0ad31fff8c79305804c92",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\mod.rs": {
+    "mtime": 1797455029.6941524,
+    "ast_hash": "1f132f0563a16f9820dc27f34157dfc5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\monitor.rs": {
+    "mtime": 1797454557.2337656,
+    "ast_hash": "682291c5e7159b4176da15a9ce4559e8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\src\\win\\probe.rs": {
+    "mtime": 1797454557.2347698,
+    "ast_hash": "8408d222b67e78626161f79cfb6ca7d6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\tests\\brain_connection_hint.rs": {
+    "mtime": 1797454557.2357664,
+    "ast_hash": "388ed5c090064cbed2b0dbc74e446845",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\tests\\brain_platform.rs": {
+    "mtime": 1797454557.2367642,
+    "ast_hash": "e850e6c80ca3734ecff237549b0401f7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\tests\\e2e_windows.rs": {
+    "mtime": 1797454557.237762,
+    "ast_hash": "2d04c77cfbcbd1bd99c17c247582c6b9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\install.sh": {
+    "mtime": 1797454557.2529783,
+    "ast_hash": "49496485f90c7989661d65fe67a482c0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\protocol\\freefall-protocol.v1.json": {
+    "mtime": 1797455029.7362053,
+    "ast_hash": "7dc02d58173f266e80553b08552a9bf5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\bench_report.py": {
+    "mtime": 1797454557.2654233,
+    "ast_hash": "8de5cf8def60576628dfbbe0fe1dbb4d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\bench_speed.py": {
+    "mtime": 1797454557.2664218,
+    "ast_hash": "ba333002cebc5192afecc6194d401407",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\build_dmg.sh": {
+    "mtime": 1797454557.2706285,
+    "ast_hash": "8ebaf470643fa7ba06dfd3e904ffe9ed",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\check_dmg.sh": {
+    "mtime": 1797454557.2706285,
+    "ast_hash": "4a3df5fea4f0a0ba67c247877a8e8157",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\dmg_brain.py": {
+    "mtime": 1797454557.2782495,
+    "ast_hash": "a7f6f65498e4989f1849340d823db64f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\install.sh": {
+    "mtime": 1797454557.2782495,
+    "ast_hash": "efc57cf0e509c1d889c674d8ffedad64",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\ci\\fill_cask.py": {
+    "mtime": 1797454557.272627,
+    "ast_hash": "06db67fe3d697e2ce34681846458a2fd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\ci\\gate.py": {
+    "mtime": 1797454557.272627,
+    "ast_hash": "7fa6b5174e24d10e40c77f8f3f8c7325",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\ci\\release_files.py": {
+    "mtime": 1797454557.2736287,
+    "ast_hash": "a8863e6245d7ee72f57c9e1ab6d0a19c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\ci\\test_tools.sh": {
+    "mtime": 1797454557.2766275,
+    "ast_hash": "2cb5625b51e44535b1fe0017ae60669e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\ci\\tools.sh": {
+    "mtime": 1797454557.2766275,
+    "ast_hash": "f396d7e1e5c5312f7b83fd53ca4d0e58",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\accounts.py": {
+    "mtime": 1797454557.2815056,
+    "ast_hash": "e3e3043d49e4720540892533a840ceaf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\app_notes.py": {
+    "mtime": 1797454557.2905123,
+    "ast_hash": "fe54894639d95ffca3eba60a3c7b0021",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\bench_live.py": {
+    "mtime": 1797454557.2975924,
+    "ast_hash": "26735dfbcca3b0457d37e2e20b645cb8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\catalog.py": {
+    "mtime": 1797454557.3059075,
+    "ast_hash": "48d55835d47ed1aa389761b682ea53d6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\cli.py": {
+    "mtime": 1797454557.306893,
+    "ast_hash": "46d7cf74a66557a1100c893fbfb8dc7b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\clock.py": {
+    "mtime": 1797454557.307894,
+    "ast_hash": "866879fcdd63e09ec5b80bac045a91a2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\commands.py": {
+    "mtime": 1797454557.307894,
+    "ast_hash": "80a8afa086b228dc58d0484332f42b83",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\config.py": {
+    "mtime": 1797454557.3089018,
+    "ast_hash": "46fe6750ab7dd175b9d742e64813632b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\draw.py": {
+    "mtime": 1797454557.3142264,
+    "ast_hash": "7617a8e34caaa7fc8c9739f479e9a70c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\elements.py": {
+    "mtime": 1797454557.3142264,
+    "ast_hash": "94dd71053f9fcd473a84918d95f8ae14",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\instant.py": {
+    "mtime": 1797454557.315238,
+    "ast_hash": "7b1d1794bbc666073d79480fef7189e6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\open_links.py": {
+    "mtime": 1797454557.320243,
+    "ast_hash": "f2255699bc0f10f36a62dd19de3854d9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\platforms.py": {
+    "mtime": 1797455029.7372017,
+    "ast_hash": "6527790ff43a90359d577e82cd40c21d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\privacy.py": {
+    "mtime": 1797454557.3245907,
+    "ast_hash": "a8c84cda0c93b79e964e95e8980cc7bf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\redact.py": {
+    "mtime": 1797454557.334591,
+    "ast_hash": "f680c7a9ac18b04dea855dbf674ce1e5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\telemetry.py": {
+    "mtime": 1797454557.3448527,
+    "ast_hash": "064963bf314531b0d29262322682f8ac",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\tested_models.json": {
+    "mtime": 1797454557.3448527,
+    "ast_hash": "5d8349e2469622326b47160a3085ee5b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\tlds.py": {
+    "mtime": 1797454557.345851,
+    "ast_hash": "c7243babd0523a7f89f0b72d0d5420dc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\types.py": {
+    "mtime": 1797454557.345851,
+    "ast_hash": "852fce4dccb22f28c58875db15f91769",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\update.py": {
+    "mtime": 1797454557.3468907,
+    "ast_hash": "e8a5428621e378209ee192fe45dbfb04",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\update_keys.json": {
+    "mtime": 1797454557.3468907,
+    "ast_hash": "182bbf25ff8bc7bcb5ba66d0eb14ceb7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\_win32.py": {
+    "mtime": 1797454557.2802558,
+    "ast_hash": "020aaa05ee669f2880b06dfcd1996eb0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\__init__.py": {
+    "mtime": 1797454557.2802558,
+    "ast_hash": "d800ec66da2bf1e8196bb8de492a6f27",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\__main__.py": {
+    "mtime": 1797454557.2802558,
+    "ast_hash": "703a2f079e83ab55e8296d5016f1b4db",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\ax.py": {
+    "mtime": 1797454557.2825055,
+    "ast_hash": "0453f325123455b1796bcbc66afe60e6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\backend.py": {
+    "mtime": 1797454557.2835054,
+    "ast_hash": "b238de8e017474c6cc0a1325b6385f3c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\events.py": {
+    "mtime": 1797454557.2835054,
+    "ast_hash": "5abed0593e216e6c7910269625bc8320",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\executor.py": {
+    "mtime": 1797454557.2845078,
+    "ast_hash": "1b71f21b976322639af3742d9b4645af",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\focus.py": {
+    "mtime": 1797454557.2855055,
+    "ast_hash": "c2a18fbf98472e611fafa3929c9c8a2c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\interrupt.py": {
+    "mtime": 1797454557.2865078,
+    "ast_hash": "5c4881a9884c1c41a0a4bd498777d2ae",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\interrupt_win.py": {
+    "mtime": 1797454557.2865078,
+    "ast_hash": "224c279e1a623793de92abcfb6d48686",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\keys.py": {
+    "mtime": 1797454557.2875078,
+    "ast_hash": "a5ea575dfa25bb7427c5d018ef9e1a06",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\mapping.py": {
+    "mtime": 1797454557.2885084,
+    "ast_hash": "2cbd786f05386b11cd4530dcd277c9de",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\quartz.py": {
+    "mtime": 1797454557.2895095,
+    "ast_hash": "b738b94dec8650c3adcb91ba402fe656",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\windows.py": {
+    "mtime": 1797454557.2895095,
+    "ast_hash": "33ec8ec1f2eb4fcb95e67ec0851ee627",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\act\\__init__.py": {
+    "mtime": 1797454557.2825055,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\early.py": {
+    "mtime": 1797454557.292565,
+    "ast_hash": "3008033eecc5b18cf5783775e7739f5c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\local_speech.py": {
+    "mtime": 1797454557.2935817,
+    "ast_hash": "ce215c409859c9cdd98f18f36cde45d8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\sources.py": {
+    "mtime": 1797454557.2945805,
+    "ast_hash": "7d5d31dbdc1669f3f5c41664985ff4d7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\stt.py": {
+    "mtime": 1797454557.2945805,
+    "ast_hash": "a520936b80237a0024453dc45ad5684b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\utterance.py": {
+    "mtime": 1797454557.295593,
+    "ast_hash": "1d314844bc35666406407f41982562e1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\vad.py": {
+    "mtime": 1797454557.2965922,
+    "ast_hash": "98e0df32b129e9823cb9795d1c5fed72",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\voice.py": {
+    "mtime": 1797454557.2965922,
+    "ast_hash": "6c75daeb90de6fccd51a8d569244650b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\audio\\__init__.py": {
+    "mtime": 1797454557.292565,
+    "ast_hash": "8b54985c83684617e73aa227b681a697",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\brain\\loop.py": {
+    "mtime": 1797455029.7462294,
+    "ast_hash": "8c357646b6ac48651be13faf9502985f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\brain\\prompt.py": {
+    "mtime": 1797455029.7452073,
+    "ast_hash": "254469f4fe13705e63c9a7d09a994107",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\brain\\stream_guard.py": {
+    "mtime": 1797454557.3005924,
+    "ast_hash": "4ccb5c4389e687f5211e5d8a2d41f05b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\brain\\__init__.py": {
+    "mtime": 1797454557.2985814,
+    "ast_hash": "89927b129ca94b92e52a785cfc8b86ef",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\backends.py": {
+    "mtime": 1797454557.3019023,
+    "ast_hash": "2126c16aee0610365ef1fc3cb94132cc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\capturer.py": {
+    "mtime": 1797454557.3028948,
+    "ast_hash": "8f03f75ac2cc90686370df1b6b35fcab",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\displays.py": {
+    "mtime": 1797454557.3028948,
+    "ast_hash": "81dc3525175a9df28e5f18767c940437",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\displays_win.py": {
+    "mtime": 1797454557.3039074,
+    "ast_hash": "5ed8e37be4e1111b322e8d3f30e960b7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\gate.py": {
+    "mtime": 1797454557.3049045,
+    "ast_hash": "1338e10f0e507d1761c5d2f1edc54c02",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\ring.py": {
+    "mtime": 1797454557.3059075,
+    "ast_hash": "7a6066c43003200bb27758eedb4c30d1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\capture\\__init__.py": {
+    "mtime": 1797454557.3019023,
+    "ast_hash": "e5b9af9acdbcef5db0dc1ed187b0fce1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\base.py": {
+    "mtime": 1797454557.3099017,
+    "ast_hash": "d11b618f9b408a0d6383c41df0cc1967",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\fake.py": {
+    "mtime": 1797454557.310903,
+    "ast_hash": "8407f420b4b534b5f52df47a926e76cb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\jev.py": {
+    "mtime": 1797454557.310903,
+    "ast_hash": "cb9a62a54cd0444879069c2f607da107",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\local.py": {
+    "mtime": 1797454557.3122177,
+    "ast_hash": "aec47a0ff9c41edf7e68f0cdd138635c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\nemotron.py": {
+    "mtime": 1797454557.3122177,
+    "ast_hash": "986ed98293a84a3462d62fb5ec0d5ae7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\openai_decisions.py": {
+    "mtime": 1797454557.3132355,
+    "ast_hash": "7b7111b83f5cabd4faff61bbb0a17f40",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\structured.py": {
+    "mtime": 1797454557.3132355,
+    "ast_hash": "86a4a9fa6233980ee991b193977ad9d9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\decide\\__init__.py": {
+    "mtime": 1797454557.3099017,
+    "ast_hash": "bd9e3a6cf15b85c22c00e6bac767e7b4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\agent.py": {
+    "mtime": 1797454557.3162386,
+    "ast_hash": "fea36b6b6056f417b4a3b3c9f259811f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\base.py": {
+    "mtime": 1797454557.3162386,
+    "ast_hash": "362f772c621426a07c132da90daec5ef",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\fake.py": {
+    "mtime": 1797454557.317239,
+    "ast_hash": "86f15dc40d0dd48a57206c1cc6e60d22",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\gemini.py": {
+    "mtime": 1797454557.317239,
+    "ast_hash": "a97805a2af3155bc1376a377ad70dfa2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\openai.py": {
+    "mtime": 1797454557.31823,
+    "ast_hash": "193d02299f898bd3036d3da43d1d015e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\qwen.py": {
+    "mtime": 1797454557.31823,
+    "ast_hash": "9cc82a7fb765a465f880f10544c0d505",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\resolve.py": {
+    "mtime": 1797454557.3192427,
+    "ast_hash": "5ae43c5ee6fa8fb9d0f0b37fe03b083e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\live\\__init__.py": {
+    "mtime": 1797454557.315238,
+    "ast_hash": "87e0923b721c1e321d544713e9f0b540",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\mcp\\__init__.py": {
+    "mtime": 1797454557.320243,
+    "ast_hash": "decae41e022a45c779b21a68d9bdaf68",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\point\\dexter.py": {
+    "mtime": 1797454557.3225844,
+    "ast_hash": "54e7048503c284e880d3aa123f3b5d31",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\point\\gestures.py": {
+    "mtime": 1797454557.3235981,
+    "ast_hash": "447faad8d608231c08f5163363ee3e73",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\point\\wire.py": {
+    "mtime": 1797454557.3245907,
+    "ast_hash": "0871c7927735da3eb95f61282614b833",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\point\\__init__.py": {
+    "mtime": 1797454557.3225844,
+    "ast_hash": "05683b11a7de8334fae8a5baa312e09f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\anthropic.py": {
+    "mtime": 1797454557.3283994,
+    "ast_hash": "fa6af215031f1edf9b73034cc495dbc0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\base.py": {
+    "mtime": 1797454557.3283994,
+    "ast_hash": "65f57837b59d52bb13c1514a277eaa4e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\chatgpt.py": {
+    "mtime": 1797454557.329695,
+    "ast_hash": "7e82c83ce2deab72fe7f2790a73dd2b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\deepseek.py": {
+    "mtime": 1797454557.330338,
+    "ast_hash": "912621d5533a04ffa573eab8879abdae",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\fake.py": {
+    "mtime": 1797454557.330338,
+    "ast_hash": "d64c2c4b7dc01051b54a1ecf3d1fc01d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\gemini.py": {
+    "mtime": 1797454557.331346,
+    "ast_hash": "1d7090c80bb698116906249ccfbc81e3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\gemini_computer_use.py": {
+    "mtime": 1797454557.331346,
+    "ast_hash": "0c17a102288e10ce8f213a876f56dffc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\gemini_live.py": {
+    "mtime": 1797454557.332346,
+    "ast_hash": "d05d9549c887a7d6664bd7f6c4fb06fd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\openai_compatible.py": {
+    "mtime": 1797454557.332346,
+    "ast_hash": "c23440fc9755117db54a31cd1aaddc86",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\openai_realtime.py": {
+    "mtime": 1797454557.332346,
+    "ast_hash": "97156e1d3e795215c741d6c3dc6c4b58",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\openai_responses.py": {
+    "mtime": 1797454557.3333447,
+    "ast_hash": "fdcdb382bbb1a24a8018ac31da1d3053",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\openrouter.py": {
+    "mtime": 1797454557.3333447,
+    "ast_hash": "82971dbd28578e128f6dbfece75954da",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\vercel.py": {
+    "mtime": 1797454557.334591,
+    "ast_hash": "89d4f064c931b1a1cacd758ae8fb7ff9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\_http.py": {
+    "mtime": 1797454557.327407,
+    "ast_hash": "ad13890cc3d4cf0751c10307c97b1f8c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\providers\\__init__.py": {
+    "mtime": 1797454557.3263893,
+    "ast_hash": "88cdfdf210284a7a965bf562af92a102",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\safety\\acting.py": {
+    "mtime": 1797454557.3365881,
+    "ast_hash": "06bc76d22a35e322f02761738bdd7487",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\safety\\egress.py": {
+    "mtime": 1797454557.3365881,
+    "ast_hash": "186b4351c47582d8aba7bc72a7ca1eb0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\safety\\gate.py": {
+    "mtime": 1797454557.337588,
+    "ast_hash": "b9e89d689136a18b1844e367e0d5119d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\safety\\killswitch.py": {
+    "mtime": 1797454557.3385887,
+    "ast_hash": "76b0aab4c1f75e3c7cb4f785aef17585",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\safety\\terminal.py": {
+    "mtime": 1797454557.3395884,
+    "ast_hash": "53ec6b7d2f3ae8087d791571c26f4441",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\safety\\__init__.py": {
+    "mtime": 1797454557.3355873,
+    "ast_hash": "e3b44a3db19383cabac715869ae0cc67",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\server\\dispatch.py": {
+    "mtime": 1797454557.3405855,
+    "ast_hash": "ce54946e22d28b32055041a062c357ff",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\server\\routines.py": {
+    "mtime": 1797454557.341585,
+    "ast_hash": "df624c42438fb166f420ff43d142f0d8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\server\\session.py": {
+    "mtime": 1797454557.342586,
+    "ast_hash": "048d6ebdf571f700bde5e5a08be85f30",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\server\\__init__.py": {
+    "mtime": 1797454557.3395884,
+    "ast_hash": "01657e178d260f27dc77692d43844b15",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\tasks\\routines.py": {
+    "mtime": 1797454557.3435872,
+    "ast_hash": "11e3e7192f904441f90206769405edaf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\src\\freefall\\tasks\\__init__.py": {
+    "mtime": 1797454557.3435872,
+    "ast_hash": "b9155022b302cd9a3c31fc5f4cb3b398",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\brain_host.py": {
+    "mtime": 1797454557.347899,
+    "ast_hash": "9ad443b8708efad68650963a64c06bbf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\coarse_clock.py": {
+    "mtime": 1797454557.347899,
+    "ast_hash": "4dca7047d01e19cb875e5be9fb3b8c04",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\codex_stub.py": {
+    "mtime": 1797454557.3488994,
+    "ast_hash": "b88a4238cc241898aafa4d7e44e5eac0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\conftest.py": {
+    "mtime": 1797454557.3498993,
+    "ast_hash": "16a028bc46ba74824096715c4ea5d0bd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fake_github.py": {
+    "mtime": 1797454557.3498993,
+    "ast_hash": "fdf5d2f7c18dea57a271dbf22d3449a7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_accounts.py": {
+    "mtime": 1797454557.3641546,
+    "ast_hash": "176191d9a8e25468b6b4e0f3e334687e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_accounts_timeout.py": {
+    "mtime": 1797454557.3641546,
+    "ast_hash": "4875e5e2ff0ad728321249156e820f03",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_act.py": {
+    "mtime": 1797454557.3641546,
+    "ast_hash": "4b30ac06da3761073cd4b0d749caa488",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_acting_lock.py": {
+    "mtime": 1797454557.3651536,
+    "ast_hash": "9985ec5c3af770edd0f417f5e02f4a80",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_app_notes.py": {
+    "mtime": 1797454557.3663976,
+    "ast_hash": "3e57756b2a3baff7070f71ecb920d4f5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_audio_cli.py": {
+    "mtime": 1797454557.3663976,
+    "ast_hash": "de20dc156d58603b5c4be2a9988faf1e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_audio_resample.py": {
+    "mtime": 1797454557.3673937,
+    "ast_hash": "3b84d93e0db9a4d8f69cbca11cb90aeb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_background_recovery.py": {
+    "mtime": 1797454557.3673937,
+    "ast_hash": "ad9629d56ab8a5f5d779cf04cb682966",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_bench_client.py": {
+    "mtime": 1797454557.3673937,
+    "ast_hash": "48e9b36e35316f6dd94530bc309ae097",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_bench_client_startup.py": {
+    "mtime": 1797454557.3683944,
+    "ast_hash": "d5766cfc91ef9c4a977b385ce19623a6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_bench_live.py": {
+    "mtime": 1797454557.3683944,
+    "ast_hash": "81be94b8b263fbc2d0f03a62cba58aed",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_bench_report.py": {
+    "mtime": 1797454557.369392,
+    "ast_hash": "38c1d1c8323e4adae07871d8b25eec92",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_bench_speed.py": {
+    "mtime": 1797454557.369392,
+    "ast_hash": "79835661c7eeb9f467216b8962eae32f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_bench_voiced_boundaries.py": {
+    "mtime": 1797454557.3703928,
+    "ast_hash": "650eb133d59b3ce96fcba7595ba355d9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_brain.py": {
+    "mtime": 1797454557.3713942,
+    "ast_hash": "a3cffa76d6cacf31120e0b73ab5f8be9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_canary_language.py": {
+    "mtime": 1797454557.3713942,
+    "ast_hash": "92fb6aab68a92b797e997d0ad5f1b68d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_catalog_cache_rows.py": {
+    "mtime": 1797454557.3723958,
+    "ast_hash": "a38f11264cc06067eb5c6cc0196719d1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_catalog_tested_metadata.py": {
+    "mtime": 1797454557.373394,
+    "ast_hash": "98587ebf26c91dce7edeec3136a88ed4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_catalog_writes.py": {
+    "mtime": 1797454557.373394,
+    "ast_hash": "41da0ddefff01dedbc33200e59643d07",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_chatgpt_provider.py": {
+    "mtime": 1797454557.374395,
+    "ast_hash": "175b5b840841c3d8d9e719a83ad0bc97",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_ci_gate.py": {
+    "mtime": 1797454557.374395,
+    "ast_hash": "dd31b5bc49a01b031af08436f5eba3f3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_cli_capture_loss.py": {
+    "mtime": 1797454557.3758428,
+    "ast_hash": "f11cfcfbb06a5832b483db41850a5e8b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_cli_exact_flags.py": {
+    "mtime": 1797454557.3758428,
+    "ast_hash": "803ebb19c0902b061a8274bafa5c348e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_cli_refocus.py": {
+    "mtime": 1797454557.3768518,
+    "ast_hash": "767cffdee87b74a0883697585e71172d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_cli_stops_on_refusal.py": {
+    "mtime": 1797454557.3768518,
+    "ast_hash": "7a55520032568db35f823ba2463efdd8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_cli_task_history.py": {
+    "mtime": 1797454557.3780563,
+    "ast_hash": "edc38e111b7cb719bca323699758f390",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_cli_task_input.py": {
+    "mtime": 1797454557.3785923,
+    "ast_hash": "06c84cde74e682bbadf824475851282c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_commands.py": {
+    "mtime": 1797454557.3785923,
+    "ast_hash": "739771f135f5c04c540077139a410214",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_companion.py": {
+    "mtime": 1797454557.379599,
+    "ast_hash": "a4b4fbc4f06c8057c2f37946bd6fddfa",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_config_errors.py": {
+    "mtime": 1797454557.379599,
+    "ast_hash": "7cf50e95130ea2d368974743be29ac83",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_config_key_map_types.py": {
+    "mtime": 1797454557.3806007,
+    "ast_hash": "00380740a29399deed684ab61c7041f0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_config_validation.py": {
+    "mtime": 1797454557.3806007,
+    "ast_hash": "a0ec390d3bc002391a2a3962573bbfea",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_confirm_typeahead.py": {
+    "mtime": 1797454557.3806007,
+    "ast_hash": "f695690d3f3365d29309bd050ef1e87c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_coordinates.py": {
+    "mtime": 1797454557.3816,
+    "ast_hash": "d852546ba578aa7392ac1ad308443fcc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_data_dir.py": {
+    "mtime": 1797454557.3825982,
+    "ast_hash": "fd6637faff25653b937e63793de33594",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_decide_malformed.py": {
+    "mtime": 1797454557.3825982,
+    "ast_hash": "a1c04d2a98ef6cf4103f29d68ce6e4a9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_demo_coordinates.py": {
+    "mtime": 1797454557.3835964,
+    "ast_hash": "48ff0a1b673af36c3d792532d48129a7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_disconnect_cleanup.py": {
+    "mtime": 1797454557.3845973,
+    "ast_hash": "a10101253a0b36d364eb14c393e4bc9d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_doctor_local_servers.py": {
+    "mtime": 1797454557.385596,
+    "ast_hash": "fa273150f9ca7a8edf2e3e278ba5d9a7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_doctor_ping.py": {
+    "mtime": 1797454557.385596,
+    "ast_hash": "98fa677ff7b240f66c38212c2a4d8c94",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_doctor_selected_local.py": {
+    "mtime": 1797454557.3865993,
+    "ast_hash": "bd18a457d84ca0896f8217148690627e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_draw.py": {
+    "mtime": 1797454557.387831,
+    "ast_hash": "530b4c45c200b80389640dbe03d2692d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_drive_draw_and_turns.py": {
+    "mtime": 1797454557.3888326,
+    "ast_hash": "3f466259cde82c57fa11214053909acf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_drive_signature_and_stroke_limit.py": {
+    "mtime": 1797454557.3888326,
+    "ast_hash": "ab7d76ec78a524a4d1b82c4d95ee2f48",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_early_stt.py": {
+    "mtime": 1797454557.3904717,
+    "ast_hash": "28af564820dd39072ef61166431b2dce",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_egress_allowlist.py": {
+    "mtime": 1797454557.3904717,
+    "ast_hash": "fd144345423f892919153c66cc65dbcb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_elements.py": {
+    "mtime": 1797454557.3924801,
+    "ast_hash": "e34a09d7ae448cc8986d3ae8063cd8e4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_element_text.py": {
+    "mtime": 1797454557.3914797,
+    "ast_hash": "744821e75718d7db53b215ff35f3e7e6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_fake_script_file.py": {
+    "mtime": 1797454557.3924801,
+    "ast_hash": "64257e230cc8ec96249fea09e8585a03",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_firstrun.py": {
+    "mtime": 1797454557.3934848,
+    "ast_hash": "462e8c0bd320e7d15213fde33d946007",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_frames_held.py": {
+    "mtime": 1797454557.3954794,
+    "ast_hash": "090a70c82b154debb55bad9497bc6dcf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_frame_counts.py": {
+    "mtime": 1797454557.3934848,
+    "ast_hash": "7d120cced4aaedd0b6c4fbbfc7dba4b2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_frame_notifications.py": {
+    "mtime": 1797454557.3944795,
+    "ast_hash": "c1300fca76f9241fa6ecdb96f7bd5aaf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_frame_receive.py": {
+    "mtime": 1797454557.3944795,
+    "ast_hash": "da8e452e1bbe4a5690bbed890e086e1d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_frame_wait_budget.py": {
+    "mtime": 1797454557.3954794,
+    "ast_hash": "a5ecf49142e44ed0c8200020f3d9957f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_backtracking.py": {
+    "mtime": 1797454557.3964787,
+    "ast_hash": "cb60160b5568cda0fab37f9a2b8a7c6e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_bypasses.py": {
+    "mtime": 1797454557.3964787,
+    "ast_hash": "5b3d776aefb907c3aca6a599784a6fc5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_fast_path.py": {
+    "mtime": 1797454557.397479,
+    "ast_hash": "8b9006e222fc29ea8df81db8fddd0eee",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_floor.py": {
+    "mtime": 1797454557.3986895,
+    "ast_hash": "548a564e1decb5bf8bb6846feb359da7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_focus_holds.py": {
+    "mtime": 1797454557.3996837,
+    "ast_hash": "441be5e6ba4ab574727dbabbb43b333a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_parity_fixture.py": {
+    "mtime": 1797454557.400686,
+    "ast_hash": "5e85fedb9f60ab2b04a7e53e2cd9523d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_preview.py": {
+    "mtime": 1797454557.400686,
+    "ast_hash": "a07d4c819cf5e5dd5f4577c440426ec3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_quit_close.py": {
+    "mtime": 1797454557.4016864,
+    "ast_hash": "e68e8d2f73677f60bee1d2ea79daab2c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_round3.py": {
+    "mtime": 1797454557.4026856,
+    "ast_hash": "a9d3c0fac08e3c3d3c9d55cb96644b11",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_round4.py": {
+    "mtime": 1797454557.4026856,
+    "ast_hash": "7bf7200a8de80623cce60e9cadda117b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_round5.py": {
+    "mtime": 1797454557.4036853,
+    "ast_hash": "2e6bdbe574cee7e8a229d4fc80ca14be",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_self_launch.py": {
+    "mtime": 1797454557.4036853,
+    "ast_hash": "f08ce720d06d692f225d18d528d91c22",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gate_typed_line.py": {
+    "mtime": 1797454557.4046862,
+    "ast_hash": "4ff82821f4d4be77470ebd32029209db",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gemini_providers.py": {
+    "mtime": 1797454557.4046862,
+    "ast_hash": "52a67ba7734a220163177c4fe0c151f8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_gestures.py": {
+    "mtime": 1797454557.4056876,
+    "ast_hash": "7ff136ea8796fceb87e6e78156656806",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_guide.py": {
+    "mtime": 1797454557.4066858,
+    "ast_hash": "09da9ab2ec0b924a589d6a9dad9af6dd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_hold_bypass_probes.py": {
+    "mtime": 1797454557.4066858,
+    "ast_hash": "e15d221d1109d72e2d3aa69891a46296",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_http_client_loops.py": {
+    "mtime": 1797454557.4080443,
+    "ast_hash": "b2bc9a18ae7179c5a7f61615d370be80",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_inspect_context.py": {
+    "mtime": 1797454557.4090643,
+    "ast_hash": "02a3ad18c39f8978a57a6d121a51c3c2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_inspect_never_aborts.py": {
+    "mtime": 1797454557.4096243,
+    "ast_hash": "4d321ba7b08c391e2491d2898c3a567e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_install_script.py": {
+    "mtime": 1797454557.4106326,
+    "ast_hash": "91d15304d68b58444bce10553d20f747",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_instant.py": {
+    "mtime": 1797454557.4106326,
+    "ast_hash": "429de57df0f7d6bbc38092d466507c62",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_instant_browser_only.py": {
+    "mtime": 1797454557.4118946,
+    "ast_hash": "b04b2afda867d65fd3ed018357f52d84",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_instant_shortcuts.py": {
+    "mtime": 1797454557.4129024,
+    "ast_hash": "37e8dbef82fa221fcd91d926617b4882",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_issue264_ptt.py": {
+    "mtime": 1797454557.4129024,
+    "ast_hash": "ecda5247a3e70f46c529ccf74e92b93a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_issue544_local_voice.py": {
+    "mtime": 1797454557.4139028,
+    "ast_hash": "879b2d4d75c03acc512e68f8fe3a9724",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_issue86_background_done.py": {
+    "mtime": 1797454557.4148993,
+    "ast_hash": "db4e99f60eba0eaade888d78fb9a3d0c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_key_vendor_aliases.py": {
+    "mtime": 1797454557.415902,
+    "ast_hash": "dded3a7556adb4f6f8afc9bdb830adb0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_let_go_where_pressed.py": {
+    "mtime": 1797454557.4169006,
+    "ast_hash": "43bbc367d7cc605e55d812b56a1ccc04",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_lines_parity_fixture.py": {
+    "mtime": 1797454557.4179015,
+    "ast_hash": "46b4d2ad230b91bbb57e252efe949a00",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_live.py": {
+    "mtime": 1797454557.4188988,
+    "ast_hash": "d02888e0a84976bc9f2f00ac7a64ee28",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_live_act_limit.py": {
+    "mtime": 1797454557.419899,
+    "ast_hash": "1b0fb72d086a51c8ac675522a3b6f20e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_live_agent_refs.py": {
+    "mtime": 1797454557.4211142,
+    "ast_hash": "4b1e8f8086bd628a22ebd823fc5dfad5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_local_decider.py": {
+    "mtime": 1797454557.4211142,
+    "ast_hash": "2007b7f6d673fcd42fc87e31e71dba4f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_local_decider_word_forms.py": {
+    "mtime": 1797454557.4221063,
+    "ast_hash": "21e47862a303e31f7a044258aa9f17d4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_local_speech.py": {
+    "mtime": 1797454557.4221063,
+    "ast_hash": "0c4351cbdda11ec6c915eccb0113aa97",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_mcp_decide_label.py": {
+    "mtime": 1797454557.4231043,
+    "ast_hash": "a56c68a7e54f75d9cac3b28150901d0f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_mic_feedback.py": {
+    "mtime": 1797454557.4231043,
+    "ast_hash": "60c9d70f5eebabdc40ebb20da1492d32",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_migrate_monorepo.py": {
+    "mtime": 1797454557.4241042,
+    "ast_hash": "b0ccf9594668224a796c35f343ea62c4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_missing_key.py": {
+    "mtime": 1797454557.425105,
+    "ast_hash": "39a00586fbaaf67ebd050b2abf86c7f5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_missing_key_544.py": {
+    "mtime": 1797454557.425105,
+    "ast_hash": "01319e4c0f5e0eae10263f7d562cb16c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_model_errors.py": {
+    "mtime": 1797454557.4261048,
+    "ast_hash": "682a44ad7e192e484fc8e867a23ece1e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_mouse_hold.py": {
+    "mtime": 1797454557.4271042,
+    "ast_hash": "74d747f1569876dc6c5f941f85d522e4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_msi_paths.py": {
+    "mtime": 1797454557.4281046,
+    "ast_hash": "1c2a71b1dbfae90486b3375d14c29d7d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_msi_rustflags.py": {
+    "mtime": 1797454557.4281046,
+    "ast_hash": "5b54db19b5c2434c123741bc46e4ceb1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_msi_wix.py": {
+    "mtime": 1797454557.429109,
+    "ast_hash": "ba1085cf72c4b6d85f49f3096c431436",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_mss_capture.py": {
+    "mtime": 1797454557.429109,
+    "ast_hash": "e10b30eb661d96c07df464518cfa644d",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_nemotron_decider.py": {
+    "mtime": 1797454557.4303784,
+    "ast_hash": "61eea59ce8e612f642def23f08c7e9e1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_no_wait_for.py": {
+    "mtime": 1797454557.4311395,
+    "ast_hash": "84ed34fc6fc00b4ac4a0f84d02a0dfa3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_openai_adapters.py": {
+    "mtime": 1797454557.4331439,
+    "ast_hash": "672f4d03c46e2fbbcf5d2cdfb4e0c694",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_open_links.py": {
+    "mtime": 1797454557.4321494,
+    "ast_hash": "fd4d9b05802a13585dcff3c1bb99a56c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_open_links_release_checks.py": {
+    "mtime": 1797454557.4321494,
+    "ast_hash": "a37810e36c9b3f35a278497eb9d5ff36",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_planner_chat_return.py": {
+    "mtime": 1797454557.4349592,
+    "ast_hash": "b70978aef74a2449b0ca9a9441c04146",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_planner_repeats.py": {
+    "mtime": 1797454557.4349592,
+    "ast_hash": "aa5150004db9a8c8e3cea71b1f9320b7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_platform.py": {
+    "mtime": 1797455029.7614315,
+    "ast_hash": "4dda14932d76fc5564587ad5384d2778",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_pointer.py": {
+    "mtime": 1797454557.4369664,
+    "ast_hash": "dcdcb52ebb9a38debe6fef16e40df292",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_point_decline.py": {
+    "mtime": 1797454557.4359672,
+    "ast_hash": "f3460be66822df03bbeb57f8440e7067",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_privacy.py": {
+    "mtime": 1797454557.4379644,
+    "ast_hash": "afb31f8dd01d44a0754424b7dd5c0828",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_private_drive_shortcuts.py": {
+    "mtime": 1797454557.4379644,
+    "ast_hash": "ef40bd696cfffa284abafb4650999123",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_protocol_spec.py": {
+    "mtime": 1797454557.438965,
+    "ast_hash": "89bc067e08ac306f2f8abd9c7b0b63b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_providers.py": {
+    "mtime": 1797454557.440965,
+    "ast_hash": "144d8bbe92dbdb40ef605f52b50015f6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_providers_plus.py": {
+    "mtime": 1797454557.4418478,
+    "ast_hash": "80157a6dbfa67d65c0cc638d67e6969a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_provider_sse.py": {
+    "mtime": 1797454557.4399643,
+    "ast_hash": "a3d43b6f5fbec31404266504e6eeed85",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_provider_warm.py": {
+    "mtime": 1797454557.4399643,
+    "ast_hash": "ad67bed925c5738793770a01bdeef83e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_ptt_overlay_fits.py": {
+    "mtime": 1797454557.4418478,
+    "ast_hash": "8807173fcf6f8a36120f0308a8eb4f34",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_python_dash_m.py": {
+    "mtime": 1797454557.442859,
+    "ast_hash": "15a2756dcb81f5a49504a6327588613e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_redact.py": {
+    "mtime": 1797454557.442859,
+    "ast_hash": "8124b99ca89483d366b771031924172a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_refused_retry_asks_again.py": {
+    "mtime": 1797454557.443858,
+    "ast_hash": "ae1297f9a7af20cb5f563c83fd1107a0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_release_files.py": {
+    "mtime": 1797454557.4443648,
+    "ast_hash": "7127ee8eae5d59cc29e95f0898dfa50a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_replan_ax.py": {
+    "mtime": 1797454557.4443648,
+    "ast_hash": "18693bec797b934aab4104126dbf96e4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_replay.py": {
+    "mtime": 1797454557.4453728,
+    "ast_hash": "681fe18d7782f9ecf68bd22f1487d433",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_replay_bom.py": {
+    "mtime": 1797454557.4453728,
+    "ast_hash": "4cff5dc8e8ca0b1117610c11175280dd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_replay_tail.py": {
+    "mtime": 1797454557.446371,
+    "ast_hash": "72a98478f4d6fa175e1107d2c50c68cc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_risk_word_forms.py": {
+    "mtime": 1797454557.4473705,
+    "ast_hash": "217be69c56bcac27c181d9e7d603f576",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_routines.py": {
+    "mtime": 1797454557.4493732,
+    "ast_hash": "4e7a664eafa02eb5b32b365e76027689",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_routine_replay_asks_again.py": {
+    "mtime": 1797454557.4473705,
+    "ast_hash": "6cc937d7d977d068697bf31049041b71",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_routine_steps.py": {
+    "mtime": 1797454557.44837,
+    "ast_hash": "f870dae491be4af5fc601c615ac73521",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_safety_decider_fallback.py": {
+    "mtime": 1797454557.4493732,
+    "ast_hash": "f6c38a37d70adac85acabc539e3fc008",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_safety_tasks_capture.py": {
+    "mtime": 1797454557.4509845,
+    "ast_hash": "c3efb1e62b495e22da1215c64f302cfd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_server.py": {
+    "mtime": 1797454557.4519937,
+    "ast_hash": "bf2ab8565308d6ee7e9f4c41fcc6c8bc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_session_audio_stop.py": {
+    "mtime": 1797454557.4519937,
+    "ast_hash": "30b008f769e6e9dd86529f401b4bf6bf",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_session_chords.py": {
+    "mtime": 1797454557.4529915,
+    "ast_hash": "cf2ac4e20f1d04c41e614b196487842a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_session_timeout.py": {
+    "mtime": 1797454557.4529915,
+    "ast_hash": "3b2758261ef4e2c14dcc7e7b45477260",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_settle_race.py": {
+    "mtime": 1797454557.4539917,
+    "ast_hash": "802e757ac3909ebfa06c8f0632f3dd9f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_speech_model_storage.py": {
+    "mtime": 1797454557.4539917,
+    "ast_hash": "d83cf58650faab238fc65aae5481fac8",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_stale_voice.py": {
+    "mtime": 1797454557.4539917,
+    "ast_hash": "7d65b34dd80dd954875c617f5b020842",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_stop_before_send.py": {
+    "mtime": 1797454557.4549904,
+    "ast_hash": "95b2d1e01868e21f61e0fb99df7cdd6c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_storage_paths.py": {
+    "mtime": 1797454557.455991,
+    "ast_hash": "00ba4c0f18a4dc4932524b6afe6a41e6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_stream_repeats.py": {
+    "mtime": 1797454557.455991,
+    "ast_hash": "a6f58f2c61c1bce2c1d988130d6c36de",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_task_asked.py": {
+    "mtime": 1797454557.4569902,
+    "ast_hash": "edbfeec9b1e83494afff6aa33f656244",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_task_failure_messages.py": {
+    "mtime": 1797454557.4569902,
+    "ast_hash": "e9bee2f9c23873385d0cd8a96d3d598e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_task_ids_across_sessions.py": {
+    "mtime": 1797454557.4579916,
+    "ast_hash": "75d078367cdc5485887cce62c504be55",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_task_note_ack.py": {
+    "mtime": 1797454557.4579916,
+    "ast_hash": "f5ecc82c7bc6e24e72642f02aa23f063",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_task_queries.py": {
+    "mtime": 1797454557.4589906,
+    "ast_hash": "1251d00f68c1b30eedbac5eca4db25c9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_task_updates.py": {
+    "mtime": 1797454557.4589906,
+    "ast_hash": "7883847f095418d1d401924d091bcb51",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_transient_targets.py": {
+    "mtime": 1797454557.4599912,
+    "ast_hash": "a41e2f769b279cf23b820fba8c933300",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_unreadable_reply_retry.py": {
+    "mtime": 1797454557.4609914,
+    "ast_hash": "270e408580f0e97c8af89fb45573d689",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_update.py": {
+    "mtime": 1797454557.4609914,
+    "ast_hash": "1d0c23c710d8903bb2eab3281fa80ec4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_vad_empty_frame.py": {
+    "mtime": 1797454557.4619906,
+    "ast_hash": "ba12bd95fde8828b30d454a8e8b6236b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_vad_noise_escape.py": {
+    "mtime": 1797454557.4632592,
+    "ast_hash": "b67930bda23112f5b144f5fca8d3da2e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_decision_errors.py": {
+    "mtime": 1797454557.4632592,
+    "ast_hash": "92e569aca62a603683450b76318122f0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_e2e.py": {
+    "mtime": 1797454557.4642613,
+    "ast_hash": "d13ef4a2c736e1042e7674e9be6d7645",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_file_stt_errors.py": {
+    "mtime": 1797454557.4652588,
+    "ast_hash": "0dd7117642706b0e969a580b5dc87e90",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_local.py": {
+    "mtime": 1797454557.4662604,
+    "ast_hash": "043a975ca856ba63beac13cd593f5ab7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_missing_key.py": {
+    "mtime": 1797454557.4662604,
+    "ast_hash": "ca9102e972e2806efec7f115e512bad9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_partial_cancel.py": {
+    "mtime": 1797454557.467787,
+    "ast_hash": "8e612ac09481bbbeaf57488645104205",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_session_errors.py": {
+    "mtime": 1797454557.467787,
+    "ast_hash": "45d1365d1d34dfb69a747f2985183357",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_snapshots.py": {
+    "mtime": 1797454557.468798,
+    "ast_hash": "7ff3ea57e32f48880887c3a0abce63c2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_voice_startup.py": {
+    "mtime": 1797454557.4697955,
+    "ast_hash": "a526d70d8e04a8597e5fa672059dc3eb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_wav_truncation.py": {
+    "mtime": 1797454557.4707942,
+    "ast_hash": "f1d2b98baa00f300d108af3a689c08c5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_wav_write_validation.py": {
+    "mtime": 1797454557.4707942,
+    "ast_hash": "05250be3b16fbc33fcc4ed617cd74187",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_control.py": {
+    "mtime": 1797454557.4717941,
+    "ast_hash": "7151930b50af3243aca5904acac71b46",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_display.py": {
+    "mtime": 1797454557.4727943,
+    "ast_hash": "5400e1000703c9d785883805b9d68f79",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_drive_type_pacing.py": {
+    "mtime": 1797454557.4727943,
+    "ast_hash": "59b8592e2cb59bfd1d7236a116e13908",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_hook.py": {
+    "mtime": 1797454557.4740305,
+    "ast_hash": "f7897b41789fe39f06b6d2e234dbda34",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_input.py": {
+    "mtime": 1797454557.4750247,
+    "ast_hash": "cbe1f369164dbaab4a01e41899fd294a",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_msi_installer.py": {
+    "mtime": 1797454557.4750247,
+    "ast_hash": "d87d7bbc7772ba295d4a73e9ada93a11",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_msi_python.py": {
+    "mtime": 1797454557.4760277,
+    "ast_hash": "3c4bbe65149760280f5beedf20814466",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\test_windows_policy.py": {
+    "mtime": 1797454557.477031,
+    "ast_hash": "c64475c354a26823863c25717cb1f5fb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\ws_test_server.py": {
+    "mtime": 1797454557.4780333,
+    "ast_hash": "c30cf4cf0178c8b5a5338a1d20f20fac",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\BENCHMARKS.md": {
+    "mtime": 1797454800.0531576,
+    "ast_hash": "af4b0266f790140fa82e0a3251995437",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\CONTRIBUTING.md": {
+    "mtime": 1797454800.0537045,
+    "ast_hash": "73feae8bc158c689cfe7c14977ed61a5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\README.md": {
+    "mtime": 1797455029.8612664,
+    "ast_hash": "41668c544686812162ff23be77154847",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\SECURITY.md": {
+    "mtime": 1797454800.0577729,
+    "ast_hash": "1ae8a74d34be1394f69997fd19b2ed28",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\.github\\dependabot.yml": {
+    "mtime": 1797454556.8991618,
+    "ast_hash": "44b40bc4198d16d651862d0bb011acbd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\.github\\pull_request_template.md": {
+    "mtime": 1797454556.9001715,
+    "ast_hash": "aee4318297d1b783cc2fcf9f6c5cb44c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\.github\\workflows\\ci.yml": {
+    "mtime": 1797454556.901157,
+    "ast_hash": "57d90ba78d7be79449e3f40dbc07e2d3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\.github\\workflows\\codeql.yml": {
+    "mtime": 1797454556.9021575,
+    "ast_hash": "356a13245fd9d0f20aa98893801af9de",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\.github\\workflows\\release.yml": {
+    "mtime": 1797454556.9021575,
+    "ast_hash": "c4340012d7355f90983ec23b3cdd24ef",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\.github\\workflows\\scorecard.yml": {
+    "mtime": 1797454556.9031596,
+    "ast_hash": "1bca07360a3fa871c5629de53509e0f4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\MONOREPO.md": {
+    "mtime": 1797454557.1086104,
+    "ast_hash": "19e10f62f53be202188270b89e659bd5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\README.md": {
+    "mtime": 1797454557.1098273,
+    "ast_hash": "119f9390af8de36b86e04b0984ff2e93",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\windows\\README.md": {
+    "mtime": 1797454557.2187057,
+    "ast_hash": "5f3d28ca134e480d2dfaf32f04abe027",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\404.html": {
+    "mtime": 1797454557.2390275,
+    "ast_hash": "1f7c0e70487f549a8772eb490249b346",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\dee8404ce0aee35aaf893b67ccdd3dc5.txt": {
+    "mtime": 1797454557.2499807,
+    "ast_hash": "91fba200faad0205b487d1f45f8b801c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\index.html": {
+    "mtime": 1797454557.2529783,
+    "ast_hash": "07dabf0a10ae121bc7bff276fbcfa436",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\llms.txt": {
+    "mtime": 1797454557.2539814,
+    "ast_hash": "f1bd14175fe6c45e892f1477847c5e41",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\robots.txt": {
+    "mtime": 1797454557.258978,
+    "ast_hash": "ecbc33467b6c591f8e623b6cace9927f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\best-openai-skydive-alternatives\\index.html": {
+    "mtime": 1797454557.2499807,
+    "ast_hash": "14f263958ebff548c6c0515ea99d48e3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\freefall-vs-openai-skydive\\index.html": {
+    "mtime": 1797454557.2509754,
+    "ast_hash": "1b504ca50d3bf4ca1e71914b9fd8c8a5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\freefall-vs-opensky\\index.html": {
+    "mtime": 1797454557.2519753,
+    "ast_hash": "8caf1334d560f11d3c6c29a29c689ca5",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\openai-skydive-alternative-france-eu\\index.html": {
+    "mtime": 1797454557.2559776,
+    "ast_hash": "9e360aae12b3471b78bc28f3ad299e53",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\openai-skydive-alternative-linux\\index.html": {
+    "mtime": 1797454557.2569768,
+    "ast_hash": "97fe9b96e82d848e22f8541ec2fcc662",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\openai-skydive-alternative-windows\\index.html": {
+    "mtime": 1797454557.257975,
+    "ast_hash": "a8ee4a5fe2674e3f58736db24263bdb3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\release-notes\\v0.2.0.md": {
+    "mtime": 1797454557.258978,
+    "ast_hash": "88260db47194a69700bac113b13d1e6e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\what-leaves-your-computer\\index.html": {
+    "mtime": 1797454557.2622638,
+    "ast_hash": "4a098724820efdb43b711e8674131873",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\protocol\\README.md": {
+    "mtime": 1797454557.263414,
+    "ast_hash": "d27d11259dc4467b7f2cb6c35fd083ae",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\brain-lock-windows.txt": {
+    "mtime": 1797454557.2684183,
+    "ast_hash": "eb61578c698b80b154bd7de1e7769552",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\brain-lock.txt": {
+    "mtime": 1797454557.2694178,
+    "ast_hash": "b253f4fa364c7082f50e9383db0a4a74",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\scripts\\ci\\requirements-tools.txt": {
+    "mtime": 1797454557.275629,
+    "ast_hash": "d57c6c6e6d48eb0e29b153c6974af386",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-app-confirm-light.png": {
+    "mtime": 1797454557.057838,
+    "ast_hash": "d151432856273763138cf01780574c04",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-app-onboarding-light.png": {
+    "mtime": 1797454557.0598485,
+    "ast_hash": "575c3eec0cc9574859197ff4e6cb48b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-app-popover-dark.png": {
+    "mtime": 1797454557.0613368,
+    "ast_hash": "7d11948f0f566d2b8f6a72d5972f3d8e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-app-popover-light.png": {
+    "mtime": 1797454557.062345,
+    "ast_hash": "05fd68419bb1001b209f42dc3eb282fc",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-app-states-dark.png": {
+    "mtime": 1797454557.065344,
+    "ast_hash": "c9585827a32175d6d92cb3c65d0d1a03",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-feature-compare.png": {
+    "mtime": 1797454557.0675523,
+    "ast_hash": "4fdf416fb1fa62dde1499b671781e4d0",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-feature-how-it-works.png": {
+    "mtime": 1797454557.069546,
+    "ast_hash": "428d8c35945f49782917afd82e0330cd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-feature-modes.png": {
+    "mtime": 1797454557.0725477,
+    "ast_hash": "cac5b3a5b7cc9b7a91aa06bde521744b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-hook-talk-small.gif": {
+    "mtime": 1797454557.0777547,
+    "ast_hash": "5cb1d3050704ab53a4c831096b18d22f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-logo-dark.png": {
+    "mtime": 1797454557.0787525,
+    "ast_hash": "ad7a19090b3938d195b4f07e258992bd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-logo-light.png": {
+    "mtime": 1797454557.080456,
+    "ast_hash": "ab48d10a4b3ca5d5d10d7c63a9f5ac2c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-readme-hero-dark.png": {
+    "mtime": 1797454557.0845027,
+    "ast_hash": "27643b171dc58927484547ea84b789b6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\freefall-readme-hero-light.png": {
+    "mtime": 1797454557.0887227,
+    "ast_hash": "e5b90c68eef245af12f3a9d0c75ec761",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\sponsors\\looot-banner-dark.png": {
+    "mtime": 1797454557.091718,
+    "ast_hash": "5f65c0c2ea2e5709d167d3a019dd18e7",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\assets\\sponsors\\looot-banner-light.png": {
+    "mtime": 1797454557.0945718,
+    "ast_hash": "c0191ad0f7a1a1b842a3cd2d2b482ebb",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\core\\fixtures\\frame.jpg": {
+    "mtime": 1797454557.1775825,
+    "ast_hash": "7f8226e09503580ff36faa7851cee24b",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\clients\\linux\\packaging\\freefall.svg": {
+    "mtime": 1797454557.1956518,
+    "ast_hash": "8b32292510bdd491912da1c07e17ef2e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\favicon.svg": {
+    "mtime": 1797454557.2509754,
+    "ast_hash": "87e4b9fd468ea7614e4415529a99e282",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\og.png": {
+    "mtime": 1797454557.25498,
+    "ast_hash": "f78a08e8d337460631783b49f72808db",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\assets\\freefall-hook-talk-small.gif": {
+    "mtime": 1797454557.2445388,
+    "ast_hash": "5cb1d3050704ab53a4c831096b18d22f",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\assets\\freefall-logo-dark.png": {
+    "mtime": 1797454557.2455401,
+    "ast_hash": "ad7a19090b3938d195b4f07e258992bd",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\docs\\assets\\freefall-logo-light.png": {
+    "mtime": 1797454557.2475345,
+    "ast_hash": "ab48d10a4b3ca5d5d10d7c63a9f5ac2c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\ar_open_type.wav": {
+    "mtime": 1797454557.3571532,
+    "ast_hash": "2f24a0da735a3e5b083460c5d93b2dd3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\ar_stop.wav": {
+    "mtime": 1797454557.3581533,
+    "ast_hash": "3aa8430287ab02c7b310f36b4bc63bd9",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\cough.wav": {
+    "mtime": 1797454557.359155,
+    "ast_hash": "0a0767ab629ae50c270e23e0077b52f1",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\en_fast.wav": {
+    "mtime": 1797454557.359155,
+    "ast_hash": "c657617595381427881dfec08088be4e",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\en_open_type.wav": {
+    "mtime": 1797454557.361154,
+    "ast_hash": "7fdb6dca7e09cd1bda298d9e5ebc2d71",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\en_stop.wav": {
+    "mtime": 1797454557.361154,
+    "ast_hash": "f50e68676a34b8b5afaf23f5b0388006",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\fr_open_type.wav": {
+    "mtime": 1797454557.3621552,
+    "ast_hash": "794ddb36de94ce3f1c29fb56fe99ca11",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\fr_stop.wav": {
+    "mtime": 1797454557.3631544,
+    "ast_hash": "7456924262e754c33730b3afbab53720",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice\\silence.wav": {
+    "mtime": 1797454557.3631544,
+    "ast_hash": "04e8b2f29db9458b773148f4f8665a7c",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\answer.wav": {
+    "mtime": 1797454557.3508976,
+    "ast_hash": "06b297b00c66802f636d0701b0b128c3",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\click.wav": {
+    "mtime": 1797454557.3518975,
+    "ast_hash": "38c18f079376f179434986b7f20c06e6",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\find.wav": {
+    "mtime": 1797454557.352898,
+    "ast_hash": "17a453c0edd082a13e0a804449bfa4f2",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\pause.wav": {
+    "mtime": 1797454557.3538997,
+    "ast_hash": "c6f9dd850bd8ccdeb1ddea9011f2fe61",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\scroll.wav": {
+    "mtime": 1797454557.354898,
+    "ast_hash": "de41e3841407c37efac94c00bffbf327",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\search.wav": {
+    "mtime": 1797454557.354898,
+    "ast_hash": "e33a810cfa523a2dd189050608568ba4",
+    "semantic_hash": ""
+  },
+  "C:\\mine\\F\\Projects\\started\\contributions\\freefall\\tests\\fixtures\\voice-bench\\trailing.wav": {
+    "mtime": 1797454557.356154,
+    "ast_hash": "98e81b4b75eb7669d63521225ad1746a",
+    "semantic_hash": ""
+  }
+}

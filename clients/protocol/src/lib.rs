@@ -138,18 +138,19 @@ impl Mode {
     }
 }
 
-/// `platform` in session.create: which keyboard the planner writes for
-/// (ctrl shortcuts on Windows and Linux, cmd on macOS).
-pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+/// `platform` in session.create: which keyboard or touch model the planner writes for
+/// (ctrl shortcuts on Windows and Linux, cmd on macOS, touch on Android).
+pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "android"];
 
 /// The platform a client binary declares, from its name: "freefall-windows/…"
-/// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
-/// the brain assumes macOS.
+/// is windows, "freefall-linux/…" linux, "freefall-android/…" android. Other
+/// names (tests) declare none and the brain assumes macOS.
 pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
         "freefall-windows" => Some("windows"),
         "freefall-linux" => Some("linux"),
+        "freefall-android" => Some("android"),
         _ => None,
     }
 }
@@ -479,9 +480,11 @@ mod tests {
     fn platform_comes_from_the_client_binary() {
         assert_eq!(platform_of("freefall-windows/0.1"), Some("windows"));
         assert_eq!(platform_of("freefall-linux/0.1"), Some("linux"));
+        assert_eq!(platform_of("freefall-android/0.1"), Some("android"));
         assert_eq!(platform_of("freefall-test/0.1"), None);
         assert_eq!(platform_of("freefall-windows-evil/0.1"), None);
         assert!(PLATFORMS.contains(&"windows"));
+        assert!(PLATFORMS.contains(&"android"));
     }
 
     #[test]

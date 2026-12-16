@@ -48,10 +48,13 @@ pub mod pw;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
+use std::io::{self, IsTerminal, Write};
+use std::process::Command;
+
 use freefall_client_core::backend::Backends;
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{ConfirmRequest, Mode};
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::session::UserMonitor;
 
@@ -70,8 +73,13 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let drive_note = if a.mode == Mode::Drive {
+        " Drive mode is active: Freefall controls your mouse and keyboard; move the mouse or press any key to take over."
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{drive_note} \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -110,6 +118,35 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
     }
 }
 
+/// Interactive confirmation for risky actions: zenity -> kdialog -> TTY y/N -> deny.
+pub fn confirm_prompt(req: &ConfirmRequest) -> bool {
+    let body = format!("Allow Freefall to perform this action?\n\n{}", req.summary);
+    if let Ok(status) = Command::new("zenity")
+        .args([
+            "--question",
+            "--title=Freefall Confirmation",
+            "--default-cancel",
+            &format!("--text={body}"),
+        ])
+        .status()
+    {
+        return status.success();
+    }
+    if let Ok(status) = Command::new("kdialog")
+        .args(["--warningyesno", &body, "--title", "Freefall Confirmation"])
+        .status()
+    {
+        return status.success();
+    }
+    if !io::stdin().is_terminal() {
+        return false;
+    }
+    eprint!("Confirm action ({}) [y/N]: ", req.summary);
+    let _ = io::stderr().flush();
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).is_ok() && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let real = real_backends(a.mode, a.private.as_deref())?;
@@ -118,6 +155,7 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        confirm: Some(Box::new(confirm_prompt)),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
