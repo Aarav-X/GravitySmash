@@ -1267,11 +1267,14 @@ class Session:
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
+            # A speech model the brain runs itself does too, with that switch
+            # off: name the model then (#1237).
+            why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on"
             await self.emit(
                 "live.state",
                 on=False,
                 provider=spec,
-                error="Voice stays on this Mac is on: Live mode would stream your voice to its model",
+                error=f"{why}: Live mode would stream your voice to its model",
             )
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None

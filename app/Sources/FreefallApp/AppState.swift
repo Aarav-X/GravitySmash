@@ -912,7 +912,7 @@ final class AppState: ObservableObject {
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
             wantsLive = false
-            overlay.model.showError("Voice stays on this Mac: Live is off")
+            notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
             return
         }
         // The Live model's company must be in what the user accepted; if it
