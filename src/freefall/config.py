@@ -437,6 +437,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if cfg.max_edge < 1:
+        raise ConfigError("max_edge must be at least 1 (check FREEFALL_MAX_EDGE or the config file)")
     return cfg
 
 
