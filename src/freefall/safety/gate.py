@@ -390,8 +390,8 @@ CLOSE_REASON = "quits or closes"
 
 # Possessive: \x41 has one reading (bash takes up to 2 hex or 3 octal
 # digits), so an unclosed $'... never tries every split (it was exponential).
-_ANSI_C = re.compile(r"\$'((?:[\w./-]|\\x[0-9a-fA-F]{1,2}+|\\[0-7]{1,3}+)*+)'")
-_ANSI_C_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})")
+_ANSI_C = re.compile(r"\$'((?:[\w./-]|\\x[0-9a-fA-F]{1,2}+|\\u[0-9a-fA-F]{1,4}+|\\U[0-9a-fA-F]{1,8}+|\\[0-7]{1,3}+)*+)'")
+_ANSI_C_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})|\\u([0-9a-fA-F]{1,4})|\\U([0-9a-fA-F]{1,8})|\\([0-7]{1,3})")
 
 
 _ANSI_C_KEEP = re.compile(r"[\w./-]")
@@ -403,7 +403,13 @@ def _ansi_c_char(m: re.Match) -> str:
     decoded character inside the word, so it never splits the line the deny
     check reads, and the word stays one word. A NUL stays NUL here:
     _ansi_c_body cuts the string there."""
-    ch = chr(int(m.group(1), 16) if m.group(1) else int(m.group(2), 8))
+    if m.group(1) or m.group(2) or m.group(3):
+        code = int(m.group(1) or m.group(2) or m.group(3), 16)
+        if code > 0x10FFFF:
+            return "_"
+    else:
+        code = int(m.group(4), 8)
+    ch = chr(code)
     return ch if ch == "\0" or _ANSI_C_KEEP.fullmatch(ch) else "_"
 
 

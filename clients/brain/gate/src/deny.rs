@@ -135,10 +135,10 @@ fn normalizer() -> &'static Normalizer {
         ifs: Regex::new(r"\$\{IFS\}|\$IFS").unwrap(),
         continuation: Regex::new(r"\\\r?\n").unwrap(),
         ansi_c: Regex::new(&format!(
-            r"\$'((?:[{WORD}./\-]|\\x[0-9a-fA-F]{{1,2}}|\\[0-7]{{1,3}})*)'"
+            r"\$'((?:[{WORD}./\-]|\\x[0-9a-fA-F]{{1,2}}|\\u[0-9a-fA-F]{{1,4}}|\\U[0-9a-fA-F]{{1,8}}|\\[0-7]{{1,3}})*)'"
         ))
         .unwrap(),
-        ansi_c_escape: Regex::new(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})").unwrap(),
+        ansi_c_escape: Regex::new(r"\\x([0-9a-fA-F]{1,2})|\\u([0-9a-fA-F]{1,4})|\\U([0-9a-fA-F]{1,8})|\\([0-7]{1,3})").unwrap(),
         // Python: _ANSI_C_KEEP.fullmatch(ch) with [\w./-].
         ansi_c_keep: Regex::new(&format!(r"\A[{WORD}./\-]\z")).unwrap(),
         // Python: (/[cCkK]\s*+")\^ (cmd /c "^del x": cmd strips the quotes,
@@ -167,9 +167,12 @@ pub fn normalize_for_deny(text: &str) -> String {
         let body = n
             .ansi_c_escape
             .replace_all(&c[1], |e: &Captures| {
-                let code = match e.get(1) {
-                    Some(hex) => u32::from_str_radix(hex.as_str(), 16),
-                    None => u32::from_str_radix(&e[2], 8),
+                let code = match (e.get(1), e.get(2), e.get(3), e.get(4)) {
+                    (Some(hex), _, _, _) | (_, Some(hex), _, _) | (_, _, Some(hex), _) => {
+                        u32::from_str_radix(hex.as_str(), 16)
+                    }
+                    (_, _, _, Some(oct)) => u32::from_str_radix(oct.as_str(), 8),
+                    _ => Ok(0),
                 };
                 // At most 0o777: always a valid char. Anything but a word
                 // character, ".", "/" or "-" ($'\x0a', $'\x3b') is "_", as
