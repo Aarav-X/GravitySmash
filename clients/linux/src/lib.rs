@@ -327,12 +327,17 @@ mod linux {
                     },
                 },
             },
-            DisplayServer::Wayland => match portal_dbus::Portal::connect().and_then(|p| p.reachable().map(|()| p)) {
+            // Register comes first on the connection, as in an acting run.
+            DisplayServer::Wayland => match portal_dbus::Portal::connect()
+                .map(|p| (app_id_accepted(&p), p))
+                .and_then(|(app_id, p)| p.reachable().map(|()| (app_id, p)))
+            {
                 Err(err) => all_fail(format!("can not reach the desktop portal: {err}")),
-                Ok(p) => {
+                Ok((app_id, p)) => {
                     let version = |iface: &str| p.property_u32(&format!("org.freedesktop.portal.{iface}"), "version");
                     let lacks = |iface: &str| format!("the desktop portal has no {iface} interface");
-                    let capture = match version("ScreenCast") {
+                    let sc_version = version("ScreenCast");
+                    let capture = match sc_version {
                         None => Err(lacks("ScreenCast")),
                         Some(_) if !cfg!(feature = "pipewire") => {
                             Err("this build has no PipeWire support; rebuild with --features pipewire".into())
@@ -344,13 +349,17 @@ mod linux {
                         server,
                         private_capture: match (&capture, sources) {
                             (Err(why), _) => Err(why.clone()),
+                            // Before v3 the portal does not say which source was picked.
+                            (Ok(_), _) if sc_version < Some(3) => {
+                                Err("Private mode needs ScreenCast portal v3 or later".into())
+                            }
                             (Ok(_), Some(s)) if s & portal::SOURCE_WINDOW != 0 => Ok("ScreenCast window source".into()),
                             (Ok(_), _) => Err("the ScreenCast portal offers no window source".into()),
                         },
                         capture,
                         stop: match version("GlobalShortcuts") {
                             None => Err(lacks("GlobalShortcuts")),
-                            Some(v) => app_id_accepted(&p).map(|()| {
+                            Some(v) => app_id.map(|()| {
                                 format!(
                                     "GlobalShortcuts portal v{v} (an acting run binds the stop shortcut, and asks for one press when the desktop does not report its keys)"
                                 )

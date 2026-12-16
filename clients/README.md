@@ -46,7 +46,7 @@ freefall-linux --check
 capture, a stop shortcut, the AT-SPI bus, drive input) and which modes run,
 with the reason for each one that does not. It only asks: no picker, no
 stream, no shortcut binding. On Wayland it also checks that the portal
-accepts the app id `freefall`.
+accepts the app id (`ai.freefall.app`, or `FREEFALL_APP_ID`).
 
 | Part | X11 | Wayland |
 |---|---|---|
