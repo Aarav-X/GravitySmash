@@ -66,8 +66,12 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
 
 
 def test_apps_and_features_lists_it_with_links_and_no_modify():
-    props = {p.get("Id"): p.get("Value") for p in wxs().find(f"{W}Package").findall(f"{W}Property")}
-    assert props["ARPNOMODIFY"] == "1"
+    pkg = wxs().find(f"{W}Package")
+    props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
+    # WixUI_Minimal sets ARPNOMODIFY=1 itself. A second one here is a duplicate
+    # symbol and stops the MSI build (WIX0091).
+    assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
+    assert "ARPNOMODIFY" not in props
     assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
     assert props["ARPHELPLINK"].startswith("https://github.com/")
 
