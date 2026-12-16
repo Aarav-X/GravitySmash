@@ -233,6 +233,19 @@ def test_negotiation_and_recording_validation(monkeypatch):
     asyncio.run(run())
 
 
+def test_dictation_with_routines_enabled_stays_out_of_tasks(monkeypatch):
+    async def run():
+        async with connected(monkeypatch, "open notes", capabilities=["routines", "dictation"]) as (ws, _):
+            (created,) = ws.events("session.created")
+            assert created["routines"] is True and created["dictation"] is True
+            await ws.dictate()
+            (batch,) = ws.events("computer.commands")
+            assert batch["cmds"][0]["line"] == 'type "Open notes"'
+            assert not ws.events("task.updated") and not ws.s.acted
+
+    asyncio.run(run())
+
+
 def test_stop_discards_even_a_late_transcript(monkeypatch):
     async def run():
         async with connected(monkeypatch, "one new line two") as (ws, transcribe):
@@ -269,6 +282,24 @@ def test_stop_cancels_pending_confirmation(monkeypatch):
             await ws.escape()
             assert s.job.done() and not s.pending and not ws.events("computer.commands")
             assert not ws.events("task.updated")
+
+    asyncio.run(run())
+
+
+def test_focus_can_change_while_the_working_label_is_sent(monkeypatch):
+    async def run():
+        async with connected(monkeypatch) as (ws, _):
+            label = ws.s.label
+
+            async def change_focus(state, *args, **kwargs):
+                await label(state, *args, **kwargs)
+                if state == "Working":
+                    ws.s.state["ax_focus"] = {"role": "AXSecureTextField"}
+
+            monkeypatch.setattr(ws.s, "label", change_focus)
+            await ws.dictate()
+            assert not ws.events("computer.commands")
+            assert ws.events("error")[-1]["dictation_id"] == ID
 
     asyncio.run(run())
 
