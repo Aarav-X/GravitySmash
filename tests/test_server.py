@@ -644,3 +644,23 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_dispatch_report_skips_when_cmd_id_missing():
+    from types import SimpleNamespace
+    from freefall.server.dispatch import SessionBrain
+
+    emitted = []
+
+    class FakeExecutor:
+        class FakeSession:
+            async def emit(self, event, **kwargs):
+                emitted.append((event, kwargs))
+
+        s = FakeSession()
+
+    ds = SessionBrain.__new__(SessionBrain)
+    ds.executor = FakeExecutor()
+    timing = SimpleNamespace(extra={}, clocks=lambda: {})
+    asyncio.run(ds.report(timing))
+    assert emitted == []
