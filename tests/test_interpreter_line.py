@@ -34,3 +34,18 @@ def test_a_brain_python_folder_without_the_msi_launcher_is_not_called_bundled(tm
 def test_a_venv_and_a_plain_python_keep_their_names(tmp_path):
     assert _line(tmp_path / "venv", tmp_path / "base").endswith(f", venv {tmp_path / 'venv'})")
     assert _line(tmp_path / "base").endswith(", not bundled)")
+
+
+def test_a_venv_made_from_the_msi_python_layout_stays_a_venv(tmp_path):
+    """The MSI case needs prefix == base_prefix: a venv keeps its own name."""
+    py = tmp_path / "Freefall" / "brain" / "python"
+    py.mkdir(parents=True)
+    (tmp_path / "Freefall" / "freefall-brain.cmd").write_text("@echo off\n")
+    assert _line(py, tmp_path / "base").endswith(f", venv {py})")
+
+
+def test_a_folder_named_like_the_launcher_does_not_count(tmp_path):
+    py = tmp_path / "Freefall" / "brain" / "python"
+    py.mkdir(parents=True)
+    (tmp_path / "Freefall" / "freefall-brain.cmd").mkdir()
+    assert _line(py).endswith(", not bundled)")
