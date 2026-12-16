@@ -36,7 +36,7 @@ _DO_WORDS = (
 )
 _DO = rf"(?:\s+(?:{_DO_WORDS}))?"
 # Optional "open" verb: thira (திற), or the English loanword with pannu.
-_OPEN = r"(?:\s+(?:thira|thiravu|thirangal|திற|திறங்க|திறக்கவும்|open(?:\s+pannu(?:nga)?)?))?"
+_OPEN = rf"(?:\s+(?:thira|thiravu|thirangal|திற|திறங்க|திறக்கவும்|open(?:\s+(?:{_DO_WORDS}))?))?"
 _GO = r"\s*(?:po|poo|pongal|ponga|போ|போங்க|போங்கள்)"
 
 _SCROLL_W = r"(?:scroll|scrol|ஸ்க்ரோல்|ஸ்கிரோல்|ஸ்க்ரால்|ஸ்கிரால்)"
@@ -72,7 +72,7 @@ _NOT_A_NAME = frozenset(
 )
 
 # "Chrome-la" (in Chrome), "Chrome-ku" (to Chrome): a place, not the app to open.
-_CASE_SUFFIX = re.compile(r"[-'’](?:la|le|il|ku|kku|oda|ode|um|ah)$")
+_CASE_SUFFIX = re.compile(r"[-'’](?:la|le|il|ku|kku|oda|ode|um|ah|ல|லே|இல்|ல்|கு|க்கு|ஓட|ஓடு)$")
 
 # (English template instant.match understands, Tamil/Tanglish pattern).
 # Templates take the pattern's named groups: n (a count), name, keys, text.
@@ -99,11 +99,14 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     ("again", r"marupadiyum|marubadiyum|thirumbavum|மறுபடியும்|திரும்பவும்"),
     ("a little more", r"(?:innum|inum|இன்னும்)\s+(?:konjam|கொஞ்சம்)"),
     # Browser shortcuts (browser only, as in English).
-    ("go back", rf"(?:pinnadi|pinnaadi|pinnal|பின்னாடி|பின்னால்|பின்னே){_GO}|back\s+(?:po|poo|ponga)"),
-    ("go forward", rf"(?:munnadi|munnaadi|munnal|முன்னாடி|முன்னால்|முன்னே){_GO}|forward\s+(?:po|poo|ponga)"),
+    ("go back", rf"(?:pinnadi|pinnaadi|pinnal|பின்னாடி|பின்னால்|பின்னே){_GO}|back{_GO}"),
+    ("go forward", rf"(?:munnadi|munnaadi|munnal|முன்னாடி|முன்னால்|முன்னே){_GO}|forward{_GO}"),
     ("reload", rf"(?:reload|refresh|ரீலோட்|ரிஃப்ரெஷ்|ரெஃப்ரெஷ்){_DO}"),
     ("new tab", rf"(?:pudhu|puthu|pudu|புது|புதிய)\s+{_TAB_W}{_OPEN}"),
-    ("find on this page", r"(?:indha|intha|இந்த)\s+(?:page\s*(?:la|le|il)|பக்கத்தில்|பேஜ்ல|பேஜில்)\s+(?:thedu|theadu|தேடு)"),
+    (
+        "find on this page",
+        r"(?:indha|intha|இந்த)\s+(?:page[-\s]?(?:la|le|il|ல|லே|இல்)|பக்கத்தில்|பேஜ்ல|பேஜில்)\s+(?:thedu|theadu|தேடு)",
+    ),
     # Global.
     ("undo", rf"(?:undo|அன்டூ|அண்டூ){_DO}|செயல்தவிர்"),
     ("next tab", rf"(?:adutha|aduththa|அடுத்த)\s+{_TAB_W}(?:ku\s+po|க்கு\s+போ)?"),
@@ -118,7 +121,7 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     # "-a"/"-ai" ("Chrome-a thira"), then open/thira.
     (
         "open {name}",
-        r"(?P<name>[a-z0-9][a-z0-9 .&+~/-]{0,40}?)(?:[-'’](?:a|aa|ah|ai|ya|va))?\s+"
+        r"(?P<name>[a-z0-9][a-z0-9 .&+~/-]{0,40}?)(?:[-'’](?:a|aa|ah|ai|ya|va|ஐ|ய|அ|ஆ|வ|யை|வை))?\s+"
         r"(?:open(?:\s+(?:pannu|pannunga|panu|பண்ணு|பண்ணுங்க|செய்))?|thira|thiravu|thiranga|thirangal|திற|திறங்க|திறக்கவும்)",
     ),
     # Press: a key chord the English grammar's key parser must accept.

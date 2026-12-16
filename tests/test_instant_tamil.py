@@ -236,3 +236,55 @@ def test_every_new_line_gets_the_gate_verdict_a_model_line_gets(monkeypatch, pla
         for line in mine:
             mine_v = asyncio.run(gate.check(parse_line(line, width=640, height=400))).action
             assert mine_v != "deny", line
+
+
+# Speech-to-text "code-mix" output (for example Sarvam's codemix mode, #1012):
+# Tamil words in Tamil script, English loanwords in Latin letters.
+CODEMIX = [
+    ("கீழே scroll பண்ணு", "scroll down"),
+    ("மேலே scroll பண்ணுங்க", "scroll up"),
+    ("3 தடவை கீழே scroll பண்ணு", "scroll down 3"),
+    ("ரெண்டு page கீழே", "scroll down 2 pages"),
+    ("அரை page மேலே", "scroll up half a page"),
+    ("கொஞ்சம் கீழே scroll பண்ணு", "scroll down a little"),
+    ("அடுத்த page", "next page"),
+    ("அடுத்த tab", "next tab"),
+    ("முந்தைய tab", "previous tab"),
+    ("புது tab", "new tab"),
+    ("புது tab open பண்ணு", "new tab"),
+    ("back போ", "go back"),
+    ("forward போங்க", "go forward"),
+    ("reload பண்ணு", "reload"),
+    ("இந்த page-ல தேடு", "find on this page"),
+    ("இந்த pageல தேடு", "find on this page"),
+    ("undo பண்ணு", "undo"),
+    ("zoom in பண்ணு", "zoom in"),
+    ("இங்க click பண்ணு", "click"),
+    ("double click பண்ணு", "double click"),
+    ("right click பண்ணு", "right click"),
+    ("chrome open பண்ணு", "open chrome"),
+    ("Chrome-ஐ open பண்ணு", "open Chrome"),
+    ("Safari-ய திற", "open Safari"),
+    ("enter press பண்ணு", "press enter"),
+    ("escape key அழுத்து", "press escape"),
+    ('"vanakkam" னு type பண்ணு', 'type "vanakkam"'),
+]
+
+
+@pytest.mark.parametrize("tamil,english", CODEMIX)
+def test_codemix_speech_to_text_output_gives_the_english_intent(tamil, english):
+    assert instant_ta.to_english(tamil) == english
+    want = instant.match(english, platform="macos", app=CHROME)
+    assert want is not None, english
+    assert instant.match(tamil, platform="macos", app=CHROME) == want
+
+
+@pytest.mark.parametrize("text", ["Chrome-ல open பண்ணு", "mail-க்கு open பண்ணு", "கீழே scroll பண்ணி mail open பண்ணு"])
+def test_codemix_places_and_multi_step_requests_go_to_the_model(text):
+    assert instant.match(text, platform="macos", app=CHROME) is None
+
+
+def test_codemix_repeat_phrases_keep_the_repeat_window():
+    last = (10.0, 0, 360)
+    assert instant.match("மறுபடியும்", last_scroll=last, now=12.0) == instant.Intent("repeat", dx=0, dy=360)
+    assert instant.match("இன்னும் கொஞ்சம்", last_scroll=last, now=12.0) == instant.Intent("repeat", dx=0, dy=360, scale=0.5)
