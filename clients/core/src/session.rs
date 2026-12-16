@@ -54,7 +54,11 @@ impl OwnerProof {
         if presented.len() != self.brain.len() || presented.len() != 64 {
             return false;
         }
-        presented.bytes().zip(self.brain.bytes()).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
+        presented
+            .bytes()
+            .zip(self.brain.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
     }
 }
 

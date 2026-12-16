@@ -319,7 +319,7 @@ pub fn brain_launch(
         return Some((installed, serve(vec!["-I".into(), "-B".into()])));
     }
     let python = PathBuf::from(env("FREEFALL_PYTHON").filter(|p| !p.trim().is_empty())?);
-    exists(&python).then(|| (python, serve(vec!["-B".into()])))
+    exists(&python).then(|| (python, serve(vec!["-I".into(), "-B".into()])))
 }
 
 /// The environment variable a model's key goes in, as the brain reads it
@@ -416,7 +416,7 @@ mod tests {
         let dev = |k: &str| (k == "FREEFALL_PYTHON").then(|| r"C:\src\freefall\.venv\Scripts\python.exe".to_string());
         let (py, args) = brain_launch(exe, "openai:x", &dev, &|p| !p.starts_with(r"C:\Program Files")).unwrap();
         assert_eq!(py, Path::new(r"C:\src\freefall\.venv\Scripts\python.exe"));
-        assert_eq!(args[0], "-B");
+        assert_eq!(&args[..2], ["-I", "-B"], "explicit runtimes are isolated too");
         assert!(
             brain_launch(exe, "x", &none, &|_| false).is_none(),
             "nothing found: say so, start nothing"

@@ -4,10 +4,10 @@
 //! thread owns the brain session; the window thread only draws and asks.
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -195,15 +195,26 @@ impl Brain {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|_| "cannot prepare owner proof")?;
         if let Some(mut input) = helper.stdin.take() {
-            input.write_all(self.token.as_bytes()).map_err(|_| "owner proof input failed")?;
+            input
+                .write_all(self.token.as_bytes())
+                .map_err(|_| "owner proof input failed")?;
         }
         let output = helper.wait_with_output().map_err(|_| "owner proof failed")?;
         let text = String::from_utf8(output.stdout).map_err(|_| "invalid owner proof")?;
         let fields: Vec<&str> = text.lines().collect();
-        if !output.status.success() || fields.len() != 3 || !fields.iter().all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        if !output.status.success()
+            || fields.len() != 3
+            || !fields
+                .iter()
+                .all(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             return Err("invalid owner proof".into());
         }
-        Ok(OwnerProof { nonce: fields[0].into(), app: fields[1].into(), brain: fields[2].into() })
+        Ok(OwnerProof {
+            nonce: fields[0].into(),
+            app: fields[1].into(),
+            brain: fields[2].into(),
+        })
     }
 
     fn exited(&mut self) -> bool {
@@ -252,9 +263,15 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
         .ok_or("No brain found. Install Freefall with the MSI, or set FREEFALL_PYTHON to a Python with the brain.")?;
     ui(ToUi::Status("Starting the brain".into()));
     use std::os::windows::process::CommandExt;
-    let entropy = Command::new(&python).args(["-I", "-B", "-c", "import secrets; print(secrets.token_hex(32))"])
-        .creation_flags(0x0800_0000).output().map_err(|_| "cannot create owner token")?;
-    let token = String::from_utf8(entropy.stdout).map_err(|_| "invalid owner token")?.trim().to_string();
+    let entropy = Command::new(&python)
+        .args(["-I", "-B", "-c", "import secrets; print(secrets.token_hex(32))"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|_| "cannot create owner token")?;
+    let token = String::from_utf8(entropy.stdout)
+        .map_err(|_| "invalid owner token")?
+        .trim()
+        .to_string();
     if !entropy.status.success() || token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("cannot create owner token".into());
     }
@@ -279,7 +296,12 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>,
             return Err(format!("brain: {e}"));
         }
     };
-    let mut brain = Brain { child, job, python, token };
+    let mut brain = Brain {
+        child,
+        job,
+        python,
+        token,
+    };
     use std::os::windows::io::AsRawHandle;
     // SAFETY: the child's process handle, alive while `brain.child` is. The
     // launcher's own children start after this and join the job too.
