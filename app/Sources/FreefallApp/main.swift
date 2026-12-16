@@ -219,6 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         state.session?.close()
+        HistoryStore.shared.flush()
         state.brain.stop()  // only stops a brain this app started
     }
 
