@@ -4,6 +4,9 @@ import FreefallCore
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
+    /// The secret of the brain the app started (BrainProof). Nil: a brain the
+    /// user runs, which cannot prove anything.
+    public var brainProofSecret: String?
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
     public var driveConsent = false
@@ -180,7 +183,7 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
-        connection = BrainConnection(url: config.brainURL)
+        connection = BrainConnection(url: config.brainURL, proofSecret: config.brainProofSecret)
         history = FrameHistory(staleMs: config.staleMs)
         let browser: () -> URL? = { [weak self] in
             guard let self, let target = self.config.targetApp else { return nil }

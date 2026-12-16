@@ -1551,8 +1551,15 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import proof, serve
 
+    app_secret = None
+    if os.environ.get(proof.ENV_FLAG) == "1":
+        try:
+            app_secret = proof.read_secret(sys.stdin.buffer)  # before exit_with_app reads the rest
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
@@ -1584,7 +1591,7 @@ def cmd_serve(args):
         flush=True,
     )
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, app_secret=app_secret))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

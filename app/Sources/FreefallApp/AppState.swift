@@ -610,7 +610,7 @@ final class AppState: ObservableObject {
             return
         }
         status = .connecting
-        guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
+        guard autoStartBrain, let endpoint = BrainLaunch.localEndpoint(url.absoluteString) else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
             openSession(at: url)
             return
@@ -623,18 +623,23 @@ final class AppState: ObservableObject {
             switch outcome {
             case .started:
                 self.brainNote = nil
-                self.openSession(at: url)
+                self.openSession(at: url, proofSecret: self.brain.proofSecret)
             case .alreadyRunning:
-                self.brainNote = self.brain.running ? nil : self.externalBrainNote
-                self.openSession(at: url)
+                // Any local program can take the port. It would get the screen
+                // and could act with no confirmation, so never connect to it.
+                self.brainDidNotStart(BrainLaunch.foreignBrainMessage(port: endpoint.port))
             case .failed(let why):
-                self.brainNote = why
-                self.status = .unreachable(why)
-                self.failPending(why)
-                self.endLiveWithoutSession()
-                if self.reconnectAttempt > 0 { self.recover(after: why) }  // a retry that failed: the next one
+                self.brainDidNotStart(why)
             }
         }
+    }
+
+    private func brainDidNotStart(_ why: String) {
+        brainNote = why
+        status = .unreachable(why)
+        failPending(why)
+        endLiveWithoutSession()
+        if reconnectAttempt > 0 { recover(after: why) }  // a retry that failed: the next one
     }
 
     /// Starts the brain we own (or finds one running), then calls `done` on
@@ -698,10 +703,13 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openSession(at url: URL) {
+    /// `proofSecret`: set for the brain the app started, which must prove it
+    /// is that brain before anything is sent.
+    func openSession(at url: URL, proofSecret: String? = nil) {
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
+        cfg.brainProofSecret = proofSecret
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode

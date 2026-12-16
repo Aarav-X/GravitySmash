@@ -11,7 +11,10 @@ import FreefallCore
 /// (its stdin closes), so a crash never leaves a brain with stale keys behind.
 public final class BrainProcess {
     public enum Outcome: Equatable {
-        case alreadyRunning  // someone else's brain answered; we use it as is
+        /// Something we did not start has the port (or the brain is remote).
+        /// The app connects to it only when the user turned off starting the
+        /// brain automatically.
+        case alreadyRunning
         case started
         case failed(String)  // plain words for the UI
     }
@@ -22,6 +25,9 @@ public final class BrainProcess {
     /// The command of the brain this object started last (nil before the first start).
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
+    /// What the brain this object started must prove it holds (BrainProof);
+    /// new for every start, nil when no brain of ours runs.
+    public private(set) var proofSecret: String?
     private var stdinPipe: Pipe?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
@@ -133,12 +139,17 @@ public final class BrainProcess {
         }
         let pipe = Pipe()  // we keep the write end; it closes when this app exits
         p.standardInput = pipe
+        // Written before the child starts (it fits in the pipe's buffer), so a
+        // child that dies at once can never leave us writing to a closed pipe.
+        let secret = BrainProof.random()
+        pipe.fileHandleForWriting.write(Data((secret + "\n").utf8))
         do {
             try p.run()
         } catch {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        proofSecret = secret
         spec = providerSpec
         args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
@@ -177,6 +188,7 @@ public final class BrainProcess {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
+        proofSecret = nil
         spec = nil
         args = []
         keysPrint = nil

@@ -156,6 +156,56 @@ import Testing
         b.stop()
     }
 
+    /// Connects and waits for the open or the close, whichever comes first.
+    func connect(_ c: BrainConnection) -> (opened: Bool, closed: String?) {
+        let lock = NSLock()
+        var opened = false
+        var why: String?
+        c.onOpen = { lock.withLock { opened = true } }
+        c.onClose = { w in lock.withLock { why = w } }
+        c.connect()
+        let deadline = Date().addingTimeInterval(10)
+        while lock.withLock({ !opened && why == nil }), Date() < deadline {
+            if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        return lock.withLock { (opened, why) }
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func onlyTheBrainWeStartedGetsASession() throws {
+        let b = repoBrain("proof")
+        defer { b.stop() }
+        let port = freePort()
+        #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started, "log: \(b.logTail())")
+        let secret = try #require(b.proofSecret)
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/session"))
+
+        let ours = BrainConnection(url: url, proofSecret: secret)
+        let good = connect(ours)
+        #expect(good.opened && good.closed == nil)
+        ours.close()
+
+        // A program on the port that does not hold the secret. The upgrade
+        // itself succeeds, and still nothing is sent and no session opens.
+        let other = BrainConnection(url: url, proofSecret: BrainProof.random())
+        other.send(Envelope(type: EventType.sessionCreate, ts: 0, data: [:]))  // before the open
+        let bad = connect(other)
+        #expect(!bad.opened && bad.closed == BrainLaunch.unprovenBrainMessage)
+        other.send(Envelope(type: EventType.sessionCreate, ts: 0, data: [:]))
+        other.send(media: MediaFrame(kind: .jpeg, ts: 0, seq: 1, payload: Data([1])))
+        #expect(other.sentEvents == 0 && other.sentFrames == 0 && !other.isOpen)
+
+        // A client with no secret (a brain the user runs) connects as before.
+        let plain = BrainConnection(url: url)
+        #expect(connect(plain).opened)
+        plain.close()
+
+        // Never in the log or in ps-visible arguments, and gone with the brain.
+        let pid = try #require(b.process?.processIdentifier)
+        #expect(!b.logTail().contains(secret) && !arguments(of: pid).joined(separator: " ").contains(secret))
+        b.stop()
+        #expect(b.proofSecret == nil)
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {
         let b = repoBrain("restart")
         let port = freePort()

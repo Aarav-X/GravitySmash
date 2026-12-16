@@ -90,6 +90,7 @@ public enum BrainLaunch {
         for (k, v) in given { env[k] = v }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
+        env[BrainProof.environmentFlag] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env
     }
@@ -115,6 +116,17 @@ public enum BrainLaunch {
         }
         return note
     }
+
+    /// The app expected to start the brain itself, but the port was taken.
+    public static func foreignBrainMessage(port: Int) -> String {
+        "Another program is using port \(port), so Freefall sent it nothing. Quit it and try again. "
+            + "If it is a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
+    }
+
+    /// The program on the port could not prove it is the brain the app started.
+    public static let unprovenBrainMessage =
+        "The program on the brain port is not the brain Freefall started, so Freefall sent it nothing. "
+            + "Quit and reopen Freefall. If you build from source, run make app again."
 
     /// Scrub key values and common token shapes from text shown in the UI.
     public static func redact(_ text: String, secrets: [String]) -> String {

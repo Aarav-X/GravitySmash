@@ -21,6 +21,7 @@ from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
 from .dispatch import DryRunOnly, MissingKey
+from .proof import responder
 from .session import Session
 
 
@@ -180,10 +181,19 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, app_secret=None):
+    """`app_secret`: what Freefall.app gave the brain it started (see proof.py)."""
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        process_response=responder(app_secret),
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
