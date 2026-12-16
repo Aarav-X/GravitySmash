@@ -23,7 +23,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
-from test_routines import app
+from test_routines import App, app
 from test_server import ack, client, send, until
 
 import base64
@@ -347,6 +347,32 @@ def test_failed_planner_start_keeps_the_previous_mode_and_history():
                 await s.start("review itinerary", mode="dry-run", decider="unknown")
             assert s.mode == "background"
             assert s.history == [("look up train times", "found a train", False)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["review itinerary", "scroll down"])
+def test_failed_task_id_allocation_keeps_mode_and_history(tmp_path, text):
+    def unavailable():
+        raise PermissionError("cannot allocate task id")
+
+    async def run():
+        s = App(tmp_path).session
+        try:
+            s.modes.add("guide")
+            s.memory = "Use English."
+            prior = s.tasks.add("look up train times")
+            s.tasks.done(prior.id)
+            s.remember(prior, "found a train")
+            s.draw_notes = ["Drawing paused"]
+            s.tasks.next_id = unavailable
+            with pytest.raises(PermissionError, match="cannot allocate task id"):
+                await s.call("run_task", text=text, mode="guide")
+            assert s.mode == "dry-run"
+            assert s.history == [("look up train times", "found a train", False)]
+            assert s.draw_notes == ["Drawing paused"]
+        finally:
+            await s.close()
 
     asyncio.run(run())
 

@@ -1010,15 +1010,15 @@ class Session:
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
             raise DryRunOnly()
-        # The planner needs the requested mode, but setup can still fail.
-        previous = self.mode, self._history
+        # The planner needs the requested mode and consumes pending draw notes.
+        previous = self.mode, self._history, self.draw_notes
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         except Exception:
-            self._mode, self._history = previous
+            self._mode, self._history, self.draw_notes = previous
             raise
-        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1154,8 +1154,8 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
-        self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
+        self.mode = mode or self.mode
         if user:
             self.user_tasks.add(t.id)
         if self.telemetry:
