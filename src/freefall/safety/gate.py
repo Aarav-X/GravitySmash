@@ -184,11 +184,53 @@ _REMOTE_SCRIPT = (
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
     rf"|{_INTERP_RUNS}"
 )
-DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
+_SIMPLE_DENY = r"rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+_TAIL_DENY = r"\bdiskutil\s+erase|csrutil\s+disable"
+_DENY_PATTERN = re.compile(
+    rf"({_SIMPLE_DENY}{_REMOTE_SCRIPT}|{_TAIL_DENY})",
     re.I | re.M,
 )
+# Every remote-script alternative contains curl or wget. Avoid asking that
+# large backtracking branch to search text that cannot contain either fetcher;
+# this matters for typed text, where the check runs on every line.
+_DENY_SIMPLE = re.compile(rf"({_SIMPLE_DENY}{_TAIL_DENY})", re.I | re.M)
+_FETCH_WORD = re.compile(_FETCH, re.I)
+# A remote-script match also needs one of these shell/interpreter markers.
+# This is deliberately a conservative lexical filter: a false positive only
+# uses the full regex, while a false negative would be a safety bug.
+_REMOTE_HINT = re.compile(
+    rf"(?:{_SHELL}|{_INTERP}|{_PS})(?!/)|\b(?:eval|source)\b|\$\{{?SHELL\b|[?*]|"
+    r"(?:^|\s)\.(?=\s)|\$\(|<\(|=\(|`",
+    re.I,
+)
+
+
+class _FastDenyPattern:
+    """Expose the compiled deny pattern while skipping an impossible branch."""
+
+    def __init__(self, full: re.Pattern[str], simple: re.Pattern[str]) -> None:
+        self._full = full
+        self._simple = simple
+
+    @property
+    def pattern(self) -> str:
+        return self._full.pattern
+
+    def search(self, string: str, pos: int = 0, endpos: int | None = None) -> re.Match[str] | None:
+        end = len(string) if endpos is None else endpos
+        if _FETCH_WORD.search(string):
+            has_glob_class = "[" in string and "]" in string
+            has_remote_hint = _REMOTE_HINT.search(string) or has_glob_class
+            pattern = self._full if has_remote_hint else self._simple
+        else:
+            pattern = self._simple
+        return pattern.search(string, pos, end)
+
+    def __getattr__(self, name: str):
+        return getattr(self._full, name)
+
+
+DENY_TEXT = _FastDenyPattern(_DENY_PATTERN, _DENY_SIMPLE)
 # Match command positions (including shell wrappers and pipelines) instead
 # of blocking ordinary prose such as "please format the report". The path
 # before the command is anything up to its last \ or /, except whitespace,
