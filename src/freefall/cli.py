@@ -1575,15 +1575,26 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def _serve_message(text: str, *, error: bool = False) -> None:
+    stream = sys.stderr if error else sys.stdout
+    try:
+        print(text, file=stream, flush=True)
+    except UnicodeEncodeError:
+        # A redirected Windows log may not be able to represent the Python path.
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        safe = text.encode(encoding, errors="backslashreplace").decode(encoding)
+        print(safe, file=stream, flush=True)
+
+
 def cmd_serve(args):
     from .server import serve
 
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
-    print(interpreter_line(), flush=True)
+    _serve_message(interpreter_line())
     for note in serve_notes(cfg):
-        print(f"note: {note}", flush=True)
+        _serve_message(f"note: {note}")
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
     from .audio import local_speech
@@ -1596,17 +1607,15 @@ def cmd_serve(args):
         from .point import PointerError, pointer_url
 
         try:
-            print(
+            _serve_message(
                 f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                "(used only by clients with a target app)",
-                flush=True,
+                "(used only by clients with a target app)"
             )
         except PointerError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            _serve_message(f"error: {exc}", error=True)
             return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
+    _serve_message(
+        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})"
     )
     try:
         asyncio.run(serve(args.host, args.port, cfg))
@@ -1614,10 +1623,10 @@ def cmd_serve(args):
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
-            print(
+            _serve_message(
                 f"error: port {args.port} is already in use. Another brain may be running "
                 f"(check with: {check}), or pass --port.",
-                file=sys.stderr,
+                error=True,
             )
             return 2
         raise
