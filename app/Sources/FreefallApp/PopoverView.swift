@@ -7,6 +7,8 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
+    var maximumHeight: CGFloat?
+    @ViewState private var activityHeight: CGFloat = 0
     @FocusState var askFocused: Bool
 
     var body: some View {
@@ -30,6 +32,28 @@ struct PopoverView: View {
                 updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
             }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+            if maximumHeight != nil {
+                // Give AppKit the natural height until we run out of screen.
+                // Only the task list and answers scroll, keeping the controls in reach.
+                ScrollView {
+                    activity.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { activityHeight = $0 }
+                }
+                .frame(idealHeight: activityHeight, maxHeight: activityHeight)
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                activity  // Unconstrained preview and --shot rendering.
+            }
+            Divider().overlay(P.hairline)
+            footer.padding(.horizontal, 14).padding(.vertical, 9)
+        }
+        .frame(width: 360)
+        .frame(maxHeight: maximumHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
+    }
+
+    private var activity: some View {
+        VStack(spacing: 0) {
             if let a = state.answer {
                 Divider().overlay(P.hairline)
                 answerCard(a).padding(14)
@@ -40,11 +64,7 @@ struct PopoverView: View {
             }
             Divider().overlay(P.hairline)
             recent.padding(14)
-            Divider().overlay(P.hairline)
-            footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(width: 360)
-        .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
     }
 
     var statusText: (String, Color) {

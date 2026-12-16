@@ -82,8 +82,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         popover.behavior = .transient
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
 
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
@@ -128,12 +126,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// on screen and clear of the notch, else a floating window (CommandBox).
     func openCommandBox() {
         NSApp.activate(ignoringOtherApps: true)
-        if commandBoxPresentation == .popover, let b = statusItem?.button {
-            commandPanel?.close()
-            if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        showCommandBox()
+    }
+
+    // A click can also arrive from an icon with an off-screen window. Apply
+    // the same anchor check as the shortcut, without activating on a click.
+    func showCommandBox() {
+        guard !popover.isShown else { return }
+        guard commandBoxPresentation == .popover, let b = statusItem?.button,
+              let screen = b.window?.screen else {
+            showCommandPanel()
             return
         }
-        showCommandPanel()
+        commandPanel?.close()
+        popover.contentViewController = NSHostingController(rootView: commandView(on: screen))
+        popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
+    }
+
+    func commandView(on screen: NSScreen) -> PopoverView {
+        // Allow for popover chrome or the panel's title bar and 12 pt top gap.
+        PopoverView(state: state, openSettings: { [weak self] in self?.show("settings") },
+                    openHistory: { [weak self] in self?.show("history") },
+                    maximumHeight: max(0, screen.visibleFrame.height - 48))
     }
 
     /// macOS acts on this shortcut itself: an input-source shortcut
@@ -153,13 +167,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func showCommandPanel() {
         popover.performClose(nil)
-        if let p = commandPanel {
+        if let p = commandPanel, p.isVisible {
             p.makeKeyAndOrderFront(nil)
             return
         }
-        let host = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") },
-            openHistory: { [weak self] in self?.show("history") }).background(P.surface))
+        guard let screen = NSScreen.main else { return }
+        let host = NSHostingController(rootView: commandView(on: screen).background(P.surface))
         let p = NSPanel(contentViewController: host)
         p.styleMask = [.titled, .closable, .fullSizeContentView]
         p.title = "Freefall"
@@ -170,9 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
-        if let screen = NSScreen.main {
-            p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
-        }
+        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
         commandPanel = p
         p.makeKeyAndOrderFront(nil)
     }
@@ -252,7 +263,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else if let p = commandPanel, p.isVisible {
+            p.close()
+        } else {
+            showCommandBox()
+        }
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.
