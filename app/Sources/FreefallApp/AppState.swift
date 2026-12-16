@@ -96,6 +96,16 @@ enum TaskBook {
         if let j = tasks[i].steps.firstIndex(where: { $0.id == step.id }) { tasks[i].steps[j] = step } else { tasks[i].steps.append(step) }
     }
 
+    /// A line the safety gate blocked never reaches the client as a command,
+    /// so commandDone never records it (#928). The finished safety event
+    /// carries the line and the reason: record it as a failed step.
+    static func recordBlocked(_ event: SafetyEvent, session: String?, in tasks: inout [TaskRecord]) {
+        guard event.outcome == "block", let line = event.line, !line.isEmpty else { return }
+        let reason = event.reason ?? "Blocked for safety"
+        record(Step(id: event.cmd_id, line: line, text: "Blocked: \(reason)", status: .failed, ok: false),
+               session: session, in: &tasks)
+    }
+
     /// The step a clock report belongs to: command ids restart with each
     /// brain session, so only this session's records are searched.
     static func stepIndex(cmd: String, session: String?, in tasks: [TaskRecord]) -> (Int, Int)? {
@@ -791,6 +801,11 @@ final class AppState: ObservableObject {
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)
             if n.full != n.short { self?.showProblem(n.full) }
+        }
+        s.events.safety = { [weak self] event, finished in
+            guard finished, let self else { return }
+            TaskBook.recordBlocked(event, session: brainSession, in: &tasks)
+            HistoryStore.save(tasks, session: brainSession)
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }

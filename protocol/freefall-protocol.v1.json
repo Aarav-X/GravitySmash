@@ -426,6 +426,8 @@
         "risk": {"type": ["number", "null"]},
         "outcome": {"enum": ["allow", "confirm", "block"]},
         "reason": {"type": ["string", "null"]},
+        "line": {"description": "Only on `computer.safety.finished`: the line the gate decided on, so a blocked line can be recorded in History even though it never reaches the client as a command.",
+                 "type": "string"},
         "target": {"description": "Only on `computer.safety.started` for a line that acts at a point: where it will act, in pixels of frame `frame_seq`, so the overlay can fly there while the gate decides. Feedback only: nothing is posted until `computer.commands` brings the line, and a blocked line never comes.",
                    "type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
@@ -433,7 +435,8 @@
         "withdrawn": {"description": "Only on a second `computer.safety.finished` for a line that sent a `target` but was not sent after all (blocked, declined, stale target, repeat guard, stopped): the overlay goes back from that target.",
                       "type": "boolean"}
       },
-      "examples": [{"cmd_id": "0001", "risk": 0.1, "outcome": "allow", "reason": "low risk"},
+      "examples": [{"cmd_id": "0001", "risk": 0.1, "outcome": "allow", "reason": "low risk", "line": "click 10 10"},
+                   {"cmd_id": "0003", "outcome": "block", "reason": "the focused element is unknown (not confirmed)", "line": "press return"},
                    {"cmd_id": "0002", "target": {"x": 734, "y": 144, "display": 1}, "frame_seq": 18},
                    {"cmd_id": "0002", "withdrawn": true}]
     },

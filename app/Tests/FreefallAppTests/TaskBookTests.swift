@@ -96,3 +96,21 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@Test func aBlockedLineIsRecordedAsAFailedStep() throws {
+    // #928: a gate-blocked line never reaches the client, so only the
+    // finished safety event can put it in History.
+    var tasks: [TaskRecord] = []
+    TaskBook.update(TaskUpdated(taskID: "1", state: "active", title: "search"), session: "s_a", mode: "background", in: &tasks)
+    let json = #"{"cmd_id":"c_000000000013","outcome":"block","reason":"the focused element is unknown (not confirmed)","line":"press return"}"#
+    let event = try JSONDecoder().decode(SafetyEvent.self, from: Data(json.utf8))
+    TaskBook.recordBlocked(event, session: "s_a", in: &tasks)
+    #expect(tasks[0].steps.count == 1)
+    #expect(tasks[0].steps[0].line == "press return")
+    #expect(tasks[0].steps[0].status == .failed && tasks[0].steps[0].ok == false)
+    #expect(tasks[0].steps[0].text.contains("the focused element is unknown"))
+    // An allowed line records nothing here: commandDone owns it.
+    let allowed = try JSONDecoder().decode(SafetyEvent.self, from: Data(#"{"cmd_id":"c_2","outcome":"allow","line":"click 1 2"}"#.utf8))
+    TaskBook.recordBlocked(allowed, session: "s_a", in: &tasks)
+    #expect(tasks[0].steps.count == 1)
+}
