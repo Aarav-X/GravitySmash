@@ -17,47 +17,62 @@ class _AttrParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.refs: list[str] = []
+        self.ids: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         for key, value in attrs:
             if key in {"href", "src"} and value:
                 self.refs.append(value)
+            elif key in {"id", "name"} and value:
+                self.ids.add(value)
 
 
 def _resolve_local(source: Path, raw_url: str) -> bool:
-    """Return True if raw_url resolves to an existing file or directory index under docs/."""
+    """Return True if raw_url resolves to an existing file/index (and anchor) under docs/."""
     url = raw_url.strip()
-    if not url or url.startswith(("#", "mailto:", "tel:", "data:", "javascript:")):
+    if not url or url.startswith(("mailto:", "tel:", "data:", "javascript:")):
         return True
 
-    if url.startswith(SITE_PREFIX):
-        rel = url[len(SITE_PREFIX) :]
-        base_dir = DOCS
-    elif "://" in url or url.startswith("//"):
-        return True
+    if url.startswith("#"):
+        target_file = source
+        fragment = url[1:]
     else:
-        parsed = urlparse(url)
-        rel = parsed.path
-        if rel.startswith("/freefall/"):
-            rel = rel[len("/freefall") :]
-        base_dir = DOCS if rel.startswith("/") else source.parent
+        if url.startswith(SITE_PREFIX):
+            rel = url[len(SITE_PREFIX) :]
+            base_dir = DOCS
+        elif "://" in url or url.startswith("//"):
+            return True
+        else:
+            parsed = urlparse(url)
+            rel = parsed.path
+            if rel.startswith("/freefall/"):
+                rel = rel[len("/freefall") :]
+            base_dir = DOCS if rel.startswith("/") else source.parent
 
-    rel = rel.split("#", 1)[0].split("?", 1)[0]
-    if not rel or rel == "/":
-        return (DOCS / "index.html").is_file()
+        rel, _, fragment = rel.partition("#")
+        rel = rel.split("?", 1)[0]
+        if not rel or rel == "/":
+            target = DOCS / "index.html"
+        else:
+            target = (base_dir / rel.lstrip("/")) if rel.startswith("/") else (base_dir / rel)
+        target = target.resolve()
+        try:
+            target.relative_to(DOCS.resolve())
+        except ValueError:
+            return False
 
-    target = (base_dir / rel.lstrip("/")) if rel.startswith("/") else (base_dir / rel)
-    target = target.resolve()
-    try:
-        target.relative_to(DOCS.resolve())
-    except ValueError:
-        return False
+        if target.is_file():
+            target_file = target
+        elif target.is_dir() and (target / "index.html").is_file():
+            target_file = target / "index.html"
+        else:
+            return False
 
-    if target.is_file():
-        return True
-    if target.is_dir() and (target / "index.html").is_file():
-        return True
-    return False
+    if fragment and target_file.suffix == ".html":
+        parser = _AttrParser()
+        parser.feed(target_file.read_text(encoding="utf-8"))
+        return fragment in parser.ids
+    return True
 
 
 def test_local_docs_links_resolve():
@@ -85,3 +100,9 @@ def test_local_docs_links_resolve():
                 broken.append((str(llms.relative_to(ROOT)), match))
 
     assert not broken, f"Broken local documentation links: {broken}"
+
+
+def test_missing_fragment_anchor_is_reported():
+    index = DOCS / "index.html"
+    assert not _resolve_local(index, "#nonexistent-heading")
+    assert not _resolve_local(index, "index.html#nonexistent-heading")
