@@ -102,6 +102,29 @@ def test_capture_start_messages_fit_the_overlay() -> None:
             assert len(table[message]) <= 40
 
 
+def test_client_overlay_errors_use_localized_text() -> None:
+    source = (localize.RESOURCES.parent / "Sources/FreefallClient/ClientSession.swift").read_text(encoding="utf-8")
+    # A raw literal bypasses the lookup coverage test above.
+    assert not re.findall(r'\.showError\(\s*"([^"]+)"', source)
+    messages = (
+        "Another program answered as the brain",
+        "Allow Accessibility to share the screen",
+        "Screen paused: a password field",
+    )
+    for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
+        for message in messages:
+            assert len(table[message]) <= 40
+
+
+def test_capture_permission_notice_matches_the_system_setting() -> None:
+    # The event keeps its English identifier. Only the answer card translates it.
+    source = (localize.RESOURCES.parent / "Sources/FreefallClient/Capture.swift").read_text(encoding="utf-8")
+    match = re.search(r'\bneedsAccessibility\s*=\s*"([^"]+)"', source)
+    assert match
+    for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
+        assert table["Accessibility"] in table[match[1]]
+
+
 def test_onboarding_keeps_progress_counts_and_voiceover_states() -> None:
     tables = localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings")
     assert tables["en"]["manualSetup.open"] == "Open"
@@ -129,6 +152,7 @@ def test_port_is_a_string_in_every_language() -> None:
     key = "Port %@ is taken by another program. Quit it, or change the brain URL in Settings."
     for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
         assert localize.arguments(table[key]) == (0, [(1, "@")])
+        assert localize.arguments(table["port %@"]) == (0, [(1, "@")])
 
 
 def test_shipped_tables_round_trip(tmp_path: Path) -> None:

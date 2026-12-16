@@ -1217,6 +1217,24 @@
         }
       }
     },
+    "Allow Accessibility to share the screen" : {
+      "comment" : "Safety review: Keep the overlay message within 40 characters.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请允许使用“辅助功能”以共享屏幕"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請允許「輔助使用」以共享螢幕"
+          }
+        }
+      }
+    },
     "Allow Drive mode" : {
       "comment" : "Safety review: Keep the original permission, scope and conditions.",
       "extractionState" : "manual",
@@ -1373,6 +1391,60 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "另一個 AI 代理程式正在操作電腦"
+          }
+        }
+      }
+    },
+    "Another program answered as the brain" : {
+      "comment" : "Safety review: Keep the overlay message within 40 characters.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他程序响应了发给后端服务的请求"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他程式回應了傳給後端服務的要求"
+          }
+        }
+      }
+    },
+    "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it." : {
+      "comment" : "Safety review: The program did not prove its identity. Nothing was sent to it.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一个程序在后端服务的端口上响应，但无法证明它是 Freefall 启动的后端服务。Freefall 没有向它发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一個程式在後端服務的連接埠上回應，但無法證明它是 Freefall 啟動的後端服務。Freefall 未向它傳送任何內容。"
+          }
+        }
+      }
+    },
+    "Another program is using %@, so Freefall did not connect to it. Quit that program, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain." : {
+      "comment" : "Safety review: No connection was made. Only suggest disabling auto-start for a user-started brain.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他程序正在使用%@，因此 Freefall 未连接到该程序。请退出该程序。如果要使用自己启动的后端服务，请在“设置”>“后端服务”中关闭“自动启动后端服务”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他程式正在使用%@，因此 Freefall 未連線至該程式。請結束該程式。如果要使用自行啟動的後端服務，請在「設定」>「後端服務」中關閉「自動啟動後端服務」。"
           }
         }
       }
@@ -4305,6 +4377,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Freefall 與後端服務的連線已中斷%@。正在自動重新連線（第 %lld 次，共 %lld 次）。恢復連線前不會執行任何操作。"
+          }
+        }
+      }
+    },
+    "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility." : {
+      "comment" : "Safety review: No screen frames are sent until Accessibility is allowed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 需要“辅助功能”权限来遮挡密码输入框。请在“系统设置”>“隐私与安全性”>“辅助功能”中允许 Freefall 访问。获得权限前，Freefall 不会发送屏幕画面。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 需要「輔助使用」權限來遮蔽密碼欄位。請在「系統設定」>「隱私權與安全性」>「輔助使用」中允許 Freefall 取用。取得權限前，Freefall 不會傳送螢幕畫面。"
           }
         }
       }
@@ -8877,6 +8967,24 @@
         }
       }
     },
+    "Screen paused: a password field" : {
+      "comment" : "Safety review: Keep the overlay message within 40 characters.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为保护密码输入框，已暂停共享屏幕"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "為保護密碼欄位，已暫停共享螢幕"
+          }
+        }
+      }
+    },
     "Screenshot" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10207,6 +10315,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "示範模型一律以模擬執行或引導模式執行，只規劃步驟，不點按任何內容。"
+          }
+        }
+      }
+    },
+    "The brain Freefall started is not running, so Freefall did not connect. Retry, or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain." : {
+      "comment" : "Safety review: The app did not connect. Keep the retry and manual start options distinct.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 启动的后端服务未在运行，因此未建立连接。请重试。如果要使用自己启动的后端服务，请在“设置”>“后端服务”中关闭“自动启动后端服务”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 啟動的後端服務未在執行，因此未建立連線。請再試一次。如果要使用自行啟動的後端服務，請在「設定」>「後端服務」中關閉「自動啟動後端服務」。"
+          }
+        }
+      }
+    },
+    "The brain did not answer in time, so nothing was sent to it." : {
+      "comment" : "Safety review: The response timed out. Nothing was sent.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后端服务未及时响应。Freefall 没有向它发送任何内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "後端服務未及時回應。Freefall 未向它傳送任何內容。"
           }
         }
       }
@@ -12150,6 +12294,24 @@
         }
       }
     },
+    "port %@" : {
+      "comment" : "Port number. Keep the ASCII digits ungrouped.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口 %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接埠 %@"
+          }
+        }
+      }
+    },
     "search for Je" : {
       "comment" : "Synthetic example for a UI preview.",
       "extractionState" : "manual",
@@ -12268,6 +12430,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切換 App"
+          }
+        }
+      }
+    },
+    "the brain's port" : {
+      "comment" : "Used when the port number is unknown.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后端服务的端口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "後端服務的連接埠"
           }
         }
       }
