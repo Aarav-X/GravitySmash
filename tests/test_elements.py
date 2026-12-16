@@ -436,3 +436,28 @@ def test_windows_button_routing_before_dispatch():
     for line in ("click 90 11", "click 105 18 right", "click 105 18 x2", "double 105 18", "press #2"):
         original = parse_line(line, elements=t)
         assert windows_button_press(original, t) is original
+
+
+@pytest.mark.parametrize("platform,expected", [("windows", "press #2"), ("macos", "click 105 18")])
+def test_button_route_reaches_client_once(monkeypatch, platform, expected):
+    as_brain_host(monkeypatch, platform)
+    planner = FakeProvider(script=['click 105 18\ndone "searched"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake", platform=platform) as (ws, session):
+            await send(ws, "ax.elements", **payload(dict(SEARCH, role="button")))
+            await session.elements.wait_for(17, W, H, timeout=2)
+            await send(ws, "input.text.append", text="search for Jev")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == expected
+            if platform == "windows":
+                assert first["element"]["table"] == "t1"
+            await ws.send(frame(18, "red"))
+            await send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=True)])
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "searched"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=last["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
