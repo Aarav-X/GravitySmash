@@ -18,6 +18,8 @@ from typing import AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..decide.local import LocalDecider
+from ..instant import DEFAULT_NOTCHES, NOTCH_PX, Intent
 from .early import EarlyTranscriber
 from .stt import STT
 from .utterance import clean_transcript
@@ -32,6 +34,16 @@ INTENT_COMPLETE = dq.Question(
         "assistant could start acting now without waiting for the rest?"
     ),
 )
+
+
+def voice_scroll(text: str) -> Intent | None:
+    """Only one default-size scroll. Never build command lines from speech."""
+    words = text.casefold().rstrip(".!")
+    if words in ("scroll down", "прокрути вниз", "прокрутим вниз", "листай вниз"):
+        return Intent("scroll", dy=DEFAULT_NOTCHES * NOTCH_PX)
+    if words in ("scroll up", "прокрути вверх", "прокрутим вверх", "листай вверх"):
+        return Intent("scroll", dy=-DEFAULT_NOTCHES * NOTCH_PX)
+    return None
 
 
 @dataclass
@@ -88,10 +100,16 @@ class VoicePipeline:
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
+    # Only a stable, bounded scroll may fire before the final in this mode.
+    early_scroll: bool = False
+
     async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
         same call and return the smaller of the two probabilities, so we only
         act early once the request itself is already clear."""
+        # Exact imperatives are a complete local decision only in this opt-in mode.
+        if self.early_scroll and type(self.decider) is LocalDecider and voice_scroll(text):
+            return 1.0, 0.0
         if self.decider is None:
             return 1.0, 0.0
         questions = [dq.addressed_to_agent()]
@@ -101,8 +119,15 @@ class VoicePipeline:
         try:
             async with asyncio.timeout(5.0):
                 answers = await self.decider.decide(questions, text=text)
-            probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
+            # A missing completeness vote must not turn a single high score into permission.
+            expected = {q.name for q in questions}
+            probs = [a.probability for a in answers if a.kind == "predicate"]
+            valid = (
+                len(answers) == len(probs) == len(expected)
+                and {a.name for a in answers} == expected
+                and all(type(p) in (float, int) and 0 <= p <= 1 for p in probs)
+            )
+            return (min(probs) if valid else None), (time.perf_counter() - t0) * 1000
         except Exception:
             return None, (time.perf_counter() - t0) * 1000
 
@@ -122,23 +147,37 @@ class VoicePipeline:
         pending: asyncio.Task | None = None
         pending_fired = False
         accept_partials = False
+        previous = judged = None
         early: EarlyTranscriber | None = None
 
         async def partial(pcm: bytes, rate: int) -> None:
-            nonlocal pending_fired
+            nonlocal pending_fired, previous, judged
             t0 = time.perf_counter()
             try:
                 text = clean_transcript(await self.stt.transcribe(pcm, rate))
             except Exception:
+                previous = judged = None
                 return
             if not accept_partials:
                 return
             stt_ms = (time.perf_counter() - t0) * 1000
             ev = VoiceEvent("partial", text, time.monotonic() - start, stt_ms=stt_ms)
             self.events.append(ev)
-            if self._fired or len(text.split()) < self.min_words_for_intent:
+            candidate = voice_scroll(text) if self.early_scroll else None
+            stable = candidate is not None and candidate == previous
+            previous = candidate
+            if self._fired or text == judged:
+                return
+            judged = None
+            if self.early_scroll:
+                # A changed or incomplete prefix never falls through to early planning.
+                if not stable:
+                    return
+            elif len(text.split()) < self.min_words_for_intent:
                 return
             p, dms = await self._addressed(text, partial=True)
+            if p is not None:
+                judged = text
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
@@ -169,6 +208,7 @@ class VoicePipeline:
                 # Copy the utterance so far only when we can submit it.
                 partial_due = (
                     accept_partials
+                    and not self._fired
                     and (pending is None or pending.done())
                     and time.monotonic() - last_partial >= self.partial_every_s
                 )
@@ -180,6 +220,7 @@ class VoicePipeline:
                             # fan heard before the request is not taken for voice.
                             early = EarlyTranscriber(self.stt, rate, noise_db=vad.noise_db)
                         fed = True  # this chunk is the VAD's pre-roll, not the pause
+                        previous = judged = None
                         accept_partials = True
                         last_partial = time.monotonic()
                         self._fired = False
