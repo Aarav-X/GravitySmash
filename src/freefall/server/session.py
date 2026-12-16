@@ -844,9 +844,12 @@ class Session:
             if self.current:
                 self.tasks.note(detail, self.current)
 
+        # The fallback chain belongs to the brain's own provider. A caller that
+        # names another provider (checked by safety/egress.py) sends frames
+        # there and nowhere else: never redirect it to the configured fallback.
         fallbacks = (
             [spec for spec in cfg.fallback if not scripted(spec) or self.scripted_ok(self.mode)]
-            if model is None
+            if model is None and provider is None
             else ()
         )
         b = SessionBrain(
