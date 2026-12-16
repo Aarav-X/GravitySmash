@@ -63,6 +63,8 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// Explicit hands-free listening permission for voice barge-in.
+    public var handsFree = false
     public init() {}
 }
 
@@ -166,7 +168,16 @@ public final class ClientSession {
     var stateTimer: Timer?
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
-    public var speaker: SpeechEngine?
+    public var speaker: SpeechEngine? {
+        didSet { rebuildStreamer() }
+    }
+    /// Wraps `speaker`: splits `say` replies into sentences and tracks playback.
+    public private(set) var streamingSpeaker: StreamingSpeaker?
+    /// Voice barge-in + echo guard (never opens the mic itself).
+    public let bargeIn = BargeInDetector()
+    /// Full text of the reply currently streaming on screen, so each sentence
+    /// adds to the answer instead of replacing it.
+    private var sayReplyText = ""
 
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
@@ -202,7 +213,26 @@ public final class ClientSession {
         }
         executor.targetBrowser = browser
         simulation.targetBrowser = browser
+        bargeIn.handsFree = config.handsFree
+        bargeIn.onBargeIn = { [weak self] in
+            if Thread.isMainThread { self?.bargeInTriggered() }
+            else { DispatchQueue.main.async { self?.bargeInTriggered() } }
+        }
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
+    }
+
+    private func rebuildStreamer() {
+        guard let speaker else { streamingSpeaker = nil; return }
+        let wrapped = StreamingSpeaker(engine: speaker, clock: { [weak self] in self?.clock.now() ?? SpeechClock.now() })
+        wrapped.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+        wrapped.onPlaybackActivity = { [weak self] level, at in
+            if level > 0 {
+                self?.bargeIn.recordPlayback(level: level, at: at)
+            } else {
+                self?.bargeIn.setPlaybackActive(false, at: at)
+            }
+        }
+        streamingSpeaker = wrapped
     }
 
     /// Swap the voice (Settings > Voice changed): stops the old one first.
@@ -215,7 +245,50 @@ public final class ClientSession {
     }
 
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
-    public func stopSpeaking() { speaker?.stop() }
+    public func stopSpeaking() {
+        if let streamingSpeaker { streamingSpeaker.stop() } else { speaker?.stop() }
+    }
+
+    /// The next `say` starts a new reply on screen.
+    private func resetSayReply() { sayReplyText = "" }
+
+    private static func isWholeReply(_ text: String) -> Bool {
+        var splitter = SentenceSplitter()
+        return (splitter.feed(text) + splitter.flush()).count > 1
+    }
+
+    private func bargeInTriggered() {
+        stopSpeaking()
+    }
+
+    /// Listening is allowed only when push-to-talk/live opened the mic or the
+    /// explicit hands-free flag is on. Barge-in never opens it itself.
+    public var micAllowed: Bool {
+        get { bargeIn.micAllowed }
+        set { bargeIn.micAllowed = newValue }
+    }
+
+    public var handsFree: Bool {
+        get { bargeIn.handsFree }
+        set { bargeIn.handsFree = newValue }
+    }
+
+    public var isListeningAllowed: Bool { bargeIn.isListeningAllowed }
+
+    @discardableResult
+    public func processMicrophone(pcm: Data, at time: Double? = nil) -> Bool {
+        bargeIn.processMic(pcm: pcm, at: time)
+    }
+
+    @discardableResult
+    public func processMicrophone(samples: [Int16], at time: Double? = nil) -> Bool {
+        bargeIn.processMic(samples: samples, at: time)
+    }
+
+    @discardableResult
+    public func processMicrophone(level: Double, at time: Double? = nil) -> Bool {
+        bargeIn.processMicLevel(level, at: time)
+    }
 
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
@@ -416,6 +489,7 @@ public final class ClientSession {
     /// model task: the title may be model text, so it is never remembered.
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
+        resetSayReply()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
@@ -667,10 +741,12 @@ public final class ClientSession {
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
+                resetSayReply()
                 events.connected(c)
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
+                resetSayReply()  // a new phase starts a new reply
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
@@ -683,6 +759,7 @@ public final class ClientSession {
             }
         case EventType.commands:
             guard !takeoverPending else { return }  // old commands may still be in flight
+            resetSayReply()
             if let c = try? env.payload(CommandsEvent.self) {
                 // A command delivered again never runs twice; the brain
                 // already has (or will get) the first run's result.
@@ -695,6 +772,7 @@ public final class ClientSession {
                 pump()
             }
         case EventType.safetyStarted, EventType.safetyFinished:
+            resetSayReply()
             if let s = try? env.payload(SafetyEvent.self) {
                 if env.type == EventType.safetyStarted { preview(s) }
                 events.safety(s, env.type == EventType.safetyFinished)
@@ -705,6 +783,7 @@ public final class ClientSession {
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
+            resetSayReply()
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
@@ -712,6 +791,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                resetSayReply()
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
@@ -728,6 +808,7 @@ public final class ClientSession {
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
                 if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                resetSayReply()
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -740,6 +821,7 @@ public final class ClientSession {
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
+                resetSayReply()
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
@@ -801,10 +883,21 @@ public final class ClientSession {
     }
 
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
+    /// Streamed sentences build one growing answer on screen; the voice gets
+    /// each new sentence once, and a full non-streamed reply starts fresh.
     func say(_ text: String) {
-        overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
-        events.say(text)
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if Self.isWholeReply(t) {
+            sayReplyText = t
+        } else if sayReplyText.isEmpty {
+            sayReplyText = t
+        } else {
+            sayReplyText += " " + t
+        }
+        overlay?.model.say(sayReplyText)
+        if live == nil, !stopped { streamingSpeaker?.speak(t) }
+        events.say(t)
     }
 
     /// Where ink may land: the target app's windows (the process the capture
@@ -1119,11 +1212,13 @@ public final class ClientSession {
 
     public func userStop() {
         stopped = true
+        resetSayReply()
         halt(nack: .escape)
     }
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        resetSayReply()
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop

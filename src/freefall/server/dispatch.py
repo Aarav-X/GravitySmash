@@ -10,7 +10,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, Brain, split_sentences
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -241,8 +241,9 @@ class WireSink(Executor):
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
-        if cmd.verb == "say":
-            await s.emit("say", text=cmd.args["text"])
+        if cmd.verb == "say" and not getattr(cmd, "_say_streamed", False):
+            for sentence in split_sentences(cmd.args["text"]):
+                await s.emit("say", text=sentence)
         if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:

@@ -513,6 +513,131 @@ def test_inspect_overlay_and_say():
     asyncio.run(run())
 
 
+def test_direct_multi_sentence_say_is_split():
+    async def run():
+        async with client() as (ws, s):
+            said = []
+            result = asyncio.create_task(s.call("act", lines=['say "First one. Second one!"']))
+            async with asyncio.timeout(3):
+                while not result.done() or len(said) < 2:
+                    event = json.loads(await ws.recv())
+                    data = event["data"]
+                    if event["type"] == "say":
+                        said.append(data["text"])
+                    elif event["type"] == "computer.commands":
+                        for c in data["cmds"]:
+                            await ack(ws, c)
+            await result
+            assert said == ["First one.", "Second one!"]
+
+    asyncio.run(run())
+
+
+def test_streaming_say_emits_each_sentence_before_the_line_finishes(monkeypatch):
+    async def run():
+        gate = asyncio.Event()
+
+        class Planner(FakeProvider):
+            async def stream(self, *a, **kw):
+                yield 'say "First sentence. '
+                await gate.wait()
+                yield 'Second sentence."\n'
+                yield 'done "ok"\n'
+
+        monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+        async with client() as (ws, s):
+            said = []
+            await s.call("run_task", text="test")
+            async with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    data = event["data"]
+                    if event["type"] == "say":
+                        said.append(data["text"])
+                        if data["text"] == "First sentence.":
+                            gate.set()
+                    elif event["type"] == "computer.commands":
+                        for c in data["cmds"]:
+                            await ack(ws, c)
+                    elif event["type"] == "task.updated" and data["state"] in ("done", "stopped"):
+                        assert data["state"] == "done", data
+                        break
+            assert said == ["First sentence.", "Second sentence."]
+
+    asyncio.run(run())
+
+
+def test_streamed_say_waits_for_confirmation_and_is_dropped_when_denied(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    class Planner(FakeProvider):
+        async def stream(self, *a, **kw):
+            yield f'{DELETE}\nsay "Deleted the file."\n'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            said = []
+            await s.call("run_task", text="test")
+            async with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    data = event["data"]
+                    if event["type"] == "say":
+                        said.append(data["text"])
+                    elif event["type"] == "confirm.request":
+                        assert said == []  # nothing spoken before the confirmation
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                    elif event["type"] == "computer.commands":
+                        for c in data["cmds"]:
+                            await ack(ws, c)
+                    elif event["type"] == "task.updated" and data["state"] in ("done", "stopped"):
+                        break
+            assert said == []
+
+    asyncio.run(run())
+
+
+def test_streamed_say_waits_for_confirmation_and_speaks_after_approval(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    class Planner(FakeProvider):
+        async def stream(self, *a, **kw):
+            yield f'{DELETE}\nsay "Deleted the file."\n'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            said = []
+            press_acked = False
+            await s.call("run_task", text="test")
+            async with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    data = event["data"]
+                    if event["type"] == "say":
+                        assert press_acked
+                        said.append(data["text"])
+                        break
+                    elif event["type"] == "confirm.request":
+                        assert said == []
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    elif event["type"] == "computer.commands":
+                        for c in data["cmds"]:
+                            await ack(ws, c)
+                            if c["line"] == DELETE:
+                                press_acked = True
+            assert said == ["Deleted the file."]
+
+    asyncio.run(run())
+
+
 def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
     """The app checks the port with a bare connect-and-close; plain HTTP
     clients send Connection: close. Neither is worth a traceback in
