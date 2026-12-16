@@ -158,6 +158,10 @@ class EarlyTranscriber:
 
         None also when the early run failed: the caller then transcribes the
         whole recording, which reports any error the usual way."""
+        # feed() looks at whole windows only: what is left over in `_rest` was
+        # never examined, so sound in it is missing from the early transcript.
+        if self._rest and self._level(self._rest) != "quiet":
+            self._valid = False
         task, valid = self._task, self._valid
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
