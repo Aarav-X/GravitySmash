@@ -50,6 +50,8 @@ import Testing
         "ClockReport": { _ = try JSONDecoder().decode(ClockReport.self, from: $0) },
         "ErrorEvent": { _ = try JSONDecoder().decode(ErrorEvent.self, from: $0) },
         "LiveState": { _ = try JSONDecoder().decode(LiveState.self, from: $0) },
+        "WatchControl": { _ = try JSONDecoder().decode(WatchControl.self, from: $0) },
+        "WatchState": { _ = try JSONDecoder().decode(WatchState.self, from: $0) },
         "LiveTranscript": { _ = try JSONDecoder().decode(LiveTranscript.self, from: $0) },
         "LiveActivity": { _ = try JSONDecoder().decode(LiveActivity.self, from: $0) },
         "AXQuery": { _ = try JSONDecoder().decode(AXQuery.self, from: $0) },
@@ -91,6 +93,9 @@ import Testing
         let meta = FrameMeta(seq: 1, width: 2, height: 3, display: 1, scale: 2, changedRect: [], region: [0, 0, 1, 1], windows: 1,
                              captured: 0.5)
         #expect(try keys(meta).isSubset(of: known("FrameMeta")))
+        let watch = WatchControl(id: "w1", action: "start", question: "Done?", followUp: "Open it", ttl: 60)
+        #expect(try keys(watch) == known("WatchControl"))
+        #expect(try keys(WatchControl(id: "w1", action: "cancel")) == ["id", "action"])
         let el = AXElementInfo(role: "AXButton", title: "Go", x: 1, y: 2, w: 3, h: 4, n: 1, enabled: false,
                                help: "Go there", ancestor: "Toolbar", dialog: "Delete it?")
         #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true)).isSubset(of: known("AXElements")))

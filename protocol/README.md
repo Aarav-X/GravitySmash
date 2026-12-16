@@ -41,6 +41,26 @@ on one side and not here fails the tests.
 3. `make test-protocol`. A new optional field keeps v1; removing or renaming a
    field, or changing what a field means, needs v2 at a new path.
 
+## Opt-in screen watches
+
+A client with a visible capture indicator, a notification surface and a cancel
+button can advertise `watch`. Only offer it if `session.created` replies with
+`watch_checks_per_minute`. Show the configured decider and estimated
+`watch_usd_per_hour` at that rate before starting. If pricing is unavailable,
+show that and the check limit. The estimate excludes any later task.
+
+Use a new id for each user-initiated `watch.control` start. Keep the indicator
+visible from submission to a terminal `watch.state`. One watch holds the
+session's turn, checking only new changes in the existing capture scope.
+During a check or the rolling per-minute limit, only the latest change waits.
+Send cancel with the same id to end early. The default lifetime is 30 minutes,
+with a maximum of an hour. Stop, disconnect and expiry end the watch without
+resuming it. No change means no check.
+
+Notify once on `matched`. Only a separate, user-entered `follow_up` can
+start a normal task in the same session and mode. The decider receives only
+the question and one approved frame. Its response cannot supply task text.
+
 ## Rules every client keeps
 
 - Dry-run is the default mode: plan every event, post nothing.

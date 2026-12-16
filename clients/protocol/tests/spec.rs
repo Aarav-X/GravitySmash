@@ -173,6 +173,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<ClientState>(&s, "ClientState");
     check::<FrameMeta>(&s, "FrameMeta");
     check::<LiveStart>(&s, "LiveStart");
+    check::<WatchControl>(&s, "WatchControl");
     check::<AxElement>(&s, "AXElement");
     check::<AxElements>(&s, "AXElements");
     check::<AxResult>(&s, "AXResult");
@@ -191,8 +192,16 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<ClockReport>(&s, "ClockReport");
     check::<InkDraw>(&s, "InkDraw");
     check::<LiveState>(&s, "LiveState");
+    check::<WatchState>(&s, "WatchState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+}
+
+#[test]
+fn watch_requires_a_question_only_on_start() {
+    let kind = "watch.control";
+    assert!(ClientEvent::decode(kind, json!({"id":"w1","action":"start"})).is_err());
+    assert!(ClientEvent::decode(kind, json!({"id":"w1","action":"cancel","question":"done?"})).is_err());
 }
 
 #[test]

@@ -83,6 +83,28 @@ struct CompanionRecoveryTests {
         #expect(state.status == .unreachable("Drive requires Input Monitoring"))
     }
 
+    @Test func reconnectingDoesNotRearmAWatchOrAcceptALateMatch() throws {
+        let (state, _, _) = app()
+        state.scheduleReconnect = { _, _ in }  // control when the retry connects
+        var config = SessionConfig()
+        config.watchUI = true
+        let old = ClientSession(config: config)
+        state.session = old
+        state.wire(old)
+        old.events.connected(SessionCreated(session: "s1", decider: "fake", watch_checks_per_minute: 6, watch_usd_per_hour: 0))
+        let pending = state.screenWatch.start(question: "Done?", followUp: "Open it", minutes: 5)
+        let watch = try #require(pending)
+
+        old.events.disconnected("The network connection was lost.")
+        #expect(state.screenWatch.offer == nil && state.screenWatch.request == nil)
+        let back = session(state)
+        back.events.connected(SessionCreated(session: "s2"))
+        old.events.watchState(WatchState(id: watch.id, state: "matched", message: "Done."))
+        #expect(state.status == .connected && state.screenWatch.request == nil)
+        #expect(!state.screenWatch.matched && state.screenWatch.result == nil)
+        #expect(state.overlay.model.labelText == "Back online")
+    }
+
     @Test func aSessionClosedOnPurposeDoesNotRecover() {
         let (state, starts, _) = app()
         let old = session(state)

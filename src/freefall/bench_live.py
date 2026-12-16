@@ -41,6 +41,7 @@ from pathlib import Path
 
 from .audio.sources import resample
 from .config import Config
+from .decide.base import decision_cost
 
 # A person pauses between the two instructions; `say` needs the pause spelled out.
 REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
@@ -143,12 +144,6 @@ class CountingDecider:
         self.counter["calls"] += 1
         self.counter["images"] += len(kw.get("images") or ())
         return await self.inner.decide(questions, **kw)
-
-
-def decision_cost(counter: dict) -> float:
-    # Decisions API: $0.10 per 1M input tokens, output free. ~300 text tokens
-    # per call plus ~1,600 per 1280 px screenshot (OpenAI image tiling).
-    return (counter["calls"] * 300 + counter["images"] * 1600) * 0.10 / 1e6
 
 
 # ------------------------------------------------------------------ bench

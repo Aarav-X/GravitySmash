@@ -21,7 +21,10 @@ struct PopoverView: View {
             if let offer = state.modelOffer {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
-            askField.padding(.horizontal, 14)
+            if state.screenWatch.offer != nil {
+                WatchControls(state: state).padding(.horizontal, 14).padding(.bottom, 8)
+            }
+            if state.screenWatch.request == nil { askField.padding(.horizontal, 14) }
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
@@ -53,6 +56,7 @@ struct PopoverView: View {
         case .connecting: return ("Connecting", P.hold)
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
+            if state.screenWatch.request != nil { return ("Watching", P.canopy) }
             let s = state.menuBarActivity.displayLabel
             return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
         }
@@ -155,9 +159,17 @@ struct PopoverView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// The talk shortcut, in words, right under the field (users asked for a
-    /// shortcut that already existed), plus the instant commands.
-    var talkHint: some View {
+    @ViewBuilder var talkHint: some View {
+        let shortcut = state.companion.talk
+        if let hint = state.screenWatch.cancellationHint(shortcut: shortcut.display) {
+            Text(hint).font(T.caption).foregroundStyle(P.ink2)
+                .accessibilityLabel(Text(state.screenWatch.cancellationHint(shortcut: shortcut.words) ?? hint))
+        } else {
+            ordinaryTalkHint
+        }
+    }
+
+    var ordinaryTalkHint: some View {
         HStack(spacing: 6) {
             Text("Hold").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)
@@ -208,6 +220,7 @@ struct PopoverView: View {
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
+                .disabled(state.screenWatch.request != nil)
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 .accessibilityLabel("Live mode")
         }

@@ -21,6 +21,8 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// Only the app with a visible indicator, cancel control and notification surface opts in.
+    public var watchUI = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -89,6 +91,7 @@ public struct SessionEvents {
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
+    public var watchState: (WatchState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
@@ -222,6 +225,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if config.watchUI && config.captureEnabled { c.append("watch") }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -425,6 +429,12 @@ public final class ClientSession {
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
+
+    public func controlWatch(_ request: WatchControl) {
+        guard config.watchUI, config.captureEnabled else { return }
+        if request.action == "start", request.follow_up != nil { resumeInput() }
+        send(EventType.watchControl, request)
+    }
 
     /// Planner context from the local memory ("" clears it on the brain).
     public func setMemory(_ text: String) {
@@ -702,6 +712,8 @@ public final class ClientSession {
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
+        case EventType.watchState:
+            if config.watchUI, let state = try? env.payload(WatchState.self) { events.watchState(state) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil

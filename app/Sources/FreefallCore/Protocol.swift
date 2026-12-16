@@ -16,6 +16,7 @@ public enum EventType {
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
     public static let liveStop = "live.stop"
+    public static let watchControl = "watch.control"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
@@ -27,6 +28,7 @@ public enum EventType {
     public static let drawEvent = "draw.event"
     // brain -> client
     public static let liveState = "live.state"
+    public static let watchState = "watch.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
@@ -220,6 +222,28 @@ public struct LiveStart: Codable, Equatable, Sendable {
         self.provider = provider
         self.speak = speak
     }
+}
+
+public struct WatchControl: Codable, Equatable, Sendable {
+    public var id: String
+    public var action: String
+    public var question: String?
+    public var follow_up: String?
+    public var ttl_s: Int?
+
+    public init(id: String, action: String, question: String? = nil, followUp: String? = nil, ttl: Int? = nil) {
+        self.id = id
+        self.action = action
+        self.question = question
+        self.follow_up = followUp
+        self.ttl_s = ttl
+    }
+}
+
+public struct WatchState: Codable, Equatable, Sendable {
+    public var id: String
+    public var state: String
+    public var message: String
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
@@ -469,6 +493,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     public var provider: String?
     public var decider: String?
+    public var watch_checks_per_minute: Int?
+    public var watch_usd_per_hour: Double?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
 }

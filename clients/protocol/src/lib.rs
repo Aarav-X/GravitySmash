@@ -30,6 +30,7 @@ pub mod ev {
     pub const FRAME_META: &str = "media.frame.meta";
     pub const LIVE_START: &str = "live.start";
     pub const LIVE_STOP: &str = "live.stop";
+    pub const WATCH_CONTROL: &str = "watch.control";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
     /// macOS app companion events; this skeleton does not send them yet.
@@ -52,12 +53,13 @@ pub mod ev {
     pub const CLOCK_REPORT: &str = "clock.report";
     pub const ERROR: &str = "error";
     pub const LIVE_STATE: &str = "live.state";
+    pub const WATCH_STATE: &str = "watch.state";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: &[&str] = &[
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -71,6 +73,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::FRAME_META,
     ev::LIVE_START,
     ev::LIVE_STOP,
+    ev::WATCH_CONTROL,
     ev::AX_RESULT,
     ev::AX_ELEMENTS,
     ev::MEMORY_SET,
@@ -78,7 +81,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: &[&str] = &[
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -91,6 +94,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::CLOCK_REPORT,
     ev::ERROR,
     ev::LIVE_STATE,
+    ev::WATCH_STATE,
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,

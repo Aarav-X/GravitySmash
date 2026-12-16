@@ -86,6 +86,11 @@ struct SettingsView: View {
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
+            Section(header: FormHeader("Screen watches")) {
+                Text(state.screenWatch.offer?.cost ?? "Connect with a supported visual checker to see the hourly estimate.")
+                Text("Only changed frames are checked while a watch is active. Any follow-up is a separate task with its own cost.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {

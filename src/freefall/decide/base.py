@@ -28,6 +28,7 @@ __all__ = [
     "step_done",
     "risk",
     "needs_replan",
+    "decision_cost",
     "MalformedDecision",
 ]
 
@@ -38,6 +39,12 @@ class MalformedDecision(ValueError):
     value. Unlike a backend that cannot be reached, this fails closed: the
     safety gate asks instead of falling back to the offline check. The
     message never carries the reply body or the URL."""
+
+
+def decision_cost(counter: dict) -> float:
+    """Benchmark estimate for the Decisions API, in USD. Assumes ~300 text
+    tokens per call and ~1,600 per 1280 px screenshot at $0.10 per 1M input."""
+    return (counter["calls"] * 300 + counter["images"] * 1600) * 0.10 / 1e6
 
 
 @dataclass
