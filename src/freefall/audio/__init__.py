@@ -2,11 +2,12 @@
 
 from .sources import mic_chunks, read_wav, wav_chunks, write_wav
 from .stt import FakeSTT, make_stt
-from .vad import EnergyVAD, rms_dbfs
+from .vad import EnergyVAD, FaintSpeech, rms_dbfs
 from .voice import VoiceEvent, VoicePipeline
 
 __all__ = [
     "EnergyVAD",
+    "FaintSpeech",
     "FakeSTT",
     "VoiceEvent",
     "VoicePipeline",
