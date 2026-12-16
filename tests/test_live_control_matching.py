@@ -63,6 +63,53 @@ def test_full_name_skips_tokenizing_unrelated_labels(monkeypatch):
     assert labels.call_count <= 1
 
 
+@pytest.mark.parametrize("layer", ["popover", "sheet", "menu", "dialog"])
+@pytest.mark.parametrize("save_as", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_full_name_candidates_keep_foreground_priority_in_either_input_order(layer, save_as, reverse):
+    behind = control("Save", 20, id="behind")
+    foreground = control("Save", 80, id="foreground", layer=layer)
+    rows = [behind, foreground]
+    if save_as:
+        rows.append(control("Save As", 120, id="save-as", layer=layer))
+    if reverse:
+        rows.reverse()
+
+    found = match_ax("Save button", rows)
+    assert found is not None and found[0] is foreground
+
+
+@pytest.mark.parametrize("nearby", ["Save As", "Save All", "Saved"])
+@pytest.mark.parametrize("layer", [None, "sheet"])
+def test_nearby_name_does_not_beat_the_full_name_in_either_order(nearby, layer):
+    behind = control("Save", 20, id="behind")
+    near = control(nearby, 5, id="near")
+    near_front = control(nearby, 80, id="near-front", layer=layer) if layer else None
+    for rows in ([near, behind], [behind, near]):
+        if near_front:
+            rows = [near_front, *rows]
+        assert match_ax("Save", rows)[0] is behind
+        assert match_ax("Save button", rows[::-1])[0] is behind
+
+
+def test_same_layer_keeps_the_height_tie_break():
+    upper = control("Save", 20, id="upper", layer="menu")
+    lower = control("Save", 80, id="lower", layer="menu")
+    assert match_ax("Save button", [lower, upper])[0] is upper
+
+
+def test_zero_width_full_name_is_not_eligible():
+    empty = dict(control("Save", 20, id="empty", layer="popover"), w=0)
+    visible = control("Save", 80, id="visible")
+    assert match_ax("Save button", [empty, visible])[0] is visible
+
+
+def test_ordinals_keep_reading_order():
+    first = control("Save", 20, id="first")
+    second = control("Save", 40, id="second")
+    assert match_ax("second Save button", [second, first])[0] is second
+
+
 def test_each_find_reads_the_current_labels_and_positions():
     async def run():
         above = control("Save As")
@@ -74,5 +121,20 @@ def test_each_find_reads_the_current_labels_and_positions():
             assert found and found.y == y and found.via == "ax"
         assert await resolver.find("Save button", wait_s=0) is None
         assert query.await_count == 3
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_resolver_keeps_the_foreground_full_name_match(reverse):
+    async def run():
+        behind = control("Save", 20, id="behind")
+        foreground = control("Save", 80, id="foreground", layer="popover")
+        rows = [behind, foreground]
+        if reverse:
+            rows.reverse()
+        resolver = Resolver(AsyncMock(return_value=rows), None, lambda: None)
+        found = await resolver.find("Save button", wait_s=0)
+        assert found is not None and found.y == 90 and found.via == "ax"
 
     asyncio.run(run())

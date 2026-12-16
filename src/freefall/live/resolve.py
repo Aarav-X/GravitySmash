@@ -165,11 +165,7 @@ def _full_name_matches(target: str, roles: set[str] | None, candidates: list[dic
         names |= {name.removeprefix("the ").lstrip() for name in names}
 
     matches = []
-    top = None
     for c in candidates:
-        y = c.get("y", 0)
-        if not isinstance(y, (int, float)) or (top is not None and y >= top):
-            continue  # A later tie can win only if it's higher on the screen.
         role = c.get("role")
         if role not in (roles or INTERACTIVE) or role == "AXStaticText":
             continue
@@ -178,7 +174,6 @@ def _full_name_matches(target: str, roles: set[str] | None, candidates: list[dic
             continue
         if c.get("w", 1) > 0 and c.get("h", 1) > 0:
             matches.append(c)
-            top = y
     return matches
 
 
