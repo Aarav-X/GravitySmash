@@ -52,4 +52,30 @@ def test_the_pinned_toolchain_goes_first_on_path(tmp_path):
     bin_dir = tree(tmp_path, {"rustup": "#!/bin/sh\necho /opt/pinned/bin/cargo\n"})
     result = plan(tmp_path, bin_dir)
     assert result.returncode == 0, result.stderr
-    assert 'PATH="/opt/pinned/bin/:$PATH" cargo fmt' in result.stdout
+    assert 'PATH="$(t=\'/opt/pinned/bin/cargo\'; printf \'%s\' "${t%cargo}"):$PATH" cargo fmt' in result.stdout
+
+
+def test_a_toolchain_path_with_a_space_keeps_every_word(tmp_path):
+    """make's dir() splits on whitespace, so it dropped the first word of the path."""
+    spaced = tmp_path / "My Tools" / "toolchains" / "1.98.1" / "bin"
+    spaced.mkdir(parents=True)
+    cargo = spaced / "cargo"
+    cargo.write_text("#!/bin/sh\necho \"cargo ran as $0\"\n")
+    cargo.chmod(0o755)
+
+    bin_dir = tree(tmp_path, {"rustup": f"#!/bin/sh\necho '{spaced}/cargo'\n"})
+    result = plan(tmp_path, bin_dir)
+    assert result.returncode == 0, result.stderr
+    line = next(line for line in result.stdout.splitlines() if "cargo fmt" in line)
+
+    # Run the recipe line the way make would, with only the stand-in bin folder on PATH.
+    ran = subprocess.run(
+        ["/bin/sh", "-c", line],
+        cwd=tmp_path,
+        env={"PATH": str(bin_dir), "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert ran.returncode == 0, ran.stderr
+    # The folder ends with a separator, so the shell resolves the executable with two.
+    assert f"cargo ran as {spaced}/" in ran.stdout
