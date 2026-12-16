@@ -196,12 +196,21 @@ public enum CommandParser {
             s = s.replacingOccurrences(of: a, with: b)
         }
         s = s.trimmingCharacters(in: .whitespaces)
+        var opened = 0
         // strip one prefix: bullets, "1." / "1)", or backticks
         if let r = s.range(of: #"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)"#, options: .regularExpression) {
+            opened = s[r].filter { $0 == "`" }.count
             s.removeSubrange(r)
         }
-        while s.hasSuffix("`") { s.removeLast() }
+        var closed = 0
+        while s.hasSuffix("`") { s.removeLast(); closed += 1 }
         s = s.trimmingCharacters(in: .whitespaces)
+        // A key line whose key is still missing ("press", "press cmd+", not "press cmd++"):
+        // the backtick is the key itself (cmd+` switches windows), not the end of inline code.
+        if closed > opened, s.range(of: #"^(?:press|key|hotkey|keypress|hold|release)(?:\s+(?:[^+]+\+)+)?$"#,
+                                    options: [.regularExpression, .caseInsensitive]) != nil {
+            s += s.hasSuffix("+") ? "`" : " `"
+        }
         // click(10, 20) -> click 10, 20
         if let r = s.range(of: #"^([A-Za-z_]+)\((.*)\)\s*;?$"#, options: .regularExpression), r == s.startIndex..<s.endIndex,
             let open = s.firstIndex(of: "("), let close = s.lastIndex(of: ")")

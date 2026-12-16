@@ -159,6 +159,7 @@ pub(crate) use args;
 pub(crate) struct Res {
     pub prefix: PyRe,
     pub call: PyRe,
+    pub key_missing: PyRe,
     pub verb: PyRe,
     pub num: PyRe,
     pub element: PyRe,
@@ -181,6 +182,14 @@ pub(crate) fn res() -> &'static Res {
         Res {
             prefix: PyRe::plain(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?"),
             call: PyRe::plain(r"^([A-Za-z_]+)\((.*)\)\s*;?$"),
+            // A key line whose key is still missing: "press", "press cmd+" (not "press cmd++").
+            key_missing: PyRe::new(
+                r"(?:press|key|hotkey|keypress|hold|release)(?:\s+(?:[^+]+\+)+)?",
+                Flags {
+                    ignore_case: true,
+                    ..Flags::default()
+                },
+            ),
             verb: PyRe::plain(r"([A-Za-z_]+)\b(.*)$"),
             num: PyRe::plain(NUM),
             element: PyRe::new(r"#(\d{1,6})\b(.*)$", dotall),
@@ -272,8 +281,16 @@ fn clean(line: &str) -> String {
         .collect();
     let r = res();
     let s = strip(&s).to_string();
-    let s = r.prefix.sub(&s, 1, |_| String::new());
-    let s = strip(s.trim_end_matches('`')).to_string();
+    let unprefixed = r.prefix.sub(&s, 1, |_| String::new());
+    let opened = s[..s.len() - unprefixed.len()].matches('`').count();
+    let s = unprefixed.trim_end_matches('`');
+    let closed = unprefixed.len() - s.len();
+    let mut s = strip(s).to_string();
+    if closed > opened && r.key_missing.is_full(&s) {
+        // The backtick is the key itself ("press cmd+`" switches windows on
+        // macOS), not the end of inline code.
+        s.push_str(if s.ends_with('+') { "`" } else { " `" });
+    }
     // click(10, 20) / click 10,20 -> click 10 20
     r.call.sub(&s, 0, |c| format!("{} {}", group(c, 1), group(c, 2)))
 }

@@ -56,6 +56,20 @@ def test_lenient_forms():
     assert cmd("doubleclick 3 4").verb == "double"
 
 
+def test_backtick_key_is_kept():
+    # cmd+` switches between an app's windows on macOS.
+    for line in ("press cmd+`", "press cmd + `", "press(cmd+`)", "- press cmd+`", "`press cmd+``"):
+        assert cmd(line).args["keys"] == ["cmd", "`"], line
+    assert cmd("press `").args["keys"] == ["`"]
+    assert cmd("hold `").args["key"] == "`"
+    assert cmd("release `").args["key"] == "`"
+    # A backtick that only closes inline code is still dropped.
+    assert cmd("press cmd+l`").args["keys"] == ["cmd", "l"]
+    assert cmd("`press cmd++`").args["keys"] == ["cmd", "+"]
+    assert isinstance(parse_line("`press cmd+`"), Rejected)
+    assert isinstance(parse_line("`press`"), Rejected)
+
+
 def test_prose_is_ignored():
     assert parse_line("I will open the browser now.") is None
     assert parse_line("Move the mouse to the search box") is None

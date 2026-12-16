@@ -220,6 +220,8 @@ class Rejected:
 Parsed = Union[Command, Rejected]
 
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
+# A key line whose key is still missing: "press", "press cmd+" (not "press cmd++").
+_KEY_MISSING = re.compile(r"^(?:press|key|hotkey|keypress|hold|release)(?:\s+(?:[^+]+\+)+)?$", re.I)
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 
@@ -260,8 +262,15 @@ def _unterminated_quote(text: str) -> bool:
 
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
-    s = s.rstrip("`").strip()
+    unprefixed = _PREFIX.sub("", s, count=1)
+    opened = s[: len(s) - len(unprefixed)].count("`")
+    s = unprefixed.rstrip("`")
+    closed = len(unprefixed) - len(s)
+    s = s.strip()
+    if closed > opened and _KEY_MISSING.match(s):
+        # The backtick is the key itself ("press cmd+`" switches windows on
+        # macOS), not the end of inline code.
+        s += "`" if s.endswith("+") else " `"
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
     return s
