@@ -88,6 +88,7 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         secure,
         owner: Some(app),
         rect: a.rect,
+        layer: None,
         children: if secure {
             Vec::new()
         } else {

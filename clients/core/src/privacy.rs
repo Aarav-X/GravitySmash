@@ -206,6 +206,10 @@ pub struct AxNode {
     pub secure: bool,
     pub owner: Option<TargetBinding>,
     pub rect: [i64; 4],
+    /// Set on an open menu or dialog ("menu", "dialog"), which sits on top of
+    /// the app: everything under it is in that layer, unless a nearer node
+    /// names its own.
+    pub layer: Option<String>,
     pub children: Vec<AxNode>,
 }
 
@@ -216,16 +220,21 @@ const CONTROLS: [&str; 13] = [
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
-/// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
-/// 150 (`truncated` when more). Nodes of other processes, secure fields and
-/// their subtrees, and nodes whose centre is outside the frame are dropped.
+/// Build the numbered element table of the bound target. What sits in an
+/// open menu or dialog (`AxNode::layer`) comes first: it is on top, and the
+/// cap must never cut it for controls behind it. Then, within each, enabled
+/// controls, then disabled ones, then text and images, each in reading
+/// order; at most 150 (`truncated` when more). Nodes of other processes,
+/// secure fields and their subtrees, and nodes whose centre is outside the
+/// frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    let mut found: Vec<(u8, &AxNode)> = Vec::new();
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
+    type Found<'a> = Vec<(u8, Option<&'a str>, &'a AxNode)>;
+    let mut found: Found = Vec::new();
+    fn walk<'a>(n: &'a AxNode, layer: Option<&'a str>, binding: TargetBinding, frame: [u32; 2], out: &mut Found<'a>) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
+        let layer = n.layer.as_deref().or(layer);
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
@@ -236,22 +245,22 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n));
+            out.push((g, layer, n));
         }
         for c in &n.children {
-            walk(c, binding, frame, out);
+            walk(c, layer, binding, frame, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, &mut found);
+        walk(r, None, binding, frame, &mut found);
     }
-    found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, layer, n)| (layer.is_none(), *g, n.rect[1], n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n))| AxElement {
+        .map(|(i, (_, layer, n))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -260,6 +269,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             id: n.id.clone(),
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
+            layer: layer.map(str::to_string),
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],
@@ -433,6 +443,130 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    fn layer(role: &str, layer: &str, rect: [i64; 4], children: Vec<AxNode>) -> AxNode {
+        AxNode {
+            layer: Some(layer.into()),
+            children,
+            ..node(role, layer, APP, rect)
+        }
+    }
+
+    #[test]
+    fn an_open_dialog_or_menu_is_listed_first_and_marked() {
+        // A toolbar "Save" behind a modal "Save changes?" dialog: the
+        // dialog's own buttons come first, marked, in the usual order.
+        let mut later = node("button", "Later", APP, [260, 300, 80, 20]);
+        later.enabled = false;
+        let dialog = layer(
+            "window",
+            "dialog",
+            [100, 200, 300, 150],
+            vec![
+                node("text", "Save changes?", APP, [110, 210, 200, 20]),
+                node("button", "Don't Save", APP, [180, 300, 80, 20]),
+                node("button", "Save", APP, [100, 300, 80, 20]),
+                later,
+            ],
+        );
+        let window = node("window", "Report", APP, [0, 0, 1000, 800]);
+        let window = AxNode {
+            children: vec![
+                node("button", "Save", APP, [10, 10, 60, 20]),
+                node("text", "Report", APP, [10, 40, 60, 20]),
+            ],
+            ..window
+        };
+        let (table, truncated) = element_table(&[dialog, window], APP, [1000, 800]);
+        let rows: Vec<_> = table
+            .iter()
+            .map(|e| (e.n.unwrap(), e.title.clone().unwrap(), e.layer.as_deref(), e.y))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (1, "Save".into(), Some("dialog"), 300),
+                (2, "Don't Save".into(), Some("dialog"), 300),
+                (3, "Later".into(), Some("dialog"), 300),
+                (4, "Save changes?".into(), Some("dialog"), 210),
+                (5, "Save".into(), None, 10),
+                (6, "Report".into(), None, 40),
+            ]
+        );
+        assert!(!truncated);
+
+        // Without the dialog nothing is marked and the order is as before.
+        let window = AxNode {
+            children: vec![node("button", "Save", APP, [10, 10, 60, 20])],
+            ..node("window", "Report", APP, [0, 0, 1000, 800])
+        };
+        let (table, _) = element_table(&[window], APP, [1000, 800]);
+        assert_eq!((table.len(), table[0].layer.as_deref()), (1, None));
+    }
+
+    #[test]
+    fn the_cap_never_cuts_an_open_dialog_for_controls_behind_it() {
+        let mut behind: Vec<AxNode> = (0..200)
+            .map(|i| node("cell", "c", APP, [i % 10 * 40, i / 10 * 20, 30, 10]))
+            .collect();
+        behind.push(layer(
+            "window",
+            "dialog",
+            [400, 500, 200, 100],
+            vec![
+                node("button", "OK", APP, [420, 560, 60, 20]),
+                node("button", "Cancel", APP, [500, 560, 60, 20]),
+            ],
+        ));
+        let (table, truncated) = element_table(&behind, APP, [1000, 800]);
+        assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+        let first: Vec<_> = table[..2]
+            .iter()
+            .map(|e| (e.title.as_deref(), e.layer.as_deref()))
+            .collect();
+        assert_eq!(
+            first,
+            vec![(Some("OK"), Some("dialog")), (Some("Cancel"), Some("dialog"))]
+        );
+        assert!(table[2..].iter().all(|e| e.layer.is_none()));
+    }
+
+    #[test]
+    fn the_nearest_open_container_names_the_layer() {
+        // A menu opened from a dialog: its items are in the menu; the
+        // dialog's other controls stay in the dialog. Another app's node
+        // and a secure field are still left out, with everything under them.
+        let mut secure = node("field", "Password", APP, [10, 90, 100, 20]);
+        secure.secure = true;
+        secure.children.push(node("button", "Reveal", APP, [90, 90, 20, 20]));
+        let menu = layer(
+            "group",
+            "menu",
+            [200, 50, 120, 60],
+            vec![node("menuitem", "Copy", APP, [200, 55, 120, 20])],
+        );
+        let foreign = layer(
+            "group",
+            "menu",
+            [0, 0, 50, 50],
+            vec![node("menuitem", "Theirs", OTHER, [0, 0, 50, 20])],
+        );
+        let dialog = layer(
+            "window",
+            "dialog",
+            [0, 0, 400, 300],
+            vec![node("button", "Close", APP, [10, 10, 60, 20]), menu, secure, foreign],
+        );
+        let (table, _) = element_table(&[dialog], APP, [400, 300]);
+        let rows: Vec<_> = table
+            .iter()
+            .map(|e| (e.title.clone().unwrap(), e.layer.clone().unwrap()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![("Close".into(), "dialog".into()), ("Copy".into(), "menu".into())]
+        );
     }
 
     #[test]
