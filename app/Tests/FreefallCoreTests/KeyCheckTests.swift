@@ -21,6 +21,16 @@ import Testing
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
     }
 
+    @Test func requestyChecksTheKeyOnItsModelList() async {
+        let r = KeyCheck.request(provider: "Requesty", key: "rqsty-test")
+        #expect(r?.url?.absoluteString == "https://router.requesty.ai/v1/models")
+        #expect(r?.value(forHTTPHeaderField: "Authorization") == "Bearer rqsty-test")
+        let refused = await KeyCheck.check(provider: "Requesty", key: "rqsty-test") { _ in 403 }
+        let valid = await KeyCheck.check(provider: "Requesty", key: "rqsty-test") { _ in 200 }
+        #expect(refused == .refused)
+        #expect(valid == .valid)
+    }
+
     @Test func verdicts() async {
         func check(_ status: Int?) async -> KeyCheck.Verdict {
             await KeyCheck.check(provider: "Anthropic", key: "k") { r in
@@ -92,6 +102,7 @@ import Testing
         #expect(!KeyCheck.brainAllows(baseURL: "https://a:b" + at + "gw.example"))
         #expect(!KeyCheck.brainAllows(baseURL: "https://"))
         #expect(KeyCheck.vendor(provider: "OpenRouter") == "openrouter")
+        #expect(KeyCheck.vendor(provider: "Requesty") == "requesty")
     }
 
     @Test func theBaseURLIsReadLikeTheBrainReadsIt() {
