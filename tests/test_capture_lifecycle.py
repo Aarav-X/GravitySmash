@@ -58,3 +58,20 @@ def test_capture_can_restart():
             assert seen.wait(2)
         finally:
             cap.stop()
+
+
+def test_stop_during_grab_does_not_publish_pixels():
+    cap = make_capture()
+    done = threading.Event()
+
+    def grab(*_):
+        cap.stop()
+        done.set()
+        return Image.new("RGB", (8, 8))
+
+    cap.backend.grab = grab
+    cap.start()
+    assert done.wait(2)
+    cap.stop()
+    assert cap.ring.newest() is None
+    assert not cap.stats["errors"]

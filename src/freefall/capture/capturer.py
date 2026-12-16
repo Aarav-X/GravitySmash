@@ -51,6 +51,8 @@ class Capturer:
         t = self.clock.now()
         t0 = time.monotonic()
         img: Image.Image = self.backend.grab(self.display, self.max_edge)
+        if self._stop.is_set() and threading.current_thread() is self._thread:
+            return None
         t1 = time.monotonic()
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
