@@ -690,6 +690,9 @@ final class AppState: ObservableObject {
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
         case .restart:
+            // A deliberate restart must not race the lost-connection retry.
+            closeSession()
+            status = .connecting
             DispatchQueue.global().async { [self] in
                 brain.stop()
                 DispatchQueue.main.async { self.connect() }

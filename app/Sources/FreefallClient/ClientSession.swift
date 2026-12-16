@@ -257,8 +257,7 @@ public final class ClientSession {
 
     // MARK: - Lifecycle
 
-    public func start() {
-        KeyboardLayout.shared.warmUp()
+    func wireConnection() {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
@@ -266,9 +265,13 @@ public final class ClientSession {
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
+            self?.disconnect(why)
         }
+    }
+
+    public func start() {
+        KeyboardLayout.shared.warmUp()
+        wireConnection()
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive {
             let t = UserInputTap(clock: clock)
@@ -282,7 +285,7 @@ public final class ClientSession {
             }
             if !t.start() {
                 if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
+                    disconnect("Drive requires Input Monitoring")
                     return
                 }
                 events.log("input tap unavailable; user takeover detection is off")
@@ -302,6 +305,13 @@ public final class ClientSession {
             self.send(EventType.drawEvent, e)
         }
         installCrashRelease()
+    }
+
+    // The owner can release its last reference during the callback. Stop the
+    // input tap first, while its unretained callback context is still alive.
+    private func disconnect(_ reason: String) {
+        close()
+        events.disconnected(reason)
     }
 
     public func close() {
@@ -346,8 +356,7 @@ public final class ClientSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + createdTimeout) { [weak self] in
             guard let self, !self.brainVerified, !self.stopped else { return }
             self.events.log("no session.created in time; closing")
-            self.events.disconnected(Self.noAnswer)
-            self.close()
+            self.disconnect(Self.noAnswer)
         }
     }
 
@@ -363,8 +372,7 @@ public final class ClientSession {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
                 overlay?.model.showError("Another program answered as the brain")
-                events.disconnected(Self.unverifiedBrain)
-                close()
+                disconnect(Self.unverifiedBrain)
                 return false
             }
         }

@@ -9,6 +9,21 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    @MainActor @Test func disconnectCleansUpBeforeOwnerReleasesSession() {
+        var owner: ClientSession? = ClientSession(config: SessionConfig())
+        let connection = owner!.connection
+        owner!.wireConnection()
+        var notified = false
+        owner!.events.disconnected = { _ in
+            notified = true
+            #expect(owner?.stopped == true)
+            owner = nil
+        }
+        connection.onClose?("provider restart")
+        #expect(notified)
+        #expect(connection.onClose == nil)
+    }
+
     // MARK: Self-test session switches
 
     @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {
