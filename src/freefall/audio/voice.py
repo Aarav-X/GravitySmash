@@ -183,9 +183,11 @@ class VoicePipeline:
             if self._fired or not decision.should_ask(text, self.early_scroll, self.min_words_for_intent):
                 return
             p, dms = await self._addressed(text, partial=True)
-            if p is not None:
-                decision.judged = text
-            if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
+            # A backend can swallow cancellation and return a vote after the boundary.
+            if not accept_partials or p is None:
+                return
+            decision.judged = text
+            if p >= self.act_threshold and not self._fired:
                 self._fired = True
                 pending_fired = True
                 self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, stt_ms, dms))

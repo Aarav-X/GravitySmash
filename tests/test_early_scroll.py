@@ -128,3 +128,52 @@ def test_scroll_dry_run_uses_dispatch_without_planning(tmp_path, monkeypatch, ca
 def test_early_scroll_never_increases_cloud_stt_frequency(capsys):
     assert cli.main(["run", "--early-scroll", "--voice", "--stt", "openai:whisper-1"]) == 2
     assert "local speech recognition" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("scroll", [False, True])
+def test_cancelled_vote_cannot_suppress_the_next_utterance(scroll):
+    async def run():
+        text = "scroll down" if scroll else "open my notes app"
+        rejected = text + " is what she said"
+        count = 2 if scroll else 1
+        waiting = asyncio.Event()
+        votes = []
+        accepted = []
+
+        async def decide(questions, *, text):
+            votes.append(text)
+            if len(votes) == 1:
+                waiting.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    pass  # A backend may still deliver its answer.
+            probability = 0.05 if text == rejected else 0.95
+            return [Answer(q.name, q.kind, probability=probability) for q in questions]
+
+        async def chunks():
+            for first in (True, False):
+                yield SPEECH, 16000
+                for _ in range(count):
+                    yield SPEECH, 16000
+                    await asyncio.sleep(0)
+                if first:
+                    await waiting.wait()
+                else:
+                    assert accepted == [text]  # Intent arrived before B's final.
+                yield bytes(16000), 16000
+
+        transcripts = [text] * count + [rejected] + [text] * (count + 1)
+        pipe = VoicePipeline(
+            SimpleNamespace(transcribe=AsyncMock(side_effect=transcripts)),
+            SimpleNamespace(decide=decide),
+            partial_every_s=0,
+            early_scroll=scroll,
+            on_intent=accepted.append,
+        )
+        events = await pipe.run(chunks())
+        assert votes == [text, rejected, text]
+        assert [e.kind for e in events if e.kind != "partial"] == ["ignored", "intent", "final"]
+        assert accepted == [text]
+
+    asyncio.run(asyncio.wait_for(run(), 3))
