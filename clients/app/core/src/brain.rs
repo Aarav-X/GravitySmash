@@ -182,6 +182,8 @@ fn describe(status: ExitStatus) -> String {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum BrainStatus {
+    /// A start is in progress (the launcher holds the brain while it waits).
+    Checking,
     /// Something answers at the address (a brain the user started).
     Connected,
     /// This app started the brain and it answers.
