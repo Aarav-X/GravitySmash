@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .elements import DEFAULT_ELEMENT_BUDGET
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
@@ -201,6 +203,7 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    element_budget: int = DEFAULT_ELEMENT_BUDGET  # max element rows in each planner prompt
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -287,6 +290,10 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+
+    def __post_init__(self) -> None:
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError(f"config 'element_budget' must be an integer >= 1, got {self.element_budget!r}")
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -507,6 +514,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if cfg.element_budget < 1:
+        raise ConfigError(
+            f"element_budget must be an integer >= 1, got {cfg.element_budget!r} "
+            "(check --element-budget, FREEFALL_ELEMENT_BUDGET or the config file)"
+        )
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(
