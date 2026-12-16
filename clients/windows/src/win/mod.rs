@@ -8,7 +8,7 @@ pub mod jpeg;
 pub mod monitor;
 pub mod probe;
 
-use freefall_client_core::backend::{Backends, SilentSpeech};
+use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -44,7 +44,5 @@ pub fn backends(target: Option<TargetBinding>) -> Result<Backends, String> {
         ax: Box::new(ax::WinAx::new()?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
-        // Spoken replies print only until the Windows speech backend lands.
-        speech: Box::new(SilentSpeech),
     })
 }

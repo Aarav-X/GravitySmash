@@ -78,56 +78,19 @@ pub trait Input {
     }
 }
 
-/// Whether `say` replies are spoken (`--tts`). `System` is the default and
-/// still prints every reply; with no speech backend present it prints only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TtsMode {
-    #[default]
-    System,
-    Off,
-}
-
-impl TtsMode {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "system" => Some(TtsMode::System),
-            "off" => Some(TtsMode::Off),
-            _ => None,
-        }
-    }
-}
-
-/// Spoken `say` replies. One backend per OS (Linux: speech-dispatcher or
-/// espeak-ng; Windows: the system speech API), a recording fake in tests.
-/// Speaking is local only: the text goes to the OS speech service and
-/// nowhere else. `speak` must not block the session waiting for the
-/// utterance to finish, and a new `speak` replaces any current utterance.
+/// Local spoken `say` replies, attached to a session separately from the
+/// required OS backends (see `Client::with_speech`): a platform with no
+/// speech engine simply attaches none and replies print only. Lines queue
+/// in order; only the one-shot CLI waits for playback, after the task has
+/// finished, and a cancelled session never waits for the queue.
 pub trait Speech {
-    /// Whether a speech backend is present on this machine. When false the
-    /// session prints `say` replies and never calls `speak`.
-    fn available(&self) -> bool {
-        true
-    }
-    /// Speak `text` now, replacing any utterance in progress.
+    /// Queue one line after any already queued and return at once, without
+    /// waiting for audio. Blank lines are the caller's to skip.
     fn speak(&mut self, text: &str) -> Result<(), String>;
-    /// Stop speaking at once (Esc twice, a new request, exit). Idempotent.
-    fn stop(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// No speech backend: replies print only. Used where TTS is not built yet
-/// (the Windows client until its native backend lands) so the session's
-/// behaviour is identical to having no speech service installed.
-pub struct SilentSpeech;
-
-impl Speech for SilentSpeech {
-    fn available(&self) -> bool {
-        false
-    }
-    fn speak(&mut self, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
+    /// Interrupt the line playing and discard everything queued. Idempotent.
+    fn stop(&mut self);
+    /// True while a line is playing or queued, including engine startup.
+    fn speaking(&self) -> bool;
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
@@ -136,5 +99,4 @@ pub struct Backends {
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
-    pub speech: Box<dyn Speech>,
 }

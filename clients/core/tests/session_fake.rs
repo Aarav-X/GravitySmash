@@ -564,65 +564,118 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
 
+type SpokenSession = (
+    Client<MemTransport>,
+    Brain,
+    std::rc::Rc<std::cell::RefCell<Vec<freefall_client_core::fakes::SpeechCall>>>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+);
+
+fn spoken_session() -> SpokenSession {
+    use freefall_client_core::fakes::FakeSpeech;
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _handles) = fakes::backends(None);
+    let voice = FakeSpeech::default();
+    let calls = voice.calls.clone();
+    let playing = voice.playing.clone();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Guide;
+    let mut c = Client::new(cfg, client_end, backends).with_speech(Some(Box::new(voice)));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    (c, brain, calls, playing)
+}
+
 #[test]
-fn say_replies_are_spoken_as_they_arrive_and_still_recorded() {
-    use freefall_client_core::backend::TtsMode;
-    let (mut c, mut brain, h) = session(Mode::Guide, false);
-    assert_eq!(c.cfg.tts, TtsMode::System, "spoken replies are the default");
+fn say_replies_queue_in_order_and_are_still_recorded() {
+    use freefall_client_core::fakes::SpeechCall;
+    let (mut c, mut brain, calls, _playing) = spoken_session();
     brain.say("say", json!({"text": "It is the blue button."}));
     c.pump(T).unwrap();
     brain.say("say", json!({"text": "Top right, next to Save."}));
     c.pump(T).unwrap();
+    brain.say("say", json!({"text": "   "}));
+    c.pump(T).unwrap();
     assert_eq!(
-        *h.spoken.borrow(),
-        ["It is the blue button.", "Top right, next to Save."]
+        *calls.borrow(),
+        [
+            SpeechCall::Speak("It is the blue button.".into()),
+            SpeechCall::Speak("Top right, next to Save.".into()),
+        ],
+        "queued in order, blank line skipped"
     );
-    assert_eq!(c.said, ["It is the blue button.", "Top right, next to Save."]);
+    assert_eq!(c.said.len(), 3, "every reply is recorded for printing");
 }
 
 #[test]
-fn tts_off_and_no_backend_keep_replies_print_only() {
-    use freefall_client_core::backend::TtsMode;
-    // --tts off: recorded, never spoken.
-    let (mut c, mut brain, h) = session(Mode::Guide, false);
-    c.cfg.tts = TtsMode::Off;
+fn no_voice_attached_keeps_replies_print_only() {
+    let (mut c, mut brain, _h) = session(Mode::Guide, false);
     brain.say("say", json!({"text": "silent please"}));
     c.pump(T).unwrap();
-    assert!(h.spoken.borrow().is_empty());
     assert_eq!(c.said, ["silent please"]);
-
-    // No speech backend on the machine: same print-only behaviour.
-    let (mut c, mut brain, h) = session(Mode::Guide, false);
-    *h.speech_available.borrow_mut() = false;
-    brain.say("say", json!({"text": "no backend here"}));
-    c.pump(T).unwrap();
-    assert!(h.spoken.borrow().is_empty());
-    assert_eq!(c.said, ["no backend here"]);
 }
 
 #[test]
 fn esc_twice_and_a_new_request_stop_speech_at_once() {
-    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    use freefall_client_core::fakes::SpeechCall;
+    let (mut c, mut brain, calls, _playing) = spoken_session();
     brain.say("say", json!({"text": "a long reply still speaking"}));
     c.pump(T).unwrap();
-    assert_eq!(h.spoken.borrow().len(), 1);
 
-    // A new request supersedes the reply still being spoken.
-    let stops = *h.speech_stops.borrow();
+    // A new request discards replies queued for the old one.
     c.send_text("another question").unwrap();
-    assert_eq!(*h.speech_stops.borrow(), stops + 1);
     brain.expect("input.text.append");
+    assert_eq!(calls.borrow().last(), Some(&SpeechCall::Stop));
 
     // Esc twice stops speech immediately, and nothing speaks after it.
     brain.say("say", json!({"text": "speaking again"}));
     c.pump(T).unwrap();
-    let stops = *h.speech_stops.borrow();
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
-    assert_eq!(*h.speech_stops.borrow(), stops + 1);
     brain.expect("computer.input.nack");
+    assert_eq!(calls.borrow().last(), Some(&SpeechCall::Stop));
     brain.say("say", json!({"text": "must not speak"}));
     c.pump(T).unwrap();
-    assert_eq!(h.spoken.borrow().len(), 2);
+    assert_eq!(
+        calls
+            .borrow()
+            .iter()
+            .filter(|call| matches!(call, SpeechCall::Speak(_)))
+            .count(),
+        2
+    );
     assert_eq!(c.said.len(), 3, "the reply is still recorded");
+}
+
+#[test]
+fn a_stopped_task_silences_its_queued_replies() {
+    use freefall_client_core::fakes::SpeechCall;
+    let (mut c, mut brain, calls, _playing) = spoken_session();
+    brain.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "active", "title": "test"}),
+    );
+    c.pump(T).unwrap();
+    brain.say("say", json!({"text": "working on it"}));
+    c.pump(T).unwrap();
+    brain.say(
+        "task.updated",
+        json!({"task_id": 1, "state": "stopped", "title": "test"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(calls.borrow().last(), Some(&SpeechCall::Stop));
+    brain.say("say", json!({"text": "late line for a stopped task"}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        calls
+            .borrow()
+            .iter()
+            .filter(|call| matches!(call, SpeechCall::Speak(_)))
+            .count(),
+        1,
+        "recorded, not spoken"
+    );
+    assert_eq!(c.said.len(), 2);
 }

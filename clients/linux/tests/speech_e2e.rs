@@ -1,8 +1,8 @@
 //! Spoken `say` replies end to end, without audio: a scripted brain in
 //! memory, the fake OS backends, and a stub `spd-say` on a private PATH
 //! that records its argv and sleeps like a long utterance. Proves the
-//! session speaks each reply as it arrives, a new request stops the
-//! current utterance, and Esc twice stops speech at once.
+//! session queues each reply in order, a new request stops playback and
+//! discards the queue, and Esc twice stops speech at once.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -71,15 +71,16 @@ fn say_replies_speak_through_spd_say_and_esc_twice_stops_them() {
     let (log, pidfile) = stub_spd_say(&dir);
 
     let (client_end, mut brain) = mem_pair();
-    let (mut backends, _handles) = fakes::backends(None);
-    backends.speech = Box::new(SystemSpeech::detect_in(dir.as_os_str()));
+    let (backends, _handles) = fakes::backends(None);
+    let voice = SystemSpeech::detect_in(dir.as_os_str()).unwrap();
     brain
         .send_text(
             r#"{"type":"session.created","id":"e","session":"s_1","ts":1.0,"data":{"session":"s_1","brain":"freefall/0.2"}}"#
                 .into(),
         )
         .unwrap();
-    let mut c = Client::new(ClientConfig::new("freefall-linux/0.1"), client_end, backends);
+    let mut c =
+        Client::new(ClientConfig::new("freefall-linux/0.1"), client_end, backends).with_speech(Some(Box::new(voice)));
     c.start(Duration::from_secs(1)).unwrap();
     let _ = brain.recv(T).unwrap(); // session.create
 
@@ -95,14 +96,30 @@ fn say_replies_speak_through_spd_say_and_esc_twice_stops_them() {
     say(&mut brain, "It is the blue button.");
     c.pump(T).unwrap();
     assert_eq!(wait_for_lines(&log, 1), "--wait -- It is the blue button.\n");
-    assert!(stub_alive(&pidfile), "the utterance is still speaking");
+    assert!(stub_alive(&pidfile), "the line is still playing");
+
+    // A second reply queues behind it instead of replacing it.
+    say(&mut brain, "Top right, next to Save.");
+    c.pump(T).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().lines().count(),
+        1,
+        "the queued line has not started yet"
+    );
 
     // A new request stops the current utterance before it is sent.
     let first_pid = wait_for(&pidfile, "stub pid");
     c.send_text("another question").unwrap();
     assert!(
         !Path::new(&format!("/proc/{}", first_pid.trim())).exists(),
-        "the previous utterance was stopped"
+        "playback was stopped and the queue discarded"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().lines().count(),
+        1,
+        "the discarded line never started"
     );
     let _ = brain.recv(T).unwrap(); // input.text.append
 
@@ -126,7 +143,7 @@ fn say_replies_speak_through_spd_say_and_esc_twice_stops_them() {
         !Path::new(&format!("/proc/{}", pid.trim())).exists(),
         "Esc twice killed the speaking child"
     );
-    assert_eq!(c.said.len(), 2, "replies are still recorded for printing");
+    assert_eq!(c.said.len(), 3, "replies are still recorded for printing");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2,7 +2,7 @@
 //! recorder. They run on any OS and never touch the real screen, pointer or
 //! keyboard, so the whole client is testable on a Mac.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -166,9 +166,6 @@ impl FakeInput {
 #[derive(Default, Clone)]
 pub struct FakeProbe {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
-    pub spoken: Rc<RefCell<Vec<String>>>,
-    pub speech_stops: Rc<RefCell<u32>>,
-    pub speech_available: Rc<RefCell<bool>>,
 }
 
 impl ProcessProbe for FakeProbe {
@@ -177,37 +174,39 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
-/// Records spoken replies instead of making sound, so tests assert speech
-/// without audio. `available` can be turned off to model a machine with no
-/// speech backend (replies then print only).
-#[derive(Clone)]
-pub struct FakeSpeech {
-    pub spoken: Rc<RefCell<Vec<String>>>,
-    pub stops: Rc<RefCell<u32>>,
-    pub available: Rc<RefCell<bool>>,
+/// One call the session made to the fake voice, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechCall {
+    Speak(String),
+    Stop,
 }
 
-impl Default for FakeSpeech {
-    fn default() -> Self {
-        FakeSpeech {
-            spoken: Rc::new(RefCell::new(Vec::new())),
-            stops: Rc::new(RefCell::new(0)),
-            available: Rc::new(RefCell::new(true)),
-        }
-    }
+/// Records queued replies instead of making sound, so tests assert speech
+/// without audio. Playback never finishes on its own: a test clears
+/// `playing` to model the queue draining.
+#[derive(Default)]
+pub struct FakeSpeech {
+    pub calls: Rc<RefCell<Vec<SpeechCall>>>,
+    pub playing: Rc<Cell<bool>>,
+    /// The next `speak` fails, modelling an engine that cannot start.
+    pub fail_next: bool,
 }
 
 impl Speech for FakeSpeech {
-    fn available(&self) -> bool {
-        *self.available.borrow()
-    }
     fn speak(&mut self, text: &str) -> Result<(), String> {
-        self.spoken.borrow_mut().push(text.to_string());
+        if std::mem::take(&mut self.fail_next) {
+            return Err("fake speech failed".into());
+        }
+        self.calls.borrow_mut().push(SpeechCall::Speak(text.into()));
+        self.playing.set(true);
         Ok(())
     }
-    fn stop(&mut self) -> Result<(), String> {
-        *self.stops.borrow_mut() += 1;
-        Ok(())
+    fn stop(&mut self) {
+        self.calls.borrow_mut().push(SpeechCall::Stop);
+        self.playing.set(false);
+    }
+    fn speaking(&self) -> bool {
+        self.playing.get()
     }
 }
 
@@ -222,9 +221,6 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
-    pub spoken: Rc<RefCell<Vec<String>>>,
-    pub speech_stops: Rc<RefCell<u32>>,
-    pub speech_available: Rc<RefCell<bool>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -243,7 +239,6 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
-    let speech = FakeSpeech::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -254,9 +249,6 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
-        spoken: speech.spoken.clone(),
-        speech_stops: speech.stops.clone(),
-        speech_available: speech.available.clone(),
     };
     (
         Backends {
@@ -264,7 +256,6 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
-            speech: Box::new(speech),
         },
         handles,
     )
