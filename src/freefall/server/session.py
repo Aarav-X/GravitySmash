@@ -1403,6 +1403,9 @@ class Session:
             raise ValueError("invalid answer")
         self.idle()
         self.validate_mode(self.mode)
+        if self.frames_held is not None:
+            await self.emit("error", code="insert", message=self.held_message())
+            return None
         # Private mode: Insert types only into the shared app. Background
         # types into its process alone; Drive types into the frontmost app,
         # so the client's last state must say the shared app is frontmost

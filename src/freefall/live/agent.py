@@ -349,6 +349,9 @@ class LiveAgent:
         fast = 1.0 / max(0.05, self.backend.max_fps)
         return fast if busy else max(fast, self.idle_gap_s)
 
+    def _frames_held(self) -> bool:
+        return isinstance(getattr(self.s, "frames_held", None), tuple)
+
     async def _frames(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
@@ -361,13 +364,15 @@ class LiveAgent:
                 idle = getattr(self.backend, "idle_s", 0.0)
                 # While the client holds frames the newest one may be stale:
                 # never resend it as if it were the screen now.
-                held = getattr(self.s, "frames_held", None) is not None
+                held = self._frames_held()
                 if f is not None and prev is not None and idle > self.keepalive_s and not held:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
                 await asyncio.sleep(min(wait, 0.1))
+            if self._frames_held():
+                continue
             f = ring.newest()
             last_seq = f.seq
             try:
@@ -528,6 +533,8 @@ class LiveAgent:
         return key
 
     async def tool_find(self, target: str = "") -> dict:
+        if self._frames_held():
+            return {"ok": False, "error": self.s.held_message()}
         f = await self.resolver.find(target, wait_s=0.6)
         if f is None:
             return {"ok": True, "found": False, "target": target}
@@ -662,9 +669,13 @@ class LiveAgent:
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
+        if self._frames_held():
+            return {"ok": False, "error": self.s.held_message()}
         if self.last_act_t is not None:
             # look at a frame taken after the last action
             await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+        if self._frames_held():
+            return {"ok": False, "error": self.s.held_message()}
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}

@@ -180,3 +180,43 @@ def test_an_instant_command_does_nothing_and_names_a_hold_that_lasts():
             assert not s.acted
 
     asyncio.run(run())
+
+
+def test_live_check_and_find_do_nothing_while_frames_are_held():
+    from unittest.mock import AsyncMock
+
+    from test_live import local_session
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            s.note_frames_held(HELD)
+            s.live.decider.decide = AsyncMock()
+            s.live.resolver.find = AsyncMock()
+            checked = await s.live.tool_check("Is it saved?")
+            found = await s.live.tool_find("Search button")
+            s.live.decider.decide.assert_not_awaited()
+            s.live.resolver.find.assert_not_awaited()
+            return checked, found
+        finally:
+            await s.live_stop()
+
+    checked, found = asyncio.run(run())
+    assert not checked["ok"]
+    assert checked["error"].startswith("held: the app is not sending the screen") and HELD in checked["error"]
+    assert not found["ok"]
+    assert found["error"].startswith("held: the app is not sending the screen") and HELD in found["error"]
+
+
+def test_insert_answer_does_nothing_while_frames_are_held():
+    async def run():
+        async with client("background") as (ws, s):
+            await state(ws, frames_held=HELD, frames_held_since=1.0)
+            await send(ws, "answer.insert", text="Meet at 3 pm.")
+            err = await until(ws, "error", code="insert")
+            assert err["message"].startswith("held: the app is not sending the screen") and HELD in err["message"]
+            assert s.job is None or s.job.done()
+            assert not s.acted
+
+    asyncio.run(run())
