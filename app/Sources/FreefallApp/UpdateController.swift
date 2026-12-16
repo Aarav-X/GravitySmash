@@ -81,12 +81,12 @@ final class UpdateController: NSObject {
 
     var menuTitle: String {
         switch phase {
-        case .idle: return "Check for Updates…"
-        case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
-        case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
-        case .installing: return "Installing…"
+        case .idle: return String(localized: "Check for Updates…")
+        case .checking: return String(localized: "Checking for Updates…")
+        case .available(let o): return String(localized: "Download Freefall \(o.version)…")
+        case .downloading(let o, let pct): return String(localized: "Downloading Freefall \(o.version)… \(String(pct) + "%")")
+        case .ready(let o, _): return String(localized: "Restart to Install Freefall \(o.version)…")
+        case .installing: return String(localized: "Installing…")
         }
     }
 
@@ -140,7 +140,7 @@ final class UpdateController: NSObject {
         case .notifyOnly:
             if case .available(let o) = outcome {
                 phase = .available(o)
-                state.updateNote = "Freefall \(o.version) is available (you have \(o.current))."
+                state.updateNote = String(localized: "Freefall \(o.version) is available (you have \(o.current)).")
             }
         case .tellUser(let words):
             switch outcome {
@@ -155,10 +155,9 @@ final class UpdateController: NSObject {
 
     func askToDownload(_ o: UpdateCheck.Offer) {
         state.updateNote = nil
-        let a = alert("Freefall \(o.version) is available (you have \(o.current)). Download?",
-                      "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. "
-                      + "Freefall checks its signature before anything is installed.",
-                      buttons: ["Download", "Later", "Release notes"])
+        let a = alert(String(localized: "Freefall \(o.version) is available (you have \(o.current)). Download?"),
+                      String(localized: "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. Freefall checks its signature before anything is installed."),
+                      buttons: [String(localized: "Download"), String(localized: "Later"), String(localized: "Release notes")])
         switch a {
         case .alertFirstButtonReturn: download(o)
         case .alertThirdButtonReturn: if let u = o.notesURL { NSWorkspace.shared.open(u) }
@@ -206,9 +205,9 @@ final class UpdateController: NSObject {
     }
 
     func askToRestart(_ o: UpdateCheck.Offer, _ s: UpdateInstaller.Staged) {
-        var info = "Freefall \(o.version) is downloaded and verified. Freefall quits and opens again."
+        var info = String(localized: "Freefall \(o.version) is downloaded and verified. Freefall quits and opens again.")
         if let note = s.note { info += "\n\n" + note }
-        let a = alert("Ready. Restart and install?", info, buttons: ["Restart", "Later"], safeDefault: 1)
+        let a = alert(String(localized: "Ready. Restart and install?"), info, buttons: [String(localized: "Restart"), String(localized: "Later")], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) {
             tell(why, releases: nil)
@@ -219,8 +218,7 @@ final class UpdateController: NSObject {
 
     func install(_ s: UpdateInstaller.Staged) {
         guard !appURL.path.contains("/AppTranslocation/") else {
-            return fail("macOS is running Freefall from a temporary copy. Move Freefall to Applications, open it "
-                        + "from there, then check again.", releases: nil)
+            return fail(String(localized: "macOS is running Freefall from a temporary copy. Move Freefall to Applications, open it from there, then check again."), releases: nil)
         }
         phase = .installing
         state.session?.close()
@@ -258,9 +256,8 @@ final class UpdateController: NSObject {
 
     func askToRollback() {
         guard let old = installer.rollbackVersion else { return }
-        let a = alert("Go back to Freefall \(old)?",
-                      "Freefall \(current)'s brain did not start twice in a row. Going back restores the version you "
-                      + "had before the update.", buttons: ["Go back to \(old)", "Keep \(current)"], safeDefault: 1)
+        let a = alert(String(localized: "Go back to Freefall \(old)?"),
+                      String(localized: "Freefall \(current)'s brain did not start twice in a row. Going back restores the version you had before the update."), buttons: [String(localized: "Go back to \(old)"), String(localized: "Keep \(current)")], safeDefault: 1)
         guard a == .alertFirstButtonReturn else { return }
         if case .waitForTask(let why) = UpdateCheck.installGate(taskRunning: taskRunning) { return tell(why, releases: nil) }
         state.session?.close()
@@ -277,14 +274,14 @@ final class UpdateController: NSObject {
     // MARK: - Words
 
     func fail(_ words: String, releases: URL?) {
-        if alert("Freefall could not update", words, buttons: releases == nil ? ["OK"] : ["OK", "View releases"])
+        if alert(String(localized: "Freefall could not update"), words, buttons: releases == nil ? [String(localized: "OK")] : [String(localized: "OK"), String(localized: "View releases")])
             == .alertSecondButtonReturn, let releases {
             NSWorkspace.shared.open(releases)
         }
     }
 
     func tell(_ words: String, releases: URL?) {
-        if alert(words, "", buttons: releases == nil ? ["OK"] : ["OK", "View releases"]) == .alertSecondButtonReturn,
+        if alert(words, "", buttons: releases == nil ? [String(localized: "OK")] : [String(localized: "OK"), String(localized: "View releases")]) == .alertSecondButtonReturn,
            let releases {
             NSWorkspace.shared.open(releases)
         }

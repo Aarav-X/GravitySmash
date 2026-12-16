@@ -22,7 +22,7 @@ public struct DemoStageView: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.gray)
-                        Text(card.query.isEmpty ? "Search" : card.query)
+                        Text(card.query.isEmpty ? String(localized: "Search") : card.query)
                             .font(Theme.Typography.body)
                             .foregroundStyle(card.query.isEmpty ? Color.gray : Color(nsColor: NSColor(hex: 0x15171C)))
                         Spacer()
@@ -53,7 +53,7 @@ public struct DemoStageView: View {
 
 public final class DemoCard: ObservableObject {
     @Published public var query = ""
-    @Published public var result = "No search yet"
+    @Published public var result = String(localized: "No search yet")
     public init() {}
 }
 
@@ -61,13 +61,13 @@ public final class DemoCard: ObservableObject {
 public struct BuddySheetView: View {
     public init() {}
     let states: [(BuddyState, String, String)] = [
-        (.idle, "Idle", "Follows your cursor"),
-        (.listening, "Listening", "Rings follow your voice"),
-        (.thinking, "Thinking", "A light shimmer"),
-        (.working, "Working", "Flies, leaves a trail"),
-        (.paused, "Paused", "Amber and still"),
-        (.error, "Can't find Search", "One shake, plain words"),
-        (.done, "Done", "Landed, verified"),
+        (.idle, String(localized: "Idle"), String(localized: "Follows your cursor")),
+        (.listening, String(localized: "Listening"), String(localized: "Rings follow your voice")),
+        (.thinking, String(localized: "Thinking"), String(localized: "A light shimmer")),
+        (.working, String(localized: "Working"), String(localized: "Flies, leaves a trail")),
+        (.paused, String(localized: "Paused"), String(localized: "Amber and still")),
+        (.error, String(localized: "Can't find Search"), String(localized: "One shake, plain words")),
+        (.done, String(localized: "Done"), String(localized: "Landed, verified")),
     ]
 
     public var body: some View {
@@ -91,7 +91,7 @@ public struct BuddySheetView: View {
                         }
                         .frame(height: 120)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(s.0 == .error ? "Error" : s.1).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink)
+                            Text(s.0 == .error ? String(localized: "Error") : s.1).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink)
                             Text(s.2).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
                         }
                         .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .topLeading)

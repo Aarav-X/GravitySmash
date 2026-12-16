@@ -193,6 +193,14 @@ import Testing
         #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(.init(python: "/gone/python"), files: []) }
     }
 
+    @Test(arguments: ["de_DE", "en_US", "fr_FR", "zh_CN", "zh_TW"])
+    func portNumbersStayUngrouped(_ identifier: String) {
+        for port in [8765, 65535] {
+            let message = BrainLaunch.portInUse(port, locale: Locale(identifier: identifier))
+            #expect(message.contains(String(port)))
+        }
+    }
+
     @Test func explainsCommonFailuresInPlainWords() {
         #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 8765).contains("make app"))
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765).hasPrefix("Port 8765 is taken"))
