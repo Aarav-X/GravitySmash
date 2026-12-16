@@ -119,7 +119,7 @@ def test_companion_summaries_fit_without_clipping() -> None:
     path = localize.RESOURCES.parent / "Sources/FreefallCore/CompanionNotice.swift"
     source = path.read_text(encoding="utf-8")
     summaries = re.findall(r'\bshort(?: =|:) String\(localized: "([^"]+)"\)', source)
-    assert "Back online" in summaries
+    assert {"Back online", "Another agent is acting", "Cannot create the acting lock"} <= set(summaries)
     for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
         for key in summaries:
             assert len(table[key]) <= 40, key

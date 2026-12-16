@@ -55,6 +55,10 @@ public struct CompanionNotice: Equatable, Sendable {
             short = String(localized: "That command did not run")
         case "insert":
             short = String(localized: "Insert did not run")
+        case "agent_acting":
+            short = String(localized: "Another agent is acting")
+        case "acting_lock":
+            short = String(localized: "Cannot create the acting lock")
         case "audio", "audio_busy", "audio_empty":
             short = String(localized: "I could not hear that")
         case "capture_start":

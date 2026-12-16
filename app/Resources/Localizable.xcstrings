@@ -1359,6 +1359,24 @@
         }
       }
     },
+    "Another agent is acting" : {
+      "comment" : "Safety review: another agent is already controlling the computer. Keep this summary within 40 characters.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一个智能体正在操作电脑"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一個 AI 代理程式正在操作電腦"
+          }
+        }
+      }
+    },
     "Answer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1916,6 +1934,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消下載"
+          }
+        }
+      }
+    },
+    "Cannot create the acting lock" : {
+      "comment" : "Safety review: Freefall cannot create the lock file that prevents concurrent control. Keep this summary within 40 characters.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法创建操作锁文件"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法建立操作鎖定檔"
           }
         }
       }
