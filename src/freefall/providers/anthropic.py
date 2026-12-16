@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+import asyncio
+from typing import AsyncIterator, Callable, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
+# The only URL a Claude Console sign-in token is ever sent to.
+ANTHROPIC_API = "https://api.anthropic.com/v1"
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -35,12 +38,32 @@ class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        sign_in_token: Callable[[], str | None] | None = None,
+    ):
         self.model = model
         self.name = f"anthropic:{model}"
         self._key = api_key
         self.base_url = base_url
+        # Claude Console sign-in (freefall.claude_signin): asked for a token per
+        # request when there is no API key. Only for Anthropic's own API.
+        self._sign_in_token = sign_in_token
         self.timing = StreamTiming()
+
+    async def _auth_headers(self) -> dict[str, str]:
+        if self._key:
+            return {"x-api-key": self._key}
+        token = await asyncio.to_thread(self._sign_in_token) if self._sign_in_token else None
+        if token:
+            return {"authorization": f"Bearer {token}"}
+        raise ProviderError(
+            "no Anthropic API key (set ANTHROPIC_API_KEY) and no Claude Console sign-in "
+            "(Start menu > Freefall, or `ant auth login`)"
+        )
 
     async def stream(
         self,
@@ -50,10 +73,9 @@ class AnthropicProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
-            raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
+        headers = await self._auth_headers()
         self.timing = StreamTiming()
-        headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
+        headers |= {"anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
             f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
@@ -85,4 +107,11 @@ class AnthropicProvider:
 
 
 def create(model: str, config) -> AnthropicProvider:
-    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"))
+    key = config.api_key("anthropic")
+    base_url = config.base_url("anthropic")
+    sign_in = None
+    if not key and base_url.rstrip("/") == ANTHROPIC_API:
+        from .. import claude_signin
+
+        sign_in = claude_signin.access_token
+    return AnthropicProvider(model, key, base_url, sign_in)
