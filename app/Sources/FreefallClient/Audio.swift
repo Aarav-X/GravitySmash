@@ -134,9 +134,19 @@ public final class MicrophonePermission: ObservableObject {
     }
 }
 
+/// The microphone stream `AppState` drives. `MicStreamer` is the real one;
+/// tests substitute a fake that records calls and feeds synthetic PCM.
+public protocol MicrophoneStreaming: AnyObject {
+    var onChunk: ((Data) -> Void)? { get set }
+    var onLevel: ((Double) -> Void)? { get set }
+    var deviceID: UInt32? { get set }
+    func start() throws
+    func stop()
+}
+
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
-public final class MicStreamer {
+public final class MicStreamer: MicrophoneStreaming {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
@@ -186,5 +196,52 @@ public final class MicStreamer {
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+}
+
+/// Watches whether PCM is still arriving while capture is active. Pure and
+/// clock-injected so tests can drive stalls and recoveries without waiting.
+/// Any PCM counts, including silence: only missing callbacks are a stall.
+public struct MicrophoneAudioWatch: Equatable, Sendable {
+    public static let defaultTimeout: TimeInterval = 2.0
+    public let timeout: TimeInterval
+    private var startedAt: TimeInterval?
+    private var lastPCM: TimeInterval?
+    private var warned = false
+
+    public init(timeout: TimeInterval = Self.defaultTimeout) { self.timeout = timeout }
+
+    public var isActive: Bool { startedAt != nil }
+
+    public mutating func start(now: TimeInterval) {
+        startedAt = now
+        lastPCM = nil
+        warned = false
+    }
+
+    public mutating func stop() {
+        startedAt = nil
+        lastPCM = nil
+        warned = false
+    }
+
+    /// A PCM callback arrived. Returns true when this ends a stall that was
+    /// already warned about, so the caller can clear the warning once.
+    @discardableResult
+    public mutating func pcm(now: TimeInterval) -> Bool {
+        guard startedAt != nil else { return false }
+        lastPCM = now
+        let recovered = warned
+        warned = false
+        return recovered
+    }
+
+    /// True once per stall, when no PCM arrived for `timeout` seconds since
+    /// capture started or the last callback.
+    public mutating func check(now: TimeInterval) -> Bool {
+        guard let start = startedAt, !warned else { return false }
+        guard now - (lastPCM ?? start) >= timeout else { return false }
+        warned = true
+        return true
     }
 }
