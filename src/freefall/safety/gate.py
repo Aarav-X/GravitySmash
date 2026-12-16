@@ -77,7 +77,8 @@ from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 
-# Running a script straight from the network, however it is spelled:
+# Running a script straight from the network, however it is spelled (by a
+# shell, or by an interpreter reading its program from the download):
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
 #   `| tee f | sh`), also behind a wrapper (`| env -i sh`, `| xargs sh`,
 #   `| nohup bash`, `| (sh)`, `| $SHELL`) or through output process
@@ -101,6 +102,17 @@ from ..types import Frame
 # (`sh$(` repeated, every group left open) takes about 10-12 ms at the
 # 2,000-character `type` cap (Apple M-series, Python 3.11 and 3.13).
 _SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
+# Interpreters that run a program read from stdin or a file argument just
+# like a shell: `curl x | python3`, `| perl`, `| node -`, `python3 <(curl x)`.
+_INTERP = r"(?:python(?:[23](?:\.[0-9]+)?)?|perl|ruby|node(?:js)?|php|osascript)\b"
+# Flags that keep the interpreter reading its program from stdin. Excluded:
+# c, e, m, n, p, r, which take the program from an argument (`-c`, `-e`,
+# `-m json.tool`, `-r`) or treat stdin as data (`perl -ne`, `ruby -p`).
+# DENY_TEXT ignores case, so their capitals are excluded too.
+_STDIN_FLAG = r"\s+-[abdfghijkloqstuvwxyz0-9]+"
+# The interpreter then stops (end of the command, `;`, `&`, `|`, `)`) or
+# reads the program from `-`, possibly followed by its arguments.
+_STDIN_PROGRAM = rf"{_INTERP}(?:{_STDIN_FLAG})*(?:\s+-(?=\s|$)[^;&|)\r\n]*)?\s*(?=$|[;&|)\r\n])"
 _FETCH = r"\b(?:curl|wget)\b"
 # Programs that run the command after them: `| env -i sh`, `| xargs -0 sh -c`.
 _WRAP = (
@@ -114,7 +126,7 @@ _PIPE = r"(?<!\|)(?<!\|\s)\|(?!\|)&?"
 _PATH = r"[^\s|;&()<>`]*/"
 _TARGET = (
     rf"[({{]?\s*(?:(?:{_PATH})?{_WRAP}\b[^|;&()\r\n]*?\s)?"
-    rf"(?:(?:{_PATH})?{_SHELL}|\$\{{?SHELL\b)"
+    rf"(?:(?:{_PATH})?{_SHELL}|\$\{{?SHELL\b|(?:{_PATH})?{_STDIN_PROGRAM})"
 )
 _OPEN = r"(?:\$\(|<\(|(?<![\w\]])=\(|`)"
 _STARTER = rf"(?:\b{_SHELL}|\beval\b|\bsource\b|(?:^|(?<=[\s;&|(]))\.(?=\s))"
@@ -127,6 +139,10 @@ _BETWEEN = (
 _REMOTE_SCRIPT = (
     rf"{_FETCH}(?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_TARGET}"
     rf"|{_STARTER}{_BETWEEN}{_OPEN}[^)`]*?{_FETCH}"
+    # The download is the interpreter's program: `python3 <(curl x)`,
+    # `node -e "$(curl x)"`, `perl -e "$(curl x)"`. A download passed as a data
+    # argument after a script (`python3 tool.py "$(curl x)"`) is not.
+    rf"|\b{_INTERP}(?:\s+-[\w-]+)*\s+[\"']?{_OPEN}[^)`]*?{_FETCH}"
 )
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
