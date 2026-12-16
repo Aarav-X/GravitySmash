@@ -13,6 +13,7 @@ from io import BytesIO
 from PIL import Image
 
 from freefall.capture.ring import FrameRing
+from freefall.live import LIVE_VENDORS
 from freefall.live.agent import LiveAgent
 from freefall.live.base import LiveEvent
 from freefall.live.fake import FakeLiveBackend
@@ -118,25 +119,42 @@ async def calls(agent, fx, wire, scenario, phase, rng):
         fx.finish.set()
         await settle(agent)
     fx.events.append(scenario)
+    retries = 0
     if scenario == "cancel":
         await agent._on_event(LiveEvent("tool_cancel", args={"ids": [cid]}))
     else:
-        for _ in range(rng.randint(1, 4)):
+        retries = rng.randint(1, 4)
+        for _ in range(retries):
             await agent._on_event(event)
     fx.release.set()
     fx.finish.set()
     await settle(agent)
     # Redelivery after the task was removed must use the cached answer, even
     # after cancellation or a transport error while sending the first reply.
+    before_replay = len(wire.replies)
     await agent._on_event(event)
     await settle(agent)
     actions = 0 if scenario == "cancel" and phase < 2 else 1
     success = scenario != "cancel" or phase == 3
+    if fx.actions != ["press tab"] * actions or wire.replies != [(cid, success)] * (before_replay + 1):
+        return False
+    if scenario == "cancel":
+        return not agent.metrics.errors
+    # Only phase 3 sends retries after the original answer is cached.
+    cached = retries if phase == 3 else 0
+    if scenario == "redelivery":
+        return before_replay == 1 + cached and not agent.metrics.errors
+    if before_replay != cached:
+        return False
+    # Same command with a fresh ID is a new request, even on this connection.
+    fresh = LiveEvent("tool_call", call_id=f"{cid}-next", name="act", args={"lines": ["press tab"]})
+    fx.events.append("fresh_call")
+    await agent._on_event(fresh)
+    await settle(agent)
     return (
-        len(fx.actions) == actions
-        and bool(wire.replies)
-        and all(item == (cid, success) for item in wire.replies)
-        and len(agent.metrics.errors) == int(scenario == "lost_reply")
+        fx.actions == ["press tab", "press tab"]
+        and wire.replies[before_replay:] == [(cid, True), (fresh.call_id, True)]
+        and len(agent.metrics.errors) == 1
     )
 
 
@@ -153,12 +171,19 @@ async def trial(scenario, phase, seed):
                 split = rng.randint(1, phase + 1)
                 for text in fragments[:split]:
                     await agent._on_event(LiveEvent("transcript_out", text=text))
+                await agent._on_event(LiveEvent("activity", active=True))
+                await agent._on_event(LiveEvent("transcript_in", text="Stop", final=True))
                 await agent._on_event(LiveEvent("interrupted"))
                 if phase % 2:
                     await agent._on_event(LiveEvent("turn_complete"))
                 await agent._on_event(LiveEvent("transcript_out", text="Fresh."))
                 await agent._on_event(LiveEvent("turn_complete"))
-                passed = fx.final == ["Fresh."] and not fx.actions and agent.metrics.interrupts == 1
+                passed = (
+                    fx.final == ["Fresh."]
+                    and not fx.actions
+                    and agent.metrics.interrupts == 1
+                    and agent.user_text == "Stop"
+                )
             elif scenario == "frame_burst":
                 passed = await frames(agent, fx, wire, phase, rng)
             else:
@@ -176,6 +201,7 @@ async def trial(scenario, phase, seed):
         fault=fault,
         changes=len(fx.actions),
         replies=len(wire.replies),
+        reply_ids=[cid for cid, _ in wire.replies],
         repeated=agent.repeated_calls,
         dropped_replies=len(agent.metrics.errors),
         frames_seen=fx.ring.seq,
@@ -190,6 +216,7 @@ async def run(names, seeds):
     return dict(
         schema="live-events-v1",
         synthetic=True,
+        vendor_sessions={name: "not_run" for name in sorted(set(LIVE_VENDORS.values()) - {"fake"})},
         total=len(trials),
         passed=sum(r["passed"] for r in trials),
         failed_by_scenario=Counter(r["scenario"] for r in trials if not r["passed"]),
