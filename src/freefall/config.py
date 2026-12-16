@@ -479,6 +479,18 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             except ConfigError:
                 # Invalid env value: keep default and warn via stderr
                 print(f"warning: {env}='{os.environ[env]}' is invalid, using default", file=sys.stderr)
+    # Validate FREEFALL_POINTER_GUARD_BOX: must be x0,y0,x1,y1 format if set
+    guard_box = os.environ.get("FREEFALL_POINTER_GUARD_BOX")
+    if guard_box:
+        parts = guard_box.split(",")
+        if len(parts) != 4 or not all(v.strip().lstrip('-').isdigit() for v in parts):
+            print(f"warning: FREEFALL_POINTER_GUARD_BOX='{guard_box}' is not valid x0,y0,x1,y1 format, using default", file=sys.stderr)
+            cfg.pointer_guard_box = ""
+    # Validate FREEFALL_POINTER: only allow empty, off, none, dexter, or dexter:ws://...
+    pointer = os.environ.get("FREEFALL_POINTER")
+    if pointer and pointer.strip().lower() not in ("", "off", "none", "dexter") and not pointer.strip().lower().startswith("dexter:"):
+        print(f"warning: FREEFALL_POINTER={pointer!r} is not a valid pointer value, using default", file=sys.stderr)
+        cfg.pointer = ""
     # Additional validation: FREEFALL_DEXTER_URL must be a valid http/https URL
     dexter_url = os.environ.get("FREEFALL_DEXTER_URL")
     if dexter_url and not dexter_url.startswith(("http://", "https://")):

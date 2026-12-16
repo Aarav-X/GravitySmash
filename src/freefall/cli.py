@@ -297,7 +297,12 @@ APP_KEYS_ENV = "FREEFALL_APP_KEYS"
 
 
 def app_keychain_service() -> str:
-    return os.environ.get("FREEFALL_KEYCHAIN_SERVICE") or APP_ID
+    keychain = os.environ.get("FREEFALL_KEYCHAIN_SERVICE")
+    if keychain is not None and not keychain.strip():
+        import sys
+        print(f"warning: FREEFALL_KEYCHAIN_SERVICE is empty, using default", file=sys.stderr)
+        keychain = None
+    return (keychain or APP_ID)
 
 
 def _run_quiet(argv: list[str]):
