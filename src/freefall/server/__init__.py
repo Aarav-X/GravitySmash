@@ -20,7 +20,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
-from .dispatch import DryRunOnly
+from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
 
@@ -67,6 +67,8 @@ class Hub:
                     await s.receive(msg)
                 except DryRunOnly as exc:
                     await s.emit("error", code="dry_run_only", message=str(exc))
+                except MissingKey as exc:
+                    await s.emit("error", code="missing_key", message=str(exc))
                 except (
                     ValueError,
                     TypeError,
@@ -134,9 +136,7 @@ class _WindowsControl:
 
 async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
-    server = await asyncio.start_server(
-        lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10
-    )
+    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
     tmp = None
     try:

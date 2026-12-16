@@ -1,4 +1,5 @@
 """Local planner reservations shared by app sessions. No prompts or model names."""
+
 from contextlib import closing, contextmanager
 from datetime import date
 from pathlib import Path
@@ -48,10 +49,15 @@ class DailySpend:
             db.execute("INSERT INTO turns VALUES (?, ?, ?)", (ticket, day, amount))
             return ticket
 
+    def release(self, ticket: str) -> None:
+        """A failed provider request did not consume the reservation."""
+        with self.transaction() as db:
+            db.execute("DELETE FROM turns WHERE id=?", (ticket,))
+
     def finish(self, ticket: str, cost: float | None) -> tuple[str, float | None]:
         with self.transaction() as db:
             amount = None if cost is None else round(cost * 1e9)
             db.execute("UPDATE turns SET nanos=? WHERE id=?", (amount, ticket))
-            day, = db.execute("SELECT day FROM turns WHERE id=?", (ticket,)).fetchone()
+            (day,) = db.execute("SELECT day FROM turns WHERE id=?", (ticket,)).fetchone()
             total = self._total(db, day)
             return day, None if total is None else total / 1e9

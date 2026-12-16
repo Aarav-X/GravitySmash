@@ -42,6 +42,10 @@ def test_budget_denial_never_starts_provider(tmp_path):
             assert not s.held
             assert result.status == "stopped"
             assert s.request.await_args.args[1] == "confirm.request"
+            from freefall.server.session import failure_message
+
+            assert failure_message(result) == "Daily budget: turn declined"
+            assert len(s.request.await_args.kwargs["summary"]) <= 48
         finally:
             await s.close()
 
@@ -88,3 +92,70 @@ def test_free_turn_preserves_the_daily_total(tmp_path):
     meter = DailySpend(tmp_path)
     meter.finish(meter.reserve(0.5, 0), 0.25)
     assert meter.current()[1] == 0.25
+
+
+def test_invalid_daily_limit_rejected_at_load(tmp_path):
+    import pytest
+    from freefall.config import ConfigError, load_config
+
+    for raw in ("-1", "nan", "inf"):
+        conf = tmp_path / "budget.toml"
+        conf.write_text(f"daily_budget_usd = {raw}")
+        with pytest.raises(ConfigError, match="daily_budget_usd"):
+            load_config(conf)
+
+
+def test_stop_error_and_plan_do_not_poison_later_turns(tmp_path):
+    from freefall.providers.base import ProviderError
+
+    async def run(kind):
+        directory = tmp_path / kind
+        s = Session(Config(data_dir=str(directory), daily_budget_usd=1, decider="local"))
+        s.emit = AsyncMock()
+        s.request = AsyncMock(return_value=False)
+        b = s.brain("fake:demo", planning=True)
+        b.provider.name = "chatgpt:default" if kind == "plan" else "openai:gpt-6-luna"
+        assert b.cfg.early_done_threshold == 0.8
+        s.ring.push(Frame(b"jpeg", 100, 100, s.clock.now()))
+
+        async def stream(*args, **kwargs):
+            if kind == "error":
+                raise ProviderError("401")
+            if kind == "stop":
+                b.killswitch.trigger("user stop")
+            yield 'done "ok"\n'
+
+        b.provider.stream = stream
+        try:
+            result = await b.run("offline")
+            assert result.status == {"error": "error", "stop": "stopped", "plan": "done"}[kind]
+            s.request.assert_not_awaited()
+            meter = DailySpend(directory)
+            amount = meter.current()[1]
+            if kind == "stop":
+                assert amount is not None and 0 < amount < 1
+            else:
+                assert amount == 0
+            assert meter.reserve(0.01, 1)
+        finally:
+            await s.close()
+
+    for kind in ("error", "stop", "plan"):
+        asyncio.run(run(kind))
+
+
+def test_budget_sent_before_first_turn(tmp_path):
+    async def run():
+        meter = DailySpend(tmp_path)
+        meter.finish(meter.reserve(0.25, 1), 0.25)
+        s = Session(Config(data_dir=str(tmp_path), daily_budget_usd=1, provider="fake", decider="fake"))
+        s.emit = AsyncMock()
+        try:
+            await s.create({})
+            event = next(call for call in s.emit.await_args_list if call.args[0] == "session.created")
+            assert event.kwargs["daily_usd"] == 0.25
+            assert event.kwargs["budget_usd"] == 1
+        finally:
+            await s.close()
+
+    asyncio.run(run())

@@ -1,4 +1,5 @@
 """Local list-price estimates, not provider invoices."""
+
 from __future__ import annotations
 
 from urllib.parse import urlsplit
@@ -22,7 +23,7 @@ PRICES: dict[str, dict[str, float]] = {
 def planner_cost_usd(spec: str, inputs: int | None, outputs: int | None, *, base_url: str = "") -> float | None:
     """Estimate a text/image planner turn only when aggregate counts suffice."""
     vendor, _, model = spec.partition(":")
-    if vendor == "fake":
+    if vendor in {"fake", "chatgpt", "codex"}:
         return 0.0
     if vendor in {"ollama", "lmstudio", "vllm"} and not model.endswith(("-cloud", ":cloud")):
         try:
