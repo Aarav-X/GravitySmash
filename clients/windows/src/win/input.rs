@@ -32,6 +32,8 @@ use crate::winlist;
 /// skips it and `release_all` lets go of it.
 #[derive(Default)]
 pub struct WinInput {
+    /// Whether the last Drive post may still bring a window forward (#939).
+    focus: keys::FocusInput,
     held: Held,
 }
 
@@ -254,6 +256,7 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
+        self.focus.prepare(&mut watch, events);
         keys::drive(
             events,
             screen,
