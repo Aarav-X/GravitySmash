@@ -208,7 +208,8 @@ fn run_cmd(mut cmd: Command, label: &str) -> Result<(), String> {
 }
 
 fn move_pointer(x: f64, y: f64) -> Result<(), String> {
-    let code = format!("hl.dispatch(hl.dsp.cursor.move({{x={x:.2}, y={y:.2}}}))");
+    let (x, y) = (x.round(), y.round());
+    let code = format!("hl.dispatch(hl.dsp.cursor.move({{x={x:.0}, y={y:.0}}}))");
     let mut cmd = Command::new("hyprctl");
     cmd.args(["eval", &code]);
     run_cmd(cmd, "hyprctl")
