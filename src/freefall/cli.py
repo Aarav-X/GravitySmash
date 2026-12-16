@@ -725,7 +725,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
-    from .providers import get_provider
+    from .providers import ProviderError, get_provider
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
@@ -738,12 +738,20 @@ async def _run_async(args, cfg: Config) -> int:
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
+    # A bad spec or a provider that cannot start (no key, unusable CLI) is a
+    # setup error the user can fix: say so and exit 2, like an unavailable
+    # capture backend, instead of ending in a traceback.
+    try:
+        provider = get_provider(cfg.provider, cfg)
+        decider_spec = cfg.decider
+        if not _vendor_has_key(cfg, decider_spec):
+            out(f"decider {decider_spec}: key missing, using offline 'local' decider")
+            decider_spec = "local"
+        decider = get_decider(decider_spec, cfg)
+    except (ValueError, ProviderError) as exc:
+        out(f"error: {exc}")
+        tele.close()
+        return 2
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event(
         "session",
