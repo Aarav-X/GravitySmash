@@ -181,3 +181,23 @@ def test_warmup_is_budgeted_and_not_in_scored_rows(monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert len(p.calls) == 13 and len(result["trials"]) == 12
     assert all(row["repeat"] == 1 for row in result["trials"])
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+def test_positioned_retries_are_counted_once(cases, seed):
+    model = FakeProvider(script="click 734 144\n", chunk=3, unreliable_seed=seed, restart_after=3)
+    r = asyncio.run(bench.measure(model, bench.render(cases[0]), cases[0], 1))
+    assert r["status"] == "passed" and r["actions"] == 1 and r["first_correct"]
+
+
+@pytest.mark.parametrize("offset,status", [(25, "incomplete"), (0, "diverged")])
+def test_lost_and_conflicting_chunks_do_not_flush(cases, offset, status):
+    from freefall.providers.base import Delta
+
+    class Conflict(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            yield Delta("click 734 144", 0)
+            yield Delta("garbage\n", offset)
+
+    r = asyncio.run(bench.measure(Conflict(), bench.render(cases[0]), cases[0], 1))
+    assert r["status"] == status and r["first_hit_ms"] is None

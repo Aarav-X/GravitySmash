@@ -23,6 +23,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from freefall.brain.stream_guard import StreamGuard
 from freefall.commands import MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, parse_line
 from freefall.config import load_config
 from freefall.providers import Frame, Message, get_provider
@@ -121,6 +122,7 @@ async def measure(provider, frame: Frame, case: dict, timeout: float, *, repeat=
     )
     if not provider.supports_images:
         return dict(result, status="unsupported")
+    guard = StreamGuard()
     parser = LineParser(width=frame.width, height=frame.height, space=space)
     units = "the 0-1000 grid" if space == NORM1000 else f"screenshot pixels ({frame.width}x{frame.height})"
     messages = [Message("system", INSTRUCTION.format(space=units)), Message("user", case["task"])]
@@ -159,11 +161,20 @@ async def measure(provider, frame: Frame, case: dict, timeout: float, *, repeat=
 
     try:
         async with asyncio.timeout(timeout):
-            async for chunk in provider.stream(messages, images=[frame], max_tokens=128):
+            stream = provider.stream(messages, images=[frame], max_tokens=128)
+            async for chunk in stream:
                 if chunk.strip() and result["first_output_ms"] is None:
                     result["first_output_ms"] = ms()
-                for cmd in parser.feed(chunk):
+                text = guard.feed(chunk)
+                if guard.diverged is not None:
+                    close = getattr(stream, "aclose", None)
+                    if close:
+                        await close()
+                    return dict(result, status="diverged")
+                for cmd in parser.feed(text):
                     record(cmd, ms())
+            if guard.missing:
+                return dict(result, status="incomplete")
             for cmd in parser.flush():
                 record(cmd, ms())
     except TimeoutError:
@@ -196,6 +207,7 @@ def summary(runs: list[dict]) -> dict:
         passed=sum(r["status"] == "passed" for r in runs),
         positives=len(positives),
         first_hits=len(hits),
+        first_hit_rate=len(hits) / len(positives) if positives else None,
         within_1s=sum(t <= 1000 for t in times),
         within_2s=sum(t <= 2000 for t in times),
         p50_ms=statistics.median(times) if times else None,

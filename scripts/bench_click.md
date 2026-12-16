@@ -45,7 +45,9 @@ The JSON includes provider names. Inspect it before sharing.
 - `first_correct` requires the first action to be one left click in the
   target with no earlier parser rejection. A later recovery has a
   `first_hit_ms` but cannot earn first-click credit. Extra actions or a
-  broken stream can fail the trial after the first hit.
+  broken stream can fail the trial after the first hit. The planner’s
+  StreamGuard handles positioned chunks. A gap or conflicting replay
+  reports incomplete or diverged without flushing a partial command.
 - Divide `first_hits`, `within_1s` and `within_2s` by `positives`, including
   misses, unsupported inputs and timeouts. The p50 and linearly interpolated
   p95 in ms use correct first clicks only. Null means no sample. This smoke
