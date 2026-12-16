@@ -12,7 +12,7 @@ from freefall.config import Config
 from freefall.server import Hub
 
 from test_server import frame, send, until
-from ws_test_server import socket_dir, ws_connection
+from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 from brain_host import as_brain_host
 
 
@@ -24,10 +24,10 @@ def _mac_brain(monkeypatch):
 @asynccontextmanager
 async def client(mode="background", target="FixtureApp", platform="macos"):
     cfg = Config(provider="fake", decider="local", stt="fake:search", max_seconds=10)
-    hub = Hub(cfg)
+    hub = Hub(cfg, owner_token=APP_OWNER_TOKEN)
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            create = dict(mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True, platform=platform)
+            create = dict(mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True, platform=platform, **owner_fields())
             if target:
                 create["target_app"] = target
             await send(ws, "session.create", **create)
