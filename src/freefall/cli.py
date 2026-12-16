@@ -13,7 +13,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
-from . import __version__
+from . import __version__, config
 from .config import NEXUS_KEYCHAIN_SOURCE, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
@@ -317,11 +317,14 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
 
     Reads the app's settings and asks the Keychain whether an item exists
     (`security find-generic-password` without -g/-w: attributes only, the key
-    is never read or printed, and there is no prompt)."""
+    is never read or printed, and there is no prompt). The app stores no Nexus
+    key: its brain reads the one from `nexus login`, so that one is checked."""
     r = run(["/usr/bin/defaults", "read", APP_ID, "provider"])
     if r is None or r.returncode != 0 or not r.stdout.strip():
         return None, None
     name = r.stdout.strip()
+    if APP_PROVIDERS.get(name.lower()) == "nexus":
+        return name, config.nexus_keychain_key() is not None
     account = KEY_ENV_FOR.get(APP_PROVIDERS.get(name.lower(), ""))
     if account is None:
         return name, None
@@ -352,6 +355,12 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
         if account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
+        elif APP_PROVIDERS[app_provider.lower()] == "nexus":
+            lines.append(
+                f"Freefall.app uses {app_provider}, with the key from nexus login."
+                if app_key_saved
+                else f"FAIL: Freefall.app uses {app_provider}, but no key from nexus login was found. Run: nexus login"
+            )
         elif app_key_saved:
             lines.append(
                 f"Freefall.app uses {app_provider}. Its key {account} is saved in the Keychain and goes "
@@ -471,7 +480,9 @@ def doctor_fixes(
         )
     app_name, app_key_saved = app
     app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
-    if app_name and app_account and app_key_saved is False:
+    if app_name and APP_PROVIDERS.get(app_name.lower()) == "nexus" and app_key_saved is False:
+        fixes.append(f"Freefall.app uses {app_name}, but no key from nexus login was found. Run: nexus login")
+    elif app_name and app_account and app_key_saved is False:
         fixes.append(
             f"Freefall.app uses {app_name}, which needs {app_account}, but none is saved in the app, so "
             f"every request in the app fails. Paste the key in Freefall > Settings > Models, or pick "
@@ -1518,7 +1529,12 @@ def serve_notes(cfg: Config) -> list[str]:
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(key_vendor or "", f"a {key_vendor} key")
-        if from_app is not None:
+        if key_vendor == "nexus":
+            notes.append(
+                f"model {cfg.provider} has no key: tasks will fail until you run nexus login, or set "
+                f"{' or '.join(cfg.key_envs['nexus'])} before starting this brain"
+            )
+        elif from_app is not None:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not saved in Freefall.app: tasks will fail "
                 "until you paste it in Settings > Models or pick another model"

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -95,9 +96,13 @@ struct CompanionRecoveryTests {
     @Test func theCompanionOnlySaysListeningWhileTheMicrophoneIsOpen() throws {
         let (state, _, _) = app()
         let s = session(state)
+        state.overlay.model.set(state: .working)
+        var shown: [BuddyState] = []
+        let watch = state.overlay.model.$state.dropFirst().sink { shown.append($0) }
         s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
+        watch.cancel()
         #expect(state.label == .listening)
-        #expect(state.overlay.model.state == .idle)
+        #expect(shown == [.idle])  // never Listening on the way: VoiceOver would announce it
 
         state.listening = true
         s.handle(Envelope(type: EventType.labelUpdated, ts: 1, data: ["label": "Thinking"]))

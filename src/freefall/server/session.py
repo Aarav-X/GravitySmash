@@ -24,7 +24,7 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import NEXUS_KEYCHAIN_SOURCE, refresh_nexus_keychain_key, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -967,6 +967,10 @@ class Session:
         if vendor is not None and self.cfg.api_key(vendor) is None:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
+        if vendor == "nexus" and self.cfg.api_key_source(vendor) == NEXUS_KEYCHAIN_SOURCE:
+            # Off the loop, so a slow Keychain never delays a stop. A key
+            # changed by `nexus login` is used from the next task on.
+            asyncio.get_running_loop().run_in_executor(None, refresh_nexus_keychain_key)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,

@@ -125,10 +125,22 @@ CWD_CONFIG_UNTRUSTED = frozenset(
 NEXUS_KEYCHAIN_SOURCE = "the Nexus Keychain"
 NEXUS_KEYCHAIN_SERVICE = "FireworksAI"
 NEXUS_KEYCHAIN_ACCOUNT = "fireworks-api-key"
+SECURITY_ITEM_NOT_FOUND = 44  # exit status of /usr/bin/security
+
+
+_nexus_key: str | None = None
 
 
 def nexus_keychain_key() -> str | None:
-    """The key the Nexus CLI stored at `nexus login` (macOS Keychain)."""
+    """The key the Nexus CLI stored at `nexus login` (macOS Keychain), kept
+    in memory once found: the brain asks for it on its event loop."""
+    return _nexus_key or refresh_nexus_keychain_key()
+
+
+def refresh_nexus_keychain_key() -> str | None:
+    """Read the Keychain again (blocks up to 2 s). A read that fails without
+    an answer, such as a locked Keychain, keeps the key already found."""
+    global _nexus_key
     if sys.platform != "darwin":
         return None
     try:
@@ -147,10 +159,12 @@ def nexus_keychain_key() -> str | None:
             timeout=2,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return result.stdout.strip() or None
+        return _nexus_key
+    if result.returncode == 0:
+        _nexus_key = result.stdout.strip() or None
+    elif result.returncode == SECURITY_ITEM_NOT_FOUND:
+        _nexus_key = None
+    return _nexus_key
 
 
 def _is_loopback(host: str | None) -> bool:
