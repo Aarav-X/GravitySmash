@@ -66,7 +66,8 @@ class EnergyVAD:
     def _t(self) -> float:
         return self._total_samples / self.rate
 
-    def feed(self, pcm: bytes, *, partials: bool = True) -> list[VADEvent]:
+    def feed(self, pcm: bytes, *, emit_speech: bool = True) -> list[VADEvent]:
+        """Process every sample. Callers can skip the growing speech snapshot between partials."""
         # Count PCM16 samples so fractional milliseconds survive across chunks.
         if not pcm:
             return []
@@ -104,7 +105,7 @@ class EnergyVAD:
             self._pre.clear()
             return [VADEvent("overlong", t=self._t)]
         self._steady(db, voiced, samples)
-        if partials:
+        if emit_speech:
             out.append(VADEvent("speech", bytes(self._buf), self._t))
         escaped = self.noise_escape_ms > 0 and self._steady_samples * 1000 >= self.noise_escape_ms * self.rate
         if escaped:

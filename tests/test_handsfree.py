@@ -75,7 +75,7 @@ def test_overlong_speech_waits_for_a_pause_before_accepting_another_command():
     vad = EnergyVAD(rate=24000, hangover_ms=160, max_utterance_s=1, discard_overlong=True)
 
     def kinds(pieces):
-        return [event.kind for pcm in pieces for event in vad.feed(pcm, partials=False)]
+        return [event.kind for pcm in pieces for event in vad.feed(pcm, emit_speech=False)]
 
     assert kinds([VOICE] * 45 + [QUIET] * 10) == ["start", "overlong"]
     assert kinds([VOICE] * 6 + [QUIET] * 10) == ["start", "end"]
@@ -135,7 +135,7 @@ def test_handsfree_keeps_an_in_phrase_pause_and_finishes_after_half_a_second():
             vad = session.handsfree_vad
 
             def events(pieces):
-                return [ev.kind for block in pieces for ev in vad.feed(block, partials=False)]
+                return [ev.kind for block in pieces for ev in vad.feed(block, emit_speech=False)]
 
             assert events([VOICE] * 6 + [QUIET] * 10 + [VOICE] * 5) == ["start"]
             assert events([QUIET] * 12) == []
