@@ -2194,10 +2194,16 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
-    async def run_scroll(self, task: str, intent) -> RunResult:
-        """One voice scroll through the regular gate and executor, without a planner turn."""
+    async def run_navigation(self, task: str, intent) -> RunResult:
+        """One local navigation command through the regular gate and executor, without a planner turn."""
         from ..instant import plan
 
+        if intent.kind != "scroll":
+            from ..navigation import decide
+
+            allowed = decide(task, platform="macos" if sys.platform == "darwin" else "windows")
+            if not allowed or allowed.intent != intent:
+                return RunResult("error", error="unknown local shortcut")
         self.task = task
         with self.acting():
             frame = self.ring.newest() or await self.ring.wait_first()
@@ -2207,8 +2213,8 @@ class Brain:
                 return RunResult("stopped", error="voice scroll interrupted")
             (line,) = plan(intent, frame.width, frame.height, self._cursor_px(frame))
             cmd = parse_line(line, width=frame.width, height=frame.height)
-            if not isinstance(cmd, Command) or cmd.verb != "scroll":
-                return RunResult("error", error="invalid voice scroll")
+            if not isinstance(cmd, Command) or cmd.verb != intent.kind:
+                return RunResult("error", error="invalid local navigation")
             now = self.clock.now()
             timing = ActionTiming(1, 1, line, frame.t, now, now, now, now)
             await self._dispatch(cmd, timing, frame)

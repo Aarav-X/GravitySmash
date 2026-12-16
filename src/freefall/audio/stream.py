@@ -61,7 +61,7 @@ class Recording:
                         self._result = self.text
                     return self._result
                 if isinstance(pcm, asyncio.Future):
-                    pcm.set_result(self.text)
+                    pcm.set_result((self.text, getattr(self.stream, "revision", None)))
                     continue
                 self.text = await self.stream.feed(pcm)
         except BaseException as exc:
@@ -79,7 +79,7 @@ class Recording:
                     queued = self._queue.get_nowait()
                     if isinstance(queued, asyncio.Future) and not queued.done():
                         if error is None:
-                            queued.set_result(self.text)
+                            queued.set_result((self.text, getattr(self.stream, "revision", None)))
                         else:
                             queued.set_exception(error)
 
@@ -95,10 +95,15 @@ class Recording:
 
     async def snapshot(self):
         """Return text after all chunks pushed before this call are decoded."""
+        text, _ = await self.snapshot_revision()
+        return text
+
+    async def snapshot_revision(self):
+        """Read text and encoder progress at the same queue barrier."""
         if self._ended:
-            return self.text
+            return self.text, None
         if self._worker.done():
-            return self._worker.result()
+            return self._worker.result(), None
         barrier = asyncio.get_running_loop().create_future()
         self._queue.put_nowait(barrier)
         return await asyncio.shield(barrier)

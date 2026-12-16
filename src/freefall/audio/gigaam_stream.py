@@ -58,6 +58,7 @@ class Speech:
     def __init__(self, owner: GigaAMStream, rate: int):
         self.owner, self.rate = owner, rate
         self.text = ""
+        self.revision = 0
         self._decoder = self._resampler = None
         self._closed = False
         self._async_lock = asyncio.Lock()
@@ -102,6 +103,8 @@ class Speech:
                 if self._resampler is not None:
                     samples = self._resampler.resample_chunk(samples, last=final)
                 self.text = self._decoder.feed(samples, final=final)
+                # Changes only when the encoder consumed a new context packet.
+                self.revision = getattr(self._decoder, "position", 0)
                 if final:
                     self._closed = True
                     self._decoder = self._resampler = None

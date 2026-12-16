@@ -171,6 +171,7 @@ class VoicePipeline:
         stream_fed = 0
         callbacks = set()
         previous_partial = ""
+        revision = 0
 
         def callback_done(task):
             callbacks.discard(task)
@@ -180,16 +181,22 @@ class VoicePipeline:
         early: EarlyTranscriber | None = None
 
         async def partial(pcm: bytes, rate: int) -> None:
-            nonlocal pending_fired, previous_partial
+            nonlocal pending_fired, previous_partial, revision
             t0 = time.perf_counter()
             try:
                 if recording is not None:
-                    text = await recording.snapshot()
-                    # The last subword may still grow. Publish only complete words.
-                    text = text.rsplit(maxsplit=1)[0] if len(text.split()) > 1 else ""
-                    if not text or text == previous_partial:
-                        return
-                    previous_partial = text
+                    text, step = await recording.snapshot_revision()
+                    if self.early_scroll and step is not None:
+                        # Two polls of one encoder packet are one prediction.
+                        if step <= revision:
+                            return
+                        revision = step
+                    else:
+                        # The last subword may still grow. Publish only complete words.
+                        text = text.rsplit(maxsplit=1)[0] if len(text.split()) > 1 else ""
+                        if not text or text == previous_partial:
+                            return
+                        previous_partial = text
                 else:
                     text = await self.stt.transcribe(pcm, rate)
                 text = clean_transcript(text)
@@ -280,6 +287,7 @@ class VoicePipeline:
                                 last_partial = time.monotonic()
                                 self._fired = False
                                 previous_partial = ""
+                                revision = 0
                                 recording = Recording(self.stt, rate, max_bytes=max_bytes)
                                 opening = vad.utterance()
                                 recording.push(opening)
@@ -292,6 +300,7 @@ class VoicePipeline:
                             vad = EnergyVAD(rate=rate)
                         if (
                             recording is not None
+                            and not self._fired
                             and (pending is None or pending.done())
                             and time.monotonic() - last_partial >= self.partial_every_s
                         ):
