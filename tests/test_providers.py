@@ -438,3 +438,12 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_gemini_blocked_prompt(mock, monkeypatch):
+    seen = mock(lambda _: sse([{"promptFeedback": {"blockReason": "OTHER", "blockReasonMessage": "private"}}]))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    with pytest.raises(ProviderError, match="blocked the prompt") as exc:
+        collect(p)
+    assert "private" not in str(exc.value)
+    assert len(seen) == 1 and p.timing.done_at is None
