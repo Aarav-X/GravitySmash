@@ -450,8 +450,14 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// ts). The brain counts a frame captured after a command's `at` as
     /// showing it, even when the frame arrives before the acknowledgement.
     public var captured: Double?
+    /// True when this frame carries drawn Set-of-Mark numbered tags matching
+    /// the element table named by `marks_table` (omitted otherwise).
+    public var marks: Bool?
+    /// The element table id the drawn tags come from (e.g. "t12"); omitted
+    /// when marks are off or no tags were drawn.
+    public var marks_table: String?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil, captured: Double? = nil) {
+                windows: Int? = nil, captured: Double? = nil, marks: Bool? = nil, marks_table: String? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -461,6 +467,8 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.region = region
         self.windows = windows
         self.captured = captured
+        self.marks = marks
+        self.marks_table = marks_table
     }
 }
 
@@ -474,6 +482,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    /// True when the brain enabled Set-of-Mark numbered frame annotations.
+    public var marks: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

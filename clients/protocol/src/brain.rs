@@ -185,6 +185,12 @@ pub struct FrameMeta {
     /// command result's `at` (never later than `ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    /// True when the frame carries drawn Set-of-Mark tags (omitted otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<bool>,
+    /// The element table id the drawn tags come from (e.g. `t12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks_table: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
