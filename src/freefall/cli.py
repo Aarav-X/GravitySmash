@@ -1122,6 +1122,9 @@ def cmd_replay(args) -> int:
             print(safe, file=file)
 
     path = Path(args.run)
+    if not path.is_dir() and not path.is_file():
+        emit(f"cannot replay {path}: not a regular file", file=sys.stderr)
+        return 1
     if path.is_dir():
         latest = max(
             (entry for entry in path.glob("*.jsonl") if entry.is_file()),
