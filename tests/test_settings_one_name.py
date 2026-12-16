@@ -9,6 +9,8 @@ anything else instead of silently changing what the brain does.
 
 from dataclasses import fields
 
+import asyncio
+
 import pytest
 
 from freefall import config
@@ -158,3 +160,27 @@ def test_the_flag_is_absent_unless_typed_so_the_file_speaks(tmp_path):
     args = build_parser().parse_args(["run", "--text", "x"])
     assert args.capture_backend is None
     assert load_config(empty_config(tmp_path)).capture_backend == "auto"
+
+
+def test_a_serve_session_uses_the_capture_backend_setting(monkeypatch):
+    """`serve` reads the setting too. A local session used to pass "auto" to the
+    backend factory whatever the config said, so the field was set and ignored
+    in the one path the description names first."""
+    from freefall.server.session import Session
+
+    seen = []
+
+    def fake_make_backend(prefer="auto", exclude_bundle_ids=None):
+        seen.append(prefer)
+        raise RuntimeError("stop here: the backend was chosen")
+
+    monkeypatch.setattr("freefall.capture.backends.make_backend", fake_make_backend)
+    s = Session(Config(capture_backend="mss"))
+
+    async def run():
+        with pytest.raises(RuntimeError, match="the backend was chosen"):
+            await s.call("observe")
+        await s.close()
+
+    asyncio.run(run())
+    assert seen == ["mss"]
