@@ -14,8 +14,10 @@ from __future__ import annotations
 import msgpack
 import pytest
 
-from freefall.point.gestures import MAX_SCROLL_TICKS, Lane, classify
+from freefall.point.gestures import Lane, classify
 from freefall.point.wire import Rect, WireError, decode
+
+MAX_TICKS = 500  # one step's scroll, in wheel lines: the bound the lane documents
 
 CONFIG = dict(
     protocol_version=106,
@@ -94,7 +96,7 @@ def test_one_step_cannot_scroll_the_whole_page():
     rows = [row(scroll=1.0) for _ in range(64)]
     gesture = classify(rows, held=False, scroll_threshold=0.5, scroll_gain=100.0)
     assert gesture.kind == "scroll"
-    assert abs(gesture.ticks) <= MAX_SCROLL_TICKS
+    assert abs(gesture.ticks) <= MAX_TICKS
 
 
 def test_the_lane_emits_a_scroll_the_client_can_post():
@@ -103,4 +105,4 @@ def test_the_lane_emits_a_scroll_the_client_can_post():
     gesture = classify(rows, held=False, scroll_threshold=0.5, scroll_gain=100.0)
     (line,) = lane.lines(gesture)
     dy = int(line.split()[4])
-    assert abs(dy) <= MAX_SCROLL_TICKS * 40
+    assert abs(dy) <= MAX_TICKS * 40
