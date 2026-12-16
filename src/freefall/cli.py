@@ -231,16 +231,27 @@ def _local_server_status(r, url: str) -> str:
     return f"reachable at {url} ({len(data)} models)"
 
 
+LOCAL_SERVER_VENDORS = ("ollama", "lmstudio", "vllm")
+
+
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
     out = []
-    # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
-    async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
-    ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+    # Building a client is where the TLS stack reads SSL_CERT_FILE, SSL_CERT_DIR
+    # and the proxy settings. A path that does not exist raises here, before any
+    # request and outside the per-vendor try below, and doctor would end in a
+    # traceback: the one command whose job is to say what is wrong with the
+    # environment. Report it per vendor instead.
+    try:
+        # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
+        local_c = httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport)
+        remote_c = httpx.AsyncClient(timeout=0.5, transport=transport)
+    except Exception as exc:
+        why = getattr(exc, "strerror", None) or type(exc).__name__
+        return [(vendor, f"cannot check ({why})") for vendor in LOCAL_SERVER_VENDORS]
+    async with local_c, remote_c:
+        for vendor in LOCAL_SERVER_VENDORS:
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
