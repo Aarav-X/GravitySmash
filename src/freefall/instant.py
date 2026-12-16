@@ -301,6 +301,10 @@ def match(
                 name = name[: again.start()].rstrip().removesuffix(",").rstrip()
             literal = _quoted(name)
             if literal is not None:
+                # Quoted addresses keep literal punctuation. An invalid URL
+                # must not fall through to opening an app or folder by name.
+                if literal.endswith(".") and instant_link(literal[:-1]):
+                    return None
                 name = literal
             else:
                 name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
