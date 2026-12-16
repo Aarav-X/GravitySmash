@@ -361,6 +361,7 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
+    lazy var startTalkInput: () throws -> Void = { [unowned self] in try mic.start() }
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -591,6 +592,7 @@ final class AppState: ObservableObject {
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
+        discardTalkOnDisconnect()
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
@@ -766,6 +768,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.discardTalkOnDisconnect()
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -928,17 +931,25 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
+        guard let session, status == .connected else {
+            if status != .connecting { connect() }
+            if case .unreachable = status {
+                overlay.model.showError("Open Freefall to retry the connection.")
+            } else {
+                overlay.model.showError("Connecting. Talk again when ready.")
+            }
+            return
+        }
+        session.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
+        mic.onChunk = { [weak self, weak session] c in
+            guard let self, let session else { return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            session.sendAudio(c, seq: self.audioSeq)
         }
         mic.deviceID = chosenMicrophone
         do {
-            try mic.start()
+            try startTalkInput()
             listening = true
             overlay.model.set(state: .listening)
         } catch {
@@ -952,6 +963,16 @@ final class AppState: ObservableObject {
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    private func discardTalkOnDisconnect() {
+        guard listening else { return }
+        // Do not submit a partial request when the key is released on a new session.
+        mic.stop(discardTail: true)
+        mic.onChunk = nil
+        listening = false
+        overlay.model.setMicLevel(0)
+        overlay.model.showError("Connection changed. Recording discarded.")
     }
 
     // MARK: - Companion: microphone, answer, memory
