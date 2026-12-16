@@ -1004,7 +1004,7 @@ final class AppState: ObservableObject {
         if let floatingMicProblem { return floatingMicProblem }
         if waitingForMicConnection { return "Connecting to Freefall. Click to cancel." }
         if floatingRequested && !listening { return "Waiting for microphone access. Click to cancel." }
-        return listening || live ? "Listening. Pause to run a request. Click to turn off." : "Click to toggle the microphone. Drag the grip to move it."
+        return listening || live ? "Listening. Pause to run a request. Click to turn off." : "Click to toggle the microphone. Drag anywhere to move it."
     }
 
     func toggleFloatingMic() {

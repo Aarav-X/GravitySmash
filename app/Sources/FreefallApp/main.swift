@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.performClose(nil)
         commandPanel?.orderOut(nil)
         state.defaults.set(true, forKey: "floatingMicVisible")
-        micPanel?.orderFrontRegardless()
+        micPanel?.showOnCurrentDisplay()
     }
 
     @objc func hideMicPanel() {
