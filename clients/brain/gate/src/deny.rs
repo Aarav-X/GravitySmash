@@ -227,8 +227,12 @@ mod tests {
         assert!(deny_text(&normalize_for_deny("curl${IFS}x|sh")));
         assert!(windows_deny_text("del C:\\x"));
         assert!(windows_deny_text("powershell -NoProfile -enc AAAA "));
-        assert!(windows_deny_text("powershell -NoProfile -ExecutionPolicy Bypass -enc AAAA"));
-        assert!(!windows_deny_text("powershell -ExecutionPolicy Bypass -File a.ps1 -e b"));
+        assert!(windows_deny_text(
+            "powershell -NoProfile -ExecutionPolicy Bypass -enc AAAA"
+        ));
+        assert!(!windows_deny_text(
+            "powershell -ExecutionPolicy Bypass -File a.ps1 -e b"
+        ));
         assert!(!windows_deny_text("please format the report"));
     }
 
