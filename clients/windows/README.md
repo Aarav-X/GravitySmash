@@ -92,6 +92,12 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
+The fixture test starts the brain with `FREEFALL_PYTHON` or, if unset,
+`python` on PATH. The selected interpreter must have Freefall installed.
+With desktop testing enabled, a startup failure fails the test. It also
+checks that UI Automation found the password field before verifying that
+the field is absent from the actionable controls.
+
 ## What has never run on real Windows
 
 Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
