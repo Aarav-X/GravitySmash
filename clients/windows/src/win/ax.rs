@@ -23,8 +23,8 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::core::BSTR;
 
@@ -42,6 +42,7 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -95,6 +96,7 @@ impl WinAx {
             let r = e.CachedBoundingRectangle().unwrap_or_default();
             let mut out = UiaElement {
                 handle: self.store.len(),
+                window: e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0),
                 control_type,
                 name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
                 automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
@@ -198,6 +200,8 @@ impl Accessibility for WinAx {
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
+        // An owned dialog can also be listed under its owner: read it once.
+        uia::drop_nested_windows(&mut self.last);
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
