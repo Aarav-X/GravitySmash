@@ -899,3 +899,53 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn say_lines_are_spoken_and_a_new_request_stops_speech() {
+    // #161: the brain's `say` events reach the speech backend; a fresh
+    // request retires the reply that is still playing.
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    brain.say("say", json!({"text": "It is the blue button"}));
+    c.pump(T).unwrap();
+    assert_eq!(*h.spoken.borrow(), vec!["It is the blue button".to_string()]);
+
+    c.send_text("then what?").unwrap();
+    brain.expect("input.text.append");
+    assert_eq!(*h.speech_stops.borrow(), 1);
+}
+
+#[test]
+fn esc_twice_stops_speech() {
+    // #161: Esc twice silences a reply at once, in any mode.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    brain.say("say", json!({"text": "reading a long answer"}));
+    c.pump(T).unwrap();
+    assert_eq!(h.spoken.borrow().len(), 1);
+
+    c.on_user_event(esc(1.0)).unwrap();
+    c.on_user_event(esc(1.4)).unwrap();
+    assert!(c.stopped());
+    assert_eq!(*h.speech_stops.borrow(), 1);
+}
+
+#[test]
+fn tts_off_silences_every_say() {
+    // #161: --tts off replaces the backend with Silent even in a fake run.
+    let a = freefall_client_core::runner::parse_args(&[
+        "--fake".into(),
+        "--tts".into(),
+        "off".into(),
+        "--text".into(),
+        "say something".into(),
+    ])
+    .unwrap();
+    assert_eq!(a.tts, freefall_client_core::runner::Tts::Off);
+    assert!(freefall_client_core::runner::parse_args(&["--tts".into(), "loud".into()]).is_err());
+    assert_eq!(
+        freefall_client_core::runner::parse_args(&["--fake".into()]).unwrap().tts,
+        freefall_client_core::runner::Tts::System,
+        "speech is on by default"
+    );
+}

@@ -3,6 +3,7 @@
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--tts system|off]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
@@ -19,6 +20,14 @@ use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
+/// `--tts` (#161): `system` (default) speaks `say` replies through whatever
+/// speech backend the platform found; `off` keeps them silent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tts {
+    System,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub brain: String,
@@ -27,6 +36,7 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    pub tts: Tts,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        tts: Tts::System,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -47,6 +58,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--tts" => {
+                a.tts = match value()?.as_str() {
+                    "system" => Tts::System,
+                    "off" => Tts::Off,
+                    other => return Err(format!("--tts is system or off, not {other}")),
+                }
+            }
             "--fake" => a.fake = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -70,7 +88,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--tts system|off]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -157,10 +175,13 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
 pub fn run_with_output(
     client_name: &str,
     a: &Args,
-    backends: Backends,
+    mut backends: Backends,
     hooks: RunHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    if a.tts == Tts::Off {
+        backends.speech = Box::new(crate::backend::Silent);
+    }
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
