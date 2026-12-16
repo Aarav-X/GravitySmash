@@ -213,12 +213,43 @@ _WIN_COMMANDS = (
     r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|"
     r"invoke-expression|iex|format|sc|reg|vssadmin|wmic)(?:\.exe|\.com)?\b"
 )
+# PowerShell reads a switch after -, / or a dash look-alike (en dash, em
+# dash, horizontal bar). Some of its switches take a value
+# (`-ExecutionPolicy Bypass`, `-w hidden`, `-Verb RunAs`); only those take
+# one here, so in `-File build.ps1 -e prod` the -e belongs to the script.
+_PS_DASH = "[-/–—―]"
+_PS_VALUED = (
+    r"(?:ep|ex\w*+|w\w*+|v\w*+|o\w*+|if|inp\w*+|psc\w*+|config\w*+|custom\w*+|settings\w*+)"
+    r"""\s++(?:"[^"\r\n]*+"|'[^'\r\n]*+'|[^\s;&|()<>"'/-][^\s;&|()<>"']*+)"""
+)
+# Between a shell and its switches may stand what Start-Process passes on:
+# quotes, commas and @( (`Start-Process cmd -ArgumentList '/c del x'`,
+# `saps powershell @('-c', 'Remove-Item x')`).
+_ARGS_SEP = r"""[\s'",@(]"""
 _WIN_SHELL = (
     r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
-    rf"(?:(?:\s*+[/-](?!{_WIN_COMMANDS})[\w:]++)++\s*+|(?:\s*+[/-][\w:]++)++\s++|\s++))"
+    rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
+    rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
+)
+# Start-Process (also saps and start) starts the program named after it.
+_WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
+# PowerShell with an encoded command, which nobody can read before it runs:
+# -EncodedCommand in any shortened form (-e, -ec, -en ... -EncodedC), after
+# other switches and what Start-Process passes on.
+_PS_ENCODED = rf"""{_PS_DASH}e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?(?=[\s'",])"""
+_PS_RUNS_ENCODED = (
+    rf"""(?:powershell|pwsh)(?:\.exe)?['"]?{_ARGS_SEP}++"""
+    rf"(?:(?!{_PS_ENCODED}){_PS_DASH}(?:{_PS_VALUED}|[\w:]++){_ARGS_SEP}++)*+{_PS_ENCODED}"
+)
+# Turning Microsoft Defender off or excluding paths from it: Set-MpPreference
+# with a -Disable... switch (or its d... alias: -drtm) or an -Exclusion...
+# list, and Add-MpPreference -Exclusion....
+_DEFENDER_OFF = (
+    r"(?:set|add)-mppreference\b[^;&|\r\n]*?\s[-–—―]"
+    r"(?:d\w*+|exclusion\w*+)"
 )
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})\s*+"""
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START})\s*+"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
@@ -233,7 +264,12 @@ WINDOWS_DENY_TEXT = re.compile(
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
-          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+          | """
+    + _PS_RUNS_ENCODED
+    + r"""
+          | """
+    + _DEFENDER_OFF
+    + r"""
         )
       | =\s*+(?:invoke-expression|iex)(?=[\s(])""",
     re.I | re.X,
@@ -421,6 +457,145 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
+
+
+# Text inputs as the clients report them (macOS AX roles; "field", "combobox"
+# and "document" from Windows UIA and Linux AT-SPI). Return in one can send a
+# message, submit a form or post: a chat composer is a text area like any
+# other (dev #353).
+TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox", "document"}
+# Single-line inputs, where a search or address field's Return only searches
+# or opens the address. A text area or document is never one of these.
+SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "combobox"}
+# Browser address bars, by their exact identifier or exact accessible name,
+# never by a word in a label ("Email address" and "Search notes" are form
+# fields): Safari's and Firefox's identifiers, the Chromium browsers' name,
+# and Firefox's placeholder. Compared lowercase.
+ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
+ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+
+
+def presses_return(cmd: Command) -> bool:
+    """`press` or `hold` of Return, with or without modifiers (Enter is the
+    same key: commands.py maps it to return)."""
+    if cmd.verb == "press":
+        return "return" in cmd.args["keys"]
+    return cmd.verb == "hold" and cmd.args.get("key") == "return"
+
+
+def search_or_address_field(el: dict) -> bool:
+    """A real search field (AXSearchField: the Mac client reports a text
+    field with that subrole under this role) or a browser's address bar
+    (ADDRESS_BAR_IDS, ADDRESS_BAR_NAMES): its Return searches or loads, it
+    does not send. A field merely named like one ("Email address", "Search
+    notes") is a form field and asks."""
+    role = str(el.get("role") or "")
+    if role == "AXSearchField":
+        return True
+    if role not in SINGLE_LINE_ROLES:
+        return False
+    ident = el.get("id")
+    if isinstance(ident, str) and ident.strip().lower() in ADDRESS_BAR_IDS:
+        return True
+    return any(n.lower() in ADDRESS_BAR_NAMES for n in element_names(el))
+
+
+# Document and editor apps (macOS bundle ids, lowercase), where Return in a
+# multi-line text area or document starts a new line: how people type in
+# Notes or an editor. Exact ids, never a prefix: a vendor also ships chat apps.
+# Browsers, mail and chat apps are never here; Return in their text areas may
+# send. Terminal apps are left out: Return runs the line, and the gate's
+# terminal rules see only the part the agent typed. Windows and Linux report
+# no app the gate can trust, so nothing there is exempt.
+#
+# Document apps: any text area or document, unless it or what is around it
+# reads like a chat or a terminal.
+DOCUMENT_APPS = frozenset(
+    {
+        "com.apple.notes",
+        "com.apple.textedit",
+        "com.apple.iwork.pages",
+        "com.microsoft.word",
+        "md.obsidian",
+        "net.shinyfrog.bear",
+    }
+)
+# Code editors also hold AI chat and prompt boxes (Cursor's agent, VS Code's
+# chat, Copilot Chat, JetBrains AI) and terminals (sudo, ssh), all text areas
+# too. Only the code editor itself, named as one (CODE_EDITOR_AREA), is
+# exempt; anything else in these apps asks.
+CODE_EDITOR_APPS = frozenset(
+    {
+        "com.apple.dt.xcode",
+        "com.microsoft.vscode",
+        "com.todesktop.230313mzl4w4u92",  # Cursor
+        "com.jetbrains.intellij",
+        "com.jetbrains.intellij.ce",
+        "com.jetbrains.pycharm",
+        "com.jetbrains.pycharm.ce",
+        "com.jetbrains.webstorm",
+        "com.jetbrains.goland",
+        "com.jetbrains.clion",
+        "com.jetbrains.rider",
+        "com.jetbrains.rubymine",
+        "com.jetbrains.phpstorm",
+        "com.jetbrains.datagrip",
+        "com.jetbrains.rustrover",
+        "com.sublimetext.3",
+        "com.sublimetext.4",
+    }
+)
+EDITOR_APPS = DOCUMENT_APPS | CODE_EDITOR_APPS
+MULTILINE_ROLES = {"AXTextArea", "document"}
+# How a code editor's own text area names itself: Xcode's "Source Editor",
+# VS Code's and Cursor's "Editor content; ...", JetBrains' "Editor for
+# <file>". At the start of its name; anything else is unsure, and asks.
+CODE_EDITOR_AREA = re.compile(r"(?i)^(source editor|editor content|editor for)\b")
+# A chat or prompt box (an AI chat panel, a comment thread): Return sends.
+CHAT_LIKE = re.compile(
+    r"(?i)\b(chat|message|reply|comment|ask|prompt|agent|composer|copilot|assistant|send|question|post|write|input)"
+)
+# A terminal view (an editor's built-in terminal, a debug console): Return
+# runs the line, as in Terminal.app.
+TERMINAL_LIKE = re.compile(r"(?i)\b(terminal|console|shell|bash|zsh|fish|powershell|pwsh|cmd|ssh|tty)\b")
+
+
+def element_surroundings(el: dict) -> list[str]:
+    """Its names and what is around it: the nearest named ancestor, the
+    dialog, layer or (client focus) context it sits in."""
+    out = element_names(el)
+    for k in ("ancestor", "dialog", "layer", "context"):
+        v = el.get(k)
+        if isinstance(v, str) and v.strip():
+            out.append(v.strip())
+    return out
+
+
+def editor_text_area(el: dict, app: str | None) -> bool:
+    """A multi-line text area or document where Return starts a new line:
+    in a document app (`app` is its bundle id), any one; in a code editor,
+    only the editor itself, named as one. Never one that, or whose
+    surroundings, read like a chat, a prompt or a terminal."""
+    app = (app or "").lower()
+    if app not in EDITOR_APPS or str(el.get("role") or "") not in MULTILINE_ROLES:
+        return False
+    around = [n.replace("_", " ") for n in element_surroundings(el)]  # "terminal_output" is a terminal
+    if any(CHAT_LIKE.search(n) or TERMINAL_LIKE.search(n) for n in around):
+        return False
+    if app in CODE_EDITOR_APPS:
+        return any(CODE_EDITOR_AREA.search(n) for n in element_names(el))
+    return True
+
+
+def return_may_send(el: object, app: str | None = None) -> bool:
+    """A text input whose Return can send or submit: every text input but a
+    single-line search or address field and, with `app` (the bundle id of the
+    app it is in), a text area or document in an editor app."""
+    if not isinstance(el, dict):
+        return False
+    if str(el.get("role") or "") not in TEXT_INPUT_ROLES or search_or_address_field(el):
+        return False
+    return not editor_text_area(el, app)
 
 
 def is_focus_key(cmd: Command) -> bool:
@@ -1006,6 +1181,7 @@ class SafetyGate:
         targets: Sequence[dict] = (),
         held: Iterable[str] = (),
         allow_fast: bool = True,
+        app: str | None = None,
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -1017,7 +1193,10 @@ class SafetyGate:
         Space and Return); element commands carry their own. `under`: the
         same as plain text (`button "Delete selected"`). `held`: keys earlier
         planned lines hold down. Space or Return with no named focus asks:
-        the gate cannot tell a search field from a Send button."""
+        the gate cannot tell a search field from a Send button. `app`: the
+        bundle id of the app the line goes to, when the brain knows it is
+        still in front (None: unknown); only an editor app in EDITOR_APPS
+        lets Return in a text area run without asking."""
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
@@ -1029,6 +1208,19 @@ class SafetyGate:
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = "the focused element is unknown"
+            if not floor and presses_return(cmd):
+                # A known text field with focus is no reason to trust the
+                # score: Return in a chat composer sends, and a low score let
+                # it run (dev #353). It asks like unknown focus does, unless
+                # the field is a single-line search or address field, or a
+                # plain Return (Shift at most) in a document or text area of
+                # an editor app the client named.
+                plain = self.keys_down(cmd, held) <= {"return", "shift"}
+                editor = app if plain and self.platform == "macos" else None
+                field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
+                if field is not None:
+                    # Worded so the confirmation names it (dispatch.ask).
+                    floor = f"the focused element is {element_describe(field)}, where Return may send"
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
