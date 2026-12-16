@@ -495,8 +495,16 @@ final class AppState: ObservableObject {
                               voiceLocal: voiceStaysLocal)
     }
 
-    /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    /// Where the Local model runs, as the brain will read it: Ollama for the
+    /// Local provider, or the custom OpenAI-compatible server's URL (e.g.
+    /// oMLX on 127.0.0.1:8095) for Local (custom server). nil otherwise.
+    var localBaseURL: String? {
+        switch BrainLaunch.provider(named: provider).vendor {
+        case "ollama": return brainBaseURL(vendor: "ollama")
+        case "openai-compatible": return brainBaseURL(vendor: "openai-compatible")
+        default: return nil
+        }
+    }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
     /// its config file); nil for the company's own API. The onboarding key

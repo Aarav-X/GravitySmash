@@ -197,6 +197,15 @@ import Testing
         #expect(!Disclosure.firstRun(recipients: remote).contains("this Mac"))
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
                                       localBaseURL: "http://192.168.1.20:11434/v1") == ["the Ollama server at 192.168.1.20"])
+        // Custom local server (oMLX/LM Studio/vLLM on a custom port): loopback
+        // stays on this Mac (no recipient); a remote host is named.
+        for url in ["http://localhost:8095/v1", "http://127.0.0.1:8095/v1", "http://[::1]:8095/v1"] {
+            #expect(Disclosure.recipients(provider: "Local (custom server)", liveProvider: nil, openAIKey: false, localBaseURL: url).isEmpty)
+        }
+        #expect(Disclosure.recipients(provider: "Local (custom server)", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: "https://gpu-box.example.net/v1") == ["your local server at gpu-box.example.net"])
+        #expect(Disclosure.notesRecipient(provider: "Local (custom server)", model: "qwen4-35b-a3b-oq4e-mtp",
+                                           localBaseURL: "http://127.0.0.1:8095/v1") == nil)
         #expect(!Disclosure.isLoopback(host: "127.example.com") && Disclosure.isLoopback(host: "127.0.0.2"))
         // A remote Ollama is a new recipient: accepting "this Mac" does not cover it.
         var consent = Disclosure.Consent()
