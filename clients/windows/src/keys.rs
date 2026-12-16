@@ -375,7 +375,7 @@ pub fn typed_text_arrived(before: &FieldSnapshot, after: &str, expected: &str) -
     let (deleted, required_sel) = match before.selection.as_deref() {
         Some(raw_sel) => {
             let sel = normalize_newlines(raw_sel);
-            if after_text.len() + sel.len() != before_text.len() + expected.len() {
+            if sel.len() > before_text.len() || after_text.len() + sel.len() != before_text.len() + expected.len() {
                 return false;
             }
             (sel.len(), Some(sel))
@@ -415,10 +415,13 @@ pub fn typed_text_arrived(before: &FieldSnapshot, after: &str, expected: &str) -
 
     let mut pos = lo;
     while pos <= hi {
-        let Some(rel) = after_text[pos..hi + expected.len()].find(expected) else {
+        let Some(rel) = after_text[pos..].find(expected) else {
             return false;
         };
         let i = pos + rel;
+        if i > hi {
+            return false;
+        }
         let ok = match required_sel.as_deref() {
             Some("") => true,
             Some(sel) => before_text.get(i..i + sel.len()) == Some(sel),
@@ -1793,5 +1796,111 @@ mod tests {
         let mut sleeps = Vec::new();
         assert!(verify_typed(&before, "there", &mut || None, &mut |ms| sleeps.push(ms)).is_ok());
         assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn verify_typed_and_readback_handle_multibyte_boundaries() {
+        // Delayed readback where the character after the selection is 2-, 3-, or 4-byte UTF-8:
+        // the unchanged first read must not slice mid-character, and the second read settles.
+        for tail in ["é", "中", "😀"] {
+            let unchanged = format!("a{tail}");
+            let updated = format!("x{tail}");
+            let before = FieldSnapshot {
+                text: unchanged.clone(),
+                selection: Some("a".into()),
+            };
+            let mut reads = vec![Some(unchanged.clone()), Some(updated)].into_iter();
+            let mut sleeps = Vec::new();
+            assert!(
+                verify_typed(&before, "x", &mut || reads.next().flatten(), &mut |ms| sleeps.push(ms)).is_ok(),
+                "delayed read with trailing {tail:?} should settle on second poll"
+            );
+            assert_eq!(sleeps, vec![READBACK_STEP_MS]);
+
+            // Permanently unchanged text reaches the missing-text error without panicking.
+            let mut sleeps = Vec::new();
+            let err =
+                verify_typed(&before, "x", &mut || Some(unchanged.clone()), &mut |ms| sleeps.push(ms)).unwrap_err();
+            assert_eq!(sleeps.iter().sum::<u64>(), READBACK_WAIT_MS);
+            assert!(err.contains("did not arrive"), "{err}");
+            assert!(!err.contains(&unchanged), "never leak field text: {err}");
+        }
+
+        // Multibyte selection replaced by same-byte-length ASCII before another multibyte char.
+        let before = FieldSnapshot {
+            text: "é中".into(),
+            selection: Some("é".into()),
+        };
+        let mut reads = vec![Some("é中".into()), Some("xy中".into())].into_iter();
+        let mut sleeps = Vec::new();
+        assert!(verify_typed(&before, "xy", &mut || reads.next().flatten(), &mut |ms| sleeps.push(ms)).is_ok());
+        assert_eq!(sleeps, vec![READBACK_STEP_MS]);
+
+        // A copy of `expected` appearing past `hi` (after a multibyte char) must be rejected.
+        let before_with_tail = FieldSnapshot {
+            text: "aéx".into(),
+            selection: Some("a".into()),
+        };
+        assert!(!typed_text_arrived(&before_with_tail, "yéx", "x"));
+        assert!(!typed_text_arrived(&before_with_tail, "aéx", "x"));
+        assert!(typed_text_arrived(&before_with_tail, "xéx", "x"));
+
+        // ValuePattern-only (`selection: None`) with multibyte boundary right after `hi`.
+        let unknown_sel = FieldSnapshot {
+            text: "abé".into(),
+            selection: None,
+        };
+        assert!(!typed_text_arrived(&unknown_sel, "aé", "x"));
+
+        // Exhaustive UTF-8 oracle check across ASCII and 2-/3-/4-byte characters.
+        let oracle = |before: &FieldSnapshot, after: &str, expected: &str| -> bool {
+            let b = normalize_newlines(&before.text);
+            let a = normalize_newlines(after);
+            let bounds: Vec<usize> = b
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(b.len()))
+                .collect();
+            match before.selection.as_deref() {
+                Some(raw_sel) => {
+                    let sel = normalize_newlines(raw_sel);
+                    bounds.iter().any(|&i| {
+                        b.get(i..i + sel.len()) == Some(sel.as_str())
+                            && format!("{}{expected}{}", &b[..i], &b[i + sel.len()..]) == a
+                    })
+                }
+                None => {
+                    a != b
+                        && bounds.iter().any(|&i| {
+                            bounds
+                                .iter()
+                                .filter(|&&j| j >= i)
+                                .any(|&j| format!("{}{expected}{}", &b[..i], &b[j..]) == a)
+                        })
+                }
+            }
+        };
+        let texts = [
+            "", "a", "x", "aé", "xé", "yé", "a中", "a😀", "é中", "xy中", "aéx", "abé",
+        ];
+        let sels: &[Option<&str>] = &[None, Some(""), Some("a"), Some("é"), Some("中"), Some("ab")];
+        let expecteds = ["x", "xy", "é", "😀"];
+        for &b in &texts {
+            for &sel in sels {
+                let snap = FieldSnapshot {
+                    text: b.into(),
+                    selection: sel.map(str::to_string),
+                };
+                for &a in &texts {
+                    for &exp in &expecteds {
+                        assert_eq!(
+                            typed_text_arrived(&snap, a, exp),
+                            oracle(&snap, a, exp),
+                            "mismatch for before={b:?} sel={sel:?} after={a:?} expected={exp:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
