@@ -163,29 +163,41 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
     if not content and not roles:
         return None  # No candidate can score above zero. Other tiers may still understand the target.
+
     if ordinal is None:
-        selected = None
-        best_score, best_y = 0.0, 0
+        # Scores cannot exceed one, so once a perfect match is in, a later
+        # candidate can only tie it. If even a perfect score would lose that
+        # tie in the ranking below, its label cannot change the result and
+        # does not need to be read. Only a numeric height takes this
+        # shortcut. Any other value is scored and ranked exactly as before.
+        scored = []
+        perfect = None
         for c in candidates:
             y = c.get("y", 0)
-            # Scores cap at 1. Only a higher control could still win a tie.
-            # At the same height, keep the first one in the client's order.
-            if best_score == 1.0 and isinstance(y, (int, float)) and y >= best_y:
+            numeric = isinstance(y, (int, float))
+            if numeric and perfect is not None and (bool(c.get("layer")), -y) <= perfect:
                 continue
             s = score_candidate(content, roles, c)
-            if s > best_score or (s == best_score and s > 0 and y < best_y):
-                selected, best_score, best_y = c, s, y
-        if selected is None or best_score < threshold:
-            return None
-        return selected, best_score
-
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
-    scored = [(s, c) for s, c in scored if s > 0]
+            if s <= 0:
+                continue
+            scored.append((s, c))
+            if numeric and s == 1.0:
+                key = (bool(c.get("layer")), -y)
+                if perfect is None or key > perfect:
+                    perfect = key
+    else:
+        scored = [(score_candidate(content, roles, c), c) for c in candidates]
+        scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
         return None
     best = max(s for s, _ in scored)
     if best < threshold:
         return None
+    if ordinal is None:
+        # Equal matches: what sits in an open menu, popover, sheet or dialog
+        # wins (it is on top; the one behind may be covered), then the higher.
+        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
     # in reading order.
@@ -316,7 +328,8 @@ class Resolver:
             options=options,
         )
         try:
-            answers = await asyncio.wait_for(self.chooser.decide([q]), 6)
+            async with asyncio.timeout(6):
+                answers = await self.chooser.decide([q])
         except Exception:
             return None
         a = answers[0] if answers else None
@@ -375,7 +388,8 @@ class Resolver:
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
-                pt = await asyncio.wait_for(self.grounder.locate(target, frame), 15)
+                async with asyncio.timeout(15):
+                    pt = await self.grounder.locate(target, frame)
             except Exception:
                 pt = None
             if pt:

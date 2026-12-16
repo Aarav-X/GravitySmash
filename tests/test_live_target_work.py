@@ -6,30 +6,63 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from freefall.live import LiveAgent, Resolver, resolve
+from freefall.live import LiveAgent, Resolver
+from freefall.live import resolve
 from freefall.types import Frame
 
 
-def test_role_and_ordinal_use_reading_order_without_scanning_labels(monkeypatch):
-    first = dict(role="AXButton", x=10, y=12, w=15, h=8, title="Back")
-    second = dict(first, x=40, title="Next")
-    field = dict(first, role="AXTextField", y=40, title="Name")
+def test_current_main_tie_order_is_preserved():
+    first = dict(role="AXButton", x=10, y=12, w=15, h=8, title="Back", tag="first")
+    second = dict(first, x=40, title="Next", tag="second")
+    field = dict(first, role="AXTextField", y=40, title="Name", tag="field")
     controls = [second, dict(first, w=0), field, first]
-    labels = Mock(wraps=resolve.candidate_text)
-    monkeypatch.setattr(resolve, "candidate_text", labels)
 
+    # Pinned main chose the first equally positioned input when every other
+    # tie-breaker was equal.
     assert resolve.match_ax("the first button", controls)[0] is first
     assert resolve.match_ax("second button", controls)[0] is second
     assert resolve.match_ax("field", controls)[0] is field
     assert resolve.match_ax("third button", controls) is None
     assert resolve.match_ax("button", controls, threshold=0.95) is None
-    labels.assert_not_called()
 
     assert resolve.match_ax("Next button", controls)[0] is second
-    assert labels.called
 
 
-def test_perfect_match_still_checks_higher_controls_and_keeps_the_first_tie(monkeypatch):
+def test_layer_wins_a_score_tie_but_a_stronger_score_still_wins():
+    background = dict(role="AXButton", x=3, y=10, w=10, h=8, title="Next", tag="background")
+    overlay = dict(background, x=30, y=60, layer=1, tag="overlay")
+    stronger_background = dict(background, title="Next home", tag="stronger")
+    peer = dict(background, x=40, tag="peer")
+
+    # Foreground layer is a tie-breaker only. A lower overlay therefore beats
+    # a higher background, but any stronger score wins over both.
+    assert resolve.match_ax("Next button", [background, overlay])[0] is overlay
+    assert resolve.match_ax("Next home button", [overlay, stronger_background])[0] is stronger_background
+
+    # With the same score, layer and height, the client's input order wins.
+    assert resolve.match_ax("Next button", [background, peer])[0] is background
+
+
+def test_role_only_and_zero_area_candidates_do_not_scan_labels(monkeypatch):
+    first = dict(role="AXButton", x=10, y=12, w=15, h=8, title="Back")
+    second = dict(first, x=40, title="Next")
+    zero_area = dict(first, x=80, w=0, title="Next")
+    controls = [second, zero_area, first]
+    labels = Mock(wraps=resolve.candidate_text)
+    monkeypatch.setattr(resolve, "candidate_text", labels)
+
+    assert resolve.match_ax("the first button", controls)[0] is first
+    assert resolve.match_ax("second button", controls)[0] is second
+    assert resolve.match_ax("button", controls, threshold=0.95) is None
+    labels.assert_not_called()
+
+    # Finding a valid candidate still reads only its label, not the invalid
+    # zero-area candidate's.
+    assert resolve.match_ax("Next button", controls)[0] is second
+    assert [args.args[0] for args in labels.call_args_list] == [second]
+
+
+def test_perfect_match_skips_candidates_that_cannot_win_the_tie(monkeypatch):
     lower = dict(role="AXButton", x=3, y=60, w=10, h=8, title="Next")
     higher = dict(lower, x=30, y=10)
     peer = dict(higher, x=5)
@@ -43,6 +76,18 @@ def test_perfect_match_still_checks_higher_controls_and_keeps_the_first_tie(monk
     # An ordinal still needs its peers, even at the same height.
     assert resolve.match_ax("first Next button", controls)[0] is peer
     assert resolve.match_ax("Next button", controls, threshold=1.1) is None
+
+
+@pytest.mark.parametrize("y", [None, "5", [1]])
+def test_an_unusual_height_after_a_perfect_match_is_handled_as_before(y):
+    button = dict(role="AXButton", x=3, y=10, w=10, h=8, title="Next")
+    text = dict(role="AXStaticText", x=3, w=10, h=8, title="Unrelated", y=y)
+    assert resolve.match_ax("Next button", [button, text]) == (button, 1.0)
+
+
+def test_an_unusual_height_below_the_threshold_returns_no_match():
+    button = dict(role="AXButton", x=3, y=None, w=10, h=8, title="Next")
+    assert resolve.match_ax("button", [button], threshold=1.1) is None
 
 
 def test_a_partial_match_never_hides_a_stronger_one_lower_down():
@@ -71,7 +116,11 @@ def test_blank_target_skips_queries_choices_and_vision(target):
 def test_blank_reference_cannot_draw_or_turn_into_a_click():
     frame = Frame(b"", 100, 100, 0)
     vision = SimpleNamespace(name="fake", locate=AsyncMock(return_value=(4, 5)))
-    session = SimpleNamespace(ring=SimpleNamespace(newest=lambda: frame), live_act=AsyncMock(), emit=AsyncMock())
+    session = SimpleNamespace(
+        ring=SimpleNamespace(newest=lambda: frame),
+        live_act=AsyncMock(),
+        emit=AsyncMock(),
+    )
     agent = LiveAgent(session, None, Resolver(None, vision, session.ring.newest), None)
 
     async def run():
