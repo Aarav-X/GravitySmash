@@ -61,6 +61,9 @@ FREEFALL_ENVS = {
     "FREEFALL_DEXTER_ALLOW_CLEARTEXT": "dexter_allow_cleartext",
 }
 
+# A config file is a page of settings, not a data file: cap what is read so a
+# path that is a device or a runaway file cannot be pulled into memory.
+MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
     Path.home() / ".config" / "freefall" / "config.toml",
@@ -470,8 +473,16 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     cfg = Config()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
-        if path is None and not p.is_file():
-            continue
+        if not p.is_file():
+            if path is None:
+                continue
+            # An explicit --config that is a directory, a device or a FIFO is
+            # not a config file: /dev/zero never ends (MemoryError) and a FIFO
+            # blocks until a writer appears, so refuse the path instead of
+            # opening it.
+            raise ConfigError(f"cannot read config {p}: not a regular file")
+        if p.stat().st_size > MAX_CONFIG_BYTES:
+            raise ConfigError(f"cannot read config {p}: larger than {MAX_CONFIG_BYTES} bytes")
         try:
             # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
