@@ -286,6 +286,10 @@ pub struct AxElement {
     /// `Some(false)` for a disabled element; omitted when enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// The open menu or dialog the element sits in, on top of the app
+    /// ("menu" or "dialog"); listed first. Omitted for everything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     pub x: i64,
     pub y: i64,
     pub w: i64,
@@ -482,6 +486,27 @@ mod tests {
         assert_eq!(platform_of("freefall-test/0.1"), None);
         assert_eq!(platform_of("freefall-windows-evil/0.1"), None);
         assert!(PLATFORMS.contains(&"windows"));
+    }
+
+    #[test]
+    fn an_element_names_its_layer_only_when_it_has_one() {
+        let mut e = AxElement {
+            role: "button".into(),
+            title: Some("Save".into()),
+            x: 1,
+            y: 2,
+            w: 3,
+            h: 4,
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"role": "button", "title": "Save", "x": 1, "y": 2, "w": 3, "h": 4})
+        );
+        e.layer = Some("dialog".into());
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["layer"], "dialog");
+        assert_eq!(serde_json::from_value::<AxElement>(v).unwrap(), e);
     }
 
     #[test]

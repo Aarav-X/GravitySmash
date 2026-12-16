@@ -17,6 +17,7 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::{VT_BOOL, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
@@ -24,8 +25,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
 use windows::core::BSTR;
 
 use super::probe;
@@ -42,6 +44,7 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -93,6 +96,16 @@ impl WinAx {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
             let r = e.CachedBoundingRectangle().unwrap_or_default();
+            // WindowPattern.IsModal: a window that is not modal, or anything
+            // that is not a window, reads false (the property's default).
+            let is_modal = control_type == uia::control::WINDOW
+                && e.GetCachedPropertyValue(UIA_WindowIsModalPropertyId)
+                    .is_ok_and(|mut v| {
+                        let inner = &v.Anonymous.Anonymous;
+                        let modal = inner.vt == VT_BOOL && inner.Anonymous.boolVal.0 != 0;
+                        let _ = VariantClear(&mut v);
+                        modal
+                    });
             let mut out = UiaElement {
                 handle: self.store.len(),
                 control_type,
@@ -101,6 +114,7 @@ impl WinAx {
                 help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
+                is_modal,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
@@ -195,6 +209,11 @@ impl Accessibility for WinAx {
                 Err(_) => continue, // closed between the list and the read
             };
             let mut e = self.read(&root, false, 0)?;
+            // For uia::layer: a popup menu is a top-level window of its own,
+            // and a dialog of another window has that window as its owner.
+            e.top_level = true;
+            // SAFETY: a window handle of the target; GetWindow only reads it.
+            e.owned = unsafe { GetWindow(probe::hwnd(hwnd), GW_OWNER) }.is_ok_and(|o| !o.is_invalid());
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
