@@ -454,6 +454,8 @@ final class AppState: ObservableObject {
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
+    /// Active safety decider reported by the connected brain (`session.created.decider`).
+    @Published var brainReportsDecider: String?
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
@@ -471,12 +473,16 @@ final class AppState: ObservableObject {
     // MARK: - What leaves the Mac
 
     /// Who receives data: the model's company, the Live model's (only while
-    /// Live is on), and OpenAI when its key is saved (speech-to-text and the
-    /// safety check).
+    /// Live is on), OpenAI when its key is saved (speech-to-text and the
+    /// safety check), and any remote decider reported by the connected brain.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+        let deciderVendor = Disclosure.deciderServerVendor(brainReportsDecider)
+        let deciderURL = deciderVendor.flatMap { $0 == "ollama" ? localBaseURL : brainBaseURL(vendor: $0) }
+        return Disclosure.recipients(provider: provider, model: model,
+                                     liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+                                     openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                                     voiceLocal: voiceStaysLocal, decider: brainReportsDecider,
+                                     deciderBaseURL: deciderURL)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -594,6 +600,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -770,6 +777,17 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.brainReportsDecider = created.decider
+            if !self.disclosureAccepted {
+                // An external or custom-configured brain uses a remote decider
+                // the user has not accepted yet; close before sending anything.
+                s.close()
+                self.session = nil
+                self.status = .off
+                self.needsDisclosure = true
+                self.showDisclosure()
+                return
+            }
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText

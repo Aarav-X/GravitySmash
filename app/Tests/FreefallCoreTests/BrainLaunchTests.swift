@@ -25,13 +25,19 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
-    @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {
-        let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited"],
+    @Test func childEnvironmentCarriesKeysAndStripsInheritedKeys() {
+        let base = ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited", "openai_api_key": "lower",
+                    "ANTHROPIC_API_KEY": "inherited-a", "FREEFALL_DEXTER_KEY": "inherited-d"]
+        let env = BrainLaunch.childEnvironment(base: base,
                                                keys: ["OPENROUTER_API_KEY": Self.fake, "OPENAI_API_KEY": ""])
         #expect(env["OPENROUTER_API_KEY"] == Self.fake)
-        #expect(env["OPENAI_API_KEY"] == "inherited")  // an empty Keychain value never blanks the environment
+        #expect(env["OPENAI_API_KEY"] == nil)  // inherited API keys never leak into the app-owned brain
+        #expect(env["openai_api_key"] == nil)
+        #expect(env["ANTHROPIC_API_KEY"] == nil)
+        #expect(env["FREEFALL_DEXTER_KEY"] == nil)
         #expect(env["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY")
         #expect(env["FREEFALL_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == "1" && env["PATH"] == "/usr/bin")
+        #expect(BrainLaunch.childEnvironment(base: ["OPENAI_API_KEY": "inherited"], keys: [:])["OPENAI_API_KEY"] == nil)
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
     }
 

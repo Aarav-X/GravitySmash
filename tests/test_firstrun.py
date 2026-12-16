@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -20,6 +21,7 @@ from freefall.cli import (
     main,
     selected_key_report,
     serve_notes,
+    strip_unapproved_app_keys,
 )
 from freefall.commands import Command, parse_all, parse_line
 from freefall.config import Config
@@ -150,6 +152,40 @@ def test_serve_without_key_says_who_should_supply_it(monkeypatch):
     monkeypatch.delenv("FREEFALL_APP_KEYS")  # started by hand
     note = serve_notes(Config(provider="openrouter:x/y", decider="local"))[0]
     assert "export OPENROUTER_API_KEY=" in note and "reach only the brain the app starts" in note
+
+
+def test_app_started_brain_ignores_inherited_openai_key_for_safety_decider(monkeypatch):
+    """Issue #1220: Ollama + Freefall.app without a saved OpenAI key must keep the offline decider."""
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-inherited-openai")
+    monkeypatch.setenv("CUSTOM_OPENAI_SECRET", "sk-custom-openai")
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_OR_KEY)
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "")
+
+    cfg = Config(provider="ollama:qwen2.5vl:7b")  # default decider is openai:gpt-6-luna
+    notes = serve_notes(cfg)
+    assert cfg.decider == "local"
+    assert any("offline 'local' checker" in n for n in notes)
+
+    # Even with a custom [keys] mapping, strip_unapproved_app_keys removes unsupplied secrets
+    # while leaving keys listed in FREEFALL_APP_KEYS intact.
+    custom = Config(provider="ollama:qwen2.5vl:7b")
+    custom.set_key_env("openai", "CUSTOM_OPENAI_SECRET")
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENROUTER_API_KEY")
+    strip_unapproved_app_keys(custom)
+
+    assert "OPENAI_API_KEY" not in os.environ
+    assert "CUSTOM_OPENAI_SECRET" not in os.environ
+    assert os.environ.get("OPENROUTER_API_KEY") == FAKE_OR_KEY
+    notes2 = serve_notes(custom)
+    assert custom.decider == "local" and any("offline 'local' checker" in n for n in notes2)
+
+    # Manual CLI runs without FREEFALL_APP_KEYS still see environment keys.
+    monkeypatch.delenv("FREEFALL_APP_KEYS")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-manual")
+    manual = Config(provider="ollama:qwen2.5vl:7b")
+    serve_notes(manual)
+    assert manual.decider == "openai:gpt-6-luna"
 
 
 class _Run:
