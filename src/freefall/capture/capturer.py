@@ -97,7 +97,8 @@ class Capturer:
             self._stop.wait(max(0.0, period - elapsed))
 
     def start(self) -> "Capturer":
-        if self._thread is None:
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="freefall-capture", daemon=True)
             self._thread.start()
         return self

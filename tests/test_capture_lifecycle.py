@@ -40,3 +40,21 @@ def test_slow_stop_retains_worker_until_joined():
     worker.is_alive = lambda: False
     cap.stop()
     assert cap._thread is None
+
+
+def test_capture_can_restart():
+    cap = make_capture()
+    seen = threading.Event()
+
+    def grab(*_):
+        seen.set()
+        return Image.new("RGB", (8, 8))
+
+    cap.backend.grab = grab
+    for _ in range(2):
+        seen.clear()
+        cap.start()
+        try:
+            assert seen.wait(2)
+        finally:
+            cap.stop()
