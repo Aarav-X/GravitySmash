@@ -13,7 +13,11 @@
   - when this machine can run them: the installed brain imports, with the
     parts of pywin32 that mcp uses, and the installed client connects to the
     installed brain (fake backends: no input hooks, nothing captured);
-  - removing it takes away the entry, the Start menu entry and the folder.
+  - removing it takes away the entry, the Start menu entry and the folder;
+  - then the same for the setup .exe around it, when this machine can run it:
+    a quiet install lists one visible Freefall in Apps and features (the
+    bundle; the MSI inside it is hidden), puts Freefall in place, and a quiet
+    uninstall removes all of it.
   Both msiexec logs are written next to the MSI.
 
 .EXAMPLE
@@ -24,7 +28,10 @@ param(
   # Default: the version in the file name build-msi.ps1 gives it.
   [string] $Version = "",
   # Default: the architecture in that file name.
-  [ValidateSet("", "x64", "arm64")] [string] $Arch = ""
+  [ValidateSet("", "x64", "arm64")] [string] $Arch = "",
+  # The setup .exe built with it. Default: Freefall-Setup-<version>-<arch>.exe
+  # next to the MSI, checked when it is there.
+  [string] $Setup = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -168,4 +175,39 @@ Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
+
+$SetupAsked = [bool]$Setup
+if (-not $Setup) { $Setup = Join-Path $Logs "Freefall-Setup-$Version-$Arch.exe" }
+if (-not (Test-Path -LiteralPath $Setup)) {
+  if ($SetupAsked) { throw "no setup .exe at $Setup" }
+  Write-Host "no setup .exe at ${Setup}: only the MSI was checked"
+} elseif (-not $CanRun) {
+  Write-Warning "this $HostArch machine cannot run the $Arch setup .exe: it was not checked"
+} else {
+  $WantMachine = @{ "x64" = 0x8664; "arm64" = 0xAA64 }[$Arch]
+  if ((Get-PeMachine $Setup) -ne $WantMachine) { throw "the setup .exe is not an $Arch program" }
+  function Invoke-Setup([string[]] $Arguments) {
+    $p = Start-Process -FilePath $Setup -ArgumentList $Arguments -Wait -PassThru
+    if ($p.ExitCode -notin @(0, 3010, 1641)) { throw "setup $($Arguments -join ' ') exited with $($p.ExitCode)" }
+  }
+  # Apps and features shows entries without SystemComponent=1.
+  function Get-VisibleEntry {
+    @(Get-AppsEntry | Where-Object { -not ($_.PSObject.Properties["SystemComponent"] -and $_.SystemComponent -eq 1) })
+  }
+  Write-Host "setup .exe: install"
+  Invoke-Setup @("/quiet", "/norestart", "/log", "`"$(Join-Path $Logs 'setup-install.log')`"")
+  $Visible = @(Get-VisibleEntry)
+  if ($Visible.Count -ne 1) { throw "setup .exe: expected one visible Freefall in Apps and features, found $($Visible.Count)" }
+  if ($Visible[0].DisplayVersion -ne $Version) { throw "setup .exe: version $($Visible[0].DisplayVersion), expected $Version" }
+  foreach ($f in @("freefall.cmd", "bin\freefall-windows.exe", "brain\python\python.exe")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "setup .exe: missing after install: $f" }
+  }
+  if (-not (Test-Path -LiteralPath $Shortcut)) { throw "setup .exe: no Start menu entry" }
+  Write-Host "setup .exe: Apps and features: $($Visible[0].DisplayName) $($Visible[0].DisplayVersion)"
+  Write-Host "setup .exe: uninstall"
+  Invoke-Setup @("/uninstall", "/quiet", "/norestart", "/log", "`"$(Join-Path $Logs 'setup-uninstall.log')`"")
+  if (Get-AppsEntry) { throw "setup .exe: Apps and features still lists Freefall after uninstall" }
+  if (Test-Path -LiteralPath $InstallDir) { throw "setup .exe: $InstallDir is still there after uninstall" }
+  Write-Host "setup .exe: PASS"
+}
 Write-Host "install check: PASS"

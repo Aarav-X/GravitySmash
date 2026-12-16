@@ -22,6 +22,8 @@
      the brain built offline from this checkout, by a host Python of the same
      minor version (the embeddable one has no pip).
   4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-<arch>.msi.
+  5. ...and out\Freefall-Setup-<version>-<arch>.exe, a setup program around
+     that MSI (Bundle.wxs): double-click, install, Launch.
 
   Built on the machine it is for (an ARM64 PC or runner for -Arch arm64),
   the bundled brain is compiled and import-checked by the bundled Python.
@@ -83,7 +85,7 @@ $Stage = Join-Path $Out "stage"
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
-Write-Host "1/4 client (release)"
+Write-Host "1/5 client (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
 $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
@@ -111,7 +113,7 @@ if (-not $ClientExe -or -not (Test-Path -LiteralPath $ClientExe)) {
 }
 Copy-Item -LiteralPath $ClientExe -Destination (Join-Path $Stage "bin\freefall-windows.exe")
 
-Write-Host "2/4 python.org embeddable Python $PythonVersion ($($T.PyArch)), checked and signed"
+Write-Host "2/5 python.org embeddable Python $PythonVersion ($($T.PyArch)), checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$($T.PyArch).zip"
 $Archive = Join-Path $Out "python-embed.zip"
 Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
@@ -192,7 +194,7 @@ Set-Content -LiteralPath $Pth[0].FullName -Encoding ascii -Value @($StdlibZip, "
 $SitePackages = Join-Path $PyDir "Lib\site-packages"
 New-Item -ItemType Directory -Force -Path $SitePackages | Out-Null
 
-Write-Host "3/4 brain and its hash-locked dependencies (wheels only)"
+Write-Host "3/5 brain and its hash-locked dependencies (wheels only)"
 $Want = ($PythonVersion -split '\.')[0..1] -join '.'
 $HostMinor = (& $HostPython -c "import sys; print('%d.%d' % sys.version_info[:2])").Trim()
 if ($LASTEXITCODE -ne 0) { throw "cannot run the host Python '$HostPython'" }
@@ -372,7 +374,7 @@ if ($Foreign) {
   throw "$($Foreign.Count) file(s) in the package are not $Arch binaries (see above)"
 }
 
-Write-Host "4/4 MSI (WiX $WixVersion)"
+Write-Host "4/5 MSI (WiX $WixVersion)"
 # Keep each pin in its own directory so changing -WixVersion or building
 # another release cannot silently reuse the previous wix.exe.
 $Tools = Join-Path $Out ("tools\wix-" + [Uri]::EscapeDataString($WixVersion))
@@ -386,6 +388,8 @@ $Msi = Join-Path $Out "Freefall-$Version-$Arch.msi"
 # version, in a cache under out\ (wix reads .wix\extensions in the current
 # folder) so no extension from this machine's global cache is used.
 $UiExt = "WixToolset.UI.wixext/$WixVersion"
+$BaExt = "WixToolset.BootstrapperApplications.wixext/$WixVersion"
+$Setup = Join-Path $Out "Freefall-Setup-$Version-$Arch.exe"
 Push-Location -LiteralPath $Out
 try {
   & $Wix extension add $UiExt
@@ -393,11 +397,23 @@ try {
   & $Wix build (Join-Path $Here "Freefall.wxs") -arch $Arch -ext $UiExt `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+
+  # One file to double-click: Freefall-Setup-<version>-<arch>.exe, a Burn
+  # bundle around this MSI (Bundle.wxs) that ends with a Launch button. Its
+  # bootstrapper extension is pinned to the WiX version, like the UI one.
+  Write-Host "5/5 setup .exe (WiX bundle)"
+  & $Wix extension add $BaExt
+  if ($LASTEXITCODE -ne 0) { throw "cannot add $BaExt" }
+  & $Wix build (Join-Path $Here "Bundle.wxs") -arch $Arch -ext $BaExt `
+    -d "Version=$Version" -d "Msi=$Msi" -d "LicenseRtf=$LicenseRtf" -o $Setup
+  if ($LASTEXITCODE -ne 0) { throw "wix build of the setup bundle failed" }
 } finally {
   Pop-Location
 }
+if ((Get-PeMachine $Setup) -ne $WantMachine) { throw "the setup .exe is not an $Arch program" }
 
-$Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Msi).Hash
-Write-Host "built $Msi"
-Write-Host "sha256 $Hash"
-Write-Host "Not signed and not published. Install for a test with: msiexec /i `"$Msi`""
+foreach ($Built in @($Msi, $Setup)) {
+  Write-Host "built $Built"
+  Write-Host "sha256 $((Get-FileHash -Algorithm SHA256 -LiteralPath $Built).Hash)"
+}
+Write-Host "Not signed and not published. Install for a test by double-clicking $Setup, or: msiexec /i `"$Msi`""

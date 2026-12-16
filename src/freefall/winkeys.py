@@ -1,0 +1,249 @@
+"""API keys for the Windows Start menu entry, kept encrypted for this Windows user.
+
+Freefall reads keys from the environment (config.py). On Windows the usual
+way to put one there for good, `setx`, writes it in plain text to the
+registry (HKCU\\Environment), where every program the user runs can read it.
+The Start menu entry instead asks once, on first launch, and saves the key
+here with Windows DPAPI (CryptProtectData): encrypted for this Windows user
+account on this PC, unreadable to other accounts or on another PC.
+
+    python -m freefall.winkeys status    exit 0 when a key is in the environment or saved
+    python -m freefall.winkeys setup     ask which service and the key (not echoed); exit
+                                         0 saved, 3 the offline demo was chosen, 1 cancelled
+    python -m freefall.winkeys forget    delete every saved key
+
+The brain (`freefall serve` on Windows) loads saved keys into its own
+environment at start, only for variables that are not set already, and when
+the configured planner has no key it plans with the saved service's default
+model. Keys never pass through the launcher, a command line or a log.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+# The services the first-launch setup offers: one key is enough to plan.
+# vendor -> (label, where to get a key)
+SERVICES: dict[str, tuple[str, str]] = {
+    "openrouter": ("OpenRouter (one key, many models)", "https://openrouter.ai/keys"),
+    "openai": ("OpenAI", "https://platform.openai.com/api-keys"),
+    "anthropic": ("Anthropic (Claude)", "https://console.anthropic.com/settings/keys"),
+    "gemini": ("Google Gemini", "https://aistudio.google.com/apikey"),
+}
+PREFERRED_FILE = "service.txt"
+SUFFIX = ".dpapi"
+# Ties each blob to Freefall: another program's DPAPI blob does not decrypt here.
+ENTROPY = b"freefall api key v1"
+EXIT_SAVED, EXIT_CANCELLED, EXIT_DEMO = 0, 1, 3
+
+
+class KeyStoreError(Exception):
+    pass
+
+
+def store_dir(environ: dict | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    base = env.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "Freefall" / "keys"
+
+
+# ----------------------------------------------------------------- DPAPI
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    if sys.platform != "win32":
+        raise KeyStoreError("saved keys need Windows (DPAPI)")
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    def blob(b: bytes) -> tuple[Blob, ctypes.Array]:
+        buf = ctypes.create_string_buffer(b, len(b))
+        return Blob(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
+
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    fn.argtypes = [
+        ctypes.POINTER(Blob),
+        ctypes.c_void_p,  # description (in) / ppszDataDescr (out)
+        ctypes.POINTER(Blob),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(Blob),
+    ]
+    fn.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    data_in, keep_in = blob(data)
+    entropy, keep_entropy = blob(ENTROPY)
+    out = Blob()
+    CRYPTPROTECT_UI_FORBIDDEN = 0x1
+    if not fn(ctypes.byref(data_in), None, ctypes.byref(entropy), None, None, CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+        raise KeyStoreError(f"Windows could not {'encrypt' if protect else 'decrypt'} the key "
+                            f"(error {ctypes.get_last_error()})")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+        del keep_in, keep_entropy
+
+
+def protect(data: bytes) -> bytes:
+    return _dpapi(data, True)
+
+
+def unprotect(data: bytes) -> bytes:
+    return _dpapi(data, False)
+
+
+# ------------------------------------------------------------------ keys
+def check_key(key: str) -> str:
+    """The key as saved, or KeyStoreError in plain words."""
+    key = key.strip()
+    if not key:
+        raise KeyStoreError("no key was pasted")
+    if not key.isascii() or not key.isprintable() or any(c.isspace() for c in key):
+        raise KeyStoreError("that does not look like an API key (it has spaces or unusual characters)")
+    if not 16 <= len(key) <= 512:
+        raise KeyStoreError("that does not look like an API key (too short or too long)")
+    return key
+
+
+def env_names(vendor: str) -> list[str]:
+    from .config import DEFAULT_KEY_ENVS
+
+    return DEFAULT_KEY_ENVS[vendor]
+
+
+def save(vendor: str, key: str, environ: dict | None = None) -> Path:
+    if vendor not in SERVICES:
+        raise KeyStoreError(f"unknown service {vendor!r}")
+    blob = protect(check_key(key).encode("ascii"))
+    folder = store_dir(environ)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{vendor}{SUFFIX}"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(blob)
+    os.replace(tmp, path)
+    (folder / PREFERRED_FILE).write_text(vendor + "\n", encoding="ascii")
+    return path
+
+
+def saved(environ: dict | None = None) -> dict[str, str]:
+    """vendor -> key for every saved key that decrypts. A blob that does not
+    (another user's, a damaged file) is skipped, never shown."""
+    folder = store_dir(environ)
+    out = {}
+    for vendor in SERVICES:
+        path = folder / f"{vendor}{SUFFIX}"
+        try:
+            out[vendor] = check_key(unprotect(path.read_bytes()).decode("ascii"))
+        except (OSError, KeyStoreError, UnicodeDecodeError):
+            continue
+    return out
+
+
+def preferred(environ: dict | None = None) -> str | None:
+    try:
+        vendor = (store_dir(environ) / PREFERRED_FILE).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return vendor if vendor in SERVICES else None
+
+
+def forget(environ: dict | None = None) -> int:
+    folder = store_dir(environ)
+    n = 0
+    for path in [*(folder / f"{v}{SUFFIX}" for v in SERVICES), folder / PREFERRED_FILE]:
+        try:
+            path.unlink()
+            n += path.suffix == SUFFIX
+        except FileNotFoundError:
+            pass
+    return n
+
+
+def env_has_key(environ: dict | None = None) -> bool:
+    env = os.environ if environ is None else environ
+    return any(env.get(name) for v in SERVICES for name in env_names(v))
+
+
+def load_into_environ(environ: dict | None = None) -> list[str]:
+    """Put saved keys into `environ` where their variable is not set yet.
+    Returns the vendors loaded (names only, never keys)."""
+    env = os.environ if environ is None else environ
+    loaded = []
+    for vendor, key in saved(env).items():
+        if any(env.get(name) for name in env_names(vendor)):
+            continue  # the environment wins: a key set on purpose is not replaced
+        env[env_names(vendor)[0]] = key
+        loaded.append(vendor)
+    return loaded
+
+
+# --------------------------------------------------------------- the CLI
+def setup(read=input, secret=None, write=print, environ: dict | None = None) -> int:
+    import getpass
+
+    secret = secret or getpass.getpass
+    write("Freefall plans with an AI service. Your task and screen images go to the one you pick.")
+    write("")
+    choices = list(SERVICES)
+    for i, vendor in enumerate(choices, 1):
+        label, url = SERVICES[vendor]
+        write(f"  {i}  {label}  -  get a key at {url}")
+    write("  D  Try the offline demo first (no key; nothing leaves this PC)")
+    write("")
+    while True:
+        try:
+            answer = read(f"Choose 1-{len(choices)} or D (Enter for 1): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return EXIT_CANCELLED
+        if answer == "d":
+            return EXIT_DEMO
+        if answer in ("", *map(str, range(1, len(choices) + 1))):
+            vendor = choices[int(answer or "1") - 1]
+            break
+        write("Type a number from the list, or D.")
+    while True:
+        try:
+            key = secret(f"Paste your {SERVICES[vendor][0]} key (it is not shown), then Enter: ")
+        except (EOFError, KeyboardInterrupt):
+            return EXIT_CANCELLED
+        if not key.strip():
+            return EXIT_CANCELLED
+        try:
+            path = save(vendor, key, environ)
+        except KeyStoreError as exc:
+            write(f"Not saved: {exc}. Try again, or press Enter to stop.")
+            continue
+        write(f"Saved, encrypted for your Windows account only: {path.parent}")
+        write("To remove it later, delete that folder.")
+        return EXIT_SAVED
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    cmd = args[0] if args else "status"
+    try:
+        if cmd == "status":
+            return 0 if env_has_key() or saved() else 1
+        if cmd == "setup":
+            return setup()
+        if cmd == "forget":
+            n = forget()
+            print(f"Removed {n} saved key(s) from {store_dir()}")
+            return 0
+    except KeyStoreError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(__doc__.split("\n\n")[2], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

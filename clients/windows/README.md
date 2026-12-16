@@ -116,12 +116,28 @@ to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
 
+The same build then wraps the MSI in `Freefall-Setup-<version>-<arch>.exe`
+(`packaging/Bundle.wxs`, a WiX Burn bundle with the standard bootstrapper
+UI): double-click, accept the license, Install, then Launch opens the Start
+menu entry. It is one Apps and features entry and installs and removes the
+MSI inside it; `check-msi.ps1 -Setup` installs and uninstalls it silently.
+Neither file is code-signed yet, so Smart App Control blocks them until
+they are.
+
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
   entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
   Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
+  click or type yet. On first launch, when no API key is in the environment
+  or saved, it asks which service to use and for its key (not shown as it
+  is typed), and saves the key with Windows DPAPI under
+  `%LOCALAPPDATA%\Freefall\keys`, encrypted for that Windows account on that
+  PC (`python -m freefall.winkeys`; `setx` would leave it in plain text in
+  the registry). The brain loads saved keys only for variables that are not
+  already set, and plans with the saved service's default model when the
+  configured planner has no key. "D" runs the offline demo instead
+  (`--provider fake:demo`; nothing leaves the PC). It starts the brain in its own minimized window through
   `freefall-brain.cmd`, unless a brain already answers. It waits up to a
   minute for the connection check to pass (`freefall-windows --fake` with no
   task: fake backends, so the check installs no input hooks and captures no

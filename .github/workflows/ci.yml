@@ -351,4 +351,14 @@ jobs:
         run: |
           $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Freefall-*-$env:ARCH.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
-          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+          $setup = Join-Path $msi[0].DirectoryName ($msi[0].Name -replace '^Freefall-', 'Freefall-Setup-' -replace '\.msi$', '.exe')
+          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName -Setup $setup
+      # Unsigned test builds of this commit, to try on a real PC (7 days).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: freefall-windows-${{ matrix.arch }}
+          path: |
+            clients/windows/packaging/out/Freefall-Setup-*-${{ matrix.arch }}.exe
+            clients/windows/packaging/out/Freefall-*-${{ matrix.arch }}.msi
+          if-no-files-found: error
+          retention-days: 7

@@ -31,6 +31,8 @@ RELEASE = [
     "Freefall-linux-x86_64.AppImage",
     "Freefall-windows-x64.msi",
     "Freefall-windows-arm64.msi",
+    "Freefall-windows-x64-setup.exe",
+    "Freefall-windows-arm64-setup.exe",
     "freefall-sbom.spdx.json",
 ]
 

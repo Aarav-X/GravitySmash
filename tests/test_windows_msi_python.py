@@ -89,7 +89,7 @@ def test_every_python_org_binary_needs_its_exact_signer():
     assert (
         "-notmatch" not in SCRIPT
         and "-match " not in SCRIPT
-        and "-like" not in SCRIPT.split("$PeFilter", 1)[1].split('Write-Host "3/4')[0]
+        and "-like" not in SCRIPT.split("$PeFilter", 1)[1].split('Write-Host "3/5')[0]
     )
     psf = re.search(r"\$PsfThumbprints = @\((.*?)\n\)", SCRIPT, re.S).group(1)
     ms = dict(re.findall(r'"([0-9A-F]+)" = "([^"]+)"', re.search(r"\$MsSigners = @\{(.*?)\n\}", SCRIPT, re.S).group(1)))
@@ -110,7 +110,7 @@ def test_every_python_org_binary_needs_its_exact_signer():
 
 
 def test_every_signature_mismatch_is_listed_before_failing():
-    check = SCRIPT.split("$Unexpected = @()", 1)[1].split('Write-Host "3/4')[0]
+    check = SCRIPT.split("$Unexpected = @()", 1)[1].split('Write-Host "3/5')[0]
     loop, after = check.split("if ($Unexpected.Count -gt 0)", 1)
     assert "throw" not in loop, "the loop must collect every mismatch, not stop at the first"
     assert "foreach ($line in $Unexpected) { Write-Host" in after and "throw" in after

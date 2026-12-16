@@ -1,0 +1,33 @@
+<!--
+  Freefall-Setup-<version>-<arch>.exe: one file to download and double-click.
+  A WiX Burn bundle around the MSI that build-msi.ps1 just built (same
+  architecture, x64 or arm64): the license, a progress page, and a last page
+  with a Launch button that opens Freefall (freefall.cmd, the Start menu
+  entry's target). Apps and features lists the bundle; it removes the MSI
+  with it. Built by build-msi.ps1 with the pinned WiX and its Bal extension.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle
+      Name="Freefall"
+      Manufacturer="Freefall"
+      Version="$(var.Version)"
+      UpgradeCode="6F2A4C8E-1B3D-4E7F-9A0C-5D8B2E6F4A13"
+      AboutUrl="https://github.com/walidboulanouar/freefall"
+      HelpUrl="https://github.com/walidboulanouar/freefall/issues">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication
+          Theme="rtfLicense"
+          LicenseFile="$(var.LicenseRtf)"
+          LaunchTarget="[ProgramFiles64Folder]Freefall\freefall.cmd"
+          LaunchWorkingFolder="[ProgramFiles64Folder]Freefall"
+          SuppressOptionsUI="yes"
+          SuppressRepair="yes" />
+    </BootstrapperApplication>
+    <Chain>
+      <!-- The MSI inside the .exe (no separate download); Apps and features
+           shows the bundle only. -->
+      <MsiPackage SourceFile="$(var.Msi)" Compressed="yes" Visible="no" />
+    </Chain>
+  </Bundle>
+</Wix>
