@@ -459,6 +459,7 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
 def test_background_hint_matches_what_the_client_refuses(monkeypatch, platform, says, not_says):
     # Windows and Linux background clients refuse shortcuts the prompt
     # otherwise suggests; the model is told so on every turn.
+    as_brain_host(monkeypatch, platform)
     seen = []
     planner(monkeypatch, [['done "ok"']], seen)
 
@@ -476,6 +477,7 @@ def test_background_hint_matches_what_the_client_refuses(monkeypatch, platform, 
 
 
 def test_no_background_hint_outside_background_mode(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
     seen = []
     planner(monkeypatch, [['done "ok"']], seen)
 
