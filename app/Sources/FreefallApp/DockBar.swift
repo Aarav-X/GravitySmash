@@ -31,8 +31,8 @@ final class DockBarController {
     private let onTogglePopover: () -> Void
     private var panel: DockBarPanel?
     private var observers: [NSObjectProtocol] = []
-    private let barSize = CGSize(width: 640, height: 50)
-    private var barHeight: CGFloat = 50
+    private let barSize = CGSize(width: 500, height: 56)
+    private var barHeight: CGFloat = 56
 
     init(state: AppState, onTogglePopover: @escaping () -> Void) {
         self.state = state
@@ -56,6 +56,8 @@ final class DockBarController {
             ))
             host.frame = NSRect(origin: .zero, size: initial.size)
             host.autoresizingMask = [.width, .height]
+            host.wantsLayer = true
+            host.layer?.contentsScale = p.backingScaleFactor
             p.contentView = host
             panel = p
             observers.append(
@@ -91,7 +93,7 @@ final class DockBarController {
     }
 
     private func updateHeight(_ measured: CGFloat) {
-        let next = max(50, min(ceil(measured), 136))
+        let next = max(56, min(ceil(measured), 184))
         guard abs(next - barHeight) > 0.5 else { return }
         barHeight = next
         reposition()
@@ -110,7 +112,7 @@ final class DockBarController {
 }
 
 private struct DockBarHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 50
+    static let defaultValue: CGFloat = 56
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
@@ -169,10 +171,10 @@ struct DockBarView: View {
 
             TextField(placeholder, text: $state.draft, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(T.body)
+                .font(.system(size: 14))
                 .foregroundStyle(P.ink)
-                .lineLimit(1...4)
-                .padding(.vertical, 5)
+                .lineLimit(1...6)
+                .padding(.vertical, 6)
                 .focused($fieldFocused)
                 .accessibilityLabel("Task or steering input")
                 .accessibilityHint("Press Return to send, Shift Return for a new line")
@@ -267,15 +269,24 @@ struct DockBarView: View {
                 .accessibilityLabel("Stop task")
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
+        .padding(.leading, 12)
+        .padding(.trailing, 12)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 50)
-        .floatingSurface(RoundedRectangle(cornerRadius: 25, style: .continuous), material: .regularMaterial)
+        .frame(minHeight: 56)
+        .background(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .fill(.ultraThickMaterial)
+                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(P.hairlineStrong.opacity(0.85), lineWidth: 0.75)
+        )
         .background(GeometryReader { g in
             Color.clear.preference(key: DockBarHeightKey.self, value: g.size.height)
         })
+        .frame(maxHeight: .infinity, alignment: .bottom)
         .padding(.top, DockBarController.topPad)
         .padding(.bottom, DockBarController.bottomPad)
         .padding(.horizontal, DockBarController.sidePad)
