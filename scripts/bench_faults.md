@@ -19,6 +19,19 @@ Record offsets within an attempt. Do not put keys, user text or real session
 logs into the input. A cancellation can include a late list whose length is
 counted without sending the contents to the parser.
 
+Set `deadline_ms` on the trace to check a total elapsed-time budget across
+all its attempts. The last event can land exactly on the deadline. Later
+events invalidate the trace even if the requested action succeeded. The
+report still counts observed effects. This checks recorded elapsed times,
+not wall-clock replay speed. Traces without a deadline leave it null.
+
+For a failed attempt, an optional `origin` identifies where the fixture
+injected the fault: `provider`, `adapter`, `fixture` or `user`. Missing
+attribution stays `unknown`. The report groups by the first fault.
+The demo sets a 500 ms budget and assigns explicit origins. For example,
+it simulates a transport disconnect on the fixture side. A real disconnect
+cannot be attributed from its event name alone.
+
 The controls cross six failures with three prefixes (empty, incomplete line
 and complete click) and two endings. They model recovery or exhaustion.
 The two cancellation cases model silence and a late delivery. All timings

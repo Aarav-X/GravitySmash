@@ -91,6 +91,39 @@ def test_next_trial_does_not_inherit_partial_state():
     assert d["duplicate_trials"] == 0
 
 
+def test_late_recovery_retains_the_recorded_action():
+    t = trial("before_output")
+    assert bench.replay(dict(t, deadline_ms=350))["outcome"] == "recovered"
+    late = bench.replay(dict(t, deadline_ms=349))
+    assert late["elapsed_ms"] == 350 and late["errors"] == ["deadline_exceeded"]
+    assert late["outcome"] == "invalid" and late["effects"] == 1
+    assert late["acting_provider"] == "secondary" and late["recovery_ms"] is None
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, float("nan"), float("inf")])
+def test_deadline_must_be_positive_and_finite(limit):
+    with pytest.raises(ValueError):
+        bench.replay(dict(trial(), deadline_ms=limit))
+
+
+def test_startup_failure_then_healthy_request_and_missing_origin():
+    stopped = trial("before_output", "service_error", False)
+    stopped["attempts"][0].pop("origin")
+    healthy = dict(id="clean", deadline_ms=500, attempts=trial("before_output")["attempts"][1:])
+    failure, success = bench.report([stopped, healthy])["trials"]
+    assert failure["outcome"] == "exhausted" and failure["fault_origin"] == "unknown"
+    assert success["outcome"] == "completed" and success["effects"] == 1
+    assert success["fault_origin"] is None and success["attempts"] == 1
+
+
+def test_fault_origin_describes_the_injection_site_only():
+    assert bench.report(bench.demo())["by_origin"] == {"provider": 18, "adapter": 6, "fixture": 6, "user": 6}
+    trace = trial("before_output")
+    trace["attempts"][0]["origin"] = "unrecognized"
+    with pytest.raises(ValueError):
+        bench.replay(trace)
+
+
 def test_cli_replay_never_emits_response_text(tmp_path, capsys):
     assert bench.main([]) == 0
     assert json.loads(capsys.readouterr().out)["outcomes"] == {"cancelled": 6, "exhausted": 15, "recovered": 15}

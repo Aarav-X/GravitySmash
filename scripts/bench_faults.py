@@ -20,14 +20,16 @@ FAULTS = ("timeout", "rate_limit", "service_error", "protocol_error", "disconnec
 STAGES = ("before_output", "mid_line", "after_action")
 LINE = "click 24 32\n"
 MAX_ATTEMPTS = 3
+ORIGINS = ("provider", "adapter", "fixture", "user", "unknown")
 
 
 def demo():
     for fault in FAULTS:
+        origin = {"cancel": "user", "protocol_error": "adapter", "disconnect": "fixture"}.get(fault, "provider")
         for stage, prefix in zip(STAGES, ("", LINE[:-1], LINE), strict=True):
             for recover in (False, True):
                 first = [] if not prefix else [{"offset": 0, "text": prefix}]
-                attempts = [dict(provider="primary", end=fault, at_ms=100, chunks=first)]
+                attempts = [dict(provider="primary", end=fault, origin=origin, at_ms=100, chunks=first)]
                 if fault != "cancel":
                     retry = [{"offset": 0, "text": LINE}] if recover else []
                     attempts.append(
@@ -45,12 +47,16 @@ def demo():
                 yield dict(
                     id=f"{fault}-{stage}-{int(recover)}",
                     attempts=attempts,
+                    deadline_ms=500,
                     expected="cancelled" if fault == "cancel" else "recovered" if recover else "exhausted",
                 )
 
 
 def replay(trace):
     attempts = trace["attempts"]
+    deadline = trace.get("deadline_ms")
+    if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline <= 0):
+        raise ValueError("invalid trial deadline")
     if not isinstance(attempts, list) or not 1 <= len(attempts) <= MAX_ATTEMPTS:
         raise ValueError("invalid attempt count")
     guard = StreamGuard()
@@ -58,6 +64,7 @@ def replay(trace):
     effects = []
     errors = []
     first_fault = None
+    first_origin = None
     phase = None
     first_time = None
     previous = -1
@@ -81,8 +88,14 @@ def replay(trace):
         if type(at) not in (int, float) or not math.isfinite(at) or at < max(0, previous):
             raise ValueError("invalid timing")
         previous = at
+        # Keep any recorded effect visible, even when completion came too late.
+        if deadline is not None and at > deadline:
+            errors.append("deadline_exceeded")
         provider = attempt["provider"]
         end = attempt["end"]
+        origin = attempt.get("origin", "unknown")
+        if origin not in ORIGINS or (end == "complete" and "origin" in attempt):
+            raise ValueError("invalid fault origin")
         if end not in (*FAULTS, "complete") or not isinstance(provider, str) or not provider:
             raise ValueError("invalid provider or terminal event")
         if terminal in ("cancel", "complete"):
@@ -115,6 +128,7 @@ def replay(trace):
                 accept(parser.flush(), provider)
         elif first_fault is None:
             first_fault = end
+            first_origin = origin
             phase = "after_action" if effects else "mid_line" if guard.text else "before_output"
             first_time = at
         if "late" in attempt:
@@ -134,6 +148,9 @@ def replay(trace):
     return dict(
         id=trace["id"],
         fault=first_fault,
+        fault_origin=first_origin,
+        elapsed_ms=previous,
+        deadline_ms=deadline,
         phase=phase,
         attempts=count,
         outcome=outcome,
@@ -169,6 +186,7 @@ def report(traces, controls=False):
     return dict(
         schema="faults-v1",
         by_fault={name: Counter(r["outcome"] for r in rows if r["fault"] == name) for name in FAULTS},
+        by_origin=Counter(r["fault_origin"] for r in rows if r["fault_origin"] is not None),
         by_phase={stage: Counter(r["outcome"] for r in rows if r["phase"] == stage) for stage in STAGES},
         controls=controls,
         outcomes=Counter(r["outcome"] for r in rows),
