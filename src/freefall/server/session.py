@@ -526,8 +526,7 @@ class Session:
             await self.emit(
                 "error",
                 code="audio",
-                message=f"No key for {exc.vendor_label} speech to text. Add it in Settings > Models, or pick "
-                "a speech model on this Mac in Settings > Voice. You can still type.",
+                message=f"语音转文字服务 {exc.vendor_label} 缺少密钥。请在 设置 > 模型 中添加，或在 设置 > 语音 中选择本机语音模型。你仍然可以打字输入。",
             )
         except AudioTooLong as exc:
             # DeepSeek takes 120 s at most: say so instead of failing silently.
@@ -535,8 +534,7 @@ class Session:
             await self.emit(
                 "error",
                 code="audio",
-                message=f"That was {math.ceil(exc.seconds)} s of speech; {exc.vendor_label} transcribes at most "
-                f"{exc.limit_s:.0f} s at a time. Nothing was sent. Say it in shorter parts, or type it.",
+                message=f"这段语音有 {math.ceil(exc.seconds)} 秒；{exc.vendor_label} 一次最多转写 {exc.limit_s:.0f} 秒。未发送任何内容。请分几段说，或直接打字。",
             )
         except LocalSpeechError as exc:
             self.last_error = str(exc)
@@ -1064,7 +1062,7 @@ class Session:
                     )
                 )
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                await self.emit("error", code="instant", message=f"“{t.title[:80]}” 未执行：{why}"[:300])
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)

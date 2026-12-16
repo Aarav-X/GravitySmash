@@ -41,6 +41,8 @@
 "Background: acts for you" = "后台模式：替你操作";
 "Before Freefall starts" = "在 Freefall 启动前";
 "Behaviour" = "行为";
+"Blocked by another app" = "被其他应用的窗口挡住了";
+"Blocked for safety" = "出于安全考虑已拦截";
 "Boxes, arrows, numbered steps, notes and written answers. Esc clears them; click one to dismiss it." = "方框、箭头、编号步骤、备注和文字回答。按 Esc 清除，点击单个标注可将其关闭。";
 "Brain" = "大脑服务";
 "Can't find Search" = "找不到搜索框";
@@ -77,7 +79,6 @@
 "Copied" = "已复制";
 "Copy log" = "复制日志";
 "Copy the answer" = "复制回答";
-"Copy" = "复制";
 "Copy" = "复制";
 "Could not check the key (no connection?). Save it anyway, or try again." = "无法验证密钥（可能没有网络）。仍要保存，或重试？";
 "Could not copy" = "无法复制";
@@ -161,11 +162,13 @@
 "In use" = "使用中";
 "Input mode" = "输入模式";
 "Insert did not run" = "填入操作未执行";
+"Insert did not run" = "填入操作未执行";
 "Insert" = "填入";
 "Inserted" = "已填入";
 "Inserting" = "正在填入";
 "Installing…" = "正在安装…";
 "Instant commands need no model: " = "即时指令无需调用模型：";
+"Invalid event or busy session" = "无效的操作，或会话正忙";
 "It asks first before sends, deletes, purchases, payments and passwords." = "发送、删除、购买、付款和输入密码前都会先询问。";
 "It plans every step. Use an account already on this Mac, or set one up." = "它负责规划每一步。可使用本机已登录的账号，或在此配置一个。";
 "Japanese" = "日语";
@@ -206,9 +209,11 @@
 "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac." = "需要 OpenAI 密钥（设置 > 模型）。在此之前会在本机朗读。";
 "Needs an OpenAI key. Until then it speaks on this Mac." = "需要 OpenAI API Key。在此之前将使用本机语音朗读。";
 "New since you last agreed: %@." = "自上次同意以来新增：%@。";
+"No audio: hold the talk keys" = "没有检测到声音：请按住说话键";
 "No brain to talk to: Live is off" = "无法连接大脑服务：实时模式已关闭";
 "No download. Your voice goes with your request, to the companies you agreed to." = "无需下载。你的语音会随请求发送给你已同意的公司。";
 "No signed-in agent found on this Mac. Set one up below." = "未发现本机已登录的代理工具，请在下方配置。";
+"No speech heard" = "没有听到说话";
 "No tasks match your search" = "没有符合搜索条件的任务";
 "No tasks yet" = "暂无任务";
 "Normal" = "正常";
@@ -278,6 +283,7 @@
 "Pressed" = "已按下";
 "Pressing Search" = "点击搜索";
 "Privacy" = "隐私";
+"Private mode inserts only into the shared app; switch to it first" = "隐私模式只能填入共享的那个应用，请先切换到它";
 "Private mode sends only the windows of one app you pick." = "隐私模式仅发送你选择的那一个应用的窗口。";
 "Private mode: one app" = "隐私模式：仅单个应用";
 "Private mode: pick an app to share in Settings" = "隐私模式：请在设置中选择要共享的应用";
@@ -357,6 +363,7 @@
 "Starts Freefall when you log in" = "登录系统时自动启动 Freefall";
 "Startup" = "启动";
 "Stays on this Mac" = "留在本机";
+"Still transcribing, try again" = "还在转写中，请稍后再试";
 "Stop everything" = "停止一切";
 "Stop listening" = "停止聆听";
 "Stop task" = "停止任务";
