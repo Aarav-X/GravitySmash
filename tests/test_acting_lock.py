@@ -4,6 +4,7 @@ however it was started."""
 
 import asyncio
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -206,3 +207,52 @@ def test_an_interrupted_lock_call_is_tried_again(monkeypatch):
     with acting.acting():
         pass
     assert len(calls) == 2
+
+
+def test_the_mcp_control_endpoint_says_another_agent_is_acting():
+    # An MCP client asks the brain to act while another run holds the lock.
+    # AgentActing is a ValueError so the control endpoint answers with its
+    # words; any other exception there becomes "control request failed",
+    # which tells the caller nothing about the other agent.
+    from test_server import frame, send, until
+    from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
+
+    from freefall.config import Config
+    from freefall.server import Hub
+
+    class Writer:
+        def __init__(self):
+            self.out = b""
+
+        def write(self, data):
+            self.out += data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            pass
+
+    async def control(hub, **req):
+        reader = asyncio.StreamReader()
+        reader.feed_data(json.dumps(req).encode() + b"\n")
+        reader.feed_eof()
+        writer = Writer()
+        await hub.control(reader, writer)
+        return json.loads(writer.out)
+
+    async def run():
+        hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"), owner_token=APP_OWNER_TOKEN)
+        with socket_dir() as tmp:
+            async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+                await send(ws, "session.create", mode="background", modes=["dry-run", "background"], **owner_fields())
+                await until(ws, "session.created", brain="freefall/0.2")
+                await ws.send(frame())
+                await send(ws, "media.frame.meta", seq=17, display=7)
+                session = next(iter(hub.sessions))
+                await session.ring.wait_first()
+                with acting.acting():
+                    answer = await control(hub, op="act", lines=["click 10 10"])
+        return answer
+
+    assert asyncio.run(run()) == {"error": acting.MESSAGE}
