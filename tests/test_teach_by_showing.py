@@ -106,3 +106,41 @@ def test_dialogue_labels_are_not_recorded_as_press_targets():
         target="FixtureApp",
     )
     assert teaching.routine.steps[0].action == "plan"  # dialog elements hand off, like Recording
+
+
+def test_apply_parameters_folds_confirmed_values_into_type_steps():
+    from freefall.tasks.teach import apply_parameters
+
+    events = [
+        {"kind": "type", "text": "invoice", "element": {"role": "AXSearchField", "title": "Search amounts"}},
+        {"kind": "click", "element": {"role": "AXButton", "title": "Submit"}},
+    ]
+    teaching = convert(events, request="submit the expense", target="FixtureApp")
+    assert teaching.routine is not None
+    assert [p.name for p in teaching.parameters] == ["search amounts"]
+    applied = apply_parameters(teaching, {"search amounts": "receipt"}, events=events)
+    assert applied.routine.request == "submit the expense receipt"
+    assert applied.routine.steps[0].action == "type"
+    assert applied.routine.steps[0].word == 4
+    assert applied.routine.steps[1].action == "press"
+    assert Routine.read(applied.routine.payload()) == applied.routine
+
+
+def test_apply_parameters_skips_blanks_spaces_and_secrets():
+    from freefall.tasks.teach import apply_parameters
+
+    events = [{"kind": "type", "text": "42.50", "element": {"role": "AXTextField", "title": "Amount"}}]
+    teaching = convert(events, request="submit the expense", target="FixtureApp")
+    for bad in ["", "two words", "password123"]:
+        applied = apply_parameters(teaching, {"amount": bad}, events=events)
+        assert applied.routine.steps[0].action == "plan", bad
+    # Unconfirmed (missing key) stays a handoff.
+    assert apply_parameters(teaching, {}, events=events).routine.steps[0].action == "plan"
+    # A non-search field has no portable type form: confirmed or not, handoff.
+    assert apply_parameters(teaching, {"amount": "99.00"}, events=events).routine.steps[0].action == "plan"
+    # A numeric value is not a plain search term (Step.read rule): handoff.
+    numeric = convert(
+        [{"kind": "type", "text": "42.50", "element": {"role": "AXSearchField", "title": "Search amounts"}}],
+        request="submit the expense", target="FixtureApp",
+    )
+    assert apply_parameters(numeric, {"search amounts": "99.00"}, events=None).routine.steps[0].action == "plan"

@@ -39,7 +39,7 @@ from ..commands import element_dialog
 from ..decide.local import readings
 from ..elements import ACTIONABLE
 from ..safety.gate import SENSITIVE_FIELD
-from .routines import MAX_STEPS, Routine, Step, _public_line, _valid_goal, _word
+from .routines import MAX_STEPS, Routine, Step, _public_line, _search_field, _valid_goal, _word
 
 # Placeholder step text for secure-field typing (issue #139). A plan step:
 # replay stops and lets the planner (with the user present) handle it;
@@ -222,3 +222,77 @@ def convert(
     except ValueError:
         return Teaching(None, tuple(parameters), secure_steps)
     return Teaching(routine, tuple(parameters), secure_steps)
+
+
+def apply_parameters(
+    teaching: Teaching,
+    values: dict[str, str],
+    *,
+    events: list[dict] | None = None,
+) -> Teaching:
+    """Fold confirmed parameter values into a teaching's routine (#139).
+
+    Each confirmed value (single token, printable, public) is appended to
+    the request, and the parameter's plan step becomes a `type` step
+    referencing that word — the portable form `Routine` replay already
+    resolves. Unconfirmed parameters stay `plan` handoffs. Values with
+    spaces or secrets are skipped (the step stays a handoff), never
+    silently truncated. Only search fields can become `type` steps (the
+    existing `Step.read` rule); other fields stay handoffs even when
+    confirmed. The result round-trips `Routine.read` or the routine is
+    dropped (parameters/secure counts are preserved for the review
+    sheet to explain why).
+    """
+    if teaching.routine is None:
+        return teaching
+    routine = teaching.routine
+    words = routine.request.split()
+    steps = list(routine.steps)
+    changed = False
+    for param in teaching.parameters:
+        value = values.get(param.name)
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if not value or " " in value or not _public_line(value, 40):
+            continue
+        if any(SENSITIVE_FIELD.search(r) for r in readings(value)):
+            continue
+        words.append(value)
+        word_index = len(words)
+        if not (0 <= param.step_index < len(steps)):
+            continue
+        step = steps[param.step_index]
+        if step.action != "plan":
+            continue
+        # Role: the parameter's step is a plan handoff without one, so
+        # recover it from the matching recorded event (same position in
+        # the log conversion that produced this teaching). Without a log
+        # (or a non-actionable role) the step stays a handoff.
+        role = ""
+        if events is not None:
+            for event in events:
+                if not isinstance(event, dict) or event.get("kind") != "type":
+                    continue
+                el = _element(event)
+                if el is None:
+                    continue
+                from ..commands import element_name
+
+                if element_name(el) == param.field_label:
+                    role = str(el.get("role") or "")
+                    break
+        if role not in ACTIONABLE:
+            continue
+        if not _search_field({"role": role, "title": param.field_label}):
+            continue  # only search fields have a portable type form
+        steps[param.step_index] = Step("type", role, param.field_label, word_index)
+        changed = True
+    if not changed:
+        return teaching
+    folded = Routine(" ".join(words), routine.target, tuple(steps))
+    try:
+        Routine.read(folded.payload())
+    except ValueError:
+        return teaching
+    return Teaching(folded, teaching.parameters, teaching.secure_steps)
