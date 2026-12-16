@@ -22,7 +22,7 @@ use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// `client` in session.create, e.g. "freefall-windows/0.1".
+    /// `client` in session.create, e.g. "freefall-windows/0.2".
     pub client_name: String,
     pub mode: Mode,
     pub scope: CaptureScope,
@@ -188,6 +188,9 @@ impl<T: Transport> Client<T> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
+        // Live layout first (#748): bounds, windows and input must agree
+        // with the OS right now, not with startup coordinates.
+        self.b.capture.refresh();
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
@@ -568,6 +571,20 @@ impl<T: Transport> Client<T> {
         };
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
+        }
+        // Background mode must not steal foreground focus (#747): a Focus
+        // action (or Press on a text field, which focuses) is refused
+        // recoverably so the planner can use coordinates or ask for Drive.
+        // Dry-run above already planned it without posting anything.
+        if self.cfg.mode == Mode::Background
+            && (matches!(action, AxAction::Focus)
+                || (matches!(action, AxAction::Press)
+                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
+        {
+            return Err(
+                "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
+                    .into(),
+            );
         }
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
