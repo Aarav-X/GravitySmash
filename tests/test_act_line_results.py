@@ -14,6 +14,7 @@ produces each kind of stop. No model, no screen, no input.
 
 import asyncio
 
+import pytest
 from brain_host import as_brain_host
 from test_server import client, send
 
@@ -102,5 +103,47 @@ def test_a_batch_that_runs_to_the_end_keeps_one_result_per_line(monkeypatch):
             monkeypatch.setattr(brain, "_dispatch", dispatch)
             lines = ["click 10 10", "click 20 20"]
             assert await brain.raw(lines) == ["click 10 10 (ok)", "click 20 20 (ok)"]
+
+    asyncio.run(run())
+
+
+def test_a_batch_with_a_line_that_cannot_be_read_is_refused_by_line(monkeypatch):
+    """Nothing runs when one line is unreadable, and the refusal names which
+    line and why, instead of failing the whole batch with no detail."""
+
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            brain = s.brain()
+            dispatched = []
+
+            async def dispatch(cmd, timing, frame):
+                dispatched.append(cmd.as_written)
+
+            monkeypatch.setattr(brain, "_dispatch", dispatch)
+            with pytest.raises(ValueError) as refused:
+                await brain.raw(["click 10 10", "click 200 200 200", "click 30 30"])
+            assert "line 2 of 3" in str(refused.value)
+            assert "could not be read" in str(refused.value)
+            assert dispatched == []  # a batch is refused whole: no line ran
+
+    asyncio.run(run())
+
+
+def test_a_line_break_inside_a_line_is_refused_by_line(monkeypatch):
+    async def run():
+        as_brain_host(monkeypatch, "macos")
+        async with client(platform="macos") as (ws, s):
+            await send(ws, "client.state", frontmost_app="Finder")
+            brain = s.brain()
+
+            async def dispatch(cmd, timing, frame):
+                raise AssertionError("nothing may run")
+
+            monkeypatch.setattr(brain, "_dispatch", dispatch)
+            with pytest.raises(ValueError) as refused:
+                await brain.raw(["click 10 10", 'type "two\nlines"'])
+            assert "line 2 of 2" in str(refused.value) and "line break" in str(refused.value)
 
     asyncio.run(run())

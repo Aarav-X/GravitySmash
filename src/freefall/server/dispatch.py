@@ -12,7 +12,16 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    Rejected,
+    describe_command,
+    parse_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -627,8 +636,17 @@ class SessionBrain(Brain):
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
-        if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
-            raise ValueError("invalid command batch")
+        # A batch is refused whole when one line cannot be read: nothing runs, so
+        # the caller is never left guessing which of its lines acted. The refusal
+        # names the line and the reason the parser gave (a `Rejected`), so the
+        # caller can fix that line instead of the batch.
+        for i, (cmd, line) in enumerate(zip(commands, lines), 1):
+            if "\n" in line or "\r" in line:
+                raise ValueError(f"invalid command batch: line {i} of {len(lines)} holds a line break")
+            if isinstance(cmd, Command):
+                continue
+            why = cmd.reason if isinstance(cmd, Rejected) else "not a command"
+            raise ValueError(f"invalid command batch: line {i} of {len(lines)} could not be read: {why}")
         self.task = "Direct commands"
         with self.acting():
             stopped = None
