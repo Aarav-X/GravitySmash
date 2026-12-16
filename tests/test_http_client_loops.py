@@ -1,6 +1,6 @@
 """The pooled httpx client must not cross event loops.
 
-`_http.client()` pools one AsyncClient per base URL for the whole process.
+`_http.client()` reuses an AsyncClient within an event loop and proxy configuration.
 The CLI runs several `asyncio.run()` blocks (doctor --ping, bench --provider),
 so a client created in one loop used to be handed to the next loop, where
 httpx fails with "Event loop is closed" before sending anything.
@@ -10,7 +10,13 @@ import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
+import pytest
+
+from freefall.providers import _http
+
 from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
+from freefall.providers.base import ProviderError
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -79,6 +85,62 @@ def test_loopback_skips_proxy_but_remote_still_uses_it(monkeypatch):
             server.shutdown()
 
 
+def test_new_proxy_takes_effect_without_replaying_or_cutting_off_a_stream(monkeypatch):
+    seen = []
+    finish = threading.Event()
+
+    class Proxy(_Handler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            port = self.server.server_port
+            seen.append((port, self.path))
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.path.endswith("/stream"):
+                self.wfile.write(f'data: {{"port":{port}}}\n\n'.encode())
+                self.wfile.flush()
+                if finish.wait(5):
+                    self.wfile.write(b'data: {"end":true}\n\n')
+            else:
+                self.wfile.write(f'{{"port":{port}}}'.encode())
+
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as first, ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as second:
+        for server in (first, second):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = "http://model.invalid"
+        local = f"http://127.0.0.1:{first.server_port}"
+
+        async def exercise():
+            monkeypatch.setenv("http_proxy", local)
+            direct = client(local)
+            active = client(origin)
+            events = sse_json(origin + "/stream", headers={}, payload={})
+            try:
+                assert await anext(events) == {"port": first.server_port}
+                assert client(origin) is active
+                monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{second.server_port}")
+                assert client(local) is direct
+                result = await post_json(origin + "/chat", headers={}, payload={})
+                assert result == {"port": second.server_port}
+                finish.set()
+                assert [event async for event in events] == [{"end": True}]
+                assert seen == [(first.server_port, origin + "/stream"), (second.server_port, origin + "/chat")]
+            finally:
+                finish.set()
+                await events.aclose()
+                await aclose_all()
+
+        try:
+            asyncio.run(exercise())
+        finally:
+            finish.set()
+            first.shutdown()
+            second.shutdown()
+
+
 def test_pooled_client_is_not_reused_across_event_loops():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     server.daemon_threads = True
@@ -125,6 +187,82 @@ def test_loopback_forms_that_skip_the_proxy():
         try:
             assert not client("http://[::ffff:127.0.0.1]:8080").trust_env
             assert not client("http://localhost.:8080").trust_env
+        finally:
+            await aclose_all()
+
+    asyncio.run(check())
+
+
+def test_proxy_exclusions_rotate_only_remote_clients_and_close_retired_pools(monkeypatch):
+    # Mock OS proxy changes without relying on the host platform.
+    settings = {}
+    clients = []
+    real = httpx.AsyncClient
+    started = asyncio.Event()
+    retired = asyncio.Event()
+
+    class ClosingTransport(httpx.MockTransport):
+        async def aclose(self):
+            retired.set()
+            raise httpx.CloseError("failed to close a retired connection")
+
+    async def reply(request):
+        if request.url.path == "/hold":
+            started.set()
+            await asyncio.Event().wait()
+        return httpx.Response(200)
+
+    def make_client(**kwargs):
+        transport = (ClosingTransport if len(clients) in (1, 2) else httpx.MockTransport)(reply)
+        clients.append(real(transport=transport, **kwargs))
+        return clients[-1]
+
+    monkeypatch.setattr(_http, "getproxies", lambda: settings)
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+
+    async def check():
+        remote = "https://model.invalid"
+        local = "http://127.0.0.1:1234"
+        try:
+            await client(local).get(local)
+            await client(remote).post(remote)
+            await client(remote).get(remote)
+            assert len(clients) == 2
+            pending = asyncio.create_task(client(remote).post(remote + "/hold"))
+            await asyncio.wait_for(started.wait(), 3)
+            settings["no"] = "model.invalid"
+            await client(local).get(local)
+            await client(remote).post(remote)
+            assert len(clients) == 3
+            assert not any(c.is_closed for c in clients)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            await asyncio.wait_for(retired.wait(), 3)
+            retired.clear()
+            assert [c.is_closed for c in clients] == [False, True, False]
+            settings.clear()
+            await client(remote).get(remote)
+            await asyncio.wait_for(retired.wait(), 3)
+            assert [c.is_closed for c in clients] == [False, True, True, False]
+        finally:
+            await aclose_all()
+        assert all(c.is_closed for c in clients)
+
+    asyncio.run(check())
+
+
+def test_invalid_proxy_does_not_expose_its_value(monkeypatch):
+    def invalid(**kwargs):
+        raise ValueError("Unexpected proxy scheme for private-proxy.invalid")
+
+    async def check():
+        target = "https://model.invalid"
+        monkeypatch.setattr(httpx, "AsyncClient", invalid)
+        try:
+            with pytest.raises(ProviderError, match="Invalid HTTP client configuration") as failure:
+                await client(target).post(target)
+            assert "private-proxy" not in str(failure.value)
         finally:
             await aclose_all()
 
