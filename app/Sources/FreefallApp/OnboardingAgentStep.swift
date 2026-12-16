@@ -38,7 +38,7 @@ extension OnboardingView {
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
                                       localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
-        return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
+        return r.isEmpty ? String(localized: "Data stays on this Mac") : String(localized: "Data goes to \(Disclosure.list(r))")
     }
 
     func pick(_ name: String) {
@@ -52,7 +52,7 @@ extension OnboardingView {
 
     /// Under the Demo model. Not "nothing leaves this Mac": with a saved key,
     /// speech to text and the safety check still go to that company.
-    static let demoLine = "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done."
+    static let demoLine = String(localized: "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done.")
 
     @ViewBuilder var agentStep: some View {
         VStack(alignment: .leading, spacing: 16) {

@@ -567,7 +567,7 @@ final class AppState: ObservableObject {
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
         guard let account = p.keyAccount, !KeyStore.has(account: account) else { return nil }
-        return "\(p.name) needs a key. Paste it in Settings > Models."
+        return String(localized: "\(p.name) needs a key. Paste it in Settings > Models.")
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
@@ -1029,24 +1029,24 @@ extension Step {
     static func words(for line: String) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
-        case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
-        case .done(let t): return t.isEmpty ? "Done" : t
-        case .inspect: return "Looked closer"
-        case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
-        case .focusElement: return "Focused"
-        case .open(let name): return "Opened \(name)"
-        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
+        case .type(let t): return String(localized: "Typed \"\(t)\"")
+        case .click: return String(localized: "Clicked")
+        case .double: return String(localized: "Double-clicked")
+        case .press(let k): return String(localized: "Pressed \(k.joined(separator: "+"))")
+        case .scroll: return String(localized: "Scrolled")
+        case .drag: return String(localized: "Dragged")
+        case .move: return String(localized: "Moved")
+        case .wait(let ms): return String(localized: "Waited \(ms) ms")
+        case .say(let t): return String(localized: "Said \"\(t)\"")
+        case .done(let t): return t.isEmpty ? String(localized: "Done") : t
+        case .inspect: return String(localized: "Looked closer")
+        case .pressElement: return String(localized: "Pressed")
+        case .typeElement(_, let t): return String(localized: "Typed \"\(t)\"")
+        case .focusElement: return String(localized: "Focused")
+        case .open(let name): return String(localized: "Opened \(name)")
+        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? String(localized: "Pointed") : String(localized: "Pointed at \"\(l)\"")
         case .draw(let d): return DrawWords.done(d)
-        case .clearInk: return "Cleared the drawings"
+        case .clearInk: return String(localized: "Cleared the drawings")
         default: return line
         }
     }
