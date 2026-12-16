@@ -451,6 +451,41 @@ def test_live_close_finishes_cancelled_delegate(monkeypatch, text, disconnect, i
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
+@pytest.mark.parametrize(("text", "code"), [("draft notes", "timeout"), ("click", "instant")])
+def test_live_close_while_reporting_delegate_error(text, code):
+    async def run():
+        s, _ = local_session()
+        if code == "timeout":
+            s.fresh_after = s.ring.newest().t  # Time out waiting for a newer frame.
+            s.cfg.max_seconds = 0
+        # A click without a pointer fails before the first task update.
+        sending = asyncio.Event()
+        updates = []
+
+        async def emit(kind, **data):
+            if kind == "error" and data["code"] == code:
+                sending.set()
+                await asyncio.Event().wait()
+            elif kind == "task.updated":
+                updates.append(data)
+
+        s.local, s.ws, s.emit = False, object(), emit
+        try:
+            await s.live_start()
+            assert (await s.live.tool_task("delegate", text))["ok"]
+            await sending.wait()
+            await s.live_stop()
+            await asyncio.wait({s.job})
+            assert s.job.cancelled()
+            assert s.current is None and s.tasks.active() is None
+            assert [u["state"] for u in updates] == (["active", "stopped"] if code == "timeout" else ["stopped"])
+            assert updates[-1]["notes"] and s.status == "Listening"
+        finally:
+            await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 def test_live_stop_leaves_the_receive_loop_free_for_delegate_cleanup(monkeypatch):
     from freefall.providers.fake import FakeProvider
 

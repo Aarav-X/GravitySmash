@@ -714,7 +714,8 @@ class LiveAgent:
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 
     async def _watch_delegate(self, task_id: int, job: asyncio.Task) -> None:
-        await asyncio.wait({job})
+        # Only the session should cancel the job, not the watcher.
+        await asyncio.shield(asyncio.gather(job, return_exceptions=True))
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
