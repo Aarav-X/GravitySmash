@@ -13,6 +13,7 @@ from websockets.asyncio.client import connect
 
 from freefall import server
 from freefall.config import Config
+from freefall.decide.base import Answer
 
 
 @pytest.fixture
@@ -155,6 +156,200 @@ def test_windows_authentication_stays_unchanged(api):
         assert json.loads(writer.write.call_args.args[0]) == {"error": "unauthorized"}
         assert hub.control_tasks == set()
         writer.close.assert_called_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["posix", "win32"])
+def test_serve_shutdown_does_not_wait_for_cancelled_decision_label(monkeypatch, platform):
+    async def run():
+        voting = asyncio.Event()
+        vote_cancelled = asyncio.Event()
+        allow_label = asyncio.Event()
+        websocket_closed = asyncio.Event()
+        labels = []
+
+        async def send(raw):
+            event = json.loads(raw)
+            if event["type"] == "computer.label.updated":
+                labels.append(event["data"]["label"])
+                if event["data"]["label"] == "Listening":
+                    await allow_label.wait()
+
+        async def vote(*args, **kwargs):
+            voting.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                vote_cancelled.set()
+
+        class Listener:
+            close = Mock()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                self.close()
+
+        @asynccontextmanager
+        async def listen(*args, **kwargs):
+            try:
+                yield None
+            finally:
+                websocket_closed.set()
+
+        hub = server.Hub(Config(provider="fake", decider="fake", log_sessions=False))
+        session = server.Session(hub.cfg, Mock(send=send))
+        hub.sessions.add(session)
+        listener = Listener()
+        monkeypatch.setattr(server, "Hub", lambda _, owner_token=None: hub)
+        monkeypatch.setattr(server, "listen", listen)
+        monkeypatch.setattr(server, "socket_path", lambda _: Path("fixture-control"))
+        monkeypatch.setattr(server, "sys", SimpleNamespace(platform=platform))
+        monkeypatch.setattr(server.asyncio, "start_unix_server", AsyncMock(return_value=listener), raising=False)
+        monkeypatch.setattr(server, "_start_windows_control", AsyncMock(return_value=listener))
+        monkeypatch.setattr(server.session, "get_decider", lambda *_: SimpleNamespace(decide=vote))
+        writer = Mock(drain=AsyncMock())
+        payload = {"op": "decide", "questions": [{"name": "fixture", "kind": "predicate", "instructions": "Fixture?"}]}
+        brain = asyncio.create_task(server.serve("127.0.0.1", 0, hub.cfg))
+        control = asyncio.create_task(hub.control(request(payload), writer))
+        try:
+            async with asyncio.timeout(3):
+                await voting.wait()
+            brain.cancel()
+            done, _ = await asyncio.wait({brain}, timeout=1)
+            assert brain in done, "shutdown waited for the cancelled decision's label"
+            assert brain.cancelled() and control.cancelled()
+            assert vote_cancelled.is_set() and websocket_closed.is_set()
+            assert hub.control_tasks == set()
+            assert session.status == "Listening"
+            assert labels == ["Thinking"]
+            writer.close.assert_called_once()
+            writer.write.assert_not_called()
+        finally:
+            allow_label.set()
+            for task in (brain, control):
+                if not task.done():
+                    task.cancel()
+            async with asyncio.timeout(3):
+                await asyncio.gather(brain, control, return_exceptions=True)
+                await session.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [None, ValueError("fixture failure"), asyncio.CancelledError()])
+def test_uncancelled_decision_still_restores_and_notifies_label(monkeypatch, error):
+    async def run():
+        ws = Mock(send=AsyncMock())
+        session = server.Session(Config(provider="fake", decider="fake", log_sessions=False), ws)
+        decide = AsyncMock(
+            side_effect=error,
+            return_value=[Answer("fixture", "predicate", probability=1)],
+        )
+        monkeypatch.setattr(server.session, "get_decider", lambda *_: SimpleNamespace(decide=decide))
+        questions = [{"name": "fixture", "kind": "predicate", "instructions": "Fixture?"}]
+        try:
+            if error is not None:
+                with pytest.raises(type(error)):
+                    await session.call("decide", questions=questions)
+            else:
+                assert (await session.call("decide", questions=questions))[0]["probability"] == 1
+            labels = [json.loads(call.args[0])["data"]["label"] for call in ws.send.call_args_list]
+            assert labels == ["Thinking", "Listening"]
+            assert session.status == "Listening"
+            assert not asyncio.current_task().cancelling()
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_shutdown_keeps_drag_cleanup_before_closing_writer(monkeypatch):
+    from brain_host import as_brain_host
+    from test_elements import client, payload
+    from test_gate_round3 import DELETE, LOW, REPORT
+    from test_let_go_where_pressed import DRAG, _drive, fast_let_go
+    from test_server import send
+
+    as_brain_host(monkeypatch, "macos")
+    fast_let_go(monkeypatch)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+
+    async def run():
+        ran = []
+        closing = []
+        late_ids = []
+        allow_label = asyncio.Event()
+        label_sent = asyncio.Event()
+        async with client(mode="dry-run", decider="fake", platform="macos") as (ws, session):
+            await send(ws, "ax.elements", **payload(REPORT, DELETE))
+            await asyncio.sleep(0.05)
+            emit = session.emit
+
+            async def stalled_label(kind, **data):
+                if kind == "computer.label.updated" and data["label"] == "Listening":
+                    label_sent.set()
+                    await allow_label.wait()
+                if kind == "computer.commands":
+                    late_ids.extend(c["cmd_id"] for c in data["cmds"] if c["line"] == DRAG[-1])
+                await emit(kind, **data)
+
+            session.emit = stalled_label
+            hub = server.Hub(session.cfg)
+            hub.sessions.add(session)
+            closed_after = []
+            writer = Mock(drain=AsyncMock(), close=Mock(side_effect=lambda: closed_after.append(list(ran))))
+            control = asyncio.create_task(hub.control(request({"op": "act", "lines": DRAG + ["click 5 5"]}), writer))
+
+            def ack(line, ran):
+                if line == DRAG[-1] and not closing:
+                    closing.append(asyncio.create_task(hub.close_control()))
+                    return False
+                return True
+
+            try:
+                await _drive(ws, ran, control.done, ack)
+                async with asyncio.timeout(1):
+                    await asyncio.gather(*closing)
+                assert control.cancelled() and session.job.cancelled()
+                assert ran == DRAG + [DRAG[0], "release mouse"]
+                assert not label_sent.is_set() and session.status == "Listening"
+                assert session.held == set() and session.pending == {}
+                assert hub.control_tasks == set()
+                writer.close.assert_called_once()
+                assert closed_after == [DRAG + [DRAG[0], "release mouse"]]
+                writer.write.assert_not_called()
+                await send(ws, "computer.command.results", results=[dict(cmd_id=late_ids[0], at=1, ok=True)])
+                await asyncio.sleep(0.02)
+                assert session.pending == {} and hub.control_tasks == set()
+            finally:
+                allow_label.set()
+                if not control.done():
+                    control.cancel()
+                async with asyncio.timeout(3):
+                    await asyncio.gather(control, *closing, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_interrupted_action_still_notifies_its_uncancelled_caller():
+    async def run():
+        ws = Mock(send=AsyncMock())
+        session = server.Session(Config(provider="fake", decider="fake", log_sessions=False), ws)
+        session.status = "Working"
+        session.fresh = AsyncMock()
+        session.brain = Mock(return_value=SimpleNamespace(raw=AsyncMock(side_effect=asyncio.CancelledError())))
+        try:
+            with pytest.raises(ValueError, match="interrupted"):
+                await session.call("act", lines=["click 5 5"])
+            assert not asyncio.current_task().cancelling()
+            assert session.job.cancelled() and session.status == "Listening"
+            labels = [json.loads(call.args[0])["data"]["label"] for call in ws.send.call_args_list]
+            assert labels == ["Listening"]
+        finally:
+            await session.close()
 
     asyncio.run(run())
 
