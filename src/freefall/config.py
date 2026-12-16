@@ -467,10 +467,30 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
+            # An invalid numeric or bool env is a hard error, so a typo fails
+            # loudly instead of silently running with a wrong setting.
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
+    # Validate FREEFALL_POINTER_GUARD_BOX: must be x0,y0,x1,y1 format if set
+    guard_box = os.environ.get("FREEFALL_POINTER_GUARD_BOX")
+    if guard_box:
+        parts = guard_box.split(",")
+        if len(parts) != 4 or not all(v.strip().lstrip('-').isdigit() for v in parts):
+            print(f"warning: FREEFALL_POINTER_GUARD_BOX='{guard_box}' is not valid x0,y0,x1,y1 format, using default", file=sys.stderr)
+            cfg.pointer_guard_box = ""
+    # Validate FREEFALL_POINTER: only allow empty, off, none, dexter, or dexter:ws://...
+    pointer = os.environ.get("FREEFALL_POINTER")
+    if pointer and pointer.strip().lower() not in ("", "off", "none", "dexter") and not pointer.strip().lower().startswith("dexter:"):
+        print(f"warning: FREEFALL_POINTER={pointer!r} is not a valid pointer value, using default", file=sys.stderr)
+        cfg.pointer = ""
+    # A dexter URL may be wss:// for a remote host or ws:// for a local one.
+    # Reject only schemes that cannot be a real URL.
+    dexter_url = os.environ.get("FREEFALL_DEXTER_URL")
+    if dexter_url and not dexter_url.startswith(("ws://", "wss://", "http://", "https://")):
+        print(f"warning: FREEFALL_DEXTER_URL=\"{dexter_url}\" is not a valid ws/wss URL, using default", file=sys.stderr)
+        cfg.dexter_url = ""
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     # Path("") is the current directory. Only store notes, tasks or logs
