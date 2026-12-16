@@ -12,6 +12,10 @@
 //!   screen, window source for Private mode) with frames from PipeWire
 //!   (`pipewire` feature); drive-mode input through the RemoteDesktop portal;
 //!   the GlobalShortcuts portal binds a stop shortcut that stops everything.
+//! - Spoken replies ([`speech`]): `say` lines queue in order through
+//!   speech-dispatcher (`spd-say`), or `espeak-ng` when that is what is
+//!   installed; off by default (`--tts system` turns them on), Esc twice stops speech and
+//!   discards the queue, and with no speech engine replies print only.
 //! - Accessibility on both ([`atspi`], [`ax`], [`atspi_dbus`]): AT-SPI over
 //!   D-Bus, only the target's own connections (pid plus start time), checked
 //!   again for every bus name met while walking. Background mode acts through
@@ -36,6 +40,7 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod speech;
 pub mod target;
 pub mod windows;
 
@@ -65,8 +70,13 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let spoken = if a.system_speech() {
+        " Replies are spoken aloud (--tts off silences them)."
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{spoken} \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -101,7 +111,15 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
     };
-    runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+    runner::run_with_speech(
+        CLIENT_NAME,
+        a,
+        real.backends,
+        hooks,
+        crate::speech::SystemSpeech::system,
+        |_| 0,
+        output,
+    )
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -124,7 +142,17 @@ pub fn main() -> i32 {
     let print = |line: String| println!("{line}");
     let result = if a.fake {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
+        // Spoken replies stay off unless --tts system was given explicitly
+        // (the runner decides); the voice itself is still the system one.
+        runner::run_with_speech(
+            CLIENT_NAME,
+            &a,
+            backends,
+            RunHooks::fake(),
+            crate::speech::SystemSpeech::system,
+            |_| 0,
+            print,
+        )
     } else {
         eprintln!("{}", disclosure(&a));
         run_real(&a, print)
