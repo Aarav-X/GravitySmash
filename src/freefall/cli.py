@@ -13,7 +13,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import TextIO
 
-from . import __version__
+from . import __version__, redact
 from .config import Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
@@ -103,6 +103,11 @@ def _key_vendor(spec: str) -> str | None:
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
     key_vendor = _key_vendor(spec)
     return key_vendor is None or cfg.api_key(key_vendor) is not None
+
+
+def _stt_has_key(cfg: Config) -> bool:
+    key_vendor = _key_vendor(cfg.stt)
+    return key_vendor is None or cfg.stt_api_key(key_vendor) is not None
 
 
 # ---------------------------------------------------------------------- doctor
@@ -530,9 +535,16 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
-        where = "sent to " + (cfg.base_url(vendor) or vendor)
-        key = _key_vendor(cfg.stt)
-        missing = key is not None and cfg.api_key(key) is None
+        try:
+            url = cfg.stt_base_url_for(vendor) or vendor
+            key = _key_vendor(cfg.stt)
+            missing = key is not None and not _stt_has_key(cfg)
+        except ValueError as exc:
+            return (
+                f"{cfg.stt}, speech API config refused: {exc}{lang}",
+                "Set an https:// URL (or http:// on this PC only) and a clean API key for speech-to-text.",
+            )
+        where = "sent to " + redact.redact(url)
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
         fix = None
         if missing:
@@ -1494,7 +1506,9 @@ def serve_notes(cfg: Config) -> list[str]:
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
     if (
-        not _vendor_has_key(cfg, cfg.stt)
+        not _stt_has_key(cfg)
+        and split_spec(cfg.stt)[0] == "openai"
+        and not cfg.has_stt_base_url_override()
         and _key_vendor(cfg.provider) == "deepseek"
         and _vendor_has_key(cfg, cfg.provider)
     ):
@@ -1522,7 +1536,7 @@ def serve_notes(cfg: Config) -> list[str]:
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
-    from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
+    from .audio.stt import LOCAL_VENDOR, LocalURLError, is_local, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:
         try:
@@ -1532,6 +1546,22 @@ def serve_notes(cfg: Config) -> list[str]:
             )
         except LocalURLError as exc:
             notes.append(f"speech-to-text {cfg.stt} is refused: {exc}")
+    elif (
+        split_spec(cfg.stt)[0] != "fake"
+        and not is_local(cfg.stt)
+        and (cfg.has_stt_base_url_override() or bool((os.environ.get("FREEFALL_STT_API_KEY") or "").strip()))
+    ):
+        stt_vendor = split_spec(cfg.stt)[0]
+        try:
+            target = redact.redact(cfg.stt_base_url_for(stt_vendor) or stt_vendor)
+            key_note = (
+                ", with dedicated FREEFALL_STT_API_KEY"
+                if (os.environ.get("FREEFALL_STT_API_KEY") or "").strip()
+                else ""
+            )
+            notes.append(f"speech-to-text {cfg.stt} at {target}{key_note}")
+        except ValueError as exc:
+            notes.append(f"speech-to-text {cfg.stt} URL is refused: {exc}")
     if cfg.stt_language:
         notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
     return notes
@@ -1655,10 +1685,12 @@ def cmd_speech_model(args):
         for spec in local_speech.MODELS:
             print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         return 0
-    # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
-    # the partial file.
+    # Cancel in the app is a SIGTERM (or SIGBREAK on Windows): exit through the
+    # cleanup, which deletes the partial file.
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        if hasattr(signal, "SIGBREAK"):
+            signal.signal(signal.SIGBREAK, lambda *_: sys.exit(143))
     shown = -1
 
     def progress(p):

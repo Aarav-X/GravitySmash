@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.metadata
+import locale
 import os
 import shutil
 import sys
@@ -34,16 +35,24 @@ THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
 
-UNSUPPORTED = (
-    "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
-    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
-)
-
-
-NO_RUNTIME = (
-    "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
-)
+if sys.platform == "win32":
+    UNSUPPORTED = (
+        "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
+        f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.12 or 3.13 and rebuild the .venv."
+    )
+    NO_RUNTIME = (
+        "On-device speech is not part of this brain (the local-stt extra). "
+        "For a source install with Python 3.12 or 3.13, run: uv sync --extra local-stt (or make app)"
+    )
+else:
+    UNSUPPORTED = (
+        "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
+        f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
+    )
+    NO_RUNTIME = (
+        "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
+        "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+    )
 
 
 class LocalSpeechError(RuntimeError):
@@ -259,7 +268,7 @@ def install(
                             progress(min(1.0, (done + got) / total))
                     if digest.hexdigest() != sha:
                         return False
-                    part.replace(target)
+                    _replace_file(part, target)
                     return True
                 finally:
                     part.unlink(missing_ok=True)
@@ -295,12 +304,54 @@ def install(
 
 def remove(spec: str) -> None:
     folder = model_dir(spec)
-    try:
-        shutil.rmtree(folder)
-    except OSError as exc:
-        if isinstance(exc, FileNotFoundError) and not folder.exists():
+    for attempt in range(5):
+        try:
+            shutil.rmtree(folder)
             return
-        raise LocalSpeechError(f"Cannot remove the speech model: {exc.strerror or exc}") from exc
+        except FileNotFoundError:
+            if not folder.exists():
+                return
+            raise LocalSpeechError("Cannot remove the speech model: file not found") from None
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) in (5, 32) and attempt < 4:
+                time.sleep(0.05 * (attempt + 1))
+                continue
+            raise LocalSpeechError(f"Cannot remove the speech model: {exc.strerror or exc}") from exc
+        except OSError as exc:
+            raise LocalSpeechError(f"Cannot remove the speech model: {exc.strerror or exc}") from exc
+
+
+def _replace_file(part: Path, target: Path) -> None:
+    """Atomically move `part` into place, retrying briefly on Windows file-lock errors."""
+    for attempt in range(5):
+        try:
+            part.replace(target)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+# Windows CRT locale names returned by `locale.getlocale()` (e.g. "Chinese (Simplified)_China").
+_WIN_LOCALE_LANG = {
+    "english": "en",
+    "chinese": "zh",
+    "german": "de",
+    "french": "fr",
+    "spanish": "es",
+    "japanese": "ja",
+    "korean": "ko",
+    "portuguese": "pt",
+    "russian": "ru",
+    "italian": "it",
+    "arabic": "ar",
+    "hindi": "hi",
+    "dutch": "nl",
+    "polish": "pl",
+    "swedish": "sv",
+    "turkish": "tr",
+}
 
 
 def language(supported: tuple[str, ...]) -> str:
@@ -314,8 +365,16 @@ def language(supported: tuple[str, ...]) -> str:
         except ImportError:
             pass
     wanted.append(os.environ.get("LANG", ""))
+    try:
+        loc = locale.getlocale()[0]
+        if loc:
+            wanted.append(loc)
+    except ValueError:
+        pass
     for tag in wanted:
-        code = tag.replace("_", "-").split("-")[0].lower()
+        head = tag.replace("_", "-").split("-")[0].strip().lower()
+        base = head.split("(", 1)[0].strip()
+        code = _WIN_LOCALE_LANG.get(base, head)
         if code in supported:
             return code
     return supported[0]

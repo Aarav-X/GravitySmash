@@ -32,6 +32,88 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app (`freefall-app`)
+
+`freefall-app.exe` is the Windows counterpart of the macOS menu-bar app,
+drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
+
+- a tray icon (the Drop, in its state's colour). Click it, or press
+  Ctrl+Space, for the command popover: ask field, Live toggle, Dry-run /
+  Background / Drive / Guide, the task running now with its steps and Stop,
+  the latest answer (with Copy and Insert), update banner, and Recent. Where
+  a Chinese, Japanese or Korean input method uses Ctrl+Space, the app takes
+  Ctrl+Alt+Space and says so.
+- the companion: the Drop beside the pointer, with real microphone audio
+  rings while listening, its label pill and stop button while a task runs,
+  spoken reply speech bubbles, and interactive confirmation pills
+  (`ConfirmPill` with countdown ring, hover pause, Cancel / Do it now, and
+  Enter/Esc shortcuts). Tray menu > Show the companion turns it off.
+- on-screen drawing overlay: per-display transparent Direct2D overlay
+  supporting all 15 draw shapes (`box`, `highlight`, `circle`, `ellipse`,
+  `arrow`, `line`, `stroke`, `pen`, `marker`, `step`, `label`, `card`,
+  `answer`, `erase`, `clear`), click-to-dismiss, `AnswerCard` Copy/Close,
+  and single-Esc clearing with `draw.event` feedback.
+- the first-run window (1:1 parity with macOS's 7-screen / 6-step onboarding):
+  Welcome screen, then 1 of 6 Model (2×2 cards for ChatGPT plan, OpenAI key,
+  Other providers, Fully local, plus Demo model), 2 of 6 What is sent (data
+  disclosure + Whole screen / Private mode: one app picker), 3 of 6
+  Permissions (Accessibility, Screen Recording, Microphone with live status
+  and Windows Settings links), 4 of 6 Voice (hold-to-talk shortcut,
+  on-device vs cloud speech-to-text, speak replies toggle), 5 of 6 Modes
+  (Dry-run, Background, Drive, Guide), and 6 of 6 First try (interactive
+  Practice: Directory demo, Open at login, Memory toggle, global shortcut).
+  Skip never passes the disclosure, and nothing is sent before "I understand"
+  covers every company that would receive data. Switching to a model whose
+  company was not agreed to asks again in the popover.
+- voice: 24 kHz mono PCM16LE microphone capture (hold-to-talk shortcut and
+  always-on Live mode), streaming 24 kHz `VoiceOut` playback, spoken replies
+  via on-device Windows SAPI5 or OpenAI streaming TTS, and on-device
+  speech-to-text model management (`freefall speech-model`).
+- Settings (all 7 macOS tabs, scrollable): General (launch at login,
+  companion, language, memory viewer/clear, per-app notes), Voice
+  (microphone, speech-to-text, on-device speech models, TTS engine/voice/speed,
+  Live provider/model), Models (brain URL, provider/model, API keys in
+  Windows Credential Manager, safety model, pointer lane), Safety (default
+  mode, Drive consent, confirmation countdown, pointer takeover tolerance,
+  cursor speed), Shortcuts (interactive shortcut recorder for Open, Talk,
+  Live), Privacy (permissions, capture scope, private app picker, drawing
+  visibility, disclosure), and About (version, update check, brain status,
+  logs).
+- History (tasks by day, live search bar, 6-stage latency bars per step,
+  full-prompt Replay in Dry-run, Copy log).
+- Chinese or English: the interface is in Chinese unless Settings >
+  General > Interface language picks English. The switch takes effect at
+  once in every window, the tray menu and its tooltip. Layouts are written
+  in English (`src/ui`) and turned into the chosen language as they are
+  drawn (`src/ui/i18n.rs`); what the user typed, names on screen and the
+  brain's answers are shown as they are.
+
+Each task runs the same session as the command line, with the same rules
+(dry-run default, Esc twice, takeover, fail-closed confirmations, the mode
+gate); the Stop button reads as Esc twice. Background mode binds the task to
+the app that was in front when the popover opened (Private mode for that
+app), and `open "Name"` / `copy X Y W H` work natively via Win32. Drive mode
+activates once the user gives consent in Settings > Safety or the popover
+prompt. Freefall's own windows are left out of every frame
+(`WDA_EXCLUDEFROMCAPTURE`); the drawing overlay opts into capture only when
+"Let the model see its own drawings" is on (`draw.visible`). If no brain
+answers at a local brain URL, the app starts the bundled one
+(`brain\python\python.exe` beside it) or a checkout's `.venv` above it, as
+`serve --provider <vendor>:<model>`, with the selected model's key and the
+OpenAI key (the safety check) in that process's environment only, and
+`FREEFALL_EXIT_WITH_APP=1` so it quits with the app. A changed model or key
+restarts it; a brain started outside the app keeps its own environment, and
+Settings says so. The Demo model always runs as a dry run (or Guide). Its
+log is `brain.log`; settings, memory and history are in `%APPDATA%\Freefall`
+and `~/.freefall/memory.json`.
+
+Platform note: the ChatGPT plan (`chatgpt:`) and "signed in on this PC" CLI
+checks remain disabled on Windows until native Win32 ACL ownership vetting
+is implemented in the Python brain (`providers/chatgpt.py`).
+
+Layout, state and the session worker are OS-neutral (`src/ui/`), tested on
+any OS; `src/win/gui/` draws them with Direct2D and DirectWrite.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
@@ -41,6 +123,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Capture, Private mode | one capture item per top-level window of the target, composited on black; no window or a failed window capture means no frame; `Frame.owner` is the target | `frame.rs` (composite), `winlist.rs` (paint order) |
 | Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree) | `uia.rs` (`to_ax`, rect mapping, re-locating an element) |
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
+| Password fields in frames | Every on-screen `IsPassword` element of the window in front (Private mode: of the bound app's windows) and the focused password field are painted black, with a 4 px margin, before the frame is encoded; a window whose fields cannot be read in time is blacked out whole for that frame | `win/secure.rs`, `frame.rs` (`black_out`) |
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause (one burst lost and repeated characters in Windows 11 Notepad, public #939), shorter for lines over 801 characters so all pauses of a line stay within 12 s (6 ms at the 2,000-character cap); before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
@@ -106,18 +189,22 @@ above are fully tested on macOS.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
-embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
-`bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
-folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
-and `freefall-windows` both work by name in a new terminal (public #1105).
+the release GUI app (`freefall-app.exe`) and CLI client (`freefall-windows.exe`)
+in `bin\` (added to PATH), the python.org Windows embeddable Python in
+`brain\python\` (version and SHA-256 pinned in the script),
+`brain\manifest.json`, the brain and its dependencies next to it,
+`freefall-brain.cmd` to start it on loopback, and `freefall.cmd`, the console
+launcher. Only `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain
+launcher one folder up: `freefall-brain.cmd` (arguments pass through, e.g.
+`--port 8799`) and `freefall-windows` both work by name in a new terminal
+(public #1105).
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
-  entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
+  entry "Freefall" (all users) opens the app, `freefall-app.exe`, with
+  `freefall.ico`; it starts its own brain. "Freefall (command line)" runs
+  `freefall.cmd`. It first says that the
   Windows preview plans each task and shows what it would do, and does not
   click or type yet. It starts the brain in its own minimized window through
   `freefall-brain.cmd`, unless a brain already answers. It waits up to a
@@ -130,11 +217,11 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
 - **Install check.** The `msi` CI job and the release job run
   `packaging/check-msi.ps1` on the runner after the build. It installs the
   MSI silently and checks the Apps and features entry (name, version,
-  publisher, uninstall command), the Start menu entry and its target, the
+  publisher, uninstall command), the two Start menu entries and their targets, the
   installed files, that the installed brain imports, and, with the PATH a
   new terminal gets, that `freefall-brain.cmd` and `freefall-windows` are
   found by name and the brain starts by name. Then it uninstalls
-  and checks that the entry, the Start menu entry and the folder are gone.
+  and checks that the entry, the Start menu entries and the folder are gone.
 
 - **Signed Python.** Windows Smart App Control, which runs only signed or
   reputable code, blocked the unsigned `_asyncio.pyd` and `_overlapped.pyd` of
