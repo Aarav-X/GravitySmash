@@ -17,6 +17,7 @@ from freefall.cli import (
     doctor_fixes,
     doctor_notes,
     exit_with_app,
+    interpreter_line,
     main,
     selected_key_report,
     serve_notes,
@@ -215,8 +216,9 @@ def test_serve_parser_accepts_provider_flags():
 
 
 def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
-    async def fake_serve(*args, **kwargs):
-        return None
+    async def fake_serve(*args, on_listening=None, **kwargs):
+        if on_listening is not None:
+            on_listening()
 
     monkeypatch.setattr("freefall.server.serve", fake_serve)
     for value in ("off", "none"):
@@ -224,6 +226,16 @@ def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
         assert args.func(args) in (None, 0)
     captured = capsys.readouterr()
     assert "unknown pointer" not in captured.err and captured.out.count("brain listening on") == 2
+
+
+def test_bundled_brain_python_needs_no_manifest(tmp_path):
+    # The Windows MSI ships brain/python without the macOS manifest (#1048).
+    prefix = tmp_path / "brain" / "python"
+    line = interpreter_line(str(prefix / "python.exe"), str(prefix), str(prefix))
+    assert "bundled" in line and "not bundled" not in line
+    (tmp_path / "brain" / "manifest.json").write_text("{}")
+    line = interpreter_line(str(prefix / "python.exe"), str(prefix), str(prefix))
+    assert "bundled in Freefall.app" in line
 
 
 def test_demo_script_is_valid_and_harmless():
