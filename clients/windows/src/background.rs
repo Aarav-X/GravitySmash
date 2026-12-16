@@ -162,6 +162,90 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
     (((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize
 }
 
+/// Keys and buttons posted down in Background mode. Posted messages do not
+/// change the system keyboard state, so Esc and `release all` have to post
+/// the matching ups to the same windows.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Posted {
+    keys: Vec<(u16, isize)>,
+    buttons: Vec<MouseDown>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct MouseDown {
+    up: u32,
+    x: f64,
+    y: f64,
+    hwnd: isize,
+    mk: usize,
+}
+
+const BUTTONS: [(u32, u32, usize); 3] = [
+    (WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON),
+    (WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON),
+    (WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON),
+];
+
+impl Posted {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if !self.buttons.is_empty() {
+            names.push("mouse".to_string());
+        }
+        for (vk, _) in &self.keys {
+            names.push(format!("vk {vk:#x}"));
+        }
+        names
+    }
+
+    pub fn note_key(&mut self, msg: u32, vk: u16, hwnd: isize) {
+        if msg == WM_KEYDOWN {
+            if !self.keys.iter().any(|(k, _)| *k == vk) {
+                self.keys.push((vk, hwnd));
+            }
+        } else if msg == WM_KEYUP {
+            self.keys.retain(|(k, _)| *k != vk);
+        }
+    }
+
+    pub fn note_mouse(&mut self, msg: u32, x: f64, y: f64, hwnd: isize) {
+        if let Some(&(_, up, mk)) = BUTTONS.iter().find(|(down, _, _)| *down == msg) {
+            if !self.buttons.iter().any(|b| b.up == up) {
+                self.buttons.push(MouseDown { up, x, y, hwnd, mk });
+            }
+        } else if let Some(i) = self.buttons.iter().position(|b| b.up == msg) {
+            self.buttons.remove(i);
+        }
+    }
+
+    /// Ups for everything still down, then this is empty. Button ups go out
+    /// first so a key chord is not released while the button is still down.
+    pub fn release(&mut self) -> Vec<(Msg, isize)> {
+        let mut out = Vec::new();
+        let mut mk = self.buttons.iter().fold(0usize, |bits, b| bits | b.mk);
+        for b in self.buttons.drain(..) {
+            mk &= !b.mk;
+            out.push((
+                Msg::Mouse {
+                    msg: b.up,
+                    x: b.x,
+                    y: b.y,
+                    wparam: mk,
+                },
+                b.hwnd,
+            ));
+        }
+        for (vk, hwnd) in self.keys.drain(..).rev() {
+            out.push((Msg::Key { msg: WM_KEYUP, vk }, hwnd));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +380,32 @@ mod tests {
                 key(WM_KEYDOWN, keys::VK_TAB),
                 key(WM_KEYUP, keys::VK_TAB),
                 Msg::Char { unit: b'c' as u16 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_posted_hold_releases_to_the_same_window() {
+        let mut posted = Posted::default();
+        posted.note_key(WM_KEYDOWN, 0x41, 7);
+        posted.note_mouse(WM_LBUTTONDOWN, 12.0, 34.0, 9);
+        posted.note_key(WM_KEYUP, 0x41, 7);
+        posted.note_key(WM_KEYDOWN, 0x0D, 7);
+        let ups = posted.release();
+        assert!(posted.is_empty());
+        assert_eq!(
+            ups,
+            vec![
+                (
+                    Msg::Mouse {
+                        msg: WM_LBUTTONUP,
+                        x: 12.0,
+                        y: 34.0,
+                        wparam: 0
+                    },
+                    9
+                ),
+                (Msg::Key { msg: WM_KEYUP, vk: 0x0D }, 7),
             ]
         );
     }

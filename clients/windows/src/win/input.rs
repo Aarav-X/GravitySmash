@@ -32,7 +32,11 @@ use crate::winlist;
 /// skips it and `release_all` lets go of it.
 #[derive(Default)]
 pub struct WinInput {
+    /// Drive mode: keys the agent holds, released with SendInput.
     held: Held,
+    /// Background mode: keys and buttons posted to a window. SendInput
+    /// cannot undo those, so release posts the matching ups.
+    posted: background::Posted,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -81,7 +85,36 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
-fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
+/// Post one remembered Background up back to the window that received the down.
+fn deliver(hwnd: isize, msg: Msg) -> Result<(), String> {
+    let h = HWND(hwnd as *mut _);
+    match msg {
+        Msg::Mouse { msg, x, y, wparam } => {
+            let mut client = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            // SAFETY: the window was the target's when the button went down.
+            unsafe {
+                let _ = ScreenToClient(h, &mut client);
+            }
+            post(h, msg, wparam, background::point_lparam(client.x, client.y))
+        }
+        Msg::Key { msg, vk } => {
+            // SAFETY: a pure mapping call.
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
+            let extended = keys::EXTENDED_VKS.contains(&vk);
+            post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))
+        }
+        Msg::Wheel { .. } | Msg::Char { .. } | Msg::Sleep { .. } => Ok(()),
+    }
+}
+
+fn background(
+    events: &[PlannedEvent],
+    target: TargetBinding,
+    posted: &mut background::Posted,
+) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
     for m in msgs {
@@ -102,6 +135,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     let _ = ScreenToClient(h, &mut client);
                 }
                 post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+                posted.note_mouse(msg, x, y, h.0 as isize);
             }
             Msg::Wheel { msg, x, y, delta } => {
                 let screen = POINT {
@@ -129,6 +163,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);
                 post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+                posted.note_key(msg, vk, h.0 as isize);
             }
             Msg::Char { unit } => {
                 let h = match focus {
@@ -282,28 +317,63 @@ impl Input for WinInput {
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
         match mode {
-            Mode::Background => background(events, target.ok_or("no_target_app")?),
+            Mode::Background => background(events, target.ok_or("no_target_app")?, &mut self.posted),
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
     }
 
     fn held(&self) -> Vec<String> {
-        self.held.names()
+        let mut names = self.held.names();
+        names.extend(self.posted.names());
+        names
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::release_records)
+        let mut names = self.release_posted()?;
+        if !self.held.is_empty() {
+            names.extend(self.release_with(keys::release_records)?);
+        }
+        Ok(names)
     }
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::let_go_records)
+        let mut names = self.release_posted()?;
+        if !self.held.is_empty() {
+            names.extend(self.release_with(keys::let_go_records)?);
+        }
+        Ok(names)
     }
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;
 
 impl WinInput {
+    /// Post the ups for Background holds. The record is cleared either way,
+    /// matching drive mode: a blocked release must not be posted again.
+    fn release_posted(&mut self) -> Result<Vec<String>, String> {
+        if self.posted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ups = self.posted.release();
+        let mut names = Vec::new();
+        let mut failed = None;
+        for (msg, hwnd) in ups {
+            names.push(match &msg {
+                Msg::Key { vk, .. } => format!("vk {vk:#x}"),
+                Msg::Mouse { .. } => "mouse".to_string(),
+                _ => "input".to_string(),
+            });
+            if let Err(err) = deliver(hwnd, msg) {
+                failed = Some(err);
+            }
+        }
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(names),
+        }
+    }
+
     fn release_with(&mut self, records_for: Records) -> Result<Vec<String>, String> {
         if self.held.is_empty() {
             return Ok(Vec::new());
