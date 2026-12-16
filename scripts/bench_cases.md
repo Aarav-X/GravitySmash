@@ -35,6 +35,31 @@ protection against training contamination.
 - `export` gives the local scorer a list of cases including answers, omitting
   image files and bookkeeping. Never use that list as a model prompt.
 
+## Try twelve cases first
+
+Use the pack built above. With a checkout of the first-click scorer
+([#830](https://github.com/walidboulanouar/freefall/pull/830)) in
+`../first-click`, preview its schedule without contacting a model.
+
+```sh
+python scripts/bench_cases.py export .scratch/buttons --split regression --starter > .scratch/starter.json
+python scripts/bench_cases.py validate .scratch/starter.json
+python ../first-click/scripts/bench_click.py --suite .scratch/starter.json --plan
+```
+
+Expect 12 cases and four position groups. Two layout families each supply
+an English and a Chinese request, each repeated with the requested button
+in a different, disjoint position. The four remaining cases show a missing
+button and two identically named buttons, each in both languages. This
+checks the handoff and the scoring setup. It gives no model accuracy data.
+
+The exporter sorts by family and ID within the selected split. It takes
+the first two distinct requested labels with paired positions and one
+bilingual image for each negative case. It rejects incomplete pairs,
+changed geometry or insufficient coverage. It never fills gaps from
+another split. Omit `--starter` to export the entire split. Both exports
+include answers and belong only on the scorer side.
+
 ## Derive one case
 
 For the seed 11 pack above, crop out the first button and rescale the

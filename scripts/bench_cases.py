@@ -240,12 +240,58 @@ def validate(root: Path):
     return rows, labels
 
 
-def export(rows, labels, split):
+def _starter(rows, labels):
+    """Choose complete bilingual views, independent of the order in cases.json."""
+    families = {}
+    for row in sorted(rows, key=lambda r: (r["family"], r["id"])):
+        rectangles(row, generated=True)
+        target = labels[row["id"]]
+        if type(target) not in (int, str) or target != answer(row["controls"], requested_label(row)):
+            raise ValueError(f"{row['id']}: answer disagrees with visible controls")
+        views = families.setdefault(row["family"], {})
+        views.setdefault(encode([row["size"], row["controls"]]), []).append(row)
+
+    positives, negatives = {}, {}
+    for family, views in families.items():
+        if len(views) != 2 or any(sorted(r["locale"] for r in pair) != ["en", "zh"] for pair in views.values()):
+            raise ValueError(f"{family}: starter needs English and Chinese for both placements")
+        first, second = views.values()
+        a, b = first[0], second[0]
+        label = requested_label(a)
+        if (
+            any(requested_label(r) != label for r in first + second)
+            or a["size"] != b["size"]
+            or len(a["controls"]) != 3
+            or sorted(c[1] for c in a["controls"]) != sorted(c[1] for c in b["controls"])
+            or sorted(c[2:] for c in a["controls"]) != sorted(c[2:] for c in b["controls"])
+        ):
+            raise ValueError(f"{family}: starter needs the same request, labels and geometry across placements")
+        target = labels[a["id"]]
+        if type(target) is int:
+            # Both frames use the same non-overlapping slots. A different
+            # list index by itself does not establish that the button moved.
+            if a["controls"][target][2:] == b["controls"][labels[b["id"]]][2:]:
+                raise ValueError(f"{family}: starter needs disjoint target positions")
+            positives.setdefault(label, first + second)
+        else:
+            negatives.setdefault(target, first)
+
+    if len(positives) < 2 or ABSENT not in negatives or AMBIGUOUS not in negatives:
+        raise ValueError(
+            "starter needs two distinct moved targets, one missing target and one ambiguous target in this split"
+        )
+    left, right = list(positives.values())[:2]
+    return left + right + negatives[ABSENT] + negatives[AMBIGUOUS]
+
+
+def export(rows, labels, split, *, starter=False):
     """Return scorer inputs. Never send these answer-bearing records to a provider."""
+    rows = [row for row in rows if row["split"] == split]
+    if starter:
+        rows = _starter(rows, labels)
     return [
         {k: row[k] for k in ("id", "family", "size", "task", "controls")} | {"target": labels[row["id"]]}
         for row in rows
-        if row["split"] == split
     ]
 
 
@@ -296,6 +342,9 @@ def main(argv=None):
             p.add_argument("--seed", type=int, default=1)
         if action == "export":
             p.add_argument("--split", choices=SPLITS, required=True)
+            p.add_argument(
+                "--starter", action="store_true", help="export 12 bilingual cases with paired target positions"
+            )
         if action == "derive":
             p.add_argument("--id", required=True)
             p.add_argument("--crop", type=int, nargs=4, required=True)
@@ -317,7 +366,7 @@ def main(argv=None):
                 raise ValueError("unknown source case")
             print(json.dumps([derive(row, args.crop, args.size, args.cover)]))
         elif args.action == "export":
-            inputs = export(rows, labels, args.split)
+            inputs = export(rows, labels, args.split, starter=args.starter)
             validate_input_list(inputs)
             print(json.dumps(inputs))
         else:

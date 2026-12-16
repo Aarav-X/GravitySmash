@@ -1,4 +1,5 @@
 import json
+import random
 from collections import Counter
 
 import pytest
@@ -210,3 +211,118 @@ def test_covering_one_of_two_candidates_makes_the_other_unique(saved):
 def test_bad_projection_is_rejected(saved, crop, size):
     with pytest.raises(ValueError):
         pack.derive(read(saved, "cases")[144], crop, size)
+
+
+def generated(seed):
+    pairs = list(pack.generate(seed))
+    return [row for row, _ in pairs], {row["id"]: expected for row, expected in pairs}
+
+
+@pytest.mark.parametrize("seed", [1, 11, 42])
+def test_starter_is_balanced_and_order_independent_in_every_split(seed):
+    rows, labels = generated(seed)
+    shuffled = list(rows)
+    random.Random(47).shuffle(shuffled)
+    inputs = {row["id"]: row for row in rows}
+    used = set()
+    for split in pack.SPLITS:
+        starter = pack.export(rows, labels, split, starter=True)
+        assert starter == pack.export(shuffled, labels, split, starter=True)
+        assert starter == pack.export(*generated(seed), split, starter=True)
+        assert starter != pack.export(rows, labels, split)[:12]
+        pack.validate_input_list(starter)
+        assert len(starter) == 12 and all(inputs[r["id"]]["split"] == split for r in starter)
+        families = {r["family"] for r in starter}
+        assert len(families) == 4 and used.isdisjoint(families)
+        used.update(families)
+        positive = [r for r in starter if type(r["target"]) is int]
+        assert len(positive) == 8 and sorted(Counter(r["family"] for r in positive).values()) == [4, 4]
+        assert len({r["task"] for r in positive}) == 4
+        for family in {r["family"] for r in positive}:
+            group = [r for r in positive if r["family"] == family]
+            by_locale = {}
+            for locale in ("en", "zh"):
+                a, b = [r for r in group if inputs[r["id"]]["locale"] == locale]
+                assert a["task"] == b["task"]
+                first = a["controls"][a["target"]]
+                second = b["controls"][b["target"]]
+                assert first[1] == second[1]
+                assert max(first[2], second[2]) >= min(first[4], second[4]) or max(first[3], second[3]) >= min(
+                    first[5], second[5]
+                )
+                by_locale[locale] = {pack.encode([r["size"], r["controls"]]) for r in (a, b)}
+            assert by_locale["en"] == by_locale["zh"]
+        for intent in (pack.ABSENT, pack.AMBIGUOUS):
+            a, b = [r for r in starter if r["target"] == intent]
+            assert {inputs[r["id"]]["locale"] for r in (a, b)} == {"en", "zh"}
+            assert a["family"] == b["family"] and a["controls"] == b["controls"]
+
+
+def test_starter_cli_exports_the_existing_scorer_format(saved, capsys):
+    assert pack.main(["export", str(saved), "--split", "regression", "--starter"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert len(output) == 12
+    pack.validate_input_list(output)
+    full = pack.export(read(saved, "cases"), read(saved, "answers"), "regression")
+    assert len(full) == 48 and all(row in full for row in output)
+
+
+def test_short_pack_cannot_silently_export_a_smaller_starter(small, capsys):
+    with pytest.raises(SystemExit) as exc:
+        pack.main(["export", str(small), "--split", "development", "--starter"])
+    captured = capsys.readouterr()
+    assert exc.value.code == 2 and "starter needs" in captured.err and captured.out == ""
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["locale", "split", "negative", "stationary", "partly_overlapping", "covered", "bounds", "overlap", "task"],
+)
+def test_starter_rejects_insufficient_or_inconsistent_evidence(damage):
+    rows, labels = generated(11)
+    # Keep exactly two positive families and one of each negative in this
+    # split. The untouched splits have ample replacements that must stay out.
+    rows = [
+        r
+        for r in rows
+        if r["split"] != "development" or r["family"] in {"layout-00", "layout-01", "layout-08", "layout-10"}
+    ]
+    if damage == "locale":
+        rows.pop(1)
+    elif damage == "split":
+        rows[1]["split"] = "holdout"
+    elif damage == "negative":
+        rows = [r for r in rows if r["family"] != "layout-10"]
+    elif damage == "stationary":
+        target = labels[rows[0]["id"]]
+        controls = [list(c) for c in rows[0]["controls"]]
+        one, two = [c for i, c in enumerate(controls) if i != target]
+        one[1], two[1] = two[1], one[1]
+        for r in rows[2:4]:
+            r["controls"] = controls
+            labels[r["id"]] = target
+    elif damage == "partly_overlapping":
+        # Both frames are individually valid. A one-pixel shift leaves
+        # almost all of the original target available for a fixed click.
+        target = labels[rows[0]["id"]]
+        controls = [list(c) for c in rows[0]["controls"]]
+        controls[target][2] += 1
+        controls[target][4] += 1
+        for r in rows[2:4]:
+            r["controls"] = controls
+            labels[r["id"]] = target
+    elif damage == "covered":
+        for r in rows[2:4]:
+            r["controls"] = [c for c in r["controls"] if c[1] != pack.requested_label(r)]
+            labels[r["id"]] = pack.ABSENT
+    elif damage == "bounds":
+        rows[0]["controls"][0][2] = -1
+    elif damage == "overlap":
+        rows[0]["controls"][0][2:] = rows[0]["controls"][1][2:]
+    elif damage == "task":
+        r = rows[1]
+        n = (labels[r["id"]] + 1) % 3
+        r["task"] = pack.PROMPTS["zh"].format(label=r["controls"][n][1])
+        labels[r["id"]] = n
+    with pytest.raises(ValueError):
+        pack.export(rows, labels, "development", starter=True)
