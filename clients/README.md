@@ -70,8 +70,12 @@ What has run where:
   `make check-linux` type-checks and clippy-checks all Linux code except the
   `pipewire` module.
 - Real Linux (Ubuntu 24.04, Xvfb, throwaway machine): `scripts/e2e.sh`
-  passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
-  at runtime have not run; the AppImage script has run there (see the PR).
+  passes, and `pw.rs` type-checks against libpipewire. The AppImage script
+  has run there (see the PR).
+- Real Wayland (Hyprland 0.56.2, PipeWire 1.6.8, Arch/Omarchy): full-screen
+  and window capture through the ScreenCast portal and PipeWire against a
+  loopback stub. Other portal backends (GNOME, KDE, wlroots) and the
+  RemoteDesktop portal still need live runs.
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
 
