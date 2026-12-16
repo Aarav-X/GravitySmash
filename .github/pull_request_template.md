@@ -1,6 +1,16 @@
 ## What and why
 
-<!-- One or two sentences. Link the issue it closes. -->
+<!-- One or two sentences. Link the issue it closes (Fixes #NNN). -->
+
+## Related work
+
+<!-- Link any related issues or PRs, especially overlapping ones.
+     If another PR does part of this, say so here so it is not duplicated. -->
+
+## How it was tested
+
+<!-- What you ran and on which platform (macOS / Windows / Linux).
+     Note anything you could not test. CI runs the same checks. -->
 
 ## Checklist
 
@@ -11,3 +21,9 @@
 - [ ] Safety rules hold: dry run by default, Esc twice stops everything, secure text fields are never read,
       sends, deletes, purchases, payments and credentials still ask first.
 - [ ] Docs updated for anything a user or contributor will notice.
+
+## Review state
+
+<!-- Maintainers: `ready-for-review` when CI is green and the checklist is
+     complete; `needs-info` when something above is missing. Contributors do
+     not need to set labels. -->
