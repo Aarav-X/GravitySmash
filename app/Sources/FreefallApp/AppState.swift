@@ -153,6 +153,13 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    /// Optional backup planner (#137): retried only if the main model fails
+    /// retryably before its first token, with the same frames and request.
+    @Published var backupProvider: String { didSet { defaults.set(backupProvider, forKey: "backupProvider") } }
+    @Published var backupModel: String { didSet { defaults.set(backupModel, forKey: "backupModel") } }
+    /// The last detail the brain sent with its label (a backup-model switch),
+    /// shown in the popover while the task runs; cleared on Listening/Paused.
+    @Published var brainDetail: String?
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -345,6 +352,10 @@ final class AppState: ObservableObject {
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
     let defaults: UserDefaults
+    /// The brain's user config file, as the app reads it for disclosure and
+    /// custom endpoints; tests can point it at a temporary file.
+    var configURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/freefall/config.toml")
     let overlay = OverlayController()
     let brain = BrainProcess()
     /// Keychain read for the brain we start; `--self-test` reads nothing.
@@ -390,6 +401,12 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let savedBackup = d.string(forKey: "backupProvider") ?? ""
+        let validBackup = BrainLaunch.providers.contains { $0.name == savedBackup && !$0.scripted } ? savedBackup : ""
+        backupProvider = validBackup
+        backupModel = validBackup.isEmpty
+            ? ""
+            : (d.string(forKey: "backupModel") ?? BrainLaunch.provider(named: validBackup).defaultModel)
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -445,11 +462,57 @@ final class AppState: ObservableObject {
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
 
-    /// Voice flags for the brain we start (a brain someone else runs keeps its own).
+    /// The backup model picked in Settings > Models, as a provider spec. The
+    /// scripted Demo model stays local: no backup gets its frames.
+    var backupSpec: String? {
+        guard !backupProvider.isEmpty, !BrainLaunch.provider(named: provider).scripted else { return nil }
+        return BrainLaunch.spec(provider: backupProvider, model: backupModel)
+    }
+
+    /// Fallbacks the brain will use: the app's picked backup overrides the
+    /// list; otherwise env/config.toml as the brain reads them. Demo stays local.
+    var configuredFallbackSpecs: [String] {
+        if let spec = backupSpec { return [spec] }
+        guard !BrainLaunch.provider(named: provider).scripted else { return [] }
+        return Disclosure.fallbackSpecs(env: ProcessInfo.processInfo.environment,
+                                        configText: try? String(contentsOf: configURL, encoding: .utf8))
+    }
+
+    /// Settings > Models note: says plainly that the backup receives the same
+    /// frames whenever the main model fails and a switch happens.
+    var backupNote: String {
+        if let spec = backupSpec {
+            let (vendor, _) = Disclosure.splitSpec(spec)
+            let needsURL = Disclosure.company(vendor: vendor) == nil
+            return Disclosure.backupNote(spec: spec, baseURL: needsURL ? brainBaseURL(vendor: vendor) : nil)
+        }
+        let configured = configuredFallbackSpecs
+        if !configured.isEmpty {
+            let names = configured.map { spec -> String in
+                let (vendor, _) = Disclosure.splitSpec(spec)
+                let base = Disclosure.company(vendor: vendor) == nil ? brainBaseURL(vendor: vendor) : nil
+                return Disclosure.plannerName(spec: spec)
+                    ?? Disclosure.localServer(vendor: vendor, baseURL: base) ?? spec
+            }
+            return "Backup model from config.toml or FREEFALL_FALLBACK: \(configured.joined(separator: ", ")) (\(Disclosure.list(names))). If the main model fails or is rate-limited, Freefall retries the same turn there; the same screen frames and request go to the backup model when it switches."
+        }
+        return "No backup model. If the main model fails or is rate-limited before it answers, the task stops as today."
+    }
+
+    /// Privacy > What leaves your Mac only mentions backups when one is configured.
+    var backupPrivacyLine: String? {
+        configuredFallbackSpecs.isEmpty ? nil : backupNote
+    }
+
+    /// Voice flags (and the picked backup model) for the brain we start.
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        var args = BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+        if let backup = backupSpec { args += ["--fallback", backup] }
+        return args
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -476,7 +539,8 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal, fallbackSpecs: configuredFallbackSpecs,
+                              fallbackBaseURL: { self.brainBaseURL(vendor: $0) })
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -486,9 +550,8 @@ final class AppState: ObservableObject {
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
-        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
-                                  configText: try? String(contentsOf: config, encoding: .utf8))
+        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
+                           configText: try? String(contentsOf: configURL, encoding: .utf8))
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -561,7 +624,8 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                     fallbackProvider: backupProvider.isEmpty ? nil : backupProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -594,6 +658,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainDetail = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -794,6 +859,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.brainDetail = nil
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -807,7 +873,10 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            self?.label = BuddyState(label: l.label)
+            self?.brainDetail = l.detail
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }

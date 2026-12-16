@@ -95,6 +95,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
+        "fallback",
         "stt",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
@@ -179,6 +180,10 @@ DRIVE_MAX_TURNS = 10
 class Config:
     provider: str = "openrouter:google/gemini-3.1-flash-lite"
     decider: str = "openai:gpt-6-luna"
+    # On a retryable failure before the first token (429, 5xx, timeout),
+    # retry the same turn on the next provider in this list, once per model.
+    # Trusted user config/env/CLI only: a fallback receives the same frames.
+    fallback: list[str] = field(default_factory=list)
     dry_run: bool = True
 
     # capture
@@ -491,6 +496,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    cfg.fallback = [spec.strip() for spec in cfg.fallback if spec.strip()]
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").
     if not cfg.data_dir.strip():

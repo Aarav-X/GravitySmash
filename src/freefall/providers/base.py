@@ -36,6 +36,7 @@ __all__ = [
     "Provider",
     "StreamTiming",
     "ProviderError",
+    "retryable_status",
     "Delta",
 ]
 
@@ -59,12 +60,28 @@ class Delta(str):
 class ProviderError(RuntimeError):
     """Raised for HTTP or protocol errors. The message is scrubbed of
     configured keys and token shapes (`freefall.redact`) as a backstop;
-    adapters should still never put a key in it."""
+    adapters should still never put a key in it.
 
-    def __init__(self, *args: object) -> None:
+    `retryable` is True only when retrying the same request on a backup
+    provider is safe: a 429, a 5xx, or a timeout/connection failure before the
+    provider has produced any chunk. Client/auth/protocol errors never are."""
+
+    def __init__(self, *args: object, retryable: bool = False) -> None:
         from ..redact import redact
 
+        self.retryable = retryable
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
+
+
+def retryable_status(status: object) -> bool:
+    """True for HTTP 429/5xx and the matching gRPC/Gemini status names."""
+    if isinstance(status, str) and not status.strip().lstrip("-").isdigit():
+        return status.strip().upper() in {"RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED"}
+    try:
+        code = int(status)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return code == 429 or 500 <= code <= 599
 
 
 def unreadable_reply(exc: BaseException) -> bool:

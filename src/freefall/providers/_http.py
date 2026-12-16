@@ -10,7 +10,7 @@ import httpx
 
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from .base import ProviderError, StreamTiming
+from .base import ProviderError, StreamTiming, retryable_status
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
@@ -106,7 +106,10 @@ async def sse_json(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            raise ProviderError(
+                f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}",
+                retryable=retryable_status(resp.status_code),
+            )
         pending: list[str] = []
         async for data in _sse_data(resp):
             if data is None:
@@ -137,5 +140,8 @@ async def post_json(
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
     if resp.status_code >= 400:
-        raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
+        raise ProviderError(
+            f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
+            retryable=retryable_status(resp.status_code),
+        )
     return resp.json()

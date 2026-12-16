@@ -77,7 +77,11 @@ class AnthropicProvider:
             elif kind == "message_delta":
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
             elif kind == "error":
-                raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
+                kind = ev.get("error", {}).get("type", "unknown")
+                raise ProviderError(
+                    f"Anthropic error: {kind}",
+                    retryable=kind in {"overloaded_error", "rate_limit_error", "api_error"},
+                )
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return
