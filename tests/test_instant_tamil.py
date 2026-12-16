@@ -159,3 +159,80 @@ def test_every_tamil_line_gets_the_gate_verdict_a_model_line_gets(monkeypatch, p
             cmd = parse_line(line, width=640, height=400)
             want = asyncio.run(gate.check(cmd)).action
             assert want != "deny", line
+
+
+# Counts, verb-last open / press / type, and speech-to-text spellings.
+MORE = [
+    ("3 thadava keela scroll pannu", "scroll down 3"),
+    ("keela 5 thadava scroll", "scroll down 5"),
+    ("மூணு தடவை கீழே ஸ்க்ரோல் பண்ணு", "scroll down 3"),
+    ("rendu murai mela scroll pannunga", "scroll up 2"),
+    ("pathu vaati keela scroll", "scroll down 10"),
+    ("rendu page keela", "scroll down 2 pages"),
+    ("oru page mela scroll pannu", "scroll up 1 pages"),
+    ("ரெண்டு பக்கம் கீழே", "scroll down 2 pages"),
+    ("ara page keela", "scroll down half a page"),
+    ("அரை பக்கம் மேலே ஸ்க்ரோல்", "scroll up half a page"),
+    ("ஸ்க்ரால் down", "scroll down"),
+    ("chrome open pannu", "open chrome"),
+    ("Safari-a thira", "open Safari"),
+    ("VS Code open pannunga", "open VS Code"),
+    ("Notes-ai திற", "open Notes"),
+    ("gmail.com open pannu", "open gmail.com"),
+    ("enter press pannu", "press enter"),
+    ("escape key azhuthu", "press escape"),
+    ("cmd+s அமுக்கு", "press cmd+s"),
+    ('"vanakkam" nu type pannu', 'type "vanakkam"'),
+    ("“hello world” type pannu", "type “hello world”"),
+    ('"நன்றி" டைப் பண்ணு', 'type "நன்றி"'),
+]
+
+
+@pytest.mark.parametrize("tamil,english", MORE)
+def test_counts_and_verb_last_commands_give_the_english_intent(tamil, english):
+    assert instant_ta.to_english(tamil) == english
+    want = instant.match(english, platform="macos", app=CHROME)
+    assert want is not None, english
+    assert instant.match(tamil, platform="macos", app=CHROME) == want
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "40 thadava keela scroll",  # over the English limit of 30 notches
+        "pathinonnu page keela",  # not a number word here
+        "chrome-la open pannu",  # "in Chrome": a place, not an app to open
+        "mail-ku open pannu",
+        "keela scroll panni mail open pannu",
+        "mail check panni reply open pannu",
+        "tab open pannu",
+        "blah press pannu",  # the key parser refuses it
+        "vanakkam type pannu",  # unquoted: never a guess at what to type
+        'type pannu "x" and send',
+    ],
+)
+def test_verb_last_requests_the_grammar_refuses_go_to_the_model(text):
+    assert instant.match(text, platform="macos", app=CHROME) is None
+
+
+def test_open_keeps_the_app_name_as_spoken():
+    assert instant.match("Visual Studio Code open pannu", platform="macos") == instant.Intent(
+        "open", text="Visual Studio Code"
+    )
+
+
+def test_new_tab_outside_a_browser_is_not_an_app_called_pudhu_tab():
+    assert instant.match("pudhu tab open pannu", platform="macos", app="Xcode") is None
+
+
+@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
+def test_every_new_line_gets_the_gate_verdict_a_model_line_gets(monkeypatch, platform):
+    as_brain_host(monkeypatch, platform)
+    gate = SafetyGate(platform=platform)
+    for tamil, english in MORE:
+        mine = instant.plan(instant.match(tamil, platform=platform, app=CHROME), 640, 400)
+        theirs = instant.plan(instant.match(english, platform=platform, app=CHROME), 640, 400)
+        assert mine == theirs, tamil
+        for line in mine:
+            mine_v = asyncio.run(gate.check(parse_line(line, width=640, height=400))).action
+            assert mine_v != "deny", line
