@@ -1,6 +1,21 @@
 import Foundation
 import Security
 
+/// Reads a bundle's signature. Tests inject a fake.
+public protocol UpdateSignatureChecking {
+    /// `team`: when given, `valid` is true only if the signature also
+    /// chains to Apple as a Developer ID certificate of that team
+    /// (`developerIDRequirement`). A team ID read from a signature alone
+    /// proves nothing: any self-made certificate can carry one.
+    func signature(of bundle: URL, team: String?) -> UpdateInstall.Signature
+}
+
+public protocol UpdateDiskImageMounting {
+    /// Returns the image's disk device (/dev/diskN) when known, for detach.
+    func attach(_ dmg: URL, at mountPoint: URL) throws -> String?
+    func detach(_ mountPoint: URL, device: String?)
+}
+
 /// Built-in updates, the install half (design: src/freefall/update.py): stage the verified
 /// DMG's app next to the running one, check its code signature, swap the
 /// bundle keeping the old one, and go back if the new brain fails.
@@ -22,14 +37,7 @@ public enum UpdateInstall {
         public static let unsigned = Signature(valid: false, teamID: nil, adhoc: false)
     }
 
-    /// Reads a bundle's signature. Tests inject a fake.
-    public protocol SignatureChecking {
-        /// `team`: when given, `valid` is true only if the signature also
-        /// chains to Apple as a Developer ID certificate of that team
-        /// (`developerIDRequirement`). A team ID read from a signature alone
-        /// proves nothing: any self-made certificate can carry one.
-        func signature(of bundle: URL, team: String?) -> Signature
-    }
+    public typealias SignatureChecking = UpdateSignatureChecking
 
     /// The designated requirement for "Developer ID Application, this team":
     /// Apple's anchor, the Developer ID leaf marker, and the team in the leaf.
@@ -106,11 +114,7 @@ public enum UpdateInstall {
 
     // MARK: - Disk images
 
-    public protocol DiskImageMounting {
-        /// Returns the image's disk device (/dev/diskN) when known, for detach.
-        func attach(_ dmg: URL, at mountPoint: URL) throws -> String?
-        func detach(_ mountPoint: URL, device: String?)
-    }
+    public typealias DiskImageMounting = UpdateDiskImageMounting
 
     /// hdiutil, read-only, not shown in Finder, nothing opened. Detaches by
     /// device, so an image whose volume is already unmounted is released too.

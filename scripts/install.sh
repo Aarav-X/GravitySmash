@@ -6,7 +6,7 @@
 #   scripts/install.sh --brain    only the Python brain (no Swift build)
 #   scripts/install.sh --open     open Freefall.app when done
 #
-# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
+# Needs macOS 13+, the Command Line Tools (Swift 5.9+) and Python 3.11+ (or uv,
 # which fetches Python for you). Installs pinned dependencies only, into
 # .venv inside this folder. Writes one small file that tells the app where
 # its brain lives: ~/Library/Application Support/Freefall/brain.json.
@@ -33,7 +33,7 @@ START=$(date +%s)
 
 [ "$(uname -s)" = Darwin ] || fail "Freefall runs on macOS only."
 MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
-[ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+[ "$MACOS_MAJOR" -ge 13 ] || fail "Freefall needs macOS 13 or newer (this Mac has $(sw_vers -productVersion))."
 
 # ---------------------------------------------------------------- Python brain
 step "Python brain (.venv)"
@@ -87,8 +87,6 @@ echo "    recorded in $SUPPORT/brain.json"
 if [ "$APP_BUILD" = 1 ]; then
   step "Freefall.app (Swift)"
   command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
-  SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
-  [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
   "$ROOT/app/scripts/bundle.sh"
 fi
 

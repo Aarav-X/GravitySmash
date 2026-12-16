@@ -107,21 +107,19 @@ enum DrawShotsCommand {
         ]
     }
 
+    @MainActor
     static func run(_ args: Args) {
         guard let out = args.options["out"] else { fail("draw-shots needs --out DIR") }
         let light = args.options["fixture"].flatMap { DrawShots.loadPNG(URL(fileURLWithPath: $0)) }
         let dark = args.options["fixture-dark"].flatMap { DrawShots.loadPNG(URL(fileURLWithPath: $0)) } ?? light
-        _ = NSApplication.shared
-        MainActor.assumeIsolated {
-            for (name, var scene) in shots() {
-                if name == "hover-close" { scene.hover = scene.items.first?.id }
-                guard let img = DrawShots.scene(scene, fixture: scene.dark ? dark : light, size: size, windowOrigin: window) else {
-                    fail("draw-shots: could not render \(name)")
-                }
-                let url = URL(fileURLWithPath: out).appendingPathComponent("draw-\(name).png")
-                do { try DrawShots.writePNG(img, to: url) } catch { fail("draw-shots: \(error)") }
-                print(url.path)
+        for (name, var scene) in shots() {
+            if name == "hover-close" { scene.hover = scene.items.first?.id }
+            guard let img = DrawShots.scene(scene, fixture: scene.dark ? dark : light, size: size, windowOrigin: window) else {
+                fail("draw-shots: could not render \(name)")
             }
+            let url = URL(fileURLWithPath: out).appendingPathComponent("draw-\(name).png")
+            do { try DrawShots.writePNG(img, to: url) } catch { fail("draw-shots: \(error)") }
+            print(url.path)
         }
     }
 }

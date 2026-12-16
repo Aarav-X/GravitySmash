@@ -1,12 +1,12 @@
 #!/bin/sh
 # Build dist/Freefall.dmg: Freefall.app with its brain inside, for a Mac with
-# no Command Line Tools, no Python and no clone (macOS 14+, Apple silicon).
+# no Command Line Tools, no Python and no clone (macOS 13+, Apple silicon).
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
 #
 # The build machine needs what `make app` needs (Command Line Tools with
-# Swift 6, Python 3.11+ to run the helper) plus network for the pinned runtime
+# Swift 5.9+, Python 3.11+ to run the helper) plus network for the pinned runtime
 # and the pinned wheels. Signing and notarization are driven by environment
 # variables (names only below, values never printed):
 #

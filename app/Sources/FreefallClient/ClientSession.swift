@@ -1143,5 +1143,9 @@ public final class ClientSession {
         }
     }
 
+    #if compiler(>=5.10)
     nonisolated(unsafe) static weak var current: ClientSession?
+    #else
+    static weak var current: ClientSession?
+    #endif
 }

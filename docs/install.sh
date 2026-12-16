@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
 #
-# macOS 14+: downloads Freefall-macOS.dmg from the latest release of
+# macOS 13+: downloads Freefall-macOS.dmg from the latest release of
 # https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
 # Freefall.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
@@ -96,7 +96,7 @@ download_checked() {
 install_macos() {
   ver=$(sw_vers -productVersion 2>/dev/null || echo 0)
   major=${ver%%.*}
-  [ "$major" -ge 14 ] 2>/dev/null || fail "Freefall needs macOS 14 or newer (this Mac has $ver)."
+  [ "$major" -ge 13 ] 2>/dev/null || fail "Freefall needs macOS 13 or newer (this Mac has $ver)."
   command -v hdiutil >/dev/null 2>&1 || fail "hdiutil not found"
 
   if [ -n "${FREEFALL_INSTALL_DIR:-}" ]; then
@@ -115,6 +115,19 @@ install_macos() {
   hdiutil attach -nobrowse -readonly -noautoopen -quiet -mountpoint "$MNT" "$TMP/$DMG_NAME" \
     || fail "could not open $DMG_NAME"
   [ -d "$MNT/Freefall.app" ] || fail "Freefall.app is not in $DMG_NAME"
+
+  minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$MNT/Freefall.app/Contents/Info.plist" 2>/dev/null || true)
+  if [ -n "$minimum" ]; then
+    awk -v installed="$ver" -v required="$minimum" 'BEGIN {
+      split(installed, current, ".")
+      split(required, minimum, ".")
+      for (i = 1; i <= 3; i++) {
+        if (current[i] + 0 > minimum[i] + 0) exit 0
+        if (current[i] + 0 < minimum[i] + 0) exit 1
+      }
+      exit 0
+    }' || fail "This Freefall download needs macOS $minimum or newer (this Mac has $ver)."
+  fi
 
   mkdir -p "$DEST" || fail "cannot create $DEST"
   [ -w "$DEST" ] || fail "cannot write to $DEST"

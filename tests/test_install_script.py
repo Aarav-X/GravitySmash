@@ -62,18 +62,17 @@ def mounted(tmp_path: Path) -> bool:
 
 
 @pytest.fixture
-def mac_release(tmp_path):
+def mac_release(tmp_path, request):
     """A release folder with a real DMG holding a tiny Freefall.app."""
     if not IS_MAC:
         pytest.skip("needs macOS hdiutil")
     src = tmp_path / "dmgroot"
     app = src / "Freefall.app" / "Contents"
     (app / "MacOS").mkdir(parents=True)
-    (app / "Info.plist").write_bytes(
-        plistlib.dumps(
-            {"CFBundleIdentifier": "test.freefall.fake", "CFBundleExecutable": "Freefall", "CFBundleVersion": "9.9"}
-        )
-    )
+    info = {"CFBundleIdentifier": "test.freefall.fake", "CFBundleExecutable": "Freefall", "CFBundleVersion": "9.9"}
+    if minimum := getattr(request, "param", None):
+        info["LSMinimumSystemVersion"] = minimum
+    (app / "Info.plist").write_bytes(plistlib.dumps(info))
     exe = app / "MacOS" / "Freefall"
     exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     exe.chmod(0o755)
@@ -162,6 +161,20 @@ def test_good_hash_replaces_an_older_install(tmp_path, mac_release):
     assert r.returncode == 0, r.stdout + r.stderr
     assert not (dest / "Freefall.app" / "old").exists()
     assert (dest / "Freefall.app" / "Contents" / "Info.plist").exists()
+
+
+@pytest.mark.parametrize("mac_release", ["99.0"], indirect=True)
+def test_incompatible_app_keeps_the_existing_install(tmp_path, mac_release):
+    write_sums(mac_release, {DMG: sha256(mac_release / DMG)})
+    dest = tmp_path / "Apps"
+    keep = dest / "Freefall.app" / "keep"
+    keep.mkdir(parents=True)
+
+    result = run(tmp_path, mac_release, dest)
+
+    assert result.returncode != 0 and "needs macOS 99.0 or newer" in result.stderr
+    assert keep.exists()
+    assert not mounted(tmp_path) and not leftovers(tmp_path)
 
 
 @pytest.mark.parametrize("sums", ["bad", "missing", "malformed"])
