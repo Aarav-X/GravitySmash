@@ -945,3 +945,66 @@ fn the_owner_token_is_proved_and_never_sent() {
     assert_eq!(create["owner_proof"], json!(proof(&token, OwnerRole::App, &nonce)));
     assert!(brain.idle(), "nothing else goes to an unverified brain");
 }
+
+fn esc_at(t: f64) -> UserEvent {
+    UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    }
+}
+
+#[test]
+fn resume_input_after_escape_twice_keeps_the_session_and_runs_the_next_task() {
+    // The macOS client's ClientSession.resumeInput(): the next task clears the
+    // stop and the kill switch; the session and its connection stay.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    assert_eq!(c.on_user_event(esc_at(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc_at(1.4)).unwrap(), Decision::KillAll);
+    brain.expect("computer.input.nack");
+    assert!(c.stopped());
+    let refused = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(refused[0]["error"], json!("bad_command: stopped by the user"));
+
+    c.resume_input();
+    assert!(!c.stopped());
+    assert_eq!(c.session.as_deref(), Some("s_1"), "same session, no reconnect");
+    assert!(c.capture_once().unwrap(), "frames flow again");
+    while !brain.idle() {}
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "click 10 10", "frame_seq": 2, "mode": "background"}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(!h.posted.borrow().is_empty());
+}
+
+#[test]
+fn resume_input_forgets_a_half_pressed_escape() {
+    let (mut c, mut brain, _h) = session(Mode::Background, true);
+    assert_eq!(c.on_user_event(esc_at(1.0)).unwrap(), Decision::Ignore);
+    c.resume_input();
+    // Without the reset this Esc would be the second within a second.
+    assert_eq!(c.on_user_event(esc_at(1.5)).unwrap(), Decision::Ignore);
+    assert!(!c.stopped());
+    assert!(brain.idle());
+}
+
+#[test]
+fn send_text_resumes_input_like_the_macos_client() {
+    let (mut c, mut brain, _h) = session(Mode::Background, true);
+    c.on_user_event(esc_at(1.0)).unwrap();
+    assert_eq!(c.on_user_event(esc_at(1.2)).unwrap(), Decision::KillAll);
+    brain.expect("computer.input.nack");
+    assert!(c.stopped());
+    c.send_text("next task").unwrap();
+    assert!(!c.stopped());
+    assert_eq!(brain.expect("input.text.append")["text"], json!("next task"));
+}

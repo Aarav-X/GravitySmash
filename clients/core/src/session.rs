@@ -273,17 +273,27 @@ impl<T: Transport> Client<T> {
         Err("no session.created from the brain".into())
     }
 
+    /// A new task from the user: input resumes first, as in the macOS client.
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send_text_ex(text, false)
     }
 
     pub fn send_text_ex(&mut self, text: &str, replay: bool) -> Result<(), String> {
+        self.resume_input();
         let payload = InputTextAppend {
             text: text.to_string(),
             replay: replay.then_some(true),
             routine_only: None,
         };
         self.send(ev::INPUT_TEXT_APPEND, &payload)
+    }
+
+    /// Lift the stop that Esc twice set, on the user's next request (a task,
+    /// push to talk, Live). The session and its connection stay; a half-pressed
+    /// Esc is forgotten. Same as ClientSession.resumeInput() on macOS.
+    pub fn resume_input(&mut self) {
+        self.stopped = false;
+        self.arbiter.kill.reset();
     }
 
     pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {

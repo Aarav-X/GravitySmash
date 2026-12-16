@@ -202,8 +202,15 @@ impl Accessibility for WinAx {
             return Err("uia: the target app exited".into());
         }
         // Only the target's own top-level windows: no other process is read.
+        // File Explorer's desktop and taskbars are left out (winlist::ax_windows).
         let windows = probe::windows();
-        for (hwnd, _) in winlist::paint_order(&windows, target).into_iter().rev() {
+        let classes: Vec<(isize, String)> = winlist::paint_order(&windows, target)
+            .into_iter()
+            .rev()
+            .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
+            .collect();
+        let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+        for hwnd in winlist::ax_windows(&classes) {
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
