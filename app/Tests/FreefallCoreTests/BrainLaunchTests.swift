@@ -32,6 +32,15 @@ import Testing
         #expect(BrainLaunch.model(forSpec: "openai-compatible", provider: custom) == custom.defaultModel)
     }
 
+    @Test func childEnvironmentCarriesBaseURLs() {
+        // The app's Server URL field reaches the brain it starts, per vendor.
+        let env = BrainLaunch.childEnvironment(base: [:], keys: [:],
+                                               baseURLs: ["openai-compatible": "http://127.0.0.1:8095/v1", "ollama": ""])
+        #expect(env[BrainLaunch.baseURLEnv("openai-compatible")] == "http://127.0.0.1:8095/v1")
+        #expect(env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] == "http://127.0.0.1:8095/v1")
+        #expect(env[BrainLaunch.baseURLEnv("ollama")] == nil)  // empty never overrides
+    }
+
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
         #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])

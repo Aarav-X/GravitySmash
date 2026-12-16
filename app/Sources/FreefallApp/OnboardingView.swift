@@ -26,6 +26,11 @@ struct OnboardingView: View {
     /// write a partial value when the view first appears), which truncated
     /// a seeded model id to its first character. Committed on submit.
     @ViewState var modelDraft = ""
+    /// Draft for the Custom-local Server URL field (committed on submit,
+    /// like modelDraft). The probe result is plain words for the user.
+    @ViewState var serverDraft = ""
+    @ViewState var serverProbe: String?
+    @ViewState var serverProbing = false
     @ViewState var keyCheck: KeyCheckPhase = .idle
     @ViewState var manualOpen: Bool?
     @ViewState var apps: [String] = []

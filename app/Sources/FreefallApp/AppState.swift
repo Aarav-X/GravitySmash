@@ -153,6 +153,26 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    /// Server URL for the selected provider when it is self-hosted (Local
+    /// custom server / Ollama), set in the app's own field — never by
+    /// editing config.toml. Saved per vendor; passed to the brain the app
+    /// starts as FREEFALL_<VENDOR>_BASE_URL. Empty = the brain's default.
+    @Published var baseURLByVendor: [String: String] {
+        didSet { defaults.set(baseURLByVendor, forKey: "baseURLByVendor") }
+    }
+    /// The URL the fields show: the app's saved value, else what the brain
+    /// would read today (environment, then config file), else nil.
+    func effectiveBaseURL(vendor: String) -> String? {
+        if let saved = baseURLByVendor[vendor], !saved.isEmpty { return saved }
+        return brainBaseURL(vendor: vendor)
+    }
+    /// Base-URL overrides handed to the brain this app starts: the selected
+    /// vendor's saved URL (when set). Changing it restarts that brain.
+    var brainBaseURLs: [String: String] {
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        guard let url = baseURLByVendor[vendor], !url.isEmpty else { return [:] }
+        return [vendor: url]
+    }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -432,6 +452,7 @@ final class AppState: ObservableObject {
             provider = "OpenAI"
             model = savedModel ?? "gpt-6-luna"
         }
+        baseURLByVendor = (d.dictionary(forKey: "baseURLByVendor") as? [String: String]) ?? [:]
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -526,8 +547,8 @@ final class AppState: ObservableObject {
     /// oMLX on 127.0.0.1:8095) for Local (custom server). nil otherwise.
     var localBaseURL: String? {
         switch BrainLaunch.provider(named: provider).vendor {
-        case "ollama": return brainBaseURL(vendor: "ollama")
-        case "openai-compatible": return brainBaseURL(vendor: "openai-compatible")
+        case "ollama": return effectiveBaseURL(vendor: "ollama")
+        case "openai-compatible": return effectiveBaseURL(vendor: "openai-compatible")
         default: return nil
         }
     }
@@ -703,7 +724,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: { read(accounts) }, baseURLs: self.brainBaseURLs, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a

@@ -187,8 +187,7 @@ extension OnboardingView {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else if state.provider == "Local (custom server)" {
-                            Text("oMLX, LM Studio or vLLM on this Mac (OpenAI-compatible). No key. Set its URL in ~/.config/freefall/config.toml under [base_urls] as openai-compatible, e.g. http://127.0.0.1:8095/v1. A loopback address keeps everything on this Mac.")
-                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            serverURLRow
                         } else {
                             keyRow
                         }
@@ -252,6 +251,63 @@ extension OnboardingView {
             }
             Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
+        }
+    }
+
+    /// Server URL for a self-hosted provider, set in the app (saved per
+    /// vendor, handed to the brain it starts). Presets cover the common
+    /// local servers; Test probes GET /models with no key.
+    @ViewBuilder var serverURLRow: some View {
+        let vendor = chosen.vendor
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Server").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                TextField("http://127.0.0.1:8095/v1", text: $serverDraft)
+                    .font(.system(.body, design: .monospaced))
+                    .textFieldStyle(.roundedBorder).frame(width: 250)
+                    .onAppear { if serverDraft.isEmpty { serverDraft = state.effectiveBaseURL(vendor: vendor) ?? "" } }
+                    .onSubmit { commitServerDraft() }
+                    .obControl("Local server address", hint: "Where your local model server answers, e.g. http://127.0.0.1:8095/v1 for oMLX")
+                Button(serverProbing ? "Testing" : "Test", action: probeServer)
+                    .buttonStyle(OBSecondaryButton()).disabled(serverProbing)
+                    .obControl("Test local server", hint: "Asks the server for its model list. No key, nothing is sent to a model.")
+            }
+            HStack(spacing: 6) {
+                ForEach(KeyCheck.localServerPresets, id: \.name) { preset in
+                    Button(preset.name) { serverDraft = preset.url; commitServerDraft() }
+                        .buttonStyle(OBTextButton())
+                        .obControl("\(preset.name): \(preset.url)", hint: "Use \(preset.url)")
+                }
+            }
+            if let serverProbe {
+                Text(serverProbe).font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("No key. A loopback address (127.0.0.1) keeps everything on this Mac. Saved here in the app; no config file to edit.")
+                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Commit the Server URL draft: trimmed; blank clears the override
+    /// (the brain's default applies). Restarts our brain when it runs.
+    func commitServerDraft() {
+        let v = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vendor = chosen.vendor
+        if v.isEmpty { state.baseURLByVendor.removeValue(forKey: vendor) }
+        else { state.baseURLByVendor[vendor] = v }
+        serverDraft = state.effectiveBaseURL(vendor: vendor) ?? ""
+        state.applyBrainSettings()
+    }
+
+    func probeServer() {
+        let url = serverDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { serverProbe = "Type the server address first, e.g. http://127.0.0.1:8095/v1"; return }
+        serverProbing = true
+        Task { @MainActor in
+            let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+            let (ok, detail) = await KeyCheck.probeLocalServer(baseURL: url, allowCleartext: cleartext)
+            serverProbe = detail
+            serverProbing = false
+            if ok { commitServerDraft() }
         }
     }
 

@@ -3,6 +3,16 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct DisclosureTests {
+    @Test func probeRefusesUnsafeLocalURLs() async {
+        // Cleartext to a non-loopback host is refused before any request
+        // (the brain would not send frames there either).
+        let (okCleartext, _) = await KeyCheck.probeLocalServer(baseURL: "http://gpu-box.example.net:8095/v1")
+        #expect(!okCleartext)
+        let (okEmpty, _) = await KeyCheck.probeLocalServer(baseURL: "  ")
+        #expect(!okEmpty)
+        #expect(KeyCheck.localServerPresets.contains { $0.url == "http://127.0.0.1:8095/v1" })
+    }
+
     @Test func configProviderSpecReadsTopLevelProvider() {
         let toml = """
         provider = "openai-compatible:qwen4-35b-a3b-oq4e-mtp"
