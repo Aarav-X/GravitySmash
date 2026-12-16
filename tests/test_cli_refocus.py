@@ -9,12 +9,15 @@ no pointer moves and nothing is typed into a real app.
 """
 
 import asyncio
+import os
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
 from freefall.act import focus
-from freefall.act.focus import MacFrontApp, bring_to_front, make_front_app
+from freefall.act.focus import MacFrontApp, WindowsFrontApp, bring_to_front, make_front_app
 from freefall.brain import loop
 from freefall.brain.loop import TARGET_NOT_IN_FRONT, sends_keys
 from freefall.commands import parse_line
@@ -254,6 +257,8 @@ def test_p1_a_dialog_in_front_with_a_click_pending_asks_and_no_sends_nothing(lin
         "com.apple.coreservices.uiagent",
         "com.apple.UserNotificationCenter",
         "com.apple.LocalAuthentication.UIAgent",
+        "CredentialUIBroker.exe",  # Windows Security's credential prompt
+        "consent.exe",  # User Account Control
         None,  # unreadable
     ],
 )
@@ -840,11 +845,34 @@ def test_mac_front_pid_is_none_when_lsappinfo_fails(monkeypatch):
     assert MacFrontApp().front_pid() is None
 
 
-def test_only_macos_has_a_front_app_reader(monkeypatch):
-    monkeypatch.setattr(focus.sys, "platform", "win32")
+def test_macos_and_windows_have_a_front_app_reader(monkeypatch):
+    monkeypatch.setattr(focus.sys, "platform", "linux")
     assert make_front_app() is None
+    monkeypatch.setattr(focus.sys, "platform", "win32")
+    assert isinstance(make_front_app(), WindowsFrontApp)  # loads no DLL until it is used
     monkeypatch.setattr(focus.sys, "platform", "darwin")
     assert isinstance(make_front_app(), MacFrontApp)
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="reads the real Windows desktop")
+
+
+@windows_only
+def test_windows_names_a_process_by_its_executable():
+    assert WindowsFrontApp().bundle_id(os.getpid()) == os.path.basename(sys.executable).lower()
+    assert WindowsFrontApp().bundle_id(0) is None  # the idle process cannot be opened
+
+
+@windows_only
+def test_windows_front_pid_is_a_running_process_or_none():
+    pid = WindowsFrontApp().front_pid()  # None on a desktop with no foreground window (a CI runner)
+    assert pid is None or WindowsFrontApp().bundle_id(pid) is not None
+
+
+@windows_only
+def test_windows_refuses_to_activate_a_process_without_a_window():
+    assert WindowsFrontApp().activate(0) is False
+    assert WindowsFrontApp().open_app(os.getpid()) is False  # no bundle id to open by: fails closed
 
 
 # ------------------------------------------------ activation fallback
@@ -941,3 +969,271 @@ def test_mac_app_name_reads_a_printable_display_name(monkeypatch, out, name):
     calls = fake_mac(monkeypatch, out)
     assert MacFrontApp().app_name(4242) == name
     assert calls == [[focus.LSAPPINFO, "info", "-only", "name", "#4242"]]
+
+
+# ------------------------------------------------ Windows exact-HWND refocus
+class _FakeDword:
+    def __init__(self, value: int = 0):
+        self.value = value
+
+
+class _FakeWin32Desktop:
+    """In-memory Win32 window table for testing WindowsFrontApp offline on any OS."""
+
+    def __init__(self, windows: list[list], foreground: int):
+        # Each entry: [hwnd, pid, visible, owner, iconic]
+        self.windows = [list(w) for w in windows]
+        self.foreground = foreground
+        self.activated: list[int] = []
+        self.restored: list[int] = []
+        self.on_activate = None
+
+    def _find(self, hwnd: int):
+        for w in self.windows:
+            if w[0] == hwnd:
+                return w
+        return None
+
+    def api(self) -> SimpleNamespace:
+        desktop = self
+
+        class _User32:
+            @staticmethod
+            def GetForegroundWindow():
+                return desktop.foreground
+
+            @staticmethod
+            def GetWindowThreadProcessId(hwnd, pid_ptr):
+                w = desktop._find(hwnd)
+                if w is None:
+                    return 0
+                if pid_ptr is not None:
+                    pid_ptr.value = w[1]
+                return w[1] * 10 + 1
+
+            @staticmethod
+            def EnumWindows(proc, lparam):
+                for w in list(desktop.windows):
+                    if not proc(w[0], lparam):
+                        break
+                return True
+
+            @staticmethod
+            def IsWindow(hwnd):
+                return desktop._find(hwnd) is not None
+
+            @staticmethod
+            def IsWindowVisible(hwnd):
+                w = desktop._find(hwnd)
+                return bool(w and w[2])
+
+            @staticmethod
+            def GetWindow(hwnd, _cmd):
+                w = desktop._find(hwnd)
+                return w[3] if w else 0
+
+            @staticmethod
+            def IsIconic(hwnd):
+                w = desktop._find(hwnd)
+                return bool(w and w[4])
+
+            @staticmethod
+            def ShowWindow(hwnd, cmd):
+                w = desktop._find(hwnd)
+                if w and cmd == focus.SW_RESTORE:
+                    w[4] = False
+                    desktop.restored.append(hwnd)
+                    return True
+                return False
+
+            @staticmethod
+            def SetForegroundWindow(hwnd):
+                desktop.activated.append(hwnd)
+                if desktop.on_activate is not None:
+                    desktop.on_activate(hwnd)
+                    return True
+                w = desktop._find(hwnd)
+                if w and w[2]:
+                    desktop.foreground = hwnd
+                    return True
+                return False
+
+            @staticmethod
+            def AttachThreadInput(_me, _theirs, _attach):
+                return True
+
+        class _Kernel32:
+            @staticmethod
+            def GetCurrentThreadId():
+                return 9999
+
+        return SimpleNamespace(
+            ctypes=SimpleNamespace(byref=lambda x: x),
+            wintypes=SimpleNamespace(DWORD=_FakeDword),
+            user32=_User32,
+            kernel32=_Kernel32,
+            enum_proc=lambda fn: fn,
+        )
+
+
+def _win_cli_brain(monkeypatch, desktop: _FakeWin32Desktop, *, terminal_hwnd: int, on_answer=None):
+    no_wait(monkeypatch)
+    monkeypatch.setattr(focus, "_win32", desktop.api)
+    front = WindowsFrontApp()
+    sent_hwnds: list[int] = []
+
+    async def confirm(_cmd, _verdict):
+        desktop.foreground = terminal_hwnd
+        if on_answer is not None:
+            on_answer()
+        return True
+
+    brain, _gate, sink, ks = build(risk=4, confirm=confirm)
+    brain.front_app = front
+    execute = sink.execute
+
+    async def recording(cmd, frame):
+        sent_hwnds.append(desktop.foreground)
+        return await execute(cmd, frame)
+
+    sink.execute = recording
+    return brain, sink, ks, sent_hwnds
+
+
+@pytest.mark.parametrize("order", ["AB", "BA"])
+def test_windows_refocus_same_pid_targets_original_hwnd_regardless_of_enum_order(monkeypatch, order):
+    hwnd_a, hwnd_b, hwnd_term = 1001, 1002, 2001
+    pair = (
+        [[hwnd_a, TARGET, True, 0, False], [hwnd_b, TARGET, True, 0, False]]
+        if order == "AB"
+        else [[hwnd_b, TARGET, True, 0, False], [hwnd_a, TARGET, True, 0, False]]
+    )
+    desktop = _FakeWin32Desktop([*pair, [hwnd_term, TERMINAL, True, 0, False]], foreground=hwnd_a)
+    brain, sink, ks, sent_hwnds = _win_cli_brain(monkeypatch, desktop, terminal_hwnd=hwnd_term)
+
+    t = dispatch(brain, 'type "hello"')
+    assert "error" not in t.extra and not ks.stopped
+    assert desktop.activated == [hwnd_a]
+    assert sink.sent == [('type "hello"', False)]
+    assert sent_hwnds == [hwnd_a]
+
+
+def test_windows_refocus_refuses_when_original_hwnd_closes_even_if_sibling_exists(monkeypatch):
+    hwnd_a, hwnd_b, hwnd_term = 1001, 1002, 2001
+    desktop = _FakeWin32Desktop(
+        [
+            [hwnd_a, TARGET, True, 0, False],
+            [hwnd_b, TARGET, True, 0, False],
+            [hwnd_term, TERMINAL, True, 0, False],
+        ],
+        foreground=hwnd_a,
+    )
+
+    def close_window_a():
+        desktop.windows = [w for w in desktop.windows if w[0] != hwnd_a]
+
+    brain, sink, ks, sent_hwnds = _win_cli_brain(
+        monkeypatch, desktop, terminal_hwnd=hwnd_term, on_answer=close_window_a
+    )
+    t = dispatch(brain, 'type "hello"')
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert desktop.activated == []
+    assert sink.sent == [] and sent_hwnds == []
+
+
+def test_windows_refocus_refuses_when_same_pid_sibling_steals_focus(monkeypatch):
+    hwnd_a, hwnd_b, hwnd_term = 1001, 1002, 2001
+    desktop = _FakeWin32Desktop(
+        [
+            [hwnd_a, TARGET, True, 0, False],
+            [hwnd_b, TARGET, True, 0, False],
+            [hwnd_term, TERMINAL, True, 0, False],
+        ],
+        foreground=hwnd_a,
+    )
+    # Simulate SetForegroundWindow(A) landing on sibling B of the same process.
+    desktop.on_activate = lambda _hwnd: setattr(desktop, "foreground", hwnd_b)
+    brain, sink, ks, sent_hwnds = _win_cli_brain(monkeypatch, desktop, terminal_hwnd=hwnd_term)
+
+    t = dispatch(brain, 'type "hello"')
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert desktop.activated == [hwnd_a]
+    assert sink.sent == [] and sent_hwnds == []
+
+
+def test_windows_refocus_refuses_when_hwnd_reused_by_another_process(monkeypatch):
+    hwnd_a, hwnd_term = 1001, 2001
+    desktop = _FakeWin32Desktop(
+        [
+            [hwnd_a, TARGET, True, 0, False],
+            [hwnd_term, TERMINAL, True, 0, False],
+        ],
+        foreground=hwnd_a,
+    )
+
+    def reassign_hwnd_to_other_pid():
+        desktop.windows = [[hwnd_a, OTHER, True, 0, False], [hwnd_term, TERMINAL, True, 0, False]]
+
+    brain, sink, ks, sent_hwnds = _win_cli_brain(
+        monkeypatch, desktop, terminal_hwnd=hwnd_term, on_answer=reassign_hwnd_to_other_pid
+    )
+    t = dispatch(brain, 'type "hello"')
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert desktop.activated == []
+    assert sink.sent == [] and sent_hwnds == []
+
+
+def test_windows_refocus_restores_minimized_original_hwnd(monkeypatch):
+    hwnd_a, hwnd_b, hwnd_term = 1001, 1002, 2001
+    desktop = _FakeWin32Desktop(
+        [
+            [hwnd_b, TARGET, True, 0, False],
+            [hwnd_a, TARGET, True, 0, False],
+            [hwnd_term, TERMINAL, True, 0, False],
+        ],
+        foreground=hwnd_a,
+    )
+
+    def minimize_a():
+        desktop._find(hwnd_a)[4] = True
+
+    brain, sink, ks, sent_hwnds = _win_cli_brain(monkeypatch, desktop, terminal_hwnd=hwnd_term, on_answer=minimize_a)
+    t = dispatch(brain, 'type "hello"')
+    assert "error" not in t.extra and not ks.stopped
+    assert desktop.restored == [hwnd_a]
+    assert desktop.activated == [hwnd_a]
+    assert sent_hwnds == [hwnd_a]
+
+
+def test_windows_still_in_front_refuses_when_same_pid_sibling_switches_before_send(monkeypatch):
+    hwnd_a, hwnd_b, hwnd_term = 1001, 1002, 2001
+    desktop = _FakeWin32Desktop(
+        [
+            [hwnd_a, TARGET, True, 0, False],
+            [hwnd_b, TARGET, True, 0, False],
+            [hwnd_term, TERMINAL, True, 0, False],
+        ],
+        foreground=hwnd_a,
+    )
+    brain, sink, ks, sent_hwnds = _win_cli_brain(monkeypatch, desktop, terminal_hwnd=hwnd_term)
+    # After _refocus brings window A forward and sets _send_to = (TARGET, hwnd_a),
+    # sibling B (same PID) steals focus right before _still_in_front reads back.
+    real_front_target = brain.front_app.front_target
+    reads_of_a = 0
+
+    def switch_before_send():
+        nonlocal reads_of_a
+        got = real_front_target()
+        if got == (TARGET, hwnd_a):
+            reads_of_a += 1
+            # Read 1: prompt open; Read 2: bring_to_front read-back; Read 3: _still_in_front.
+            if reads_of_a >= 3:
+                desktop.foreground = hwnd_b
+                return (TARGET, hwnd_b)
+        return got
+
+    monkeypatch.setattr(brain.front_app, "front_target", switch_before_send)
+    t = dispatch(brain, 'type "hello"')
+    assert t.extra["error"] == TARGET_NOT_IN_FRONT and ks.stopped
+    assert desktop.activated == [hwnd_a]
+    assert sink.sent == [] and sent_hwnds == []
