@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 from unittest.mock import AsyncMock
@@ -11,6 +10,7 @@ import pytest
 from PIL import Image
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
 from freefall.config import Config
@@ -24,7 +24,9 @@ from freefall.commands import parse_line
 from freefall.types import Frame
 
 # Use a shortcut that triggers the real platform's confirmation rule.
-DELETE = "press shift+delete" if sys.platform == "win32" else "press cmd+delete"
+# A Mac delete shortcut the gate always asks about; the tests using it run as a
+# Mac brain (brain_host.as_brain_host), on every runner.
+DELETE = "press cmd+delete"
 
 
 def frame(seq=17, color="white"):
@@ -128,7 +130,9 @@ def test_nack_stops_pending_and_requires_fresh_frame():
     asyncio.run(run())
 
 
-def test_held_modifier_runs_without_confirmation_but_delete_asks():
+def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+
     async def run():
         async with client("background") as (ws, s):
             # Holding keys is not irreversible: no prompt (a prompt would
@@ -163,7 +167,9 @@ def test_confirmations_off_never_asks():
     asyncio.run(run())
 
 
-def test_consent_confirmation_and_revocation():
+def test_consent_confirmation_and_revocation(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+
     async def run():
         async with client() as (ws, s):
             with pytest.raises(ValueError):
@@ -373,7 +379,7 @@ def test_act_on_stopped_task(op, state, accepted):
             other, target = await s.call("tasks")
             assert other["state"] == target["state"] == "stopped"
             key = target["task_id"]
-            s.ring.push(Frame(frame()[HEADER.size :], 128, 96, s.fresh_after + 1))
+            s.ring.push(Frame(frame()[HEADER.size :], 128, 96, s.clock.now() + 1))
             s.emit.reset_mock()
 
             line = f"task {op} {key}"
@@ -471,6 +477,7 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
 
 
 def test_confirmation_approval_and_task_events(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
     # so stand one in under a real-looking spec.
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())

@@ -276,6 +276,75 @@ fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
 }
 
 #[test]
+fn windows_private_session_announces_the_selected_display_before_the_first_frame() {
+    use freefall_client_core::backend::{Capture, Frame};
+    use freefall_client_core::privacy::{CapturePlan, WindowInfo};
+
+    struct Screens(fakes::FakeCapture);
+
+    impl Capture for Screens {
+        fn displays(&self) -> Vec<DisplayInfo> {
+            let screen = |id, origin| DisplayInfo {
+                id,
+                origin,
+                ..self.0.display.clone()
+            };
+            vec![
+                screen(1, [0.0, 0.0]),
+                screen(3, [1280.0, 0.0]),
+                screen(7, [-1280.0, -200.0]),
+            ]
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            let d = self.displays().into_iter().find(|d| d.id == display)?;
+            Some([d.origin[0], d.origin[1], d.width_pt, d.height_pt])
+        }
+        fn windows(&self) -> Vec<WindowInfo> {
+            vec![WindowInfo {
+                owner: APP,
+                rect: [-1280.0, -200.0, 1280.0, 800.0],
+                on_screen: true,
+            }]
+        }
+        fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+            self.0.grab(display, plan)
+        }
+    }
+
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    let (mut backends, h) = fakes::backends(Some(APP));
+    backends.capture = Box::new(Screens(fakes::FakeCapture {
+        owner: Some(APP),
+        ..Default::default()
+    }));
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.scope = CaptureScope::Private {
+        display: 7,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(T).unwrap();
+    let create: SessionCreate = serde_json::from_value(brain.expect("session.create")).unwrap();
+    assert_eq!(create.displays.iter().map(|d| d.id).collect::<Vec<_>>(), [7, 1, 3]);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let meta = brain.expect("media.frame.meta");
+    assert_eq!(meta["display"], 7);
+    assert_eq!(meta["region"], json!([-1280.0, -200.0, 1280.0, 800.0]));
+    brain.expect("ax.elements");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "p", "line": "click 10 10", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["observed"]["planned"][0], "mouse_move -1269.5 -189.5");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
 fn session_create_carries_the_platform() {
     let (client_end, brain_end) = mem_pair();
     let mut brain = Brain(brain_end);
@@ -371,6 +440,45 @@ fn escape_twice_releases_what_the_agent_holds() {
         ["key_up control", "mouse_up left"],
         "button up, then the key, actually posted"
     );
+}
+
+#[test]
+fn a_stop_mid_drag_lets_go_where_the_button_went_down() {
+    // Esc twice, a takeover or exit while the agent drags: letting go over
+    // whatever the pointer was dragged onto would fire it.
+    let lines = ["move 10 72", "hold mouse", "move 640 360"];
+    for stop in ["esc", "exit"] {
+        let (mut c, mut brain, h) = drive_session();
+        let batch: Vec<Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| cmd(&format!("c{i}"), l))
+            .collect();
+        let r = command(&mut brain, &mut c, json!(batch));
+        assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+        let down = h.posted.borrow()[0].1.to_string(); // the move before the button went down
+        if stop == "esc" {
+            c.on_user_event(esc(1.0)).unwrap();
+        } else {
+            drop(c);
+        }
+        let posted = h.posted.borrow();
+        let tail: Vec<String> = posted.iter().rev().take(2).rev().map(|(_, e)| e.to_string()).collect();
+        assert_eq!(tail, [down.as_str(), "mouse_up left"], "{stop}");
+        assert!(h.held.borrow().is_empty());
+    }
+    // The brain's own `release all` ends the drag where the pointer is.
+    let (mut c, mut brain, h) = drive_session();
+    let mut batch: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| cmd(&format!("c{i}"), l))
+        .collect();
+    batch.push(cmd("c9", "release all"));
+    command(&mut brain, &mut c, json!(batch));
+    let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(posted.len(), 4, "{posted:?}"); // no move back
+    assert_eq!(posted[3], "mouse_up left");
 }
 
 #[test]
