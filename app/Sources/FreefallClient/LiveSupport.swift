@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import FreefallCore
+import QuartzCore
 
 extension AXNode: ContextNode {}
 
@@ -190,13 +191,45 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
+    var engine: AVAudioEngine?
+    var node: AVAudioPlayerNode?
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
     public var onLevel: ((Double) -> Void)?
+    /// Seconds after playback finishes during which mic audio stays gated to
+    /// absorb room/speaker echo and prevent TTS self-trigger loops.
+    public var echoTailSeconds: Double = 0.45
 
-    public init() {}
+    private let stateLock = NSLock()
+    private var pendingBuffers = 0
+    private var generation: UInt64 = 0
+    private var lastPlaybackEnd: Double = -.infinity
+    private let clock: () -> Double
+
+    public init(clock: @escaping () -> Double = { CACurrentMediaTime() }) {
+        self.clock = clock
+    }
+
+    /// True while TTS audio is actively playing or within `echoTailSeconds` of
+    /// playback finishing. Safe to read from audio capture threads.
+    public var isEchoGuardActive: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if pendingBuffers > 0 { return true }
+        return (clock() - lastPlaybackEnd) < echoTailSeconds
+    }
+
+    /// Test helper to simulate active/completed playback without audio hardware.
+    public func markPlayback(active: Bool) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if active {
+            pendingBuffers += 1
+        } else {
+            pendingBuffers = max(0, pendingBuffers - 1)
+            if pendingBuffers == 0 { lastPlaybackEnd = clock() }
+        }
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -208,26 +241,59 @@ public final class VoicePlayer {
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
         if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
+            let eng = engine ?? AVAudioEngine()
+            let player = node ?? AVAudioPlayerNode()
+            if engine == nil {
+                eng.attach(player)
+                eng.connect(player, to: eng.mainMixerNode, format: format)
+                engine = eng
+                node = player
+            }
+            do { try eng.start() } catch { return }
+            player.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        guard let player = node else { return }
+        stateLock.lock()
+        pendingBuffers += 1
+        let gen = generation
+        stateLock.unlock()
+        player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            self.stateLock.lock()
+            if self.generation == gen {
+                self.pendingBuffers = max(0, self.pendingBuffers - 1)
+                if self.pendingBuffers == 0 {
+                    self.lastPlaybackEnd = self.clock()
+                }
+            }
+            self.stateLock.unlock()
+        }
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
-        guard started else { return }
-        node.stop()
-        node.play()
+        stateLock.lock()
+        let hadAudio = pendingBuffers > 0
+        generation &+= 1
+        pendingBuffers = 0
+        if hadAudio { lastPlaybackEnd = clock() }
+        stateLock.unlock()
+        guard started, let player = node else { return }
+        player.stop()
+        player.play()
     }
 
     public func stop() {
-        guard started else { return }
-        node.stop()
-        engine.stop()
+        stateLock.lock()
+        generation &+= 1
+        pendingBuffers = 0
+        lastPlaybackEnd = -.infinity
+        stateLock.unlock()
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
         started = false
     }
 }

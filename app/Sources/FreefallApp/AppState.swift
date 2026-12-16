@@ -896,11 +896,19 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        mic.onLevel = { [weak self] lv in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.overlay.model.setMicLevel(self.session?.isSpeaking == true ? 0 : lv)
+            }
+        }
         mic.onChunk = { [weak self] c in
             guard let self, self.live else { return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            // While the agent is speaking (plus a short echo tail), send silence
+            // instead of speaker-polluted mic input to prevent self-trigger loops.
+            let payload = self.session?.isSpeaking == true ? Data(count: c.count) : c
+            self.session?.sendAudio(payload, seq: self.audioSeq)
         }
         mic.deviceID = chosenMicrophone
         do { try mic.start() } catch {
