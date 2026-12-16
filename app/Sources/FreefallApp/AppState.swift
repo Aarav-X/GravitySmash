@@ -531,10 +531,14 @@ final class AppState: ObservableObject {
     /// The custom endpoint env the brain we start gets: only the selected
     /// provider's, so an endpoint saved for a provider that is not selected
     /// stays dormant (the OpenAI key it still gets for voice keeps going to
-    /// OpenAI unless OpenAI itself is selected).
+    /// OpenAI unless OpenAI itself is selected). Any endpoint the user saved
+    /// for the selected provider is passed as-is, even when it equals the
+    /// company's own API: it then overrides an inherited FREEFALL_*_BASE_URL
+    /// from the app's environment, so the child sends where the user chose.
     var childBaseURLs: [String: String] {
-        guard let vendor = KeyCheck.vendor(provider: provider), let url = customBaseURL(for: provider) else { return [:] }
-        return [vendor: url]
+        guard let vendor = KeyCheck.vendor(provider: provider) else { return [:] }
+        let own = endpoints[provider]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return own.isEmpty ? [:] : [vendor: own]
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -699,9 +703,12 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
-        let urls = { [unowned self] in self.childBaseURLs }
+        // One settings snapshot: spec, arguments and endpoints as they are
+        // now, so a provider switch mid-launch cannot mix one provider's
+        // spec with another's endpoint.
+        let urls = self.childBaseURLs
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, baseURLs: urls, done: done)
+                          keys: { read(accounts) }, baseURLs: { urls }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a

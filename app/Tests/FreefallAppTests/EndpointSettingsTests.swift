@@ -17,10 +17,12 @@ import Testing
     #expect(state.customBaseURL(for: "Anthropic") == "https://gateway.example.net/v1")
     #expect(state.childBaseURLs == ["anthropic": "https://gateway.example.net/v1"])
 
-    // The company's own API, typed in, is not a custom endpoint.
+    // The company's own API, typed in, is not a custom endpoint: the
+    // disclosure names the company alone, but the brain still gets the URL
+    // so it overrides an endpoint inherited from the app's environment.
     state.setEndpoint("https://api.anthropic.com/v1", for: "Anthropic")
     #expect(state.customBaseURL(for: "Anthropic") == nil)
-    #expect(state.childBaseURLs == [:])
+    #expect(state.childBaseURLs == ["anthropic": "https://api.anthropic.com/v1"])
     #expect(state.recipients(includeLive: false) == ["Anthropic"])  // the gateway is gone from the disclosure
 
     // Clearing applies too.

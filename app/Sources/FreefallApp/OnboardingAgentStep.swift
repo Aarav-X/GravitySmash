@@ -269,9 +269,11 @@ extension OnboardingView {
     }
 
     /// Apply the endpoint draft: save it (an empty draft clears the saved
-    /// one) and restart a running brain so requests go there.
+    /// one) and restart a running brain so requests go there. A pending key
+    /// check is dropped too: its answer was for the previous endpoint.
     func saveEndpoint() {
         guard KeyCheck.route(state.provider) != nil else { return }
+        keyCheck = .idle
         if endpointDraft.isEmpty {
             state.setEndpoint("", for: state.provider)
         } else if endpointOK {
@@ -293,7 +295,7 @@ extension OnboardingView {
                         OBStatusTag(on: true, onText: "Using your endpoint")
                         Button("Clear") {
                             endpointDraft = ""
-                            state.setEndpoint("", for: state.provider)
+                            saveEndpoint()
                         }
                         .buttonStyle(OBTextButton(accent: true))
                             .obControl("Clear endpoint", hint: "Sends \(chosen.name) requests to its own API again")
@@ -362,7 +364,9 @@ extension OnboardingView {
             let cleartext = Self.allowCleartextBaseURL
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)
-            guard state.provider == provider, keyDraft.value == key else { return }  // changed meanwhile
+            // Changed meanwhile (the key, or the endpoint the check went to)?
+            guard state.provider == provider, keyDraft.value == key,
+                  state.customBaseURL(for: provider) == base else { return }
             keyCheck = .done(verdict)
             if verdict.saves { saveKey() }
         }
