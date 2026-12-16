@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.activate(ignoringOtherApps: true)
         if commandBoxPresentation == .popover, let b = statusItem?.button {
             commandPanel?.close()
-            if !popover.isShown { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+            if !popover.isShown { showPopover(from: b) }
             return
         }
         showCommandPanel()
@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
         if let screen = NSScreen.main {
+            state.popoverMaxHeight = CommandBox.popoverMaxHeight(visibleFrame: screen.visibleFrame)
             p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
         }
         commandPanel = p
@@ -252,7 +253,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
             return
         }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        if popover.isShown { popover.performClose(nil) } else { showPopover(from: b) }
+    }
+
+    /// Under the menu-bar icon, no taller than the room between the menu bar
+    /// and the bottom of that screen: a taller popover was moved up past the
+    /// top of the screen, out of reach of the pointer.
+    func showPopover(from b: NSStatusBarButton) {
+        let screen = b.window?.screen ?? NSScreen.main
+        state.popoverMaxHeight = screen.map { CommandBox.popoverMaxHeight(visibleFrame: $0.visibleFrame) } ?? .greatestFiniteMagnitude
+        popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.
