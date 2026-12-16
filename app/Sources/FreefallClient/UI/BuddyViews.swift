@@ -1,3 +1,5 @@
+import Foundation
+import FreefallCore
 import SwiftUI
 
 /// The Drop: a circle (r 9, centre 16,16 in a 28 pt box) with a tangent point
@@ -223,8 +225,8 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text(localizedSummary(summary)).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            Text(String(format: L("%lld s"), secs)).font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
@@ -239,7 +241,7 @@ public struct ConfirmPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel("Freefall 想在 \(secs) 秒后执行：\(localizedSummary(summary))")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now", onApprove)
     }

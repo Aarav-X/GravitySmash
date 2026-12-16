@@ -1046,7 +1046,7 @@ extension Step {
         case .type(let t): return String(localized: "Typed \"\(t)\"")
         case .click: return String(localized: "Clicked")
         case .double: return String(localized: "Double-clicked")
-        case .press(let k): return String(localized: "Pressed \(k.joined(separator: "+"))")
+        case .press(let k): return String(localized: "Pressed \(k.map { L($0) }.joined(separator: "+"))")
         case .scroll: return String(localized: "Scrolled")
         case .drag: return String(localized: "Dragged")
         case .move: return String(localized: "Moved")

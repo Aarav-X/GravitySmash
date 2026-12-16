@@ -11,6 +11,7 @@
 "%@ needs a key. Paste it in Settings > Models." = "%@ 需要密钥。请在 设置 > 模型 中粘贴。";
 "%@ → %@" = "%@ → %@";
 "%lld of 3 allowed" = "已允许 %lld/3 项";
+"%lld s" = "%lld 秒后";
 ", " = "、";
 ", %.1f s of it waiting for you" = "，其中等你操作 %.1f 秒";
 ", what is sent" = "，发送什么";
@@ -41,6 +42,7 @@
 "Already on this Mac. Turns your speech into text here." = "已在本机。将你的语音在本机转为文字。";
 "Also speak replies" = "同时朗读回答";
 "Also stop with" = "也可用以下方式停止";
+"alt" = "⌥";
 "Amazon" = "Amazon";
 "Amber and still" = "琥珀色静止";
 "An API key, kept in a local key file, or a model running on this Mac" = "填写 API Key（保存在本机密钥文件），或使用本机模型";
@@ -62,6 +64,7 @@
 "Back" = "返回";
 "Background" = "后台";
 "Background: acts for you" = "后台模式：替你操作";
+"backspace" = "退格";
 "Before Freefall starts" = "在 Freefall 启动前";
 "Behaviour" = "行为";
 "Blocked by another app" = "被其他应用的窗口挡住了";
@@ -92,16 +95,19 @@
 "Clicking the search field" = "点击搜索框";
 "Cloud speech to text: in use" = "云端语音转文字：使用中";
 "Cloud" = "云端";
+"cmd" = "⌘";
 "Codex CLI found but not signed in. Run codex login in Terminal." = "已找到 Codex CLI，但尚未登录。请在终端运行 codex login。";
 "Codex CLI found, signed in with ChatGPT." = "已找到 Codex CLI，并已使用 ChatGPT 登录。";
 "Codex CLI found; could not tell if it is signed in." = "已找到 Codex CLI，但无法判断是否已登录。";
 "Codex CLI not found. Install it, then run codex login in Terminal." = "未找到 Codex CLI。请先安装，然后在终端运行 codex login。";
 "Codex is signed in with an API key, not a ChatGPT plan. Run codex login and pick ChatGPT." = "Codex 当前用 API 密钥登录，而非 ChatGPT 订阅。请运行 codex login 并选择 ChatGPT。";
+"command" = "⌘";
 "Configure manually" = "手动配置";
 "Confirm / cancel" = "确认 / 取消";
 "Connected" = "已连接";
 "Connecting" = "连接中";
 "Continue" = "继续";
+"control" = "⌃";
 "Copied" = "已复制";
 "Copy log" = "复制日志";
 "Copy the answer" = "复制回答";
@@ -110,10 +116,13 @@
 "Could not copy" = "无法复制";
 "Could not save to the local key file. Try again." = "无法保存到本机密钥文件，请重试。";
 "Countdown" = "确认倒计时";
+"ctrl" = "⌃";
 "Cut" = "剪切";
+"dangerous shell text" = "危险的终端命令文本";
 "Data goes to %@" = "数据会发送给 %@";
 "Data stays on this Mac" = "数据留在本机";
 "Default" = "默认";
+"delete" = "删除";
 "Demo model" = "演示模型";
 "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done." = "演示模型在本机运行且绝不实际操作，只会展示计划以及它打算操作的位置。选择真实模型才能真正干活。";
 "Demo" = "演示";
@@ -124,6 +133,7 @@
 "Done" = "完成";
 "Done. Your pointer never moved." = "完成。你的鼠标指针全程未移动。";
 "Double-clicked" = "双击";
+"down" = "下方向键";
 "Download Freefall %@…" = "下载 Freefall %@…";
 "Download progress" = "下载进度";
 "Download" = "下载";
@@ -143,12 +153,15 @@
 "Edit" = "编辑";
 "English" = "英语";
 "Enter a valid ws:// or wss:// address in Settings > Brain." = "请在 设置 > 大脑服务 中输入有效的 ws:// 或 wss:// 地址。";
+"enter" = "回车";
 "Erase all drawings" = "擦除所有标注";
 "Erase drawings in this window" = "擦除此窗口中的标注";
 "Erase this drawing" = "擦除该标注";
 "Error" = "出错";
 "Esc twice always stops everything and cannot be changed. Shortcuts macOS already uses (Spotlight, screenshots, app switching and others) are refused." = "连按两次 Esc 始终停止一切，且无法更改。macOS 已占用的快捷键（聚焦搜索、截屏、切换应用等）会被拒绝。";
 "Esc twice, always on" = "连按两次 Esc 始终有效";
+"esc" = "Esc";
+"escape" = "Esc";
 "Every note for this app is deleted. This cannot be undone." = "该应用的所有备注都会被删除，且无法撤销。";
 "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using." = "Freefall 运行时，正在使用的显示器上的所有窗口都会实时传给模型，同时还会发送你的语音以及当前应用中的文字。";
 "Everything else runs without asking. Off: Freefall never asks." = "其他操作直接执行。关闭后：Freefall 永不询问。";
@@ -225,6 +238,7 @@
 "Landed, verified" = "落地并验证完成";
 "Language" = "语言";
 "Later" = "稍后";
+"left" = "左方向键";
 "Let Freefall draw on my screen" = "允许 Freefall 在我的屏幕上绘制标注";
 "Let Freefall see, hear and act" = "让 Freefall 查看、聆听并操作";
 "Let the model see Freefall" = "让模型看到 Freefall 窗口";
@@ -249,6 +263,7 @@
 "Models on this Mac" = "本机模型";
 "Models" = "模型";
 "Moved" = "已移动";
+"multiline text presses Return" = "多行文本里按 Return 会发送";
 "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac." = "需要 OpenAI 密钥（设置 > 模型）。在此之前会在本机朗读。";
 "Needs an OpenAI key. Until then it speaks on this Mac." = "需要 OpenAI API Key。在此之前将使用本机语音朗读。";
 "New since you last agreed: %@." = "自上次同意以来新增：%@。";
@@ -261,7 +276,6 @@
 "No speech heard" = "没有听到说话";
 "No tasks match your search" = "没有符合搜索条件的任务";
 "No tasks yet" = "暂无任务";
-"None" = "无";
 "None" = "无";
 "Normal" = "正常";
 "Not connected (system default)" = "未连接（系统默认）";
@@ -310,6 +324,7 @@
 "Opened %@" = "打开了 %@";
 "opens Freefall from any app, even when its menu-bar icon is hidden." = "可在任意应用中打开 Freefall，即使菜单栏图标被隐藏。";
 "Opens the first-run setup from the start. Your settings and consent stay." = "从头打开首次设置流程，现有设置与授权保持不变。";
+"option" = "⌥";
 "Optional. A practice app, right here; nothing on your Mac is touched." = "可选。这里有一个练习用的示例应用，不会触碰你 Mac 上的任何内容。";
 "Or try a dry run on your own screen" = "或者在你自己的屏幕上试运行";
 "Or try “%@” on your screen" = "或者在你的屏幕上试一下“%@”";
@@ -335,7 +350,6 @@
 "Press buttons and type for you. Stops the moment you touch the mouse." = "替你点击按钮和输入文字；你一碰鼠标就会停止。";
 "Press Esc twice to stop everything, any time." = "随时连按两次 Esc 停止一切操作。";
 "Press Escape twice to stop everything, any time." = "随时连按两次 Escape 停止一切操作。";
-"Press keys" = "请按下按键";
 "Press keys" = "请按下按键";
 "Pressed %@" = "按下了 %@";
 "Pressed" = "已按下";
@@ -376,6 +390,8 @@
 "Restore ⌃Space" = "恢复 ⌃Space";
 "Results for Jev: Jev Lindqvist" = "搜索结果：Jev Lindqvist";
 "Retry" = "重试";
+"return" = "回车";
+"right" = "右方向键";
 "Rings follow your voice" = "光环随你的声音波动";
 "Run again" = "再运行一次";
 "Run onboarding again" = "重新运行新手引导";
@@ -410,6 +426,7 @@
 "Shared with %@ when you ask" = "需要时与 %@ 共享";
 "Shared with %@ when you ask: your screen and app text%@" = "需要时与 %@ 共享：你的屏幕和应用文字%@";
 "Shared with %@ when you ask: your screen, voice and app text" = "需要时与 %@ 共享：你的屏幕、语音和应用文字";
+"shift" = "⇧";
 "Shortcuts" = "快捷键";
 "Show me" = "演示给我看";
 "Show the buddy" = "显示桌面伙伴";
@@ -418,6 +435,7 @@
 "Skip" = "跳过";
 "Slow" = "慢";
 "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words." = "体积最小，支持 99 种语言。Intel Mac 上每句约 2 秒，单词识别较弱。";
+"space" = "空格";
 "Spanish" = "西班牙语";
 "Speak replies" = "朗读回答";
 "Speaks one sample line in the chosen voice. No microphone needed." = "用所选音色朗读一句示例，无需麦克风。";
@@ -442,6 +460,7 @@
 "Stop" = "停止";
 "Stopped" = "已停止";
 "System default" = "系统默认";
+"tab" = "Tab";
 "Talk to it" = "用语音对话";
 "Talk while it watches and acts" = "边说话，它边看屏幕边操作";
 "Task" = "任务";
@@ -475,6 +494,7 @@
 "Typing Jev" = "输入 Jev";
 "Understand speech with" = "语音识别方式";
 "Undo" = "撤销";
+"up" = "上方向键";
 "Use %@" = "使用 %@";
 "Use ChatGPT" = "使用 ChatGPT";
 "Use cloud speech to text" = "改用云端语音转文字";
