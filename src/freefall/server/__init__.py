@@ -23,6 +23,7 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..tasks import TaskIds
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
@@ -71,7 +72,7 @@ def _valid_nonce(nonce) -> bool:
 
 
 class Hub:
-    def __init__(self, cfg, owner_token=None):
+    def __init__(self, cfg, owner_token=None, task_ids=None):
         self.cfg = cfg
         self.sessions = set()
         # A session that proves this token in session.create is the app that
@@ -83,7 +84,9 @@ class Hub:
         # Task ids for every session of this brain: a reconnect starts a new
         # session but never reuses an id, so an MCP client polling an id from
         # before it gets "unknown task", not a newer task (public #1039).
-        self.task_ids = functools.partial(next, itertools.count(1))
+        # serve() passes a TaskIds that also keeps counting across a restart
+        # (public #1159); without one, ids count from 1 in this process.
+        self.task_ids = task_ids if task_ids is not None else functools.partial(next, itertools.count(1))
         self._nonces = set()  # owner nonces already used: a proof is good once
 
     @property
@@ -250,8 +253,11 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg):
-    hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
+    # Only the last id is kept, next to the control socket: task ids keep
+    # counting after a brain restart, so an old MCP poll never finds a newer
+    # task with the same number (public #1159).
+    hub = Hub(cfg, owner_token=take_owner_token(), task_ids=TaskIds(path.with_name(f"task-ids-{port}")))
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
