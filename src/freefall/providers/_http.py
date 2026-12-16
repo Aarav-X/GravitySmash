@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any, AsyncIterator
 
 import httpx
@@ -28,6 +29,20 @@ def _origin(url: str) -> str:
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
+def _timeout_for(base_url: str) -> httpx.Timeout:
+    """Allow longer reads for local loopback inference servers (or FREEFALL_READ_TIMEOUT)."""
+    raw = os.environ.get("FREEFALL_READ_TIMEOUT", "").strip()
+    if raw:
+        try:
+            read_s = max(5.0, float(raw))
+            return httpx.Timeout(connect=10.0, read=read_s, write=30.0, pool=10.0)
+        except ValueError:
+            pass
+    if base_url and _is_loopback(httpx.URL(base_url).host):
+        return httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
+    return DEFAULT_TIMEOUT
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
@@ -35,7 +50,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
-            timeout=DEFAULT_TIMEOUT,
+            timeout=_timeout_for(base_url),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )

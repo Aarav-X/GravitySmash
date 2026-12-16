@@ -1687,6 +1687,14 @@ def cmd_mcp(args):
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        from dotenv import load_dotenv
+
+        _env_file = Path(__file__).resolve().parents[2] / ".env"
+        if _env_file.is_file():
+            load_dotenv(_env_file, override=False)
+    except Exception:  # noqa: BLE001
+        pass
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
