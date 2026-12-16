@@ -115,6 +115,21 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_openai_compatible_uses_custom_base_url_and_optional_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "ready\n"}}]}]))
+    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "https://gateway.example/v1/")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "custom-key")
+    p = get_provider("openai-compatible:my/model", Config())
+    assert "".join(collect(p)) == "ready\n"
+    assert str(seen[0].url) == "https://gateway.example/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer custom-key"
+    assert json.loads(seen[0].content)["model"] == "my/model"
+
+    monkeypatch.delenv("OPENAI_COMPATIBLE_API_KEY")
+    collect(get_provider("openai-compatible:local-model", Config()))
+    assert "authorization" not in seen[1].headers
+
+
 def test_deepseek_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

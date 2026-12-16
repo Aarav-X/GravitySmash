@@ -50,6 +50,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: CustomProvider.name, vendor: CustomProvider.vendor, keyAccount: CustomProvider.keyAccount,
+                 defaultModel: "", keyHint: "Your OpenAI-compatible provider's dashboard; optional for a local server"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -85,9 +87,10 @@ public enum BrainLaunch {
     /// when the app closes its stdin, so a crashed app never leaves a brain
     /// with stale keys behind.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        environment: [String: String] = [:], ownerToken: String? = nil) -> [String: String] {
         var env = base
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
+        for (k, v) in environment where !v.isEmpty { env[k] = v }
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }

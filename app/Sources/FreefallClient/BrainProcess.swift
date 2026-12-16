@@ -19,6 +19,7 @@ public final class BrainProcess {
     public private(set) var process: Process?
     public private(set) var spec: String?
     public private(set) var args: [String] = []
+    private var extraEnvironment: [String: String] = [:]
     /// The command of the brain this object started last (nil before the first start).
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
@@ -107,7 +108,8 @@ public final class BrainProcess {
     /// a brain this object starts or already owns. Calls `done` on the main queue.
     /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
     public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
-                       keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
+                       environment: [String: String] = [:], keys: @escaping () -> [String: String],
+                       done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
@@ -117,7 +119,8 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || args != arguments || extraEnvironment != environment
+                    || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
@@ -125,13 +128,13 @@ public final class BrainProcess {
                 return
             }
             let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, arguments: arguments,
-                                keys: current ?? keys())
+                                environment: environment, keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
     func start(host: String, port: Int, providerSpec: String, arguments: [String] = [],
-               keys: [String: String]) -> Outcome {
+               environment: [String: String] = [:], keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -146,7 +149,8 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys,
+                                                      environment: environment, ownerToken: token)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -165,6 +169,7 @@ public final class BrainProcess {
         setOwner((token, host, port))
         spec = providerSpec
         args = arguments
+        extraEnvironment = environment
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
@@ -204,6 +209,7 @@ public final class BrainProcess {
         setOwner(nil)
         spec = nil
         args = []
+        extraEnvironment = [:]
         keysPrint = nil
     }
 

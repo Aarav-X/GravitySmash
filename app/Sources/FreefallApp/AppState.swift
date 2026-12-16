@@ -152,7 +152,13 @@ final class AppState: ObservableObject {
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
-    @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    @Published var model: String {
+        didSet {
+            defaults.set(model, forKey: "model")
+            if provider == CustomProvider.name { defaults.set(model, forKey: "customModel") }
+        }
+    }
+    @Published var customBaseURL: String { didSet { defaults.set(customBaseURL, forKey: "customBaseURL") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -388,8 +394,16 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let providerName = d.string(forKey: "provider") ?? "OpenAI"
+        provider = providerName
+        customBaseURL = d.string(forKey: "customBaseURL") ?? CustomProvider.defaultBaseURL
+        if providerName == CustomProvider.name {
+            let customModel = d.string(forKey: "customModel") ?? ""
+            model = customModel
+            d.set(customModel, forKey: "customModel")
+        } else {
+            model = d.string(forKey: "model") ?? "gpt-6-luna"
+        }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -451,6 +465,17 @@ final class AppState: ObservableObject {
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
+    var brainEnvironment: [String: String] {
+        guard provider == CustomProvider.name else { return [:] }
+        return CustomProvider.environment(baseURL: customBaseURL)
+    }
+
+    var customConfigIssue: String? {
+        guard provider == CustomProvider.name else { return nil }
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        return CustomProvider.issue(baseURL: customBaseURL, model: model, allowCleartext: cleartext)
+    }
+
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
@@ -476,6 +501,7 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                              customBaseURL: provider == CustomProvider.name ? customBaseURL : nil,
                               voiceLocal: voiceStaysLocal)
     }
 
@@ -493,7 +519,8 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL,
+                                  customBaseURL: provider == CustomProvider.name ? customBaseURL : nil)
     }
 
     var disclosureText: String {
@@ -574,6 +601,7 @@ final class AppState: ObservableObject {
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
+        guard p.vendor != CustomProvider.vendor else { return nil }
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
@@ -599,6 +627,13 @@ final class AppState: ObservableObject {
             status = .off
             needsDisclosure = true
             showDisclosure()
+            return
+        }
+        if let issue = customConfigIssue {
+            status = .unreachable(issue)
+            brainNote = issue
+            failPending(issue)
+            endLiveWithoutSession()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
@@ -643,7 +678,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          environment: self.brainEnvironment, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -685,7 +720,9 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = BrainLaunch.provider(named: name).defaultModel
+            model = name == CustomProvider.name
+                ? (defaults.string(forKey: "customModel") ?? "")
+                : BrainLaunch.provider(named: name).defaultModel
         }
         applyBrainSettings()
     }

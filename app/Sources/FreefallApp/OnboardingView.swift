@@ -135,6 +135,7 @@ struct OnboardingView: View {
 
     var primaryEnabled: Bool {
         switch flow.step {
+        case .agent: return state.provider == CustomProvider.name ? state.customConfigIssue == nil : true
         case .share: return !(state.captureMode == .app && state.sharedApp == nil)
         case .practice: return flow.canFinish(facts)
         default: return true
@@ -147,6 +148,7 @@ struct OnboardingView: View {
         case .practice: return "Finishes setup. You can change all of this in Settings."
         case .permissions: return "Goes to Voice"
         default:
+            if flow.step == .agent, let issue = state.customConfigIssue { return issue }
             var f = flow
             return f.next(facts) ? "Goes to \(f.step.name)" : "Goes to the next step"
         }

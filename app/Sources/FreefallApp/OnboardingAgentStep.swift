@@ -14,11 +14,14 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Custom", "Custom"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
+    var hasKey: Bool {
+        chosen.vendor == CustomProvider.vendor || chosen.keyAccount.map { state.keyIsSaved($0) } ?? true
+    }
+    var keyPresent: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? false }
 
     var checkingAccounts: Bool { state.agentAccounts.isEmpty || state.agentAccounts.values.contains(.checking) }
     var signedInCLIs: [AgentCLI] { AgentAccounts.signedIn(state.agentAccounts) }
@@ -37,7 +40,9 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL,
+                                      customBaseURL: provider == CustomProvider.name ? state.customBaseURL : nil,
+                                      voiceLocal: state.voiceStaysLocal)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -186,9 +191,16 @@ extension OnboardingView {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
+                            if state.provider == CustomProvider.name { customBaseURLRow }
                             keyRow
                         }
                         modelRow
+                        if let issue = state.customConfigIssue {
+                            Label(issue, systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout).foregroundStyle(OB.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .obLabel(issue)
+                        }
                         Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {
@@ -202,10 +214,31 @@ extension OnboardingView {
         }
     }
 
+    @ViewBuilder var customBaseURLRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("Base URL").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                Group {
+                    if isStatic {
+                        OBFieldLook(text: state.customBaseURL, mono: true).frame(width: 360)
+                    } else {
+                        TextField("https://your-server.example/v1", text: $state.customBaseURL)
+                            .font(.system(.body, design: .monospaced))
+                            .textFieldStyle(.roundedBorder).frame(width: 360)
+                            .onSubmit { state.applyBrainSettings() }
+                    }
+                }
+                .obControl("Custom model base URL", hint: "The OpenAI-compatible API base URL. Return applies it.")
+            }
+            Text("OpenAI-compatible Chat Completions. Use HTTPS for a remote server; HTTP is allowed only on this Mac unless you explicitly enable cleartext.")
+                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     @ViewBuilder var keyRow: some View {
         if let account = chosen.keyAccount {
             HStack(spacing: 10) {
-                if hasKey && !keyDraft.replacing {
+                if keyPresent && !keyDraft.replacing {
                     OBStatusTag(on: true, onText: keyCheck == .done(.notVerified) ? "Key saved, not verified" : "Key saved in Keychain")
                     Button("Replace") { keyDraft.beginReplacement(); keyCheck = .idle }.buttonStyle(OBTextButton(accent: true))
                         .obControl("Replace key", hint: "Paste a new \(chosen.name) key")
@@ -246,8 +279,13 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
-                .font(.callout).foregroundStyle(OB.ink2)
+            if chosen.vendor == CustomProvider.vendor {
+                Text("Optional for servers without authentication. Kept as \(account) in your login Keychain.")
+                    .font(.callout).foregroundStyle(OB.ink2)
+            } else {
+                Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
+                    .font(.callout).foregroundStyle(OB.ink2)
+            }
         }
     }
 
@@ -276,7 +314,9 @@ extension OnboardingView {
         keyCheck = .checking
         Task { @MainActor in
             // Where the brain will send this key: a custom base URL (a gateway) when one is set.
-            let base = KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
+            let base = provider == CustomProvider.name
+                ? state.customBaseURL
+                : KeyCheck.vendor(provider: provider).flatMap { state.brainBaseURL(vendor: $0) }
             let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
             let verdict = await KeyCheck.check(provider: provider, key: key, baseURL: base, allowCleartext: cleartext,
                                                send: Self.send)

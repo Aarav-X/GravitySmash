@@ -11,9 +11,26 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", CustomProvider.keyAccount])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
+    }
+
+    @Test func customProviderUsesTheCompatibleKeyAndEnvironment() {
+        #expect(BrainLaunch.spec(provider: CustomProvider.name, model: "my/model") == "openai-compatible:my/model")
+        #expect(BrainLaunch.provider(named: CustomProvider.name).keyAccount == CustomProvider.keyAccount)
+        #expect(BrainLaunch.brainKeyAccounts(provider: CustomProvider.name, liveProvider: "gemini-live:x")
+            == [CustomProvider.keyAccount, "GEMINI_API_KEY", "OPENAI_API_KEY"])
+        let env = BrainLaunch.childEnvironment(base: [:], keys: [CustomProvider.keyAccount: "k"],
+                                               environment: CustomProvider.environment(baseURL: " https://gw.example/v1/ "))
+        #expect(env[CustomProvider.baseURLEnvironment] == "https://gw.example/v1")
+        #expect(env[CustomProvider.keyAccount] == "k")
+        #expect(CustomProvider.normalizedBaseURL("https://gw.example/v1///") == "https://gw.example/v1")
+        #expect(CustomProvider.issue(baseURL: "https://gw.example/v1", model: "m") == nil)
+        #expect(CustomProvider.issue(baseURL: "", model: "m") != nil)
+        #expect(CustomProvider.issue(baseURL: "https://gw.example/v1", model: " ") != nil)
+        #expect(CustomProvider.issue(baseURL: "http://gw.example/v1", model: "m") != nil)
+        #expect(CustomProvider.issue(baseURL: "http://127.0.0.1:8000/v1", model: "m") == nil)
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {

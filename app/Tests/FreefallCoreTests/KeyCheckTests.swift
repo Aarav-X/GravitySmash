@@ -9,7 +9,8 @@ import Testing
 @Suite struct KeyCheckTests {
     @Test func everyKeyProviderHasAFreeCheckWithTheKeyInAHeader() throws {
         for p in BrainLaunch.providers where p.keyAccount != nil {
-            let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
+            let base = p.name == CustomProvider.name ? "https://gw.example/v1" : nil
+            let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n", baseURL: base), "\(p.name) has no check")
             #expect(r.httpMethod == "GET")
             #expect(r.url?.scheme == "https")
             #expect(r.httpBody == nil)  // no prompt, no screenshot
@@ -19,6 +20,20 @@ import Testing
         }
         #expect(KeyCheck.request(provider: "Local", key: "x") == nil)
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
+    }
+
+    @Test func customProviderChecksTheEnteredBaseURLAndAllowsANoKeyServer() async {
+        var sent: [URLRequest] = []
+        let valid = await KeyCheck.check(provider: CustomProvider.name, key: "k",
+                                         baseURL: "https://gw.example/v1/") { r in sent.append(r); return 200 }
+        #expect(valid == .valid)
+        #expect(sent.last?.url?.absoluteString == "https://gw.example/v1/models")
+        #expect(sent.last?.value(forHTTPHeaderField: "Authorization") == "Bearer k")
+        let missing = await KeyCheck.check(provider: CustomProvider.name, key: "k", baseURL: "") { _ in 200 }
+        #expect(missing == .notVerified)
+        #expect(KeyCheck.vendor(provider: CustomProvider.name) == CustomProvider.vendor)
+        #expect(KeyCheck.request(provider: CustomProvider.name, key: "k",
+                                 baseURL: CustomProvider.defaultBaseURL) != nil)
     }
 
     @Test func verdicts() async {
