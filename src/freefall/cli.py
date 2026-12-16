@@ -1094,6 +1094,14 @@ def cmd_run(args) -> int:
 
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
+    # An empty path (a variable that expanded to nothing) is Path("."): it
+    # would replay whatever log sits in the current folder. Refuse it.
+    if args.run is not None and not args.run.strip():
+        print(
+            "replay: the run path is empty; give a log file or folder, or leave it out for the configured runs_dir",
+            file=sys.stderr,
+        )
+        return 2
     # Explicit logs remain readable even when the current config is broken.
     if args.run is None:
         args.run = load_config().runs_dir

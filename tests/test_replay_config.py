@@ -45,6 +45,32 @@ def test_explicit_replay_does_not_need_working_config(history, path, monkeypatch
     assert "fake:runs" in capsys.readouterr().out
 
 
+def log_in_current_folder(history):
+    record = {"type": "session", "provider": "fake:cwd"}
+    (history.parent / "here.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", ["", " ", "\t"])
+def test_an_empty_path_is_refused_not_read_as_the_current_folder(history, path, monkeypatch, capsys):
+    # The current folder holds a log of its own; an empty argument (a variable
+    # that expanded to nothing) must not replay it or any configured one.
+    log_in_current_folder(history)
+    history.write_text("invalid = [", encoding="utf-8")
+    monkeypatch.setenv("FREEFALL_RUNS_DIR", "env logs")
+    assert main(["replay", path]) == 2
+    output = capsys.readouterr()
+    assert "run path is empty" in output.err and "fake:" not in output.out
+    assert "replay " not in output.out
+
+
+@pytest.mark.parametrize(("path", "seen"), [(".", "fake:cwd"), ("user logs", "fake:user logs")])
+def test_an_explicit_dot_or_a_folder_with_spaces_still_replays(history, path, seen, capsys):
+    log_in_current_folder(history)
+    history.write_text("invalid = [", encoding="utf-8")
+    assert main(["replay", path]) == 0
+    assert seen in capsys.readouterr().out
+
+
 def test_missing_configured_history_does_not_fall_back_to_another_run(history, monkeypatch, capsys):
     monkeypatch.setenv("FREEFALL_RUNS_DIR", "missing logs")
     assert main(["replay"]) == 1
