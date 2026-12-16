@@ -86,9 +86,28 @@ enum TalkTest {
             let seconds = Double(arg("--seconds") ?? "2.5") ?? 2.5
             state.startListening()
             p("startListening -> listening=\(state.listening)")
+            // Keep a copy of exactly what the app sends to the brain.
+            var recorded = Data()
+            let original = state.mic.onChunk
+            state.mic.onChunk = { c in original?(c); recorded.append(c) }
             pump(seconds)
             state.stopListening()
             p("stopListening -> listening=\(state.listening)")
+            let bytes = [UInt8](recorded)
+            var peak = 0
+            var sum = 0.0
+            for i in stride(from: 0, to: max(bytes.count - 1, 0), by: 2) {
+                let v = Int(Int16(bitPattern: UInt16(bytes[i]) | (UInt16(bytes[i + 1]) << 8)))
+                let a = abs(v)
+                if a > peak { peak = a }
+                sum += Double(a) * Double(a)
+            }
+            let frames = bytes.count / 2
+            p("recorded \(bytes.count) bytes (\(String(format: "%.2f", Double(frames) / 24_000)) s), peak=\(peak), rms=\(Int(frames > 0 ? (sum / Double(frames)).squareRoot() : 0))")
+            if let path = arg("--record") {
+                try? wav(recorded).write(to: URL(fileURLWithPath: path))
+                p("saved \(path)")
+            }
         }
 
         if let text = arg("--text") {
@@ -128,5 +147,15 @@ enum TalkTest {
             i = start + size + (size % 2)
         }
         return nil
+    }
+    /// 24 kHz mono 16-bit WAV around raw PCM.
+    static func wav(_ pcm: Data, rate: Int = 24_000, channels: Int = 1) -> Data {
+        var d = Data()
+        func u32(_ v: Int) { var x = UInt32(v).littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func u16(_ v: Int) { var x = UInt16(v).littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        d.append("RIFF".data(using: .ascii)!); u32(36 + pcm.count); d.append("WAVEfmt ".data(using: .ascii)!)
+        u32(16); u16(1); u16(channels); u32(rate); u32(rate * channels * 2); u16(channels * 2); u16(16)
+        d.append("data".data(using: .ascii)!); u32(pcm.count); d.append(pcm)
+        return d
     }
 }

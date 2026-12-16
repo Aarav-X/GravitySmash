@@ -148,12 +148,22 @@ public final class MicStreamer {
         let input = engine.inputNode
         if var id = deviceID, let unit = input.audioUnit {
             // A device that vanished since Settings listed it: keep the default.
-            _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                     &id, UInt32(MemoryLayout<UInt32>.size))
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &id, UInt32(MemoryLayout<UInt32>.size))
+            if status != noErr { deviceID = nil }
         }
+        // The format read right after switching devices can be stale, and a tap
+        // whose format does not match the node raises an uncaught Objective-C
+        // exception (the app dies). Prepare first, and let the node's own
+        // format be the tap's: `handle` builds the converter from the buffer.
+        engine.prepare()
         let fmt = input.outputFormat(forBus: 0)
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        guard fmt.channelCount > 0, fmt.sampleRate > 0 else {
+            throw NSError(domain: "ai.freefall.mic", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "No microphone is available."])
+        }
+        converter = nil
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
         do {
             try engine.start()
         } catch {
@@ -176,8 +186,36 @@ public final class MicStreamer {
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
         if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        guard let converted = converter?.convert(buf), !converted.isEmpty else { return }
+        let samples = Self.boost(converted, gain: &gain)
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+
+    /// Running gain applied to the microphone signal.
+    var gain: Float = 1
+
+    /// Speech far from the microphone, or a quiet input device, arrives so low
+    /// that the speech model reads noise instead of words. Bring it up towards
+    /// `targetPeak` (never by more than `maxGain`), and leave silence alone so
+    /// the noise floor is not amplified into words.
+    public static let targetPeak: Float = 9_000
+    public static let maxGain: Float = 10
+    public static let noiseFloor: Int16 = 200
+
+    public static func boost(_ samples: [Int16], gain: inout Float) -> [Int16] {
+        var peak: Int16 = 0
+        for s in samples where abs(s) > peak { peak = abs(s) }
+        if peak > noiseFloor {
+            let want = min(maxGain, targetPeak / Float(peak))
+            gain = gain * 0.8 + want * 0.2
+        } else {
+            gain = max(1, gain * 0.9)
+        }
+        guard gain > 1.01 else { return samples }
+        return samples.map { s in
+            let v = Float(s) * gain
+            return Int16(max(-32767, min(32767, v)))
+        }
     }
 }
