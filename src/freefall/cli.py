@@ -127,8 +127,9 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
         import sounddevice
     except ImportError:
         rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
-    except (OSError, RuntimeError):
-        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
+    except Exception:
+        # PortAudioError can be raised before the import binds sounddevice.
+        rows.append(("Microphone", "unavailable", "--voice could not initialize PortAudio"))
     else:
         try:
             # Query the same format as mic_chunks without starting a recording.

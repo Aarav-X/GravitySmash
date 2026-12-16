@@ -65,6 +65,20 @@ def test_doctor_summary_accounts_for_optional_mic(monkeypatch, capsys, error, su
     stream.assert_not_called()
 
 
+def test_portaudio_initialization_failure_at_import_keeps_doctor_running(tmp_path, monkeypatch):
+    # sounddevice initializes PortAudio at import time and defines its own exception.
+    (tmp_path / "sounddevice.py").write_text(
+        "class PortAudioError(Exception): pass\nraise PortAudioError('private device details')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "sounddevice", raising=False)
+
+    _, status, hint = microphone()
+    assert status == "unavailable"
+    assert "PortAudio" in hint and "private device details" not in hint
+
+
 def test_missing_voice_extra_has_install_instructions(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", None)
     _, status, hint = microphone()
