@@ -167,7 +167,7 @@ def test_setup_offers_the_sign_in_first(tmp_path):
     code, text, logins = _setup([""], environ=env)
     assert code == winkeys.EXIT_SAVED and logins == [1]
     assert re.search(r"^  1  Sign in with your Claude Console account", text, re.M)
-    assert "not pay for it" in text and "claude.ai" in text
+    assert "Settings > Billing" in text and "no\ncard or auto-reload" in text
     assert winkeys.preferred(env) == "anthropic" and winkeys.saved(env) == {}
 
 
@@ -191,3 +191,30 @@ def test_the_msi_bundles_a_pinned_ant():
     assert block.index("Get-FileHash") < block.index("throw") < block.index("Expand-Archive")
     # Not on PATH (bin\): Apache Ant is also `ant`.
     assert '$AntDir = Join-Path $Stage "brain\\ant"' in BUILD
+
+
+def test_credits_used_up_and_an_expired_sign_in_are_said_plainly(monkeypatch):
+    from freefall.providers.anthropic import CREDITS_USED_UP, SIGN_IN_EXPIRED
+
+    def answer(status, message):
+        def handler(request):
+            return httpx.Response(status, json={"type": "error", "error": {"type": "x", "message": message}})
+
+        return handler
+
+    monkeypatch.setattr(claude_signin, "access_token", lambda **_: TOKEN)
+    for status, message, want in (
+        (400, "Your credit balance is too low to access the Anthropic API.", CREDITS_USED_UP),
+        (401, "invalid bearer token", SIGN_IN_EXPIRED),
+    ):
+        c = httpx.AsyncClient(transport=httpx.MockTransport(answer(status, message)))
+        monkeypatch.setattr(_http, "client", lambda base_url="", c=c: c)
+        with pytest.raises(ProviderError) as caught:
+            _stream(get_provider("anthropic:claude-haiku-5-5", Config()))
+        assert str(caught.value) == want
+    # With an API key, a 401 is about that key: left as it is.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api-key")
+    c = httpx.AsyncClient(transport=httpx.MockTransport(answer(401, "invalid x-api-key")))
+    monkeypatch.setattr(_http, "client", lambda base_url="": c)
+    with pytest.raises(ProviderError, match="HTTP 401"):
+        _stream(get_provider("anthropic:claude-haiku-5-5", Config()))

@@ -203,9 +203,10 @@ def _sign_in(write, environ, login, signed_in) -> int | None:
     write("")
     write("A browser tab opens. Sign in to your Claude Console account (or create one),")
     write("pick the organization to bill and approve. Nothing to copy or paste.")
-    write("Use is billed per request to that Console organization: a claude.ai Pro or Max")
-    write("plan does not pay for it (Max, Ultra and Team include API credits you can claim")
-    write("on claude.ai under Settings > Billing).")
+    write("Use is paid from that Console organization's API credits, not by your claude.ai")
+    write("chat plan. Max, Ultra and Team plans include monthly API credits: claim them on")
+    write("claude.ai under Settings > Billing, for the organization you pick here. With no")
+    write("card or auto-reload in the Console, Freefall simply stops when they run out.")
     write("")
     code = login()
     if code == 0 and signed_in():
