@@ -1,4 +1,5 @@
-# Freefall's own static rules for the brain (src/freefall), run by `make ci-rules`.
+# Freefall's own static rules for the brain (src/freefall) and the clients
+# (clients/, app/Sources), run by the `semgrep` job of ci.yml.
 # Each rule guards one promise from CONTRIBUTING.md or SECURITY.md that no
 # general linter knows about. A finding is a question for the review, not a
 # verdict: if the new code is right, add its module to the rule's list here,
@@ -6,7 +7,7 @@
 #
 # Every `exclude` below is a module that did this on main when the rule was
 # written (9f629e4), listed one by one. On that commit the rules report nothing.
-# Tests: tests/semgrep/freefall.py (`make ci-rules` runs `semgrep --test` first).
+# Tests: tests/semgrep/freefall.py, .rs and .swift (the job runs `semgrep --test` first).
 rules:
   # 1a. OS input comes from act/ only.
   - id: freefall-os-input-outside-act
@@ -317,3 +318,239 @@ rules:
       - pattern: asyncio.create_subprocess_shell(...)
       - pattern: os.system(...)
       - pattern: os.popen(...)
+
+  # ------------------------------------------------------------------
+  # The clients (clients/ in Rust, app/ in Swift) have their own executors:
+  # the brain decides, the client posts the input. The same three promises,
+  # one rule per language. Semgrep's Swift parser is experimental: it reads
+  # every file under app/Sources (two statements with `nonisolated(unsafe)`
+  # are skipped), but not the Swift Testing macros, so the Swift rules look
+  # at app/Sources only.
+
+  # 6a. Rust clients: input is posted by the input backends only.
+  - id: freefall-client-os-input
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This posts input to the OS (or acts on a UI element) from outside the
+      client's input backends. On Windows that is win/input.rs (SendInput,
+      PostMessageW) and win/ax.rs (UI Automation); on Linux x11.rs (XTest),
+      portal_dbus.rs (RemoteDesktop portal) and atspi_dbus.rs (AT-SPI). They
+      are reached through core's Input and Ax traits, after the runner's stop
+      check and with the event tag that tells the agent's input from the
+      user's. Add an event to the plan and let the backend post it.
+    paths:
+      include:
+        - clients/
+      exclude:
+        - clients/windows/src/win/input.rs    # SendInput, PostMessageW
+        - clients/windows/src/win/ax.rs       # UI Automation patterns
+        - clients/linux/src/x11.rs            # XTest
+        - clients/linux/src/portal_dbus.rs    # RemoteDesktop portal
+        - clients/linux/src/atspi_dbus.rs     # AT-SPI actions
+        - clients/*/tests/                    # end-to-end tests play the user (Esc twice)
+    pattern-either:
+      - pattern: SendInput(...)
+      - pattern: PostMessageW(...)
+      - pattern: PostMessageA(...)
+      - pattern: SendMessageW(...)
+      - pattern: SendMessageA(...)
+      - pattern: SendMessageTimeoutW(...)
+      - pattern: SendNotifyMessageW(...)
+      - pattern: keybd_event(...)
+      - pattern: mouse_event(...)
+      - pattern: SetCursorPos(...)
+      - pattern: $X.xtest_fake_input(...)
+      - pattern: $X.warp_pointer(...)
+      # UI Automation patterns, as method calls (`UiaAct::SetValue(..)` is a plan, not an act).
+      - pattern-regex: (?m)([\w)?]|^\s*)\.(Invoke|Toggle|Select|Expand|Collapse|SetValue|DoDefaultAction|SetFocus)\(
+      # D-Bus methods that post input, by name: the RemoteDesktop portal and AT-SPI.
+      - pattern-regex: '"(Notify(Pointer|Keyboard|Touch)\w*|DoAction|InsertText|SetTextContents)"'
+      # Crates that post input.
+      - pattern-regex: \b(enigo|uinput|evdev|rdev|autopilot|inputbot|mouse_rs)::\w
+
+  # 6b. Rust clients: one connection, to the brain.
+  - id: freefall-client-network
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A new socket in a client. The clients hold the screen and the
+      keyboard, and talk to one place: the brain, over the WebSocket in
+      core/src/transport.rs (windows/src/brain.rs only asks whether the
+      loopback port answers). No telemetry, no update check, no second
+      endpoint from a client (CONTRIBUTING.md, rule 4). If this one is
+      needed, say where it connects in the pull request and add the module
+      to this rule's list in .semgrep/freefall.yml.
+    paths:
+      include:
+        - clients/
+      exclude:
+        - clients/core/src/transport.rs   # the WebSocket to the brain
+        - clients/windows/src/brain.rs    # is the brain's loopback port open
+        - clients/*/tests/                # loopback fakes
+    pattern-either:
+      - pattern: TcpStream::$F(...)
+      - pattern: TcpListener::$F(...)
+      - pattern: UdpSocket::$F(...)
+      - pattern: UnixStream::$F(...)
+      - pattern: UnixListener::$F(...)
+      - pattern: UnixDatagram::$F(...)
+      - pattern: std::net::$T::$F(...)
+      - pattern: std::os::unix::net::$T::$F(...)
+      - pattern: tungstenite::connect(...)
+      - pattern: tungstenite::client::$F(...)
+      - pattern: tungstenite::accept(...)
+      # HTTP and socket crates the workspace does not have.
+      - pattern-regex: \b(reqwest|ureq|hyper|isahc|attohttpc|surf|curl|socket2|tokio::net|async_std::net|native_tls|rustls)::\w
+
+  # 6c. Rust clients: no new processes.
+  - id: freefall-client-process
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A client starts a process here. Only windows/src/brain.rs does (the
+      brain itself, a fixed argv). The clients take lines from the brain,
+      which takes text from the screen and from models, so nothing in a
+      client may turn text into a program to run. If this one is needed,
+      use a fixed argv and add the module to this rule's list in
+      .semgrep/freefall.yml in the same pull request.
+    paths:
+      include:
+        - clients/
+      exclude:
+        - clients/windows/src/brain.rs   # starts the brain (python -m freefall), fixed argv
+        - clients/*/tests/               # start the brain and the fixture app
+    patterns:
+      - pattern-either:
+          - pattern: Command::new($PROGRAM)  # one argument: std's, not the protocol's Command
+          - pattern: std::process::Command::new(...)
+          - pattern: process::Command::new(...)
+          - pattern: CreateProcessW(...)
+          - pattern: CreateProcessA(...)
+          - pattern: CreateProcessAsUserW(...)
+          - pattern: ShellExecuteW(...)
+          - pattern: ShellExecuteA(...)
+          - pattern: ShellExecuteExW(...)
+          - pattern: WinExec(...)
+          - pattern: libc::fork(...)
+          - pattern: libc::system(...)
+          - pattern: libc::popen(...)
+          - pattern: libc::posix_spawn(...)
+          - pattern: libc::posix_spawnp(...)
+          - pattern: libc::execv(...)
+          - pattern: libc::execve(...)
+          - pattern: libc::execvp(...)
+      # A unit test may start a child to have a process id to look at (win/probe.rs).
+      - pattern-not-inside: |
+          mod tests { ... }
+
+  # 7a. Swift app: input is posted by EventPoster and AX only.
+  - id: freefall-app-os-input
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      This posts an event to the OS or acts on an accessibility element from
+      outside FreefallClient/EventPoster.swift and FreefallClient/AX.swift.
+      Executor.swift runs a command through those two, so dry run and guide
+      record instead of posting, the stop check comes first and every posted
+      event carries the tag that tells the agent's input from the user's.
+      Add the event to the plan (FreefallCore/EventPlan.swift) and let the
+      executor post it.
+    paths:
+      include:
+        - app/Sources/
+      exclude:
+        - app/Sources/FreefallClient/EventPoster.swift  # CGEvent post, postToPid
+        - app/Sources/FreefallClient/AX.swift           # AX press and set value
+    patterns:
+      - pattern-either:
+          - pattern: "$E.post(tap: $TAP)"
+          - pattern: $E.postToPid($PID)
+          - pattern: "$E.tapPostEvent(...)"
+          - pattern: CGEventPost(...)
+          - pattern: CGEventPostToPid(...)
+          - pattern: CGWarpMouseCursorPosition(...)
+          - pattern: CGDisplayMoveCursorToPoint(...)
+          - pattern: IOHIDPostEvent(...)
+          - pattern: AXUIElementPerformAction(...)
+          - pattern: AXUIElementSetAttributeValue(...)
+      # Not input: asks a browser to build its accessibility tree (SecureFieldMask.swift).
+      - pattern-not: AXUIElementSetAttributeValue($APP, manualAccessibility, ...)
+
+  # 7b. Swift app: network from a short list of files.
+  - id: freefall-app-network
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      A network client in a file of the app that had none. The app holds
+      the screen, the microphone and the keys, so every file that can open a
+      connection is on a list (the excludes of this rule in
+      .semgrep/freefall.yml): the WebSocket to the brain, speech, the key
+      check and loopback port checks. No telemetry or analytics, ever
+      (CONTRIBUTING.md, rule 4). If this one is needed, say where it
+      connects in the pull request and add the file to that list.
+    paths:
+      include:
+        - app/Sources/
+      exclude:
+        - app/Sources/FreefallClient/BrainConnection.swift  # the WebSocket to the brain
+        - app/Sources/FreefallClient/BrainProcess.swift     # is the brain's loopback port taken
+        - app/Sources/FreefallClient/Speech.swift           # text-to-speech endpoint
+        - app/Sources/FreefallCore/KeyCheck.swift           # builds the key check request
+        - app/Sources/FreefallApp/OnboardingAgentStep.swift # sends the key check
+        - app/Sources/FreefallApp/SelfTest.swift            # a free loopback port for the self test
+    pattern-either:
+      - pattern: URLSession(...)
+      - pattern: URLSession.shared
+      - pattern: URLRequest(...)
+      - pattern: NSURLConnection(...)
+      - pattern: NWConnection(...)
+      - pattern: NWListener(...)
+      - pattern: NWBrowser(...)
+      - pattern: socket(...)
+      - pattern: CFSocketCreate(...)
+      - pattern: CFStreamCreatePairWithSocketToHost(...)
+      - pattern: WKWebView(...)
+
+  # 7c. Swift app: processes start from a short list of files.
+  - id: freefall-app-process
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      A new place in the app that starts a process, opens an app or runs a
+      script. Every file that does is on a list (the excludes of this rule
+      in .semgrep/freefall.yml). Use a fixed executable and argv, never text
+      from the brain, a model or the screen, and add the file to that list
+      in the same pull request.
+    paths:
+      include:
+        - app/Sources/
+      exclude:
+        - app/Sources/FreefallClient/BrainProcess.swift    # starts the brain
+        - app/Sources/FreefallClient/Executor.swift        # `open`: NSWorkspace.openApplication, after the gate
+        - app/Sources/FreefallCore/AgentAccounts.swift     # the user's agent CLIs: login state
+        - app/Sources/FreefallCore/UpdateCheck.swift       # codesign, spctl
+        - app/Sources/FreefallCore/UpdateInstall.swift     # hdiutil, ditto, codesign
+        - app/Sources/FreefallApp/ChatGPTPlanOption.swift  # codex login status
+        - app/Sources/FreefallApp/SpeechModel.swift        # brain CLI: speech model state
+        - app/Sources/FreefallApp/UpdateController.swift   # relaunch after an update; release notes
+        - app/Sources/FreefallApp/AppState.swift           # opens System Settings panes
+    pattern-either:
+      - pattern: Process()
+      - pattern: Process.run(...)
+      - pattern: NSTask()
+      - pattern: posix_spawn(...)
+      - pattern: posix_spawnp(...)
+      - pattern: system(...)
+      - pattern: popen(...)
+      - pattern: execv(...)
+      - pattern: execve(...)
+      - pattern: execvp(...)
+      - pattern: fork()
+      - pattern: NSAppleScript(...)
+      - pattern: NSUserScriptTask(...)
+      - pattern: NSUserAppleScriptTask(...)
+      - pattern: OSAScript(...)
+      - pattern: NSWorkspace.shared.open(...)
+      - pattern: $W.openApplication(...)
+      - pattern: $W.launchApplication(...)

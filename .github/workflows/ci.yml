@@ -263,12 +263,14 @@ jobs:
       - name: No machine paths or personal emails in the tree
         run: make ci-leaks
 
-  # Freefall's own static rules for the brain (.semgrep/freefall.yml): input
+  # Freefall's own static rules (.semgrep/freefall.yml). In the brain: input
   # that skips the safety gate, keys in logs, new network clients, unfenced
-  # prompt hints, new processes. The pull request's code is read, never run.
-  # Semgrep comes from its own image, pinned by digest, so its dependencies
-  # stay out of the tools lock (dependabot does not bump this pin). CI only,
-  # so no make target; CONTRIBUTING.md has the same commands for a laptop.
+  # prompt hints, new processes. In the Rust and Swift clients: input posted
+  # outside the input backends, new sockets, new processes. The pull request's
+  # code is read, never run. Semgrep comes from its own image, pinned by
+  # digest, so its dependencies stay out of the tools lock (dependabot does
+  # not bump this pin). CI only, so no make target; CONTRIBUTING.md has the
+  # same commands for a laptop.
   semgrep:
     name: semgrep
     runs-on: ubuntu-latest
@@ -280,15 +282,29 @@ jobs:
         with:
           persist-credentials: false
       - name: The rules pass their own tests
-        run: >-
-          semgrep --test --metrics=off --disable-version-check
-          --config .semgrep/freefall.yml tests/semgrep/freefall.py
-      - name: No finding in the brain
         run: |
-          semgrep scan --metrics=off --disable-version-check --error \
+          for cases in tests/semgrep/freefall.py tests/semgrep/freefall.rs tests/semgrep/freefall.swift; do
+            semgrep --test --metrics=off --disable-version-check --config .semgrep/freefall.yml "$cases"
+          done
+      - name: No finding in the brain or the clients
+        run: |
+          semgrep scan --metrics=off --disable-version-check --error --timeout 60 \
             --config .semgrep/freefall.yml --json-output=semgrep.json .
-          # A scan that looked at nothing also has no findings: count the files.
-          python3 -c 'import json, sys; n = len(json.load(open("semgrep.json"))["paths"]["scanned"]); print(n, "files scanned"); sys.exit(n < 50)'
+          # A scan that looked at nothing, or gave up on a file, also has no
+          # findings: count the files of each language and the errors. Swift
+          # statements Semgrep cannot read yet (PartialParsing) are printed.
+          python3 - <<'PY'
+          import collections, json, sys
+
+          out = json.load(open("semgrep.json"))
+          files = collections.Counter(path.rsplit(".", 1)[-1] for path in out["paths"]["scanned"])
+          partial = [e["path"] for e in out["errors"] if "PartialParsing" in str(e["type"])]
+          failed = [e for e in out["errors"] if "PartialParsing" not in str(e["type"])]
+          print(dict(files), "files scanned; read in part:", sorted(partial) or "none")
+          for e in failed:
+              print("error:", e.get("type"), e.get("rule_id"), e.get("path"))
+          sys.exit(bool(failed) or min(files[kind] for kind in ("py", "rs", "swift")) < 50)
+          PY
 
   dependency-review:
     name: dependency-review

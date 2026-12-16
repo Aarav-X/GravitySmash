@@ -1,5 +1,5 @@
 # ruff: noqa
-"""Cases for .semgrep/freefall.yml, read by `semgrep --test` (make ci-rules).
+"""Cases for .semgrep/freefall.yml, read by `semgrep --test` (the semgrep job of ci.yml).
 
 Never imported and never run. The comment above each line names the rule that
 must report it (ruleid) or must leave it alone (ok). Not a pytest file.

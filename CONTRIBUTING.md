@@ -56,12 +56,14 @@ timeout on every job, no `continue-on-error`. A test that cannot pass on
 Windows yet is skipped by name in `tests/conftest.py` with its reason and
 issue, never the whole job.
 
-CI also runs Freefall's own Semgrep rules for the brain (`.semgrep/freefall.yml`,
-job `semgrep`): input that skips the safety gate, keys in a log, a network
-client or a new process in a module that had none, a prompt hint without a
-fence. A finding is a question for the review: if the new code is right, add
-its module to the rule's list in the same pull request. To run them before
-you push (Docker, no network needed):
+CI also runs Freefall's own Semgrep rules (`.semgrep/freefall.yml`, job
+`semgrep`). In the brain: input that skips the safety gate, keys in a log, a
+network client or a new process in a module that had none, a prompt hint
+without a fence. In the Rust clients and the Swift app: input posted from
+outside the input backends, a new socket, a new process. A finding is a
+question for the review: if the new code is right, add its module to the
+rule's list in the same pull request. To run them before you push (Docker, no
+network needed):
 
 ```bash
 docker run --rm --network none -v "$PWD:/src" -w /src \
