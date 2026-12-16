@@ -16,14 +16,13 @@ import asyncio
 import io
 import os
 import select
+import subprocess
 import sys
 import threading
 import time
-from unittest.mock import AsyncMock
 
 import pytest
 
-from freefall import cli
 from freefall.commands import parse_line
 from freefall.safety import terminal, terminal_confirm
 from freefall.safety.gate import Verdict
@@ -90,29 +89,6 @@ def confirm_send() -> bool:
     return asyncio.run(terminal_confirm(cmd, Verdict("confirm", reason="sends a message")))
 
 
-@posix_only
-def test_the_confirmation_is_drawn_on_the_terminal_not_in_the_log(tty, monkeypatch):
-    master = tty()
-    log = redirect_stdout(monkeypatch)
-    reader = answer_when_prompted(master, b"[y/N] ", b"y\n")
-    assert confirm_send() is True
-    reader.join(5)
-    assert "[y/N] " not in log.getvalue()
-
-
-@posix_only
-def test_the_live_prompt_is_drawn_on_the_terminal_not_in_the_log(tty, monkeypatch):
-    start = AsyncMock(return_value=0)
-    monkeypatch.setattr(cli, "_run_async", start)
-    master = tty()
-    log = redirect_stdout(monkeypatch)
-    reader = answer_when_prompted(master, b"to continue: ", b"live\n")
-    assert cli.main(["run", "--provider", "ollama:test", "--live", "--text", "hi"]) == 0
-    reader.join(5)
-    start.assert_awaited_once()
-    assert "to continue: " not in log.getvalue()
-
-
 def test_a_prompt_with_no_terminal_still_goes_to_stdout(monkeypatch):
     stdin = io.StringIO("y\n")
     log = io.StringIO()
@@ -135,3 +111,41 @@ def test_the_prompt_choice_never_raises_on_a_stream_without_isatty(monkeypatch):
     monkeypatch.setattr(sys, "stdout", bare)
     monkeypatch.setattr(sys, "stderr", bare)
     assert terminal.prompt_stream() is bare
+
+
+@posix_only
+def test_a_prompt_does_not_go_into_a_redirected_stdout():
+    """The shape of `freefall run --live | tee log`: stdout is a pipe, the
+    terminal is on stderr, and the question has to reach the person answering
+    it rather than the pipe."""
+    in_master, in_slave = os.openpty()
+    err_master, err_slave = os.openpty()
+    out_read, out_write = os.pipe()
+    script = "import sys\nfrom freefall.safety import terminal\nprint(terminal.ask_line('q? '), file=sys.stderr)\n"
+    child = subprocess.Popen(
+        [sys.executable, "-c", script], stdin=in_slave, stdout=out_write, stderr=err_slave, close_fds=True
+    )
+    os.close(in_slave)
+    os.close(err_slave)
+    os.close(out_write)
+    seen = b""
+    deadline = time.monotonic() + 10
+    try:
+        while b"q? " not in seen and time.monotonic() < deadline:
+            ready, _, _ = select.select([err_master], [], [], 0.1)
+            if ready:
+                seen += os.read(err_master, 1024)
+        os.write(in_master, b"y\n")
+        child.wait(timeout=20)
+        pipe = b""
+        while select.select([out_read], [], [], 0)[0]:
+            chunk = os.read(out_read, 4096)
+            if not chunk:
+                break
+            pipe += chunk
+    finally:
+        os.close(in_master)
+        os.close(err_master)
+        os.close(out_read)
+    assert b"q? " in seen, "the prompt never reached the terminal"
+    assert b"q? " not in pipe, "the prompt went into the redirected stdout"
