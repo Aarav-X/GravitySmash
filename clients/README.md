@@ -35,6 +35,27 @@ Modes: dry-run (the default), background, guide (explain, point and draw;
 the client refuses every acting command itself) and drive (needs the app's
 consent flow, so the headless binaries refuse it).
 
+## Linux desktop app (preview, X11)
+
+`app-linux/` is a GTK 3 app with the Mac app's panel, tray icon, buddy,
+confirmation pill, Settings, History and onboarding. It starts the brain and
+`freefall-linux ui`, which speaks one JSON message per line. From a checkout on
+Debian or Ubuntu:
+
+```
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-secret-1 gir1.2-ayatanaappindicator3-0.1 python3-xlib pulseaudio-utils
+make venv
+uv pip install --python .venv/bin/python -e ".[local-stt]"   # push to talk, on this computer
+cargo build --release --manifest-path clients/Cargo.toml -p freefall-linux
+app-linux/freefall_gtk.py
+```
+
+It starts in dry-run. Drive has to be allowed in Settings first. A question that
+gets no answer is cancelled, and only a click on Now approves it. Windows of
+class `ai.freefall.*` are taken out of the screenshots. Not there yet: Wayland,
+Live mode, v2 drawings, AppImage packaging. `app-linux/selfcheck.py` checks the
+parts that need no screen.
+
 ## Linux client
 
 ```

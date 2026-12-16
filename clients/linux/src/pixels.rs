@@ -103,7 +103,39 @@ pub struct Canvas {
     pub rgb: Vec<u8>,
 }
 
+/// The common part of two `[x, y, w, h]` rectangles, if any.
+pub fn overlap(a: [i64; 4], b: [i64; 4]) -> Option<[i64; 4]> {
+    let (x, y) = (a[0].max(b[0]), a[1].max(b[1]));
+    let (w, h) = ((a[0] + a[2]).min(b[0] + b[2]) - x, (a[1] + a[3]).min(b[1] + b[3]) - y);
+    (w > 0 && h > 0).then_some([x, y, w, h])
+}
+
 impl Canvas {
+    pub fn blacken(&mut self, r: [i64; 4]) {
+        for y in r[1]..r[1] + r[3] {
+            let d = (y as usize * self.width as usize + r[0] as usize) * 3;
+            self.rgb[d..d + r[2] as usize * 3].fill(0);
+        }
+    }
+
+    /// Draw 32-bit little-endian BGRA pixels (premultiplied when `alpha`) over
+    /// `r`, which must lie inside the canvas. Other pixel layouts are ignored.
+    pub fn blend_bgra(&mut self, src: &[u8], r: [i64; 4], alpha: bool) {
+        let (w, h) = (r[2] as usize, r[3] as usize);
+        if src.len() != w * h * 4 {
+            return;
+        }
+        for (row, line) in src.chunks_exact(w * 4).enumerate() {
+            let d = ((r[1] as usize + row) * self.width as usize + r[0] as usize) * 3;
+            for (out, p) in self.rgb[d..d + w * 3].chunks_exact_mut(3).zip(line.chunks_exact(4)) {
+                let rest = if alpha { 255 - p[3] as u32 } else { 0 };
+                for (o, s) in out.iter_mut().zip([p[2], p[1], p[0]]) {
+                    *o = (s as u32 + (*o as u32 * rest + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
     pub fn black(width: u32, height: u32) -> Canvas {
         Canvas {
             width,
@@ -278,6 +310,19 @@ mod tests {
         assert_eq!(lit, vec![5, 6, 9, 10]);
         assert_eq!(c.paste(&white, 3, 3, 10, 10, [0, 0, 4, 4]), 0, "outside the canvas");
         assert_eq!(c.paste(&white[..5], 3, 3, 0, 0, [0, 0, 4, 4]), 0, "short source");
+    }
+
+    #[test]
+    fn blends_premultiplied_pixels_over_a_hole() {
+        let mut c = Canvas::black(3, 1);
+        c.rgb.fill(200);
+        c.blacken([1, 0, 2, 1]);
+        c.blend_bgra(&[0, 0, 255, 0, 10, 20, 30, 0], [1, 0, 2, 1], false);
+        assert_eq!(c.rgb, [200, 200, 200, 255, 0, 0, 30, 20, 10]);
+        c.blend_bgra(&[0, 0, 100, 128], [0, 0, 1, 1], true);
+        assert_eq!(c.rgb[..3], [200, 100, 100]);
+        assert_eq!(overlap([0, 0, 4, 4], [2, 3, 9, 9]), Some([2, 3, 2, 1]));
+        assert_eq!(overlap([0, 0, 4, 4], [4, 0, 1, 1]), None);
     }
 
     #[test]

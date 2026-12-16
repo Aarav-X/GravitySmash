@@ -31,6 +31,17 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Only for an app that started the brain with an owner token.
+    pub owner: Option<OwnerProof>,
+}
+
+/// The app makes the proofs (HMAC), so the token itself never reaches the client.
+#[derive(Debug, Clone)]
+pub struct OwnerProof {
+    pub nonce: String,
+    pub app: String,
+    /// What the brain must answer in session.created.
+    pub brain: String,
 }
 
 impl ClientConfig {
@@ -42,12 +53,20 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            owner: None,
         }
     }
 }
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+
+/// Opens an installed app by name (`open "Firefox"`).
+pub type Opener = Box<dyn FnMut(&str) -> Result<(), String>>;
+
+/// Told about each command before it runs, with the frame it refers to and, for an
+/// element line, the element's `[x, y, w, h]` in that frame. May wait (the buddy's flight).
+pub type Before = Box<dyn FnMut(&WireCommand, Option<Mapping>, Option<[i64; 4]>)>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -108,6 +127,9 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// None: `open` is refused when acting.
+    pub opener: Option<Opener>,
+    pub before: Option<Before>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -139,6 +161,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            opener: None,
+            before: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -201,11 +225,21 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
+            owner_nonce: self.cfg.owner.as_ref().map(|o| o.nonce.clone()),
+            owner_proof: self.cfg.owner.as_ref().map(|o| o.app.clone()),
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+                if self
+                    .cfg
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| c.owner_proof.as_ref() != Some(&o.brain))
+                {
+                    return Err("this is not the brain the app started".into());
+                }
                 return Ok(c);
             }
         }
@@ -214,6 +248,25 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Answer a confirmation left open by `ConfirmPolicy::Ask`.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        let reply = ConfirmReply {
+            confirm_id: confirm_id.into(),
+            approved: approved && !self.stopped,
+        };
+        self.send(ev::CONFIRM_REPLY, &reply)
+    }
+
+    /// Push to talk: PCM16 24 kHz mono, then `end_audio` when the user lets go.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        let frame = media::encode(MediaKind::AudioIn, self.now(), 0, pcm);
+        self.t.send_binary(frame)
+    }
+
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -353,6 +406,7 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
+            BrainEvent::ConfirmRequest(_) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {}
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
@@ -396,6 +450,9 @@ impl<T: Transport> Client<T> {
     /// results. It never sleeps: frames, queries and stop go on meanwhile.
     fn run_queue(&mut self) -> Result<(), String> {
         while let Some(c) = self.queue.front().cloned() {
+            if self.wake.is_none() && !self.stopped {
+                self.announce(&c); // once: a `wait` comes back here until it is over
+            }
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
             if self.poll_user()? != Decision::Ignore {
@@ -424,6 +481,18 @@ impl<T: Transport> Client<T> {
         let results = std::mem::take(&mut self.finished);
         self.results.extend(results.iter().cloned());
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
+    }
+
+    fn announce(&mut self, c: &WireCommand) {
+        let Some(before) = self.before.as_mut() else { return };
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = self.frames.iter().find(|(s, _)| Some(*s) == seq).map(|(_, m)| *m);
+        let element = c.element.as_ref().and_then(|r| {
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let el = table.iter().find(|e| e.n == Some(r.n))?;
+            Some([el.x, el.y, el.w, el.h])
+        });
+        before(c, mapping, element);
     }
 
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
@@ -559,7 +628,7 @@ impl<T: Transport> Client<T> {
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
     /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -569,7 +638,10 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        match self.opener.as_mut() {
+            Some(open) => open(name).map(|()| json!({ "via": "launcher" })),
+            None => Err("bad_command: this client cannot open apps or folders yet".into()),
+        }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

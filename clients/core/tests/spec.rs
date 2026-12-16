@@ -96,6 +96,8 @@ fn client_payloads_fit_the_spec() {
             target_app: Some("FixtureApp".into()),
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
+            owner_nonce: None,
+            owner_proof: None,
             platform: Some("windows".into()),
         },
     );

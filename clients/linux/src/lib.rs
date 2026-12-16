@@ -37,6 +37,7 @@ pub mod pixels;
 pub mod portal;
 pub mod proc;
 pub mod target;
+pub mod ui;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
@@ -132,6 +133,9 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "ui") {
+        return runner::exit_code(ui::run(&args[1..]));
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
