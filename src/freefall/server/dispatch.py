@@ -644,8 +644,7 @@ class SessionBrain(Brain):
             # few and reporting on them would make the caller retry the batch and
             # repeat what already ran.
             raise ValueError(
-                f"invalid command batch: {len(lines)} lines; one act call takes at most "
-                f"{MAX_ACT_LINES} and none ran"
+                f"invalid command batch: {len(lines)} lines; one act call takes at most {MAX_ACT_LINES} and none ran"
             )
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
