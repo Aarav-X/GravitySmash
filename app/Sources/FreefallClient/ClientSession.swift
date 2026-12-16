@@ -130,6 +130,10 @@ public final class ClientSession {
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
+    /// Mappings for user-selected region crops, keyed by dedicated high-bit
+    /// sequence numbers so continuous capture frames never evict them.
+    var regionMappings: [UInt32: Mapping] = [:]
+    private var regionSeq: UInt32 = 0x8000_0000
     var latest: Mapping?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
@@ -417,6 +421,23 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+    }
+
+    /// Ask about a user-selected screen area: sends one request carrying only
+    /// the cropped, marked-up and blurred frame (never a full-screen frame)
+    /// and registers its mapping so returned coordinates land on the real screen.
+    @discardableResult
+    public func sendRegionRequest(text: String, crop: RegionCrop.Rendered, replay: Bool = false) -> UInt32 {
+        resumeInput()
+        regionSeq = regionSeq == UInt32.max ? 0x8000_0001 : regionSeq + 1
+        let seq = regionSeq
+        regionMappings[seq] = crop.mapping
+        if regionMappings.count > 16, let oldest = regionMappings.keys.min() {
+            regionMappings[oldest] = nil
+        }
+        let region = crop.requestRegion(frameSeq: seq)
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil, region: region))
+        return seq
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -983,7 +1004,7 @@ public final class ClientSession {
             return
         }
         let ticket = generation
-        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        let mapping = cmd.frame_seq.flatMap { regionMappings[$0] ?? frames[$0] } ?? latest
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
