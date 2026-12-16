@@ -404,8 +404,34 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        // First launch with no saved app choice: seed from the brain's own
+        // config file (~/.config/freefall/config.toml) when it names a
+        // provider this app offers. This is what makes an existing local
+        // setup (e.g. provider = "openai-compatible:qwen4-35b-a3b-oq4e-mtp"
+        // with base_urls.openai-compatible = "http://127.0.0.1:8095/v1")
+        // appear as Local (custom server) instead of silently defaulting
+        // to OpenAI/gpt-6-luna. A saved app choice always wins; a config
+        // naming an unlisted vendor leaves the default untouched.
+        let savedProvider = d.string(forKey: "provider")
+        let savedModel = d.string(forKey: "model")
+        if savedProvider == nil {
+            let cfgText = try? String(contentsOf: FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".config/freefall/config.toml"), encoding: .utf8)
+            if let spec = Disclosure.configProviderSpec(configText: cfgText),
+               let seeded = BrainLaunch.provider(forSpec: spec) {
+                provider = seeded.name
+                model = savedModel ?? BrainLaunch.model(forSpec: spec, provider: seeded)
+            } else {
+                provider = "OpenAI"
+                model = savedModel ?? "gpt-6-luna"
+            }
+        } else if let savedProvider {
+            provider = savedProvider
+            model = savedModel ?? BrainLaunch.provider(named: savedProvider).defaultModel
+        } else {
+            provider = "OpenAI"
+            model = savedModel ?? "gpt-6-luna"
+        }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3

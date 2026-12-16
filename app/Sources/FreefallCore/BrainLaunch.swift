@@ -198,6 +198,23 @@ public enum BrainLaunch {
         return t
     }
 
+    /// The app provider offering a brain spec's vendor (`openai-compatible:x`
+    /// -> Local (custom server), `ollama:x` -> Local). First match wins;
+    /// nil when no listed provider uses that vendor.
+    public static func provider(forSpec spec: String) -> Provider? {
+        let vendor = spec.split(separator: ":").first.map(String.init)?.lowercased() ?? ""
+        return providers.first { $0.vendor.lowercased() == vendor }
+    }
+
+    /// The model part of a brain spec (`openai-compatible:x` -> `x`);
+    /// the provider's default when the spec has no model.
+    public static func model(forSpec spec: String, provider: Provider) -> String {
+        let parts = spec.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2 else { return provider.defaultModel }
+        let m = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        return m.isEmpty ? provider.defaultModel : m
+    }
+
     public static func provider(named name: String) -> Provider {
         providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
     }

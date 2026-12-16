@@ -3,6 +3,21 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct DisclosureTests {
+    @Test func configProviderSpecReadsTopLevelProvider() {
+        let toml = """
+        provider = "openai-compatible:qwen4-35b-a3b-oq4e-mtp"
+        decider = "http:laya"
+        [base_urls]
+        openai-compatible = "http://127.0.0.1:8095/v1"
+        """
+        #expect(Disclosure.configProviderSpec(configText: toml) == "openai-compatible:qwen4-35b-a3b-oq4e-mtp")
+        #expect(Disclosure.configValue("decider", configText: toml) == "http:laya")
+        // Section keys are not top-level provider/model.
+        #expect(Disclosure.configValue("openai-compatible", configText: toml) == nil)
+        #expect(Disclosure.configProviderSpec(configText: nil) == nil)
+        #expect(Disclosure.configProviderSpec(configText: "decider = \"local\"") == nil)
+    }
+
     @Test func firstRunTextNamesTheProvider() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"])
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")

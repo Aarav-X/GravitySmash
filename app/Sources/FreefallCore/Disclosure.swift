@@ -125,6 +125,31 @@ public enum Disclosure {
         return nil
     }
 
+    /// A top-level `key = "value"` from config text (section-less keys only,
+    /// e.g. `provider`/`model`); nil when absent. Same parsing as `baseURL`.
+    public static func configValue(_ key: String, configText: String?) -> String? {
+        guard let text = configText else { return nil }
+        var section = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") { section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")); continue }
+            guard section.isEmpty, let eq = t.firstIndex(of: "=") else { continue }
+            let k = t[..<eq].trimmingCharacters(in: .whitespaces)
+            guard k == key else { continue }
+            let v = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            return v.isEmpty ? nil : v
+        }
+        return nil
+    }
+
+    /// The brain spec (`vendor:model`) from config text, e.g.
+    /// `provider = "openai-compatible:qwen4-35b-a3b-oq4e-mtp"`. nil when absent.
+    public static func configProviderSpec(configText: String?) -> String? {
+        configValue("provider", configText: configText)
+    }
+
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
         switch names.count {

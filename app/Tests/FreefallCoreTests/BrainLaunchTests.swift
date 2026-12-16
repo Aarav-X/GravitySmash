@@ -20,6 +20,18 @@ import Testing
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
     }
 
+    @Test func providerForSpecMapsLocalVendors() {
+        // A config.toml brain spec seeds the matching app provider on first launch.
+        #expect(BrainLaunch.provider(forSpec: "openai-compatible:qwen4-35b-a3b-oq4e-mtp")?.name == "Local (custom server)")
+        #expect(BrainLaunch.provider(forSpec: "ollama:qwen2.5vl:7b")?.name == "Local")
+        #expect(BrainLaunch.provider(forSpec: "openrouter:google/gemini-3.1-flash-lite")?.name == "OpenRouter")
+        #expect(BrainLaunch.provider(forSpec: "unknown-vendor:x") == nil)
+        let custom = BrainLaunch.provider(named: "Local (custom server)")
+        #expect(BrainLaunch.model(forSpec: "openai-compatible:qwen4-35b-a3b-oq4e-mtp", provider: custom) == "qwen4-35b-a3b-oq4e-mtp")
+        #expect(BrainLaunch.model(forSpec: "openai-compatible:", provider: custom) == custom.defaultModel)
+        #expect(BrainLaunch.model(forSpec: "openai-compatible", provider: custom) == custom.defaultModel)
+    }
+
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
         #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
             == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
