@@ -84,23 +84,23 @@ _SHORTCUT_PHRASES = {
         r"find|find\s+(?:on|in)\s+(?:this\s+|the\s+)?page|(?:open|show)\s+(?:the\s+)?find(?:\s+bar)?"
         r"|search\s+(?:on\s+)?(?:this|the)\s+page"
         r"|abr[ea]\s+(?:la\s+)?barra\s+de\s+b[uú]squeda|buscar\s+en\s+(?:la|esta)\s+p[aá]gina"
-        r"|(?:buscar|procurar)\s+n(?:a|esta)\s+p[aá]gina|(?:abrir\s+)?(?:a\s+)?barra\s+de\s+(?:busca|pesquisa)"
+        r"|(?:buscar|procurar|pesquisar|localizar)\s+n(?:a|esta)\s+p[aá]gina|(?:abr(?:ir|e)\s+)?(?:a\s+)?barra\s+de\s+(?:busca|pesquisa)"
     ),
     "back": (
         r"(?:go\s+)?back|go\s+back\s+a\s+page|(?:ir\s+)?atr[aá]s|vuelve\s+atr[aá]s|volver(?:\s+atr[aá]s)?|regresar"
-        r"|voltar(?:\s+(?:uma\s+)?p[aá]gina|\s+atr[aá]s)?|ir\s+para\s+tr[aá]s"
+        r"|voltar(?:\s+(?:uma\s+)?p[aá]gina|\s+(?:para|pra)\s+tr[aá]s|\s+atr[aá]s)?|volta\s+(?:(?:para|pra)\s+tr[aá]s|atr[aá]s)|ir\s+(?:para|pra)\s+tr[aá]s"
     ),
     "forward": (
-        r"go\s+forward|(?:ir\s+)?adelante|avanzar|avan[cç]ar|ir\s+(?:para\s+(?:a\s+)?frente|adiante)"
+        r"go\s+forward|(?:ir\s+)?adelante|avanzar|avan[cç]ar|ir\s+(?:(?:para|pra)\s+(?:a\s+)?frente|adiante)"
     ),  # a bare "forward" could mean an email
     "reload": (
         r"(?:reload|refresh)(?:\s+(?:the|this)\s+page)?"
         r"|(?:recarga|recargar|actualiza|actualizar)(?:\s+(?:la|esta)\s+p[aá]gina)?"
-        r"|(?:recarregar|atualizar)(?:\s+(?:a|esta)\s+p[aá]gina)?"
+        r"|(?:recarregar?|atualizar?)(?:\s+(?:a|esta)\s+p[aá]gina)?"
     ),
     "new_tab": (
         r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a"
-        r"|(?:abrir\s+)?(?:uma\s+)?nova\s+aba"
+        r"|(?:abr(?:ir|e)\s+)?(?:uma\s+)?nova\s+aba"
     ),
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?|desfazer(?:\s+isso)?",
 }
@@ -172,30 +172,37 @@ _REPEAT = re.compile(
 )
 # Brazilian Portuguese (pt-BR) exact phrases mirroring the English grammar above.
 _PT_NUM = {"uma": 1, "um": 1, "duas": 2, "dois": 2, "três": 3, "tres": 3, "quatro": 4, "cinco": 5}
-_PT_ARTICLE = re.compile(r"^(o|a|os|as|um|uma|meu|minha|este|esta|esse|essa|novo|nova)\b", re.I)
+_PT_NUM_WORDS = "|".join(map(re.escape, sorted(_PT_NUM, key=len, reverse=True)))
+_PT_ARTICLE = re.compile(
+    r"^(o|a|os|as|um|uma|meu|minha|este|esta|esse|essa|aquele|aquela|aquilo|isso|isto|novo|nova)\b",
+    re.I,
+)
 _PT_TASKY = re.compile(
     r"\b(e|ent[aã]o|em|no|na|nos|nas|com|para|pra|de|do|da|por|sobre|at[eé]|se|que)\b|[,;:!?]",
     re.I,
 )
 _PT_SCROLL = re.compile(
     r"^(?:rolar|rola)\s+(?:para|pra)\s+(baixo|cima)"
-    r"(?:\s+(?:por\s+)?(\d{1,3})(?:\s+(?:vezes|linhas))?|\s+(um\s+pouco|pouco|muito))?$",
+    r"(?:\s+(?:por\s+)?(\d{1,3})(?:\s+(?:vezes|linhas|passos))?|\s+(um\s+pouco|pouco|muito))?$",
     re.I,
 )
 _PT_PAGE = re.compile(
-    r"^(?:(?:rolar|rola)\s+)?(?:(meia)\s+(?:p[aá]gina|tela)|"
-    r"(?:(uma|duas|tr[eê]s|quatro|cinco|\d{1,2})\s+)?(?:p[aá]gina|tela)s?(?:\s+inteiras?)?)"
-    r"\s+(?:para|pra)\s+(baixo|cima)$"
-    r"|^(?:rolar|rola)\s+(?:para|pra)\s+(baixo|cima)\s+"
-    r"(?:(meia)\s+(?:p[aá]gina|tela)|(uma|duas|tr[eê]s|quatro|cinco|\d{1,2})\s+(?:p[aá]gina|tela)s?(?:\s+inteira)?)$",
+    rf"^(?:(?:rolar|rola)\s+)?(?:(meia)\s+(?:p[aá]gina|tela)|"
+    rf"(?:({_PT_NUM_WORDS}|\d{{1,2}})\s+(?:p[aá]gina|tela)s?|(?:p[aá]gina|tela))(?:\s+inteiras?)?)"
+    rf"\s+(?:para|pra)\s+(baixo|cima)$"
+    rf"|^(?:rolar|rola)\s+(?:para|pra)\s+(baixo|cima)\s+"
+    rf"(?:(meia)\s+(?:p[aá]gina|tela)|({_PT_NUM_WORDS}|\d{{1,2}})\s+(?:p[aá]gina|tela)s?(?:\s+inteiras?)?)$",
     re.I,
 )
 _PT_ANOTHER_PAGE = re.compile(r"^(?:outra|mais\s+uma)\s+(?:p[aá]gina|tela)(?:\s+inteira)?$", re.I)
-_PT_TAB = re.compile(r"^(?:(?:ir|mudar)\s+para\s+)?(?:a\s+)?(pr[oó]xima\s+aba|aba\s+anterior)$", re.I)
-_PT_ZOOM = re.compile(r"^(aumentar|diminuir|tirar)\s+(?:o\s+)?zoom$", re.I)
+_PT_TAB = re.compile(
+    r"^(?:(?:ir|mudar|trocar)\s+(?:para|pra)\s+)?(?:a\s+)?(pr[oó]xima\s+aba|aba\s+anterior)$",
+    re.I,
+)
+_PT_ZOOM = re.compile(r"^(aumentar|diminuir|reduzir|tirar)\s+(?:o\s+)?zoom$", re.I)
 _PT_CLICK = re.compile(
-    r"^(?:(clique\s+duplo|duplo\s+clique|clique\s+direito|clicar\s+com\s+(?:o\s+)?bot[aã]o\s+direito)"
-    r"|(?:clicar|clique)(?:\s+(?:aqui|ali|nisso))?)$",
+    r"^(?:(clique\s+duplo|duplo\s+clique|clique\s+direito|(?:clicar|clique)\s+com\s+(?:o\s+)?bot[aã]o\s+direito)"
+    r"|(?:clicar|clique))(?:\s+(?:aqui|ali|nisso))?$",
     re.I,
 )
 _PT_REPEAT = re.compile(
@@ -301,10 +308,21 @@ def match(
     if verb in {"open", "abrir"} and rest:
         if verb == "abrir":
             name = re.sub(r"^(?:o|a|meu|minha)\s+", "", rest, flags=re.I).strip()
+            name = re.sub(r"^pasta\s+(?:de\s+)?", "", name, flags=re.I).strip()
             name = re.sub(r"\s(?:app|aplicativo)$", "", name, flags=re.I).strip()
             name = re.sub(r"\spasta$", "", name, flags=re.I).strip()
             article, tasky = _PT_ARTICLE, _PT_TASKY
-            forbidden = {"aba", "janela", "nova aba", "uma nova aba", "isso", "isto"}
+            forbidden = {
+                "aba",
+                "janela",
+                "nova aba",
+                "uma nova aba",
+                "isso",
+                "isto",
+                "app",
+                "aplicativo",
+                "pasta",
+            }
         else:
             name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
             name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
@@ -436,7 +454,7 @@ def _match_pt(
         sign = 1 if direction == "baixo" else -1
         if half:
             return Intent("scroll", pages=sign * 0.5)
-        n = (_PT_NUM.get(count) or int(count)) if count else 1
+        n = (_PT_NUM[count] if count in _PT_NUM else int(count)) if count else 1
         if not 1 <= n <= MAX_PAGES:
             return None
         return Intent("scroll", pages=float(sign * n))
