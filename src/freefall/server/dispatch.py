@@ -634,6 +634,11 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
+        if any(not isinstance(line, str) for line in lines):
+            # A batch is text. Refuse a number or a null here, where the caller
+            # can see which of its lines was not a string, instead of letting the
+            # line parser fail with an AttributeError deep in the call.
+            raise ValueError("invalid command batch: every line must be a string")
         if len(lines) > MAX_ACT_LINES:
             # Refused before any line is parsed or posted: running only the first
             # few and reporting on them would make the caller retry the batch and
