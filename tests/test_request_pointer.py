@@ -133,4 +133,11 @@ def test_run_task_does_not_inherit_a_previous_pointer():
             await ack(ws, centered)
             await asyncio.wait_for(s.job, 1)
 
+            # A control request cannot supply a pointer either.
+            await s.call("run_task", text="scroll down", pointer=dict(x=10, y=20))
+            centered = (await until(ws, "computer.commands"))["cmds"][0]
+            assert centered["line"] == "scroll 64 48 0 360"
+            await ack(ws, centered)
+            await asyncio.wait_for(s.job, 1)
+
     asyncio.run(run())

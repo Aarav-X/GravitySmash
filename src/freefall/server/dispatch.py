@@ -14,6 +14,7 @@ from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -35,6 +36,27 @@ def target(cmd, frame):
 
 CLIPBOARD_NOTICE = "I copied a picture to your clipboard. It replaced what you had copied before."
 
+# Windows Drive types one character per SendInput call with a 15 ms pause
+# (keys.rs TYPE_GAP_MS, public #939, #1129): 1,000 characters take about 15 s,
+# inside the 30 s the brain waits for a command. A longer line is refused here
+# before it gets a command id, and the model is told to split it.
+WINDOWS_DRIVE_TYPE_CHARS = 1_000
+
+
+def type_too_long(cmd: Command, mode: str, platform: str | None) -> str | None:
+    """The refusal for a Windows Drive `type` line over
+    WINDOWS_DRIVE_TYPE_CHARS characters, else None."""
+    if cmd.verb != "type" or mode != "drive" or resolve_platform(platform) != "windows":
+        return None
+    n = len(cmd.args.get("text", ""))
+    if n <= WINDOWS_DRIVE_TYPE_CHARS:
+        return None
+    return (
+        f"type of {n} characters refused: Windows Drive types at most {WINDOWS_DRIVE_TYPE_CHARS} "
+        f"characters in one type line. Nothing was typed. Split the text into type lines of at most "
+        f"{WINDOWS_DRIVE_TYPE_CHARS} characters each."
+    )
+
 
 def crop_png(frame, a):
     """`copy X Y W H`: that region of `frame` as a base64 PNG with its size,
@@ -52,9 +74,17 @@ def crop_png(frame, a):
     return dict(png=base64.b64encode(buf.getvalue()).decode("ascii"), width=crop.width, height=crop.height)
 
 
+# Coordinate lines that post no input and read the turn's own frame (the
+# brain crops inspect's zoom from it before the client runs the line): a
+# screen that changed since cannot make them act on the wrong thing.
+READS_ITS_FRAME = frozenset({"inspect"})
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
+    if cmd.verb in READS_ITS_FRAME:
+        return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
@@ -109,6 +139,7 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.line = session.typed_line
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -436,6 +467,8 @@ class SessionBrain(Brain):
             return  # over a limit or not drawable on this client: no command id, the run goes on
         if self.skips_past_stroke_limit(cmd, timing, assessment):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
+        if self.refuses_long_type(cmd, timing, assessment):
+            return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -466,10 +499,11 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
-        if error and cmd.verb in draw.ALL_DRAW_VERBS:
+        if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
-            # many on screen, drawing paused): the model gets the feedback
-            # line, nothing was acted on, the run goes on.
+            # many on screen, drawing paused), or an inspect the client failed:
+            # the model gets the feedback line, nothing was acted on, the run
+            # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
@@ -496,6 +530,36 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def refuses_long_type(self, cmd, timing, assessment) -> bool:
+        """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused
+        before it gets a command id or reaches the gate. The rest of the turn
+        is skipped (a Return after it must not submit half a text) and the
+        model is told to split the line; refused too often in a row, the task
+        stops, as for a client refusal."""
+        s = self.executor.s
+        why = type_too_long(cmd, s.mode, s.platform)
+        if why is None:
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["type_too_long"] = True
+        self.confirmed.append(f"type ({len(cmd.args['text'])} characters) (refused: too long for Windows Drive)")
+        self.print(f"  REFUSED type of {len(cmd.args['text'])} characters: over {WINDOWS_DRIVE_TYPE_CHARS}")
+        self._log("type_too_long", chars=len(cmd.args["text"]))
+        self._finish_timing(timing)
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        if self._recoveries < MAX_RECOVERIES:
+            self._recoveries += 1
+            self.feedback.append(why)
+        else:
+            self.killswitch.trigger("command failed or denied")
+        return True
 
     async def report(self, timing):
         c = timing.clocks()
@@ -540,17 +604,18 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
-        try:
-            for i, cmd in enumerate(commands, 1):
-                t = self.clock.now()
-                await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-                last = self.timings[-1].extra
-                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
-                    break
-        finally:
-            # MCP act, Live act and Insert end here, and the caller then goes
-            # back to Listening: never leave the mouse button down.
-            await self._let_go_bounded("direct commands ended")
+        with self.acting():
+            try:
+                for i, cmd in enumerate(commands, 1):
+                    t = self.clock.now()
+                    await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                    last = self.timings[-1].extra
+                    if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                        break
+            finally:
+                # MCP act, Live act and Insert end here, and the caller then goes
+                # back to Listening: never leave the mouse button down.
+                await self._let_go_bounded("direct commands ended")
         return self.confirmed
 
     async def _release_after_stalled_move(self):
