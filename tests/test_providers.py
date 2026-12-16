@@ -464,3 +464,16 @@ def test_gemini_non_text_part(mock, monkeypatch, part):
     with pytest.raises(ProviderError, match="part"):
         collect(p)
     assert p.timing.first_token_at is None
+
+
+def test_gemini_sparse_accounting(mock, monkeypatch):
+    events = [
+        {"usageMetadata": {"promptTokenCount": 7}},
+        {"usageMetadata": {"candidatesTokenCount": 3}},
+        {"usageMetadata": {"promptTokenCount": -1, "candidatesTokenCount": True}},
+        {"usageMetadata": "unknown"},
+    ]
+    mock(lambda _: sse(events))
+    p = get_provider("gemini:gemini-2.5-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    assert collect(p) == []
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 3)

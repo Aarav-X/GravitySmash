@@ -135,9 +135,13 @@ class GeminiProvider:
                                     yielded = not retried or not text.isspace()
                                 yield text
                     usage = ev.get("usageMetadata")
-                    if usage:
-                        self.timing.input_tokens = usage.get("promptTokenCount")
-                        self.timing.output_tokens = usage.get("candidatesTokenCount")
+                    if isinstance(usage, dict):
+                        prompt = usage.get("promptTokenCount")
+                        output = usage.get("candidatesTokenCount")
+                        if type(prompt) is int and prompt >= 0:
+                            self.timing.input_tokens = prompt
+                        if type(output) is int and output >= 0:
+                            self.timing.output_tokens = output
             except ProviderError as exc:
                 if not yielded and _drop_thinking_for_retry(payload, exc):
                     retried = True
