@@ -1,0 +1,22 @@
+name: push audit fix
+on:
+  push:
+    branches:
+      - 'fix/gate-*'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          git config user.name "ameencaslam"
+          git config user.email "120704619+ameencaslam@users.noreply.github.com"
+          git apply .audit-fix.patch
+          msg="$(cat .audit-fix.msg)"
+          rm -f .audit-fix.patch .audit-fix.msg
+          git add -A
+          git commit -m "$msg"
+          git push
