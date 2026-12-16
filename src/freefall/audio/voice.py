@@ -48,6 +48,10 @@ class TranscriptionFailed(RuntimeError):
     or speech meant for someone else (public issue #166)."""
 
 
+class VoiceDecisionFailed(RuntimeError):
+    """The decider could not judge a final transcript and no request was accepted."""
+
+
 def stt_failure_reason(exc: BaseException) -> str:
     """A short reason for a failed transcription: a status code or the kind of
     failure, never the provider's response text."""
@@ -77,6 +81,7 @@ class VoicePipeline:
     events: list[VoiceEvent] = field(default_factory=list)
     # Reasons of the final transcriptions that failed (stt_failure_reason).
     stt_failures: list[str] = field(default_factory=list)
+    had_final_decision_failure: bool = field(default=False, init=False)
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
@@ -108,6 +113,7 @@ class VoicePipeline:
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
+        self.had_final_decision_failure = False
         self._fired = False
         pending: asyncio.Task | None = None
         pending_fired = False
@@ -154,18 +160,21 @@ class VoicePipeline:
             async for pcm, rate in chunks:
                 if vad is None:
                     vad = EnergyVAD(rate=rate)
-                for ev in vad.feed(pcm):
+                # Copy the utterance so far only when we can submit it.
+                partial_due = (
+                    accept_partials
+                    and (pending is None or pending.done())
+                    and time.monotonic() - last_partial >= self.partial_every_s
+                )
+                for ev in vad.feed(pcm, emit_speech=partial_due):
                     if ev.kind == "start":
                         accept_partials = True
                         last_partial = time.monotonic()
                         self._fired = False
                     elif ev.kind == "speech":
-                        if time.monotonic() - last_partial >= self.partial_every_s and (
-                            pending is None or pending.done()
-                        ):
-                            last_partial = time.monotonic()
-                            pending_fired = False
-                            pending = asyncio.create_task(partial(ev.pcm, rate))
+                        last_partial = time.monotonic()
+                        pending_fired = False
+                        pending = asyncio.create_task(partial(ev.pcm, rate))
                     elif ev.kind == "end":
                         await finish_utterance(ev.pcm, rate)
             if vad is not None:
@@ -196,6 +205,8 @@ class VoicePipeline:
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
         # p is None only when a configured decider failed or gave no answer:
         # fail closed, so speech nobody judged as addressed never starts a task.
+        if p is None:
+            self.had_final_decision_failure = True
         kind = "final" if (p is not None and p >= 0.5) else "ignored"
         self.events.append(VoiceEvent(kind, text, time.monotonic() - start, p, stt_ms, dms))
         if kind == "final":

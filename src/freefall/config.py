@@ -80,6 +80,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
+        "risk_fast_path",
         "confirmations",
         "pointer",
         "dexter_url",
@@ -104,6 +105,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
+        # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
+        # effort bills more reasoning tokens, so a cloned repo may not raise it.
+        "reasoning_effort",
     }
 )
 
@@ -111,12 +115,18 @@ CWD_CONFIG_UNTRUSTED = frozenset(
 def _is_loopback(host: str | None) -> bool:
     if not host:
         return False
-    if host.lower() == "localhost":
+    # "[::1]" as written in a URL, "localhost." as a fully qualified name.
+    name = host.strip("[]").lower().rstrip(".")
+    if name == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(name)
     except ValueError:
         return False  # any other name may resolve off this Mac
+    # ::ffff:127.0.0.1 is 127.0.0.1 (Python 3.11's is_loopback says no).
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
 
 
 def ws_proxy(url: str) -> bool | None:
@@ -151,6 +161,13 @@ def check_base_url(vendor: str, url: str) -> None:
         )
 
 
+# Turn limits when the user has not set max_turns. Drive tasks often need
+# more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
+# The repeat detector and Esc twice still stop a run that goes nowhere.
+DEFAULT_MAX_TURNS = 6
+DRIVE_MAX_TURNS = 10
+
+
 @dataclass
 class Config:
     provider: str = "openrouter:google/gemini-3.1-flash-lite"
@@ -168,7 +185,10 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
+    # 0: the mode's default, DRIVE_MAX_TURNS in Drive (and a live terminal
+    # run), DEFAULT_MAX_TURNS otherwise. Any other value, from the config
+    # file, FREEFALL_MAX_TURNS or --max-turns, is used in every mode.
+    max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
@@ -179,6 +199,11 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
+    # First tier of the risk check: `press #N` on, or `type #N` of one plain
+    # line into, an ordinary named text field of the accessibility table
+    # skips the decider call; pixel lines never do (docs/safety.md layer 4).
+    # False: every mutating command waits for the decider.
+    risk_fast_path: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -222,6 +247,11 @@ class Config:
     # answer with command lines fast. [ollama] think = true keeps it on for
     # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
     ollama: dict[str, Any] = field(default_factory=dict)
+    # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
+    # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
+    # "none" to turn thinking off on a server that thinks by default. "" =
+    # not sent. OpenRouter, DeepSeek and Vercel never send it.
+    reasoning_effort: str = ""
 
     # storage
     runs_dir: str = "runs"
@@ -279,6 +309,14 @@ class Config:
             envs.remove(env_name)
         envs.insert(0, env_name)
 
+    def turns_for(self, mode: str) -> int:
+        """The turn limit for a run in `mode` (dry-run, background, drive,
+        guide). The user's own max_turns wins; otherwise Drive gets more
+        turns than the other modes."""
+        if self.max_turns > 0:
+            return self.max_turns
+        return DRIVE_MAX_TURNS if mode == "drive" else DEFAULT_MAX_TURNS
+
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -334,11 +372,14 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
     names = {f.name for f in fields(cfg)}
     for key, value in data.items():
         key = key.replace("-", "_")
-        if key == "keys" and isinstance(value, dict):
-            for vendor, env_name in value.items():
-                cfg.set_key_env(vendor, str(env_name))
-        elif key == "base_urls" and isinstance(value, dict):
-            cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        if key in ("keys", "base_urls"):
+            if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+                raise ValueError(f"config {key!r} must be a table of strings")
+            if key == "keys":
+                for vendor, env_name in value.items():
+                    cfg.set_key_env(vendor, env_name)
+            else:
+                cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
         elif key in names:
@@ -412,6 +453,24 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    # Path("") is the current directory. Only store notes, tasks or logs
+    # there if the user chose it explicitly (e.g. ".").
+    if not cfg.data_dir.strip():
+        raise ConfigError("data_dir cannot be blank (check FREEFALL_DATA_DIR or the config file)")
+    if not cfg.runs_dir.strip():
+        raise ConfigError("runs_dir cannot be blank (check --runs-dir, FREEFALL_RUNS_DIR or the config file)")
+    # A zero-length deque silently drops every frame. A turn needs at least one.
+    if not 1 <= cfg.ring_size <= sys.maxsize:
+        raise ConfigError(
+            f"ring_size must be between 1 and {sys.maxsize} (check FREEFALL_RING_SIZE or the config file)"
+        )
+    if cfg.max_turns < 0:
+        raise ConfigError(
+            "max_turns must be 0 (the mode's default) or more "
+            "(check --max-turns, FREEFALL_MAX_TURNS or the config file)"
+        )
+    if cfg.frames_per_turn < 1:
+        raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
     return cfg
 
 
