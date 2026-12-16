@@ -134,6 +134,38 @@ import Testing
         #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
     }
 
+    /// Working directory of a running process, what `lsof -d cwd` shows.
+    func currentDirectory(of pid: pid_t) -> String {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return "" }
+        return withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+    }
+
+    @Test func brainRunsInItsOwnFolderNotTheAppsCurrentDirectory() throws {
+        let dir = BrainProcess.defaultWorkingDirectory
+        #expect(dir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".freefall").path)
+        let attrs = try FileManager.default.attributesOfItem(atPath: dir.path)
+        #expect(((attrs[.posixPermissions] as? Int) ?? 0) & 0o077 == 0, "~/.freefall must stay private")
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func brainStartsInItsWorkingDirectory() throws {
+        // Opened from Finder the app's own directory is "/", where a relative
+        // runs_dir cannot be created: the brain must not inherit it.
+        let b = repoBrain("cwd")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-cwd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        b.workingDirectory = dir
+        let out = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: ["OPENAI_API_KEY": ""])
+        #expect(out == .started, "log: \(b.logTail())")
+        let pid = try #require(b.process?.processIdentifier)
+        let real = try #require(realpath(dir.path, nil))  // /var/folders -> /private/var/folders
+        defer { free(real) }
+        #expect(currentDirectory(of: pid) == String(cString: real))
+        b.stop()
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func keychainKeyReachesTheChildOnly() throws {
         let b = repoBrain("key")
         let port = freePort()
