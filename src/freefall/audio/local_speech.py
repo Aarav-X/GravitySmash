@@ -42,7 +42,7 @@ if sys.platform == "win32":
     )
     NO_RUNTIME = (
         "On-device speech is not part of this brain (the local-stt extra). "
-        "For a source install with Python 3.12 or 3.13, run: uv sync --extra local-stt"
+        "For a source install with Python 3.12 or 3.13, run: uv sync --extra local-stt (or make app)"
     )
 else:
     UNSUPPORTED = (

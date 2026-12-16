@@ -62,10 +62,9 @@ try {
 }
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 $AppExe = Join-Path $Root "clients\target\release\freefall-app.exe"
-if (-not (Test-Path -LiteralPath $AppExe)) { throw "freefall-app.exe was not built at $AppExe" }
-Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "bin")
-$Icon = Join-Path $Here "freefall.ico"
-if (-not (Test-Path -LiteralPath $Icon)) { throw "missing installer icon at $Icon" }
+if (Test-Path -LiteralPath $AppExe) {
+  Copy-Item -LiteralPath $AppExe -Destination (Join-Path $Stage "bin")
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -243,6 +242,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $Tools "wix.exe"))) {
 }
 $Msi = Join-Path $Out "Freefall-$Version-x64.msi"
 $Icon = Join-Path $Here "freefall.ico"
+if (-not (Test-Path -LiteralPath $Icon)) { throw "missing installer icon at $Icon" }
 & (Join-Path $Tools "wix.exe") build (Join-Path $Here "Freefall.wxs") -arch x64 -d "Version=$Version" -d "StageDir=$Stage" -d "IconPath=$Icon" -o $Msi
 if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 
