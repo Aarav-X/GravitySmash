@@ -326,6 +326,8 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handsfree: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
