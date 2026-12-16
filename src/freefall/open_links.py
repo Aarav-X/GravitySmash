@@ -16,6 +16,10 @@ def instant_link(name: str) -> str | None:
     """Recognize explicit schemes even when invalid, so the planner never retries them."""
     host = re.split(r"[/#?]", name, maxsplit=1)[0]
     domain, _, port = host.partition(":")
+    # "localhost:3000" is a local dev server, not the URL scheme "localhost".
+    # Loopback servers rarely have a certificate, so use http.
+    if domain.lower() in {"localhost", "127.0.0.1"} and port.isdecimal():
+        return "http://" + name
     # Preserve bundle identifiers and common local names such as Notes.app.
     local = domain.lower().startswith(("com.", "org.", "net.", "io.")) and domain.count(".") >= 2
     local |= domain.lower().endswith((".app", ".exe", ".txt", ".md", ".pdf", ".docx", ".xlsx"))

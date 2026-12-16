@@ -29,6 +29,9 @@ def _mac_brain(monkeypatch):
         ("open https://example.org/a!", "https://example.org/a!"),
         ("open HTTPS://example.org", "HTTPS://example.org"),
         ("open example.org:8443/path", "https://example.org:8443/path"),
+        ("open localhost:3000", "http://localhost:3000"),
+        ("open LOCALHOST:8080/admin?tab=1", "http://LOCALHOST:8080/admin?tab=1"),
+        ("open 127.0.0.1:5173", "http://127.0.0.1:5173"),
         (
             "open mailto:me@example.org?subject=Hi%20there&body=Hello",
             "mailto:me@example.org?subject=Hi%20there&body=Hello",
@@ -70,7 +73,14 @@ def test_malformed_link_is_rejected(address):
     assert isinstance(parse_line("open " + quote(address)), Rejected)
 
 
+@pytest.mark.parametrize("address", ["localhost:0", "localhost:99999", "127.0.0.1:70000/x"])
+def test_a_loopback_address_with_a_bad_port_is_still_rejected(address):
+    with pytest.raises(instant.InstantError, match="open_invalid_url"):
+        instant.plan(instant.match("open " + address), 640, 400)
+
+
 def test_app_folder_and_longer_tasks_keep_their_meaning():
+    assert instant.match("open localhost").text == "localhost"  # no port: an app or folder name, as before
     for name in ["Safari.app", "com.apple.Safari", "README.md", "Downloads", "~/example.com", "/tmp/example.org"]:
         assert instant.match("open " + name).text == name
     assert instant.match("open example.com and find the docs") is None
