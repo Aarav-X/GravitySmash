@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
@@ -140,7 +140,7 @@ impl Portal {
 
     /// Tell the portal which app this connection is (by its desktop file
     /// name). Must come before any other portal call on the connection.
-    fn register(&self, app_id: &str) -> Result<(), String> {
+    pub fn register(&self, app_id: &str) -> Result<(), String> {
         self.conn
             .call_method(
                 Some(DESTINATION),
@@ -153,8 +153,23 @@ impl Portal {
             .map_err(e)
     }
 
-    /// The `version` of a portal interface; None when the portal lacks it.
-    pub fn version(&self, iface: &str) -> Option<u32> {
+    /// Whether the desktop portal service answers at all.
+    pub fn reachable(&self) -> Result<(), String> {
+        self.conn
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.DBus.Peer"),
+                "Ping",
+                &(),
+            )
+            .map(|_| ())
+            .map_err(e)
+    }
+
+    /// A u32 property of a portal interface (`version`, `AvailableSourceTypes`);
+    /// None when the portal lacks it.
+    pub fn property_u32(&self, iface: &str, name: &str) -> Option<u32> {
         let msg = self
             .conn
             .call_method(
@@ -162,7 +177,7 @@ impl Portal {
                 OBJECT,
                 Some("org.freedesktop.DBus.Properties"),
                 "Get",
-                &(iface, "version"),
+                &(iface, name),
             )
             .ok()?;
         let v: OwnedValue = msg.body().deserialize().ok()?;
@@ -717,12 +732,9 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>, confirm: bool) -> Res
         .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    let mut unconfirmed = match monitor::bound_trigger(&bound) {
-        Ok(_) => false,
-        Err(_) if confirm => true,
-        Err(why) => return Err(monitor::bind_error(why, &app_id, &registered)),
-    };
-    let wait = unconfirmed;
+    let mut gate =
+        monitor::StopGate::new(&bound, confirm).map_err(|why| monitor::bind_error(why, &app_id, &registered))?;
+    let wait = gate.waits();
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?
@@ -752,8 +764,7 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>, confirm: bool) -> Res
                 let Some(ev) = monitor::shortcut_activated(&id) else {
                     continue;
                 };
-                if unconfirmed {
-                    unconfirmed = false;
+                if !gate.press() {
                     let _ = confirmed.send(());
                 } else if tx.send(ev).is_err() {
                     return;
@@ -763,15 +774,18 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>, confirm: bool) -> Res
         .map_err(|err| format!("shortcut thread: {err}"))?;
     if wait {
         eprintln!("{}", monitor::confirm_prompt(&app_id));
-        on_confirm
-            .recv_timeout(Duration::from_secs(monitor::CONFIRM_SECONDS))
-            .map_err(|_| {
-                format!(
+        match on_confirm.recv_timeout(Duration::from_secs(monitor::CONFIRM_SECONDS)) {
+            Ok(()) => eprintln!("stop shortcut confirmed"),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(format!(
                     "the stop shortcut was not pressed within {} s (the compositor reported no keys for it)",
                     monitor::CONFIRM_SECONDS
-                )
-            })?;
-        eprintln!("stop shortcut confirmed");
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("the portal stopped sending stop shortcut presses before the confirming press".into());
+            }
+        }
     }
     Ok(())
 }

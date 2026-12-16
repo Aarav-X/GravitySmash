@@ -300,6 +300,7 @@ mod linux {
         let all_fail = |why: String| modes::Facts {
             server,
             capture: Err(why.clone()),
+            private_capture: Err(why.clone()),
             stop: Err(why.clone()),
             accessibility: accessibility.clone(),
             drive_input: Err(why),
@@ -311,6 +312,10 @@ mod linux {
                 Ok(x) => modes::Facts {
                     server,
                     capture: Ok("X11 root window".into()),
+                    private_capture: match x.has_private_capture() {
+                        true => Ok("X Composite and Damage".into()),
+                        false => Err("the X server lacks Composite 0.4 or Damage 1.1".into()),
+                    },
                     stop: match x.has_xinput2() {
                         true => Ok("Esc twice (XInput2)".into()),
                         false => Err("the X server lacks XInput 2".into()),
@@ -322,25 +327,34 @@ mod linux {
                     },
                 },
             },
-            DisplayServer::Wayland => match portal_dbus::Portal::connect() {
+            DisplayServer::Wayland => match portal_dbus::Portal::connect().and_then(|p| p.reachable().map(|()| p)) {
                 Err(err) => all_fail(format!("can not reach the desktop portal: {err}")),
                 Ok(p) => {
-                    let version = |iface: &str| p.version(&format!("org.freedesktop.portal.{iface}"));
+                    let version = |iface: &str| p.property_u32(&format!("org.freedesktop.portal.{iface}"), "version");
                     let lacks = |iface: &str| format!("the desktop portal has no {iface} interface");
+                    let capture = match version("ScreenCast") {
+                        None => Err(lacks("ScreenCast")),
+                        Some(_) if !cfg!(feature = "pipewire") => {
+                            Err("this build has no PipeWire support; rebuild with --features pipewire".into())
+                        }
+                        Some(v) => Ok(format!("ScreenCast portal v{v}, PipeWire")),
+                    };
+                    let sources = p.property_u32("org.freedesktop.portal.ScreenCast", "AvailableSourceTypes");
                     modes::Facts {
                         server,
-                        capture: match version("ScreenCast") {
-                            None => Err(lacks("ScreenCast")),
-                            Some(_) if !cfg!(feature = "pipewire") => {
-                                Err("this build has no PipeWire support; rebuild with --features pipewire".into())
-                            }
-                            Some(v) => Ok(format!("ScreenCast portal v{v}, PipeWire")),
+                        private_capture: match (&capture, sources) {
+                            (Err(why), _) => Err(why.clone()),
+                            (Ok(_), Some(s)) if s & portal::SOURCE_WINDOW != 0 => Ok("ScreenCast window source".into()),
+                            (Ok(_), _) => Err("the ScreenCast portal offers no window source".into()),
                         },
+                        capture,
                         stop: match version("GlobalShortcuts") {
                             None => Err(lacks("GlobalShortcuts")),
-                            Some(v) => Ok(format!(
-                                "GlobalShortcuts portal v{v} (an acting run binds the stop shortcut, and asks for one press when the desktop does not report its keys)"
-                            )),
+                            Some(v) => app_id_accepted(&p).map(|()| {
+                                format!(
+                                    "GlobalShortcuts portal v{v} (an acting run binds the stop shortcut, and asks for one press when the desktop does not report its keys)"
+                                )
+                            }),
                         },
                         accessibility,
                         drive_input: match version("RemoteDesktop") {
@@ -350,6 +364,19 @@ mod linux {
                     }
                 }
             },
+        }
+    }
+
+    /// Whether the portal takes the app id an acting run registers. Old
+    /// portals have no Registry and need none.
+    fn app_id_accepted(p: &portal_dbus::Portal) -> Result<(), String> {
+        let id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+        match p.register(&id) {
+            Err(why) if !why.contains("UnknownMethod") && !why.contains("UnknownInterface") => Err(format!(
+                "the desktop portal refused the app id {id} ({why}); install {id}.desktop \
+                 or set FREEFALL_APP_ID to the id of an installed .desktop file"
+            )),
+            _ => Ok(()),
         }
     }
 

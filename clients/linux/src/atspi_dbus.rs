@@ -36,10 +36,6 @@ pub struct DbusSource {
 }
 
 impl DbusSource {
-    /// Connect to the accessibility bus (its address comes from the session
-    /// bus), turning toolkit accessibility on for apps that wait for it.
-    /// Called only for Private mode (an element table of the bound target);
-    /// full-screen sessions never connect, so they never switch it on.
     /// Whether the session bus has the accessibility bus launcher, running or
     /// startable. Neither starts it nor turns accessibility on.
     pub fn bus_available() -> Result<(), String> {
@@ -77,6 +73,10 @@ impl DbusSource {
         }
     }
 
+    /// Connect to the accessibility bus (its address comes from the session
+    /// bus), turning toolkit accessibility on for apps that wait for it.
+    /// Called only for Private mode (an element table of the bound target);
+    /// full-screen sessions never connect, so they never switch it on.
     pub fn connect() -> Result<DbusSource, String> {
         let session = Connection::session().map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their

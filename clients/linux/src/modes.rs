@@ -11,6 +11,8 @@ pub struct Facts {
     pub server: DisplayServer,
     /// Full-screen capture (the X11 root window, or the ScreenCast portal and PipeWire).
     pub capture: Result<String, String>,
+    /// Capture of one app's windows, which Background mode needs (`--private`).
+    pub private_capture: Result<String, String>,
     /// A way for the user to stop the agent (XInput2, or the GlobalShortcuts portal).
     pub stop: Result<String, String>,
     /// The AT-SPI bus, which Background mode acts through.
@@ -45,7 +47,9 @@ pub fn why_not(mode: Mode, f: &Facts) -> Vec<String> {
         why.push(DRIVE_REFUSED.to_string());
     }
     let mut need = |part: &Result<String, String>| {
-        if let Err(e) = part {
+        if let Err(e) = part
+            && !why.contains(e)
+        {
             why.push(e.clone());
         }
     };
@@ -53,6 +57,7 @@ pub fn why_not(mode: Mode, f: &Facts) -> Vec<String> {
     match mode {
         Mode::DryRun | Mode::Guide => {}
         Mode::Background => {
+            need(&f.private_capture);
             need(&f.stop);
             need(&f.accessibility);
         }
@@ -78,6 +83,7 @@ pub fn report(f: &Facts) -> Vec<String> {
     let mut lines = vec![
         format!("display: {server}"),
         part("screen capture", &f.capture),
+        part("app window capture", &f.private_capture),
         part("stop", &f.stop),
         part("accessibility", &f.accessibility),
         part("drive input", &f.drive_input),
@@ -101,6 +107,7 @@ mod tests {
         Facts {
             server: DisplayServer::Wayland,
             capture: Ok("ScreenCast portal v6, PipeWire".into()),
+            private_capture: Ok("ScreenCast window source".into()),
             stop: Ok("GlobalShortcuts portal v1".into()),
             accessibility: Ok("AT-SPI bus".into()),
             drive_input: Err("the desktop portal has no RemoteDesktop interface".into()),
@@ -125,6 +132,25 @@ mod tests {
         };
         assert!(why_not(Mode::DryRun, &f).is_empty());
         assert_eq!(why_not(Mode::Background, &f), ["no stop", "no bus"]);
+
+        let f = Facts {
+            private_capture: Err("no Composite".into()),
+            ..wayland()
+        };
+        assert!(why_not(Mode::Guide, &f).is_empty());
+        assert_eq!(why_not(Mode::Background, &f), ["no Composite"]);
+
+        // One cause (a display that does not open) is named once.
+        let same = || Err::<String, String>("no display".into());
+        let f = Facts {
+            capture: same(),
+            private_capture: same(),
+            stop: same(),
+            drive_input: same(),
+            ..wayland()
+        };
+        assert_eq!(why_not(Mode::Background, &f), ["no display"]);
+        assert_eq!(why_not(Mode::Drive, &f), [DRIVE_REFUSED, "no display"]);
 
         let f = Facts {
             capture: Err("no capture".into()),
@@ -157,6 +183,7 @@ mod tests {
             [
                 "display: wayland",
                 "screen capture: ScreenCast portal v6, PipeWire",
+                "app window capture: ScreenCast window source",
                 "stop: GlobalShortcuts portal v1",
                 "accessibility: AT-SPI bus",
                 "drive input: no (the desktop portal has no RemoteDesktop interface)",
