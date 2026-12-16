@@ -56,6 +56,22 @@ pub struct ConfirmPending {
     pub total: f64,
     pub remaining: f64,
     pub hovering: bool,
+    /// When the confirmation appeared (model time): Enter answers it only
+    /// after `CONFIRM_ARM_S`, so a key typed ahead never does.
+    pub shown_at: f64,
+}
+
+/// How long a confirmation must be on screen before Enter can approve it.
+pub const CONFIRM_ARM_S: f64 = 0.4;
+
+/// May a fresh Enter key-down (pressed after the confirmation appeared)
+/// approve it? Only once it has been on screen for `CONFIRM_ARM_S`, only
+/// while Freefall's own popover is the window in front, and only while its
+/// ask field is empty: Enter with text there asks that text instead, and
+/// Enter typed in another app, even with the pointer over the pill, is that
+/// app's. The Approve button always works.
+pub fn enter_approves(c: &ConfirmPending, now: f64, popover_in_front: bool, ask_field_empty: bool) -> bool {
+    now - c.shown_at >= CONFIRM_ARM_S && popover_in_front && ask_field_empty
 }
 
 /// Short speech bubble beside the Drop (Live transcript or spoken reply).
@@ -580,6 +596,7 @@ impl Model {
                     total: secs,
                     remaining: secs,
                     hovering: false,
+                    shown_at: now,
                 });
                 if let Some(t) = self.current.as_mut()
                     && let Some(s) = t
@@ -1167,5 +1184,24 @@ mod tests {
             1001,
         );
         assert_eq!(m.answer_note.as_deref(), Some("Insert did not run"));
+    }
+
+    #[test]
+    fn enter_approves_only_a_confirmation_it_was_pressed_for() {
+        let c = ConfirmPending {
+            id: "c1".into(),
+            summary: "Send".into(),
+            total: 10.0,
+            remaining: 10.0,
+            hovering: true,
+            shown_at: 5.0,
+        };
+        // Typed ahead: too soon after it appeared.
+        assert!(!enter_approves(&c, 5.1, true, true));
+        assert!(enter_approves(&c, 5.4, true, true));
+        // Text in the ask field: Enter asks it instead.
+        assert!(!enter_approves(&c, 6.0, true, false));
+        // Another app in front, even with the pointer over the pill.
+        assert!(!enter_approves(&c, 6.0, false, true));
     }
 }

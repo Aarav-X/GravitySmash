@@ -393,6 +393,7 @@ mod tests {
             total: 10.0,
             remaining: 7.4,
             hovering: false,
+            shown_at: 0.0,
         };
         let s = layout_full(
             BuddyState::Waiting,
@@ -427,6 +428,7 @@ mod tests {
             total: 5.0,
             remaining: 4.0,
             hovering: false,
+            shown_at: 0.0,
         };
         let b = Bubble::say("Should stay hidden behind confirm".into(), 0.0);
         let s = layout_full(

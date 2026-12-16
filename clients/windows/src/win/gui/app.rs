@@ -1178,9 +1178,10 @@ impl App {
             self.relayout();
         }
         self.tick_voice();
-        // Global Esc cancels ConfirmPill / clears drawings; Enter approves ConfirmPill ONLY
-        // when Freefall's popover is open or the pointer is hovering ConfirmPill (never
-        // when the user is typing in another application).
+        // Global Esc cancels ConfirmPill / clears drawings. Enter approves ConfirmPill only
+        // when pressed at least CONFIRM_ARM_S after it appeared, with Freefall's popover in
+        // front and its ask field empty (model::enter_approves): never a key typed ahead,
+        // never Enter meant for the ask field or for another application.
         // SAFETY: plain read of key state.
         let (esc_down, enter_down) = unsafe {
             (
@@ -1193,10 +1194,16 @@ impl App {
         self.esc_was_down = esc_down;
         self.enter_was_down = enter_down;
         if let Some(conf) = self.model.confirm.as_ref() {
-            let hovering_confirm = conf.hovering;
+            // SAFETY: plain window queries.
+            let (front, empty) = unsafe {
+                (
+                    GetForegroundWindow() == self.popover,
+                    GetWindowTextLengthW(self.edit) == 0,
+                )
+            };
             if esc_edge {
                 self.reply_confirm(false);
-            } else if enter_edge && (self.visible() || hovering_confirm) {
+            } else if enter_edge && crate::ui::model::enter_approves(conf, self.now(), front && self.visible(), empty) {
                 self.reply_confirm(true);
             }
         } else if esc_edge {
