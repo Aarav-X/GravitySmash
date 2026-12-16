@@ -218,6 +218,10 @@ def failure_note(result, message: str) -> str:
 LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
+# One act call's batch. A caller (an MCP client, the app) sends command lines
+# straight to the client, and every line is validated and run: a batch of
+# thousands is a lot of input for one call and a lot of work for the gate.
+MAX_ACT_LINES = 200
 MAX_TALK_S = 120
 
 
@@ -1557,6 +1561,11 @@ class Session:
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
+                lines = args.get("lines")
+                if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+                    raise ValueError("invalid command batch")
+                if len(lines) > MAX_ACT_LINES:
+                    raise ValueError(f"one act call carries at most {MAX_ACT_LINES} lines, got {len(lines)}")
 
                 async def act():
                     await self.fresh()
