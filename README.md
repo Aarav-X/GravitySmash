@@ -130,6 +130,8 @@ Grant Screen Recording, Accessibility and Input Monitoring to the terminal you r
 freefall doctor
 ```
 
+By default, `freefall run` and `freefall bench capture` use the screen under the cursor (`--display 0`). To choose a screen, use the `--display N` number shown by `freefall doctor`. Recheck the list after connecting or disconnecting monitors. The numbers can change, and an unavailable number stops capture.
+
 Dry run on your real screen. It prints the commands and the OS events they would cause, and injects nothing:
 
 ```bash
