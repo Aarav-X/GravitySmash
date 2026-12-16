@@ -169,3 +169,37 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(state.privateApp == "Notes" && state.sharedApp == "Notes")
     #expect(SettingsView.appChoices(state.privateApp).contains("Notes"))  // the list shows the pick
 }
+
+// MARK: - The popover's Share menu
+
+@MainActor
+@Test func theShareMenuSwitchesBetweenTheWholeScreenAndOneApp() {
+    let state = onboardingState()
+    #expect(state.shareTitle == "Whole screen")
+    state.sharePickedApp("TextEdit")  // an app from the menu's list
+    #expect(state.captureMode == .app && state.shareTitle == "Private: TextEdit")
+    #expect(state.sendingText.hasPrefix("Private: TextEdit only"))
+    state.captureMode = .screen  // "Whole screen"
+    #expect(state.shareTitle == "Whole screen" && !state.sendingText.contains("TextEdit"))
+    #expect(SettingsView.appChoices(state.privateApp).contains("TextEdit"))  // one click back to it
+    state.privateApp = ""
+    state.captureMode = .app  // Private mode from Settings, no app yet
+    #expect(state.shareTitle == "Private: pick an app")
+}
+
+@MainActor
+@Test func theShareMenuRendersInThePopoverInBothModes() {
+    _ = NSApplication.shared
+    let state = onboardingState()
+    for app in ["", "TextEdit"] {
+        state.sharePickedApp(app)
+        let r = ImageRenderer(content: PopoverView(state: state))
+        r.scale = 0.25
+        #expect(r.cgImage != nil)
+    }
+    WindowPicker.popover.note = "Pick a window from another app, or choose the app from the list."
+    defer { WindowPicker.popover.note = nil }
+    let r = ImageRenderer(content: PopoverView(state: state))
+    r.scale = 0.25
+    #expect(r.cgImage != nil)
+}

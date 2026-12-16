@@ -14,6 +14,11 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
     @Published var note: String?
     private var onPick: ((String) -> Void)?
 
+    /// The popover's picker. The popover closes when the system picker opens,
+    /// so this one outlives it: the pick still lands, and a pick that cannot
+    /// be used is told when the popover opens again (`note`).
+    static let popover = WindowPicker()
+
     /// The picker exists from macOS 14, but its filter only says which window
     /// was picked from macOS 15.2 (`includedWindows`). Older systems keep the list.
     static var isAvailable: Bool {
