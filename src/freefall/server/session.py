@@ -24,7 +24,7 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import ARK_SEED, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -1189,6 +1189,11 @@ class Session:
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+            if spec == ARK_SEED:
+                why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else '"Voice stays on this Mac" is on'
+                error = f"{why}. Doubao Live would send a voice clip to Volcengine Ark after you pause."
+                await self.emit("live.state", on=False, provider=spec, error=error)
+                raise LiveStartError("Doubao Live is off while voice stays on this Mac")
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             await self.emit(

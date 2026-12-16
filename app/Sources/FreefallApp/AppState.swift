@@ -460,7 +460,7 @@ final class AppState: ObservableObject {
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
-    /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
+    /// model downloaded in Settings > Voice. Live sends audio to its model, so it stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
@@ -473,8 +473,7 @@ final class AppState: ObservableObject {
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
 
-    /// "Voice stays on this Mac" turned on or off: Live streams the microphone
-    /// to its model, so turning it on ends Live; then restart our brain.
+    /// Turning on local speech ends Live before we restart our brain.
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
         if on && live { endLive(notify: true) }
@@ -792,7 +791,13 @@ final class AppState: ObservableObject {
             } else {
                 self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on && self.live {
+                self.endLive(notify: false)
+                // endLive clears the overlay. Keep Doubao's refusal visible.
+                if self.usesDoubaoLive, l.provider == LiveProviders.doubao, let reason = l.error, !reason.isEmpty {
+                    self.notify(CompanionNotice(short: "Doubao Live is off", full: reason), state: .error)
+                }
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -894,6 +899,31 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
+    var liveAudioNote: String {
+        usesDoubaoLive
+            ? "Doubao Live would send a voice clip to Volcengine Ark after you pause."
+            : "Live would stream your voice to its model."
+    }
+
+    /// The brain can keep speech local even when both app settings are off.
+    var doubaoLiveRefusal: CompanionNotice? {
+        guard usesDoubaoLive, voiceKeptLocal || voiceStaysLocal else { return nil }
+        let short: String
+        let action: String
+        if voiceKeptLocal {
+            let name = LocalSpeechModel.named(speechModel)?.name
+            short = name.map { "\($0) keeps Live off" } ?? "Voice stays on this Mac. Live is off"
+            var changes: [String] = []
+            if !speechModel.isEmpty { changes.append("choose Cloud for Speech recognition") }
+            if voiceLocal { changes.append("turn off Voice stays on this Mac") }
+            action = "To use Live, \(changes.joined(separator: " and ")) in Settings > Voice."
+        } else {
+            short = "The brain keeps voice local. Live is off"
+            action = "To use Live, select cloud speech with --stt or set stt in the brain's config.toml."
+        }
+        return CompanionNotice(short: short, full: "\(action) \(liveAudioNote)")
+    }
+
     private func endDoubaoLive(next: String? = nil) {
         // Never switch an open mic into or out of the clip route on a settings change.
         guard usesDoubaoLive || (doubaoLive && next == LiveProviders.doubao) else { return }
@@ -906,8 +936,12 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
-        // Live streams the mic to its model: refused while the voice stays on
-        // this Mac (the brain refuses it too), before asking for any consent.
+        // Both streams and clips send audio off this Mac. Refuse before consent.
+        if let refusal = doubaoLiveRefusal {
+            wantsLive = false
+            notify(refusal, state: .error)
+            return
+        }
         if voiceKeptLocal || voiceStaysLocal {
             wantsLive = false
             overlay.model.showError("Voice stays on this Mac: Live is off")

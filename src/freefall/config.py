@@ -96,8 +96,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
-        # Live mode streams screen frames and the microphone to live_provider,
-        # and sends screen crops to the grounder.
+        # Live can send voice clips or continuous audio and screen frames
+        # to live_provider, and screen crops to the grounder.
         "live_provider",
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on

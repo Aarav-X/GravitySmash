@@ -84,6 +84,29 @@ def test_voice_requires_an_explicit_matching_seed_route(session, monkeypatch, ca
     assert not s.live and events(s, "live.state")[-1]["on"] is False
 
 
+@pytest.mark.parametrize("stt", ["whisper-local", "parakeet:v3"])
+def test_local_speech_explains_clips_once_on_a_doubao_live_request(session, stt):
+    session.cfg.stt = stt
+    # No provider override. The brain must describe the selected Live route.
+    asyncio.run(session.receive(json.dumps({"type": "live.start", "data": {}})))
+    assert session.live is None
+    [(kind, data)] = session.events
+    assert kind == "live.state" and not data["on"] and data["provider"] == ARK_SEED
+    error = data["error"]
+    assert ("Voice stays on this Mac" if stt == "whisper-local" else stt) in error
+    assert "voice clip" in error and "Ark" in error and "pause" in error
+    assert "stream" not in error
+
+
+def test_seed_planner_with_realtime_live_still_explains_streaming(session):
+    session.cfg.stt = "whisper-local"
+    session.cfg.live_provider = "gemini-live:gemini-4-live"
+    with pytest.raises(ValueError, match="voice stays on this Mac"):
+        asyncio.run(session.live_start())
+    message = events(session, "live.state")[-1]["error"]
+    assert "stream" in message and "Ark" not in message
+
+
 def test_only_an_addressed_utterance_reaches_the_planner_on_the_current_frame(session, monkeypatch):
     s = session
     requests = []
