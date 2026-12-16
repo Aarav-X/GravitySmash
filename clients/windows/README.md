@@ -62,7 +62,10 @@ menu-bar popover:
 - **The brain.** When nothing answers on `127.0.0.1:8765`, the app starts the
   installed brain (`brain\python\python.exe -I -B -m freefall.cli serve`, next
   to `bin\`), or, from a source checkout, the Python in `FREEFALL_PYTHON`,
-  and stops it on Quit. A brain you started yourself is used as is.
+  and stops it on Quit. A listener already on port 8765 is refused. Each
+  connection uses a fresh nonce and mutual HMAC owner proofs before any
+  screen, audio or commands; the owner token stays in the child environment
+  and private helper pipes, never arguments or WebSocket messages.
 - **Disclosure.** Before the first frame goes to a provider, the app says
   what is sent and to whom, and asks once per provider.
 
@@ -73,6 +76,12 @@ menu-bar popover:
 - **Spoken replies.** Off by default; when on, replies are spoken with the
   Windows voice on this computer (no network). The talk keys or Stop
   silence it.
+- **Offline English dictation.** The desktop selects `windows-speech:en-US`:
+  the installed Windows System.Speech recognizer transcribes the recorded
+  WAV locally, without an API key. .NET Framework's compiler prepares the
+  packaged helper once under LocalAppData. Audio crosses stdin only. Other
+  languages require an installed matching recognizer. Unlike macOS partial
+  transcription, recognition completes after you release the shortcut.
 - **Guide ink.** `circle`, `arrow`, `highlight` and `clear` are drawn on a
   click-through layer over all monitors, until `clear`, the next ask or Stop.
 - **Install.** The MSI puts `freefall-app.exe` next to `freefall-windows.exe`

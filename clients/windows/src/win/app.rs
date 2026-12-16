@@ -252,11 +252,11 @@ fn kill_on_close_job() -> Result<HANDLE, String> {
     }
 }
 
-/// Use a running brain as is (its own keys); otherwise start one with the
-/// saved model and only that model's key, as its environment.
+/// Start an owned brain with the saved model. An existing listener is not
+/// trusted merely because it answers on loopback.
 fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>, String> {
     if brain_up() {
-        return Ok(None);
+        return Err("Port 8765 is already in use. Close the other Freefall brain or application and retry; no screen or audio was sent.".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (python, args) = app::brain_launch(&exe, &settings.model, &|k| std::env::var(k).ok(), &|p| p.exists())
