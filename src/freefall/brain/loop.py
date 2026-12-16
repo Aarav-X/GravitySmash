@@ -41,7 +41,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..open_links import SCHEME
+from ..open_links import has_scheme
 from ..providers.base import Message, Provider, unreadable_reply
 from ..redact import error_text
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
@@ -1402,7 +1402,7 @@ class Brain:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            if has_scheme(cmd.args["text"]):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]

@@ -6,6 +6,7 @@ import pytest
 
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line, quote
+from freefall.open_links import has_scheme, instant_link, link_error
 from freefall.safety.gate import SafetyGate
 from test_brain import make
 from test_instant import ack, client, send, until
@@ -99,3 +100,46 @@ def test_wire_opens_without_planner_and_refuses_unknown_scheme():
             await asyncio.wait_for(session.job, 2)
 
     asyncio.run(asyncio.wait_for(run(), 6))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\Users\\me\\Documents",
+        "c:\\Users\\me\\report.txt",
+        "D:/Projects/sample",
+        "C:\\",
+        "C:",
+        "c:/",
+    ],
+)
+def test_windows_drive_path_is_a_path_not_a_scheme(path):
+    # A drive letter looks like a one-letter scheme ("c:"). It names a folder or
+    # file on Windows, so the client resolves it like any other path.
+    assert link_error(path) is None
+    assert not has_scheme(path)
+    cmd = parse_line("open " + quote(path))
+    assert isinstance(cmd, Command) and cmd.args["text"] == path
+    assert instant_link(path) is None
+    # Never refused as a scheme on the instant path; the planner sends it as a path.
+    assert instant.match("open " + quote(path)) is None
+
+
+def test_drive_path_with_surrounding_spaces_is_still_a_path():
+    assert not has_scheme("  C:\\Users\\me  ")
+    assert link_error("  C:\\Users\\me  ") is None
+
+
+@pytest.mark.parametrize("address", ["c:foo", "cd:/x", "x-y:/z", "file:///C:/Users"])
+def test_scheme_rules_still_refuse_real_schemes(address):
+    assert has_scheme(address)
+    assert link_error(address) is not None
+
+
+def test_drive_path_open_reaches_the_client_and_records_the_path_as_opened():
+    script = 'open "C:\\\\Users\\\\me\\\\Documents"\ndone "opened"\n'
+    brain, _, _, _ = make(script, dry_run=False, verify_done=False)
+    result = asyncio.run(brain.run("open my documents folder"))
+    assert result.timings[0].command == 'open "C:\\\\Users\\\\me\\\\Documents"'
+    assert "error" not in result.timings[0].extra
+    assert brain._opened == "C:\\Users\\me\\Documents"
