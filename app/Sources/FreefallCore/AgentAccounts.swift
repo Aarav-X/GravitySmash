@@ -58,20 +58,24 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     }
 
     /// The card's one line under "Signed in on this Mac".
-    public var cardLine: String {
+    public var cardLine: String { cardLine(in: .en) }
+
+    public func cardLine(in locale: AppLocale) -> String {
         switch self {
-        case .codex: return "Your ChatGPT plan through the Codex CLI. No API key."
-        case .claude: return "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead."
-        case .antigravity: return "Freefall cannot use Antigravity yet. A Gemini API key works today."
+        case .codex: return L10n.string("agent.codex.cardLine", locale: locale)
+        case .claude: return L10n.string("agent.claude.cardLine", locale: locale)
+        case .antigravity: return L10n.string("agent.antigravity.cardLine", locale: locale)
         }
     }
 
     /// The card's button.
-    public var buttonTitle: String {
+    public var buttonTitle: String { buttonTitle(in: .en) }
+
+    public func buttonTitle(in locale: AppLocale) -> String {
         switch self {
-        case .codex: return "Use ChatGPT"
-        case .claude: return "Add Anthropic key"
-        case .antigravity: return "Add Gemini key"
+        case .codex: return L10n.string("agent.codex.button", locale: locale)
+        case .claude: return L10n.string("agent.claude.button", locale: locale)
+        case .antigravity: return L10n.string("agent.antigravity.button", locale: locale)
         }
     }
 

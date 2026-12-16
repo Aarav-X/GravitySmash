@@ -177,19 +177,23 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
     public var moveWindow: Double { self == .assistive ? 0.5 : 0.25 }
     public var minTravel: Double { self == .assistive ? 48 : 0 }
 
-    public var title: String {
+    public var title: String { localizedTitle(in: .en) }
+
+    public func localizedTitle(in locale: AppLocale) -> String {
         switch self {
-        case .sensitive: return "Sensitive"
-        case .standard: return "Standard"
-        case .assistive: return "Assistive"
+        case .sensitive: return L10n.string("pointer.sensitive.title", locale: locale)
+        case .standard: return L10n.string("pointer.standard.title", locale: locale)
+        case .assistive: return L10n.string("pointer.assistive.title", locale: locale)
         }
     }
 
-    public var note: String {
+    public var note: String { localizedNote(in: .en) }
+
+    public func localizedNote(in locale: AppLocale) -> String {
         switch self {
-        case .sensitive: return "The smallest pointer move stops a task."
-        case .standard: return "A short pointer move stops a task."
-        case .assistive: return "For gamepad, head and other assistive pointers: drift is ignored, a deliberate move still stops a task."
+        case .sensitive: return L10n.string("pointer.sensitive.note", locale: locale)
+        case .standard: return L10n.string("pointer.standard.note", locale: locale)
+        case .assistive: return L10n.string("pointer.assistive.note", locale: locale)
         }
     }
 

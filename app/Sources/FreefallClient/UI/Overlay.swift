@@ -191,10 +191,12 @@ struct PillContent: View {
         Group {
             if let c = model.confirm {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+                            locale: model.locale,
                             onApprove: { model.answerConfirm(true) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
+                LabelPill(state: model.state, text: model.labelText, time: time, locale: model.locale,
+                          onStop: { model.onStop?() })
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)

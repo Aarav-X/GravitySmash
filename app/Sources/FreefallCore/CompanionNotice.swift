@@ -37,53 +37,59 @@ public struct CompanionNotice: Equatable, Sendable {
 
     /// A plain line for an `error` event. Short messages pass as they are;
     /// long ones get a plain summary by code, and the card keeps the message.
-    public static func error(code: String, message: String) -> CompanionNotice {
+    public static func error(code: String, message: String, locale: AppLocale = .en) -> CompanionNotice {
         let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
         if msg.count <= limit, !msg.isEmpty { return CompanionNotice(short: msg, full: msg) }
         let lower = msg.lowercased()
-        let short: String
+        let shortKey: String
         switch code {
         case "timeout":
-            short = "Took too long, so I stopped"
+            shortKey = "notice.error.timeout"
         case "stuck":
-            short = "Stuck on the same step, so I stopped"
+            shortKey = "notice.error.stuck"
         case "max_turns":
-            short = "Ran out of steps before finishing"
+            shortKey = "notice.error.maxTurns"
         case "unverified":
-            short = "Done, but I could not confirm it"
+            shortKey = "notice.error.unverified"
         case "instant":
-            short = "That command did not run"
+            shortKey = "notice.error.instant"
         case "insert":
-            short = "Insert did not run"
+            shortKey = "notice.error.insert"
         case "audio", "audio_busy", "audio_empty":
-            short = "I could not hear that"
+            shortKey = "notice.error.audio"
         case "capture_start":
-            short = "Screen capture stopped"
+            shortKey = "notice.error.captureStart"
         default:
             if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
-                short = "The model refused the key"
+                shortKey = "notice.error.refusedKey"
             } else if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") {
-                short = "The model is busy or out of quota"
+                shortKey = "notice.error.quota"
             } else if lower.contains("timed out") || lower.contains("took longer") || lower.contains("timeout") {
-                short = "The model took too long"
+                shortKey = "notice.error.modelTimeout"
             } else if lower.contains("connect") || lower.contains("network") || lower.contains("offline") {
-                short = "Could not reach the model"
+                shortKey = "notice.error.network"
             } else {
-                short = "That did not work"
+                shortKey = "notice.error.generic"
             }
         }
+        let short = L10n.string(shortKey, locale: locale)
         return CompanionNotice(short: short, full: msg.isEmpty ? short : msg)
     }
 
     // MARK: - The connection to the brain
 
     /// Lost the connection; Freefall is trying again by itself.
-    public static func reconnecting(reason: String, attempt: Int, of total: Int) -> CompanionNotice {
+    public static func reconnecting(reason: String, attempt: Int, of total: Int, locale: AppLocale = .en) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let whyPart = why.isEmpty ? "" : (locale == .zhHans ? "（\(why)）" : " (\(why))")
         return CompanionNotice(
-            short: "Lost the brain. Reconnecting",
-            full: "Freefall lost its connection to the brain" + (why.isEmpty ? "" : " (\(why))")
-                + ". It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back.")
+            short: L10n.string("notice.reconnecting.short", locale: locale),
+            full: L10n.format("notice.reconnecting.full", [
+                "why": whyPart,
+                "attempt": "\(attempt)",
+                "total": "\(total)",
+            ], locale: locale)
+        )
     }
 
     /// Back after a lost connection.
@@ -91,13 +97,24 @@ public struct CompanionNotice: Equatable, Sendable {
         short: "Back online",
         full: "Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it.")
 
+    public static func reconnected(in locale: AppLocale) -> CompanionNotice {
+        CompanionNotice(
+            short: L10n.string("notice.reconnected.short", locale: locale),
+            full: L10n.string("notice.reconnected.full", locale: locale)
+        )
+    }
+
     /// Every try failed: the user decides what next.
-    public static func gaveUp(reason: String, tries: Int) -> CompanionNotice {
+    public static func gaveUp(reason: String, tries: Int, locale: AppLocale = .en) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let whyPart = why.isEmpty ? "" : (locale == .zhHans ? "（\(why)）" : " (\(why))")
         return CompanionNotice(
-            short: "Can't reach the brain",
-            full: "Freefall could not reach the brain after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
-                + ". Check Settings > Brain, or ask again to try once more.")
+            short: L10n.string("notice.gaveUp.short", locale: locale),
+            full: L10n.format("notice.gaveUp.full", [
+                "tries": "\(tries)",
+                "why": whyPart,
+            ], locale: locale)
+        )
     }
 }
 

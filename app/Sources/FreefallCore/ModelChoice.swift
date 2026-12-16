@@ -9,6 +9,10 @@ public enum ModelChoice {
     public static let demoNotice =
         "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done."
 
+    public static func demoNotice(in locale: AppLocale) -> String {
+        L10n.string("modelChoice.demoNotice", locale: locale)
+    }
+
     /// What the popover offers when the selected model cannot do real work.
     public struct Offer: Equatable, Sendable {
         /// The provider to switch to, nil when there is none ready: open Settings > Models.
@@ -37,20 +41,31 @@ public enum ModelChoice {
     /// A Codex CLI signed in with ChatGPT comes first (no key to paste), then
     /// a provider whose key is already saved, then Settings.
     public static func offer(provider name: String, chatgpt: ChatGPTPlan.SignIn,
-                             keySaved: (String) -> Bool) -> Offer? {
+                             keySaved: (String) -> Bool, locale: AppLocale = .en) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
-        let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
+        let why = p.scripted
+            ? demoNotice(in: locale)
+            : L10n.format("modelChoice.needsKey", ["provider": p.name], locale: locale)
         if chatgpt.usable {
-            return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
-                         note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
+            return Offer(
+                provider: ChatGPTPlan.providerName,
+                title: L10n.string("modelChoice.chatgptTitle", locale: locale),
+                note: L10n.format("modelChoice.chatgptNote", ["why": why], locale: locale)
+            )
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
-            return Offer(provider: ready.name, title: "Use \(ready.name)",
-                         note: why + " Your \(ready.name) key is already saved.")
+            return Offer(
+                provider: ready.name,
+                title: L10n.format("modelChoice.useProviderTitle", ["provider": ready.name], locale: locale),
+                note: L10n.format("modelChoice.useProviderNote", ["why": why, "provider": ready.name], locale: locale)
+            )
         }
-        return Offer(provider: nil, title: "Pick a real model",
-                     note: why + (p.scripted ? "" : " Paste it in Settings > Models, or pick another model."))
+        return Offer(
+            provider: nil,
+            title: L10n.string("modelChoice.pickRealTitle", locale: locale),
+            note: why + (p.scripted ? "" : L10n.string("modelChoice.pasteKeyHint", locale: locale))
+        )
     }
 
     /// Saving a key while the Demo model is selected selects that key's

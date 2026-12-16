@@ -188,6 +188,26 @@ final class AppState: ObservableObject {
     @Published var cursorSpeed: Theme.Buddy.Speed {
         didSet { defaults.set(cursorSpeed.rawValue, forKey: "cursorSpeed"); Theme.Buddy.speed = cursorSpeed }
     }
+    /// Interface language: `"auto"` (follows macOS language), `"en"`, or `"zh-CN"`.
+    @Published var uiLanguage: String {
+        didSet {
+            let normalized = AppLanguageChoice.normalizeStored(uiLanguage)
+            if normalized != uiLanguage {
+                uiLanguage = normalized
+                return
+            }
+            defaults.set(uiLanguage, forKey: "uiLanguage")
+            overlay.model.locale = locale
+            languageChanged?()
+        }
+    }
+    /// Resolved interface locale for the current setting, environment, and macOS languages.
+    var locale: AppLocale { AppLocale.resolve(stored: uiLanguage) }
+    /// Set by the app delegate: refresh menus, tooltips, and window titles after a language change.
+    var languageChanged: (() -> Void)?
+    func t(_ key: String) -> String { L10n.string(key, locale: locale) }
+    func t(_ key: String, _ args: [String: String]) -> String { L10n.format(key, args, locale: locale) }
+
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
@@ -262,12 +282,13 @@ final class AppState: ObservableObject {
     static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
-    func playTestReply(_ text: String = AppState.testReplyText) {
+    func playTestReply(_ text: String? = nil) {
+        let line = text ?? t("app.testReply")
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
         testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
-        testVoice?.speak(text)
+        testVoice?.speak(line)
     }
 
     /// Opens onboarding again (Settings > General). Set by the app delegate.
@@ -401,6 +422,8 @@ final class AppState: ObservableObject {
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
+        let defaultLanguage = (d === UserDefaults.standard) ? AppLanguageChoice.auto.rawValue : AppLocale.en.rawValue
+        uiLanguage = AppLanguageChoice.normalizeStored(d.string(forKey: "uiLanguage") ?? defaultLanguage)
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
@@ -428,7 +451,8 @@ final class AppState: ObservableObject {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
         }
-        if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
+        overlay.model.locale = locale
+        if talkMoved { talkMovedNote = SystemShortcuts.movedNote(locale: locale) }
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
@@ -497,7 +521,8 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled,
+                            locale: locale)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -510,7 +535,7 @@ final class AppState: ObservableObject {
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal, locale: locale)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -544,12 +569,12 @@ final class AppState: ObservableObject {
     /// Shown under the disclosure when it comes back: the companies added
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
-        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
+        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients), locale: locale)
     }
 
     var menuBarTitle: String {
         Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+                                active: menuBarActivity.isActive, locale: locale)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -568,14 +593,15 @@ final class AppState: ObservableObject {
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false,
+                                             locale: locale)
     }
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
-        return "\(p.name) needs a key. Paste it in Settings > Models."
+        return t("state.missingKey", ["provider": p.name])
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
@@ -602,7 +628,7 @@ final class AppState: ObservableObject {
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            let why = t("state.invalidBrainURL")
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -615,7 +641,7 @@ final class AppState: ObservableObject {
             openSession(at: url)
             return
         }
-        brainNote = brain.running ? nil : "Starting the brain"
+        brainNote = brain.running ? nil : t("state.startingBrain")
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
@@ -652,7 +678,7 @@ final class AppState: ObservableObject {
     private func endLiveWithoutSession() {
         guard live else { return }
         endLive(notify: false)
-        overlay.model.showError("No brain to talk to: Live is off")
+        overlay.model.showError(t("state.liveNoBrain"))
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
@@ -749,7 +775,7 @@ final class AppState: ObservableObject {
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
-                self.notify(.reconnected, state: .done)
+                self.notify(.reconnected(in: self.locale), state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
@@ -786,11 +812,12 @@ final class AppState: ObservableObject {
             self?.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
-            if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
+            guard let self else { return }
+            if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
-            let n = CompanionNotice.error(code: e.code, message: e.message)
-            if n.full != n.short { self?.showProblem(n.full) }
+            let n = CompanionNotice.error(code: e.code, message: e.message, locale: self.locale)
+            if n.full != n.short { self.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
         s.events.log = { NSLog("Freefall: %@", $0) }
@@ -827,7 +854,7 @@ final class AppState: ObservableObject {
     /// the picked model, or the scripted Demo model when no key is set.
     func runDemo() {
         if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
+            demo = .failed(t("state.missingKeyOrDemo", ["missing": missing]))
             return
         }
         demo = .running
@@ -863,7 +890,7 @@ final class AppState: ObservableObject {
         let key = TaskBook.run(session: brainSession, task: t.task_id)
         let planned = tasks.first { $0.run == key }?.steps.count ?? 0
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
+            : .failed(t.notes?.last ?? self.t("state.demoStopped"))
         forcedMode = nil
         connect()
     }
@@ -884,7 +911,7 @@ final class AppState: ObservableObject {
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
             wantsLive = false
-            overlay.model.showError("Voice stays on this Mac: Live is off")
+            overlay.model.showError(t("state.liveVoiceLocal"))
             return
         }
         // The Live model's company must be in what the user accepted; if it
@@ -904,11 +931,11 @@ final class AppState: ObservableObject {
         }
         mic.deviceID = chosenMicrophone
         do { try mic.start() } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError(t("state.micUnavailable"))
             return
         }
         live = true
-        liveDetail = "Starting"
+        liveDetail = t("state.liveStarting")
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
@@ -942,7 +969,7 @@ final class AppState: ObservableObject {
             listening = true
             overlay.model.set(state: .listening)
         } catch {
-            overlay.model.showError("Microphone unavailable")
+            overlay.model.showError(t("state.micUnavailable"))
         }
     }
 
@@ -998,10 +1025,10 @@ final class AppState: ObservableObject {
         reconnectAttempt += 1
         guard let delay = reconnectPolicy.delay(before: reconnectAttempt) else {
             reconnectAttempt = 0
-            notify(.gaveUp(reason: why, tries: reconnectPolicy.tries), state: .error)
+            notify(.gaveUp(reason: why, tries: reconnectPolicy.tries, locale: locale), state: .error)
             return
         }
-        notify(.reconnecting(reason: why, attempt: reconnectAttempt, of: reconnectPolicy.tries), state: .error)
+        notify(.reconnecting(reason: why, attempt: reconnectAttempt, of: reconnectPolicy.tries, locale: locale), state: .error)
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.reconnectAttempt > 0 else { return }
             self.connect()
@@ -1017,7 +1044,7 @@ final class AppState: ObservableObject {
 
     func copyAnswer() {
         guard let answer else { return }
-        answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
+        answerNote = AnswerActions.copy(answer, to: pasteboard) ? t("state.answer.copied") : t("state.answer.copyFailed")
     }
 
     /// Type the answer into the focused field of the app the user was in.
@@ -1027,14 +1054,14 @@ final class AppState: ObservableObject {
     func insertAnswer(after delay: TimeInterval = 0.35) {
         guard let answer else { return }
         guard let session, status == .connected else {
-            answerNote = "Not connected to the brain."
+            answerNote = t("state.answer.notConnected")
             return
         }
         NSApp.deactivate()
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.session === session else { return }
             self.insertPending = session.insertAnswer(answer)
-            self.answerNote = self.insertPending ? "Inserting" : "Nothing to insert"
+            self.answerNote = self.insertPending ? self.t("state.answer.inserting") : self.t("state.answer.nothingToInsert")
         }
     }
 
@@ -1044,7 +1071,7 @@ final class AppState: ObservableObject {
     func insertFinished(ok: Bool, dryRun: Bool) {
         guard insertPending else { return }
         insertPending = false
-        answerNote = !ok ? "Insert did not run" : dryRun ? "Dry run: planned, nothing typed" : "Inserted"
+        answerNote = !ok ? t("state.answer.insertFailed") : dryRun ? t("state.answer.insertDryRun") : t("state.answer.inserted")
     }
 
     /// Task ids of this session already in memory (ids restart per brain session).
@@ -1083,7 +1110,8 @@ final class AppState: ObservableObject {
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
-        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line), status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
+        var s = Step(id: c.cmd_id, line: c.line, text: Step.words(for: c.line, locale: locale),
+                     status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1102,27 +1130,29 @@ final class AppState: ObservableObject {
 
 extension Step {
     /// Plain words for a command line ("click 712 116" -> "Clicked").
-    static func words(for line: String) -> String {
+    static func words(for line: String, locale: AppLocale = .en) -> String {
         guard let c = CommandParser.parse(line)?.command else { return line }
         switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
-        case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
-        case .done(let t): return t.isEmpty ? "Done" : t
-        case .inspect: return "Looked closer"
-        case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
-        case .focusElement: return "Focused"
-        case .open(let name): return "Opened \(name)"
-        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
+        case .type(let t): return L10n.format("step.typed", ["text": t], locale: locale)
+        case .click: return L10n.string("step.clicked", locale: locale)
+        case .double: return L10n.string("step.doubleClicked", locale: locale)
+        case .press(let k): return L10n.format("step.pressedKeys", ["keys": k.joined(separator: "+")], locale: locale)
+        case .scroll: return L10n.string("step.scrolled", locale: locale)
+        case .drag: return L10n.string("step.dragged", locale: locale)
+        case .move: return L10n.string("step.moved", locale: locale)
+        case .wait(let ms): return L10n.format("step.waited", ["ms": "\(ms)"], locale: locale)
+        case .say(let t): return L10n.format("step.said", ["text": t], locale: locale)
+        case .done(let t): return t.isEmpty ? L10n.string("step.done", locale: locale) : t
+        case .inspect: return L10n.string("step.lookedCloser", locale: locale)
+        case .pressElement: return L10n.string("step.pressed", locale: locale)
+        case .typeElement(_, let t): return L10n.format("step.typed", ["text": t], locale: locale)
+        case .focusElement: return L10n.string("step.focused", locale: locale)
+        case .open(let name): return L10n.format("step.opened", ["name": name], locale: locale)
+        case .pointAt(_, _, let l), .pointElement(_, let l):
+            return l.isEmpty ? L10n.string("step.pointed", locale: locale)
+                : L10n.format("step.pointedAt", ["label": l], locale: locale)
         case .draw(let d): return DrawWords.done(d)
-        case .clearInk: return "Cleared the drawings"
+        case .clearInk: return L10n.string("step.clearedInk", locale: locale)
         default: return line
         }
     }

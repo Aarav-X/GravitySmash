@@ -1,0 +1,6 @@
+/* Localized macOS permission prompts (Simplified Chinese). */
+"NSScreenCaptureUsageDescription" = "Freefall 需要查看你的屏幕，以便理解你的指令并校验操作结果。";
+"NSMicrophoneUsageDescription" = "当你按住说话快捷键时，Freefall 会通过麦克风聆听你的语音指令。";
+"NSAppleEventsUsageDescription" = "在你发出请求时，Freefall 使用 Apple Events 控制你 Mac 上的应用。";
+"NSAccessibilityUsageDescription" = "Freefall 使用辅助功能替你点击按钮与输入文字，并在你触碰鼠标或键盘的瞬间立即停止。";
+"NSHumanReadableCopyright" = "MIT 许可证";

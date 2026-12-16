@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::fakes;
+use crate::i18n::{self, Locale};
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
@@ -27,9 +28,43 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    pub lang: Locale,
+}
+
+/// Peek `--lang VALUE` or `--lang=VALUE` before parsing so `--help` and flag
+/// errors render in the requested language too.
+fn peek_lang(args: &[String], default_locale: Locale) -> Locale {
+    let mut i = 0;
+    let mut found = None;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--lang"
+            && let Some(v) = args.get(i + 1)
+        {
+            found = Some(v.as_str());
+            i += 2;
+            continue;
+        }
+        if let Some(v) = arg.strip_prefix("--lang=") {
+            found = Some(v);
+        }
+        i += 1;
+    }
+    found
+        .and_then(|v| Locale::parse_flag(v, |k| std::env::var(k).ok()).ok())
+        .unwrap_or(default_locale)
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse_args_with_locale(args, Locale::En)
+}
+
+pub fn parse_args_for_cli(args: &[String]) -> Result<Args, String> {
+    parse_args_with_locale(args, i18n::detect_from_env())
+}
+
+pub fn parse_args_with_locale(args: &[String], default_locale: Locale) -> Result<Args, String> {
+    let ui_lang = peek_lang(args, default_locale);
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -37,19 +72,42 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        lang: ui_lang,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        let mut value = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| i18n::format(ui_lang, "runner.flag_needs_value", &[("flag", flag.as_str())]))
+        };
+        if let Some(v) = flag.strip_prefix("--lang=") {
+            a.lang = Locale::parse_flag(v, |k| std::env::var(k).ok())?;
+            continue;
+        }
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
-            "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
+            "--mode" => {
+                a.mode = Mode::parse(&value()?).ok_or_else(|| i18n::t(ui_lang, "runner.invalid_mode").to_string())?
+            }
             "--private" => a.private = Some(value()?),
-            "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--seconds" => {
+                a.seconds = value()?
+                    .parse()
+                    .map_err(|_| i18n::t(ui_lang, "runner.invalid_seconds").to_string())?
+            }
+            "--lang" => a.lang = Locale::parse_flag(&value()?, |k| std::env::var(k).ok())?,
             "--fake" => a.fake = true,
-            "--help" | "-h" => return Err(USAGE.into()),
-            other => return Err(format!("unknown argument {other}\n{USAGE}")),
+            "--help" | "-h" => return Err(i18n::t(ui_lang, "runner.usage").to_string()),
+            other => {
+                let usage = i18n::t(ui_lang, "runner.usage");
+                return Err(i18n::format(
+                    ui_lang,
+                    "runner.unknown_arg",
+                    &[("arg", other), ("usage", usage)],
+                ));
+            }
         }
     }
     // TODO(drive): drive stays refused until (1) a consent flow exists and
@@ -61,32 +119,34 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // refused outside the target in Private mode (keys::require_on_target).
     // All are built and tested with fakes; none has run on Windows yet.
     if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+        return Err(i18n::t(a.lang, "runner.drive_refused").to_string());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
-        return Err("--text needs a non-empty request".into());
+        return Err(i18n::t(a.lang, "runner.text_empty").to_string());
     }
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--lang en|zh-CN|auto]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
     pid: 4242,
     start_time: 1,
 };
-const TASK_TIMEOUT: &str = "timed out before the task ended";
 
 /// The binaries' exit code for a run: 0 when the task finished (or there was
 /// no task, only a connection check), 1 with the reason on stderr otherwise.
 /// Lines already went to stdout, so a failed task still shows its results.
 pub fn exit_code(result: Result<(), String>) -> i32 {
+    exit_code_in(Locale::En, result)
+}
+
+pub fn exit_code_in(lang: Locale, result: Result<(), String>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("{}", i18n::format(lang, "runner.error_prefix", &[("error", &e)]));
             1
         }
     }
@@ -94,7 +154,7 @@ pub fn exit_code(result: Result<(), String>) -> i32 {
 
 pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match parse_args(&args) {
+    let a = match parse_args_for_cli(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -112,9 +172,10 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
             }
         }
     };
-    exit_code(run_with_output(client_name, &a, backends, RunHooks::fake(), |line| {
-        println!("{line}")
-    }))
+    exit_code_in(
+        a.lang,
+        run_with_output(client_name, &a, backends, RunHooks::fake(), |line| println!("{line}")),
+    )
 }
 
 /// What an OS binary adds to [`run`]: the real Private-mode target and the
@@ -163,7 +224,7 @@ pub fn run_with_output(
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
-        return Err(TASK_TIMEOUT.into());
+        return Err(i18n::t(a.lang, "runner.task_timeout").to_string());
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
@@ -171,10 +232,11 @@ pub fn run_with_output(
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
             match backends.capture.displays().as_slice() {
-                [] => return Err("no display".into()),
+                [] => return Err(i18n::t(a.lang, "runner.no_display").to_string()),
                 [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
-                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+                displays => private_display(hooks.target, displays, &backends.capture.windows()).ok_or_else(|| {
+                    i18n::format(a.lang, "runner.no_visible_window", &[("name", &format!("{name:?}"))])
+                })?,
             }
         } else {
             1
@@ -189,14 +251,18 @@ pub fn run_with_output(
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
-    output(format!("session {} with {}", created.session, created.brain));
+    output(i18n::format(
+        a.lang,
+        "runner.session",
+        &[("session", &created.session), ("brain", &created.brain)],
+    ));
     c.capture_once()?;
     let outcome = match &a.text {
         None => Ok(()), // a connection check
         Some(text) => {
             c.send_text(text)?;
             let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+            wait_for_task(&mut c, a.lang, Duration::from_secs(a.seconds), || start.elapsed())
         }
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -211,13 +277,14 @@ pub fn run_with_output(
         ));
     }
     for s in &c.said {
-        output(format!("say: {s}"));
+        output(i18n::format(a.lang, "runner.say", &[("text", s)]));
     }
     if c.stopped() {
-        output("stopped: Esc pressed twice".into());
+        output(i18n::t(a.lang, "runner.stopped_esc").to_string());
     }
     if !released.is_empty() {
-        output(format!("released: {}", released.join(", ")));
+        let joined = released.join(", ");
+        output(i18n::format(a.lang, "runner.released", &[("items", &joined)]));
     }
     outcome
 }
@@ -228,6 +295,7 @@ pub fn run_with_output(
 /// huge `--seconds` never overflows an `Instant`.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
+    lang: Locale,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
@@ -248,7 +316,7 @@ fn wait_for_task<T: Transport>(
         if let Some(BrainEvent::TaskUpdated(t)) = event {
             match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "stopped" => return Err(i18n::t(lang, "runner.task_stopped").to_string()),
                 _ => {}
             }
         }
@@ -262,7 +330,7 @@ fn wait_for_task<T: Transport>(
             last_frame = elapsed();
         }
     }
-    Err(TASK_TIMEOUT.into())
+    Err(i18n::t(lang, "runner.task_timeout").to_string())
 }
 
 #[cfg(test)]
@@ -304,14 +372,14 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, Locale::En, budget, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
         };
         check(&["done"], u64::MAX, Ok(()), 1);
         check(&["stopped"], 2, Err("task stopped".into()), 1);
-        check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
+        check(&["active"], 1, Err("timed out before the task ended".into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
     }
 
@@ -319,8 +387,8 @@ mod tests {
     fn dry_run_is_the_default_and_drive_is_refused() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
-            (a.mode, a.fake, a.brain.as_str()),
-            (Mode::DryRun, true, DEFAULT_BRAIN_URL)
+            (a.mode, a.fake, a.brain.as_str(), a.lang),
+            (Mode::DryRun, true, DEFAULT_BRAIN_URL, Locale::En)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
@@ -332,6 +400,24 @@ mod tests {
                 .private
                 .as_deref(),
             Some("FixtureApp")
+        );
+    }
+
+    #[test]
+    fn lang_flag_localizes_usage_and_errors() {
+        let a = parse_args(&s(&["--lang", "zh-CN", "--fake"])).unwrap();
+        assert_eq!(a.lang, Locale::ZhCn);
+        let eq = parse_args(&s(&["--lang=zh_CN.UTF-8", "--fake"])).unwrap();
+        assert_eq!(eq.lang, Locale::ZhCn);
+        assert!(
+            parse_args(&s(&["--lang", "zh-CN", "--help"]))
+                .unwrap_err()
+                .contains("用法")
+        );
+        assert!(
+            parse_args(&s(&["--lang", "zh-CN", "--mode", "drive"]))
+                .unwrap_err()
+                .contains("drive 模式")
         );
     }
 }

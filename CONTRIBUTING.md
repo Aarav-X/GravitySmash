@@ -77,6 +77,10 @@ issue, never the whole job.
 
 Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `create(spec_rest, config)`, register it in `decide/__init__.py`, and test it with a mocked transport.
 
+## Adding a language
+
+UI strings are localized across Python (`src/freefall/locales/`), Rust (`clients/core/locales/`), and the macOS Swift app (`app/Sources/FreefallCore/Locales/` and `app/Resources/*.lproj/`) with zero extra dependencies and English fallback. Follow [I18N.md](I18N.md) for the catalog layout, parity tests, and machine-output invariants.
+
 ## Windows and Linux clients
 
 The Windows and Linux clients are Rust, in `clients/` (shared core plus one

@@ -92,6 +92,7 @@ public final class BuddyModel: ObservableObject {
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
+    @Published public var locale: AppLocale = .en
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
@@ -129,16 +130,25 @@ public final class BuddyModel: ObservableObject {
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        let text: String
+        if s == .working {
+            text = String((detail ?? s.word(in: locale)).prefix(28))
+        } else if s == .idle {
+            text = ""
+        } else {
+            text = s.word(in: locale)
+        }
+        set(state: s, text: text)
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
         state = s
-        labelText = text ?? s.word
+        labelText = text ?? s.word(in: locale)
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
+            let spoken = labelText.isEmpty ? L10n.string("buddy.idle", locale: locale) : labelText
+            Announcer.shared.announce(L10n.format("buddy.announce.state", ["state": spoken], locale: locale))
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -160,8 +170,12 @@ public final class BuddyModel: ObservableObject {
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
-        set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        set(state: .waiting, text: BuddyState.waiting.word(in: locale))
+        let summaryText = locale == .en ? summary.lowercased() : summary
+        Announcer.shared.announce(
+            L10n.format("buddy.announce.confirm", ["summary": summaryText, "seconds": "\(Int(countdown))"], locale: locale),
+            high: true
+        )
     }
 
     public func answerConfirm(_ approved: Bool) {

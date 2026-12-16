@@ -21,13 +21,15 @@ public enum OnboardingStep: Int, CaseIterable, Sendable, Comparable {
     public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
     /// The short name of the page.
-    public var name: String {
+    public var name: String { localizedName(in: .en) }
+
+    public func localizedName(in locale: AppLocale) -> String {
         switch self {
-        case .agent: return "Agent"
-        case .share: return "What is sent"
-        case .permissions: return "Permissions"
-        case .voice: return "Voice"
-        case .practice: return "Practice"
+        case .agent: return L10n.string("onboarding.step.agent", locale: locale)
+        case .share: return L10n.string("onboarding.step.share", locale: locale)
+        case .permissions: return L10n.string("onboarding.step.permissions", locale: locale)
+        case .voice: return L10n.string("onboarding.step.voice", locale: locale)
+        case .practice: return L10n.string("onboarding.step.practice", locale: locale)
         }
     }
 
@@ -65,11 +67,13 @@ public enum OnboardingStep: Int, CaseIterable, Sendable, Comparable {
 public enum OnboardingTab: Int, CaseIterable, Sendable {
     case agent, permissions, voice
 
-    public var name: String {
+    public var name: String { localizedName(in: .en) }
+
+    public func localizedName(in locale: AppLocale) -> String {
         switch self {
-        case .agent: return "Agent"
-        case .permissions: return "Permissions"
-        case .voice: return "Voice"
+        case .agent: return L10n.string("onboarding.tab.agent", locale: locale)
+        case .permissions: return L10n.string("onboarding.tab.permissions", locale: locale)
+        case .voice: return L10n.string("onboarding.tab.voice", locale: locale)
         }
     }
 

@@ -1,5 +1,6 @@
 import AppKit
 import FreefallClient
+import FreefallCore
 import SwiftUI
 
 /// Onboarding look: big type, few colours, every text pair at least WCAG AA
@@ -169,9 +170,12 @@ struct OBChoiceCard: View {
     var footnote: String?
     let selected: Bool
     var enabled = true
+    var locale: AppLocale = .en
     let action: () -> Void
 
     var body: some View {
+        let selectedWord = L10n.string("onboarding.style.selected", locale: locale)
+        let notSelectedWord = L10n.string("onboarding.style.notSelected", locale: locale)
         Button(action: action) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
@@ -183,7 +187,7 @@ struct OBChoiceCard: View {
                     Text(title).font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
                     Spacer(minLength: 4)
                     if selected {
-                        Label("Selected", systemImage: "checkmark.circle.fill")
+                        Label(selectedWord, systemImage: "checkmark.circle.fill")
                             .font(.system(.callout, weight: .semibold)).foregroundStyle(OB.accentText)
                             .labelStyle(.titleAndIcon)
                     }
@@ -204,7 +208,7 @@ struct OBChoiceCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .obControl(title, hint: [line, footnote].compactMap { $0 }.joined(separator: ". "),
-                   value: selected ? "Selected" : "Not selected")
+                   value: selected ? selectedWord : notSelectedWord)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -215,8 +219,11 @@ struct OBSegments<V: Hashable>: View {
     let options: [(value: V, title: String)]
     @Binding var selection: V
     var enabled = true
+    var locale: AppLocale = .en
 
     var body: some View {
+        let selectedWord = L10n.string("onboarding.style.selected", locale: locale)
+        let notSelectedWord = L10n.string("onboarding.style.notSelected", locale: locale)
         HStack(spacing: 4) {
             ForEach(options.indices, id: \.self) { i in
                 let o = options[i]
@@ -233,8 +240,12 @@ struct OBSegments<V: Hashable>: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .obControl("\(label): \(o.title)", hint: "Choose \(o.title) for \(label.lowercased())",
-                           value: on ? "Selected" : "Not selected")
+                .obControl("\(label): \(o.title)",
+                           hint: L10n.format("onboarding.style.chooseOption", [
+                               "option": o.title,
+                               "label": locale == .en ? label.lowercased() : label,
+                           ], locale: locale),
+                           value: on ? selectedWord : notSelectedWord)
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
         }
@@ -249,8 +260,10 @@ struct OBSwitch: View {
     var detail: String?
     @Binding var isOn: Bool
     var hint: String
+    var locale: AppLocale = .en
 
     var body: some View {
+        let stateWord = isOn ? L10n.string("onboarding.style.on", locale: locale) : L10n.string("onboarding.style.off", locale: locale)
         Button { isOn.toggle() } label: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -260,7 +273,7 @@ struct OBSwitch: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Text(isOn ? "On" : "Off").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                Text(stateWord).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule().fill(isOn ? OB.action : OB.line).frame(width: 38, height: 22)
                     Circle().fill(.white).frame(width: 18, height: 18).padding(2)
@@ -271,7 +284,7 @@ struct OBSwitch: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .obControl(title, hint: hint, value: isOn ? "On" : "Off")
+        .obControl(title, hint: hint, value: stateWord)
         .accessibilityAddTraits(.isButton)
     }
 }

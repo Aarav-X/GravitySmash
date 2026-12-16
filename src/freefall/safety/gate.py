@@ -810,7 +810,9 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    from ..i18n import t
+
+    prompt = t("safety.terminal_confirm", command=describe_command(cmd), reason=verdict.reason)
     try:
         async with asyncio.timeout(60):
             answer = await asyncio.to_thread(input, prompt)

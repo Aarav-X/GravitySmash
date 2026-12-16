@@ -31,6 +31,7 @@ pub mod winlist;
 pub mod win;
 
 use freefall_client_core::fakes;
+use freefall_client_core::i18n;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
@@ -38,23 +39,17 @@ pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
-        Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        Some(name) => i18n::format(a.lang, "disclosure.private_app", &[("name", name)]),
+        None => i18n::t(a.lang, "disclosure.full_screen").to_string(),
     };
-    format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
-         Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
-         click another window first, or close this terminal to stop.",
-        a.brain
-    )
+    i18n::format(a.lang, "disclosure.windows", &[("what", &what), ("brain", &a.brain)])
 }
 
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_args_for_cli(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -69,7 +64,7 @@ pub fn main() -> i32 {
         eprintln!("{}", disclosure(&a));
         real(&a, print)
     };
-    runner::exit_code(result)
+    runner::exit_code_in(a.lang, result)
 }
 
 #[cfg(windows)]
@@ -88,12 +83,12 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
     };
-    Err("the real Windows backends run on Windows only; use --fake here".into())
+    Err(i18n::t(a.lang, "windows.only").to_string())
 }
 
 #[cfg(test)]
@@ -111,6 +106,9 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+
+        let zh = runner::parse_args(&["--lang".to_string(), "zh-CN".to_string(), "--fake".to_string()]).unwrap();
+        assert!(disclosure(&zh).contains("整个屏幕") && disclosure(&zh).contains("连按两次 Esc"));
     }
 
     #[test]
