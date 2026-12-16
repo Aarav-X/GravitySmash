@@ -82,6 +82,8 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Only the CLI forwards replies while a task runs. Other users keep all of `said`.
+    pub(crate) reply_tx: Option<std::sync::mpsc::SyncSender<String>>,
 }
 
 impl<T: Transport> Client<T> {
@@ -110,6 +112,7 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            reply_tx: None,
         }
     }
 
@@ -354,6 +357,17 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+        }
+        // Never wait for a pipe while polling for Esc. Once a reply backs up,
+        // keep it and all later replies in order for the runner to drain on exit.
+        if matches!(event, BrainEvent::Say(_))
+            && let Some(tx) = &self.reply_tx
+            && self.said.len() == 1
+        {
+            use std::sync::mpsc::TrySendError::{Disconnected, Full};
+            if let Err(Full(s) | Disconnected(s)) = tx.try_send(self.said.pop().unwrap()) {
+                self.said.push(s);
+            }
         }
         Ok(())
     }
