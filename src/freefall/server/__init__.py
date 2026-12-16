@@ -211,6 +211,52 @@ async def serve(host, port, cfg):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
-            control = await asyncio.start_unix_server(hub.control, path)
+            control = await _start_unix_control(hub, path)
         async with control:
             await asyncio.Future()
+
+
+class _UnixControl:
+    """Unix control server plus its token file, removed on exit."""
+
+    def __init__(self, server, path, token_path):
+        self.server = server
+        self.path = path
+        self.token_path = token_path
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.server.close()
+        await self.server.wait_closed()
+        for p in (self.path, self.token_path):
+            try:
+                Path(p).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+
+
+def control_token_path(socket_file) -> Path:
+    """Where the Unix control channel's per-run token is written (0600)."""
+    return Path(str(socket_file) + ".token")
+
+
+async def _start_unix_control(hub, path):
+    """Unix socket control server that, like the Windows port, requires a
+    random per-run token in every request. The token is written to a 0600
+    file beside the socket so only the same user can read and use it."""
+    token = secrets.token_hex(32)
+    server = await asyncio.start_unix_server(lambda r, w: hub.control(r, w, token=token), path)
+    token_path = control_token_path(path)
+    try:
+        fd = os.open(str(token_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token)
+        os.chmod(token_path, 0o600)
+    except BaseException:
+        server.close()
+        await server.wait_closed()
+        raise
+    return _UnixControl(server, path, token_path)

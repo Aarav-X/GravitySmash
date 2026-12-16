@@ -16,7 +16,7 @@ from starlette.responses import Response
 from pydantic import BaseModel, Field
 
 from ..config import load_config
-from ..server import Session, socket_path
+from ..server import Session, control_token_path, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
@@ -84,9 +84,11 @@ class Bridge:
             conn = await self._open_windows(path)
         else:
             try:
+                token_path = control_token_path(path)
+                token = Path(token_path).read_text(encoding="utf-8").strip() if Path(token_path).is_file() else None
                 reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
-                conn = reader, writer, None
-            except (FileNotFoundError, ConnectionRefusedError):
+                conn = reader, writer, token
+            except (FileNotFoundError, ConnectionRefusedError, OSError):
                 pass
         if conn is not None:
             reader, writer, token = conn

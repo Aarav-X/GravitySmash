@@ -44,6 +44,35 @@ def test_control_port_needs_the_run_token_and_removes_its_endpoint(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix sockets only")
+def test_unix_control_socket_needs_the_run_token(tmp_path):
+    async def run():
+        path = tmp_path / "control-1.sock"
+        control = await server._start_unix_control(server.Hub(Config()), str(path))
+        async with control:
+            token_path = server.control_token_path(path)
+            assert token_path.is_file()
+            assert token_path.stat().st_mode & 0o777 == 0o600
+            token = token_path.read_text(encoding="utf-8").strip()
+            assert len(token) == 64
+
+            async def ask_unix(payload):
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                try:
+                    writer.write((json.dumps(payload) + "\n").encode())
+                    await writer.drain()
+                    return json.loads(await reader.readline())
+                finally:
+                    writer.close()
+
+            assert await ask_unix({"op": "tasks"}) == {"error": "unauthorized"}
+            assert await ask_unix({"op": "tasks", "token": "wrong"}) == {"error": "unauthorized"}
+            assert await ask_unix({"op": "tasks", "token": token}) == {"offline": True}
+        assert not path.exists() and not token_path.exists()
+
+    asyncio.run(run())
+
+
 def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     async def run():
         async def handler(reader, writer):
