@@ -14,8 +14,6 @@ import pytest
 
 from freefall.tasks import TaskStore
 
-SCHEMA_VERSION = 1  # the schema version this build writes
-
 
 def make_db(path, tables: dict[str, str]) -> None:
     db = sqlite3.connect(path)
@@ -26,6 +24,8 @@ def make_db(path, tables: dict[str, str]) -> None:
 
 
 def test_a_fresh_store_opens_and_round_trips(tmp_path):
+    from freefall.tasks import SCHEMA_VERSION
+
     store = TaskStore(tmp_path / "tasks.sqlite")
     t = store.add("Search for Jev")
     store.note_for(t.id, "typed J E V")
@@ -102,6 +102,8 @@ def test_an_in_memory_store_has_no_file_to_name():
 
 
 def test_a_database_from_a_newer_build_is_refused_by_name(tmp_path):
+    from freefall.tasks import SCHEMA_VERSION
+
     path = tmp_path / "tasks.sqlite"
     TaskStore(path).close()
     db = sqlite3.connect(path)
@@ -115,6 +117,8 @@ def test_a_database_from_a_newer_build_is_refused_by_name(tmp_path):
 
 def test_a_database_from_before_versioning_is_adopted(tmp_path):
     # A build that stamped no user_version wrote the same columns: keep the history.
+    from freefall.tasks import SCHEMA_VERSION
+
     path = tmp_path / "tasks.sqlite"
     TaskStore(path).close()
     db = sqlite3.connect(path)
