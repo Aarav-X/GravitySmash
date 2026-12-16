@@ -201,6 +201,23 @@ def failure_note(result, message: str) -> str:
 MAX_TALK_S = 120
 
 
+class _TaskFlags(set[int]):
+    """The session-only flags also participate in task.updated delivery."""
+
+    def __init__(self, changes: set[int]):
+        super().__init__()
+        self.changes = changes
+
+    def add(self, key: int) -> None:
+        self.changes.add(key)
+        super().add(key)
+
+    def discard(self, key: int) -> None:
+        if key in self:
+            self.changes.add(key)
+            super().discard(key)
+
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -210,7 +227,8 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self._validated_jpeg: tuple[bytes, int, int] | None = None
-        self.tasks = TaskStore()
+        self._changed_tasks: set[int] = set()
+        self.tasks = TaskStore(changes=None if self.local else self._changed_tasks)
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -232,7 +250,7 @@ class Session:
         self.acting_owner = None
         self.current = None
         self.stopping = False
-        self.stopped = set()
+        self.stopped = set() if self.local else _TaskFlags(self._changed_tasks)
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -291,7 +309,7 @@ class Session:
         # the app with memory.set. Held in this session only, never written
         # here; it reaches only the planner prompt.
         self.memory = ""
-        self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.user_tasks = set() if self.local else _TaskFlags(self._changed_tasks)
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -739,18 +757,31 @@ class Session:
             for note_id, key in self.tasks.note_targets_since(self._last_note_id):
                 if key is not None:
                     self._published_tasks.pop(key, None)
+                    self._changed_tasks.add(key)
                 self._last_note_id = note_id
-            for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
-                routine = t.id == completed and candidate is not None
-                if not routine and self._published_tasks.get(t.id) == version:
-                    continue
-                data = self.describe(t)
-                if routine and data["state"] == "done":
-                    # Always sent, even when "done" already went out without it.
-                    data["routine"] = candidate.payload()
-                await self.emit("task.updated", **data)
-                self._published_tasks[t.id] = version
+            if completed is not None and candidate is not None:
+                self._changed_tasks.add(completed)
+            # Drain before awaiting: edits during a send belong to the next batch.
+            # clear() also releases the large set backing a first full publication.
+            batch = sorted(self._changed_tasks)
+            self._changed_tasks.clear()
+            for index, key in enumerate(batch):
+                try:
+                    t = self.tasks.get(key)
+                    if t is None:
+                        continue
+                    version = (t.status, key in self.stopped, key in self.user_tasks)
+                    routine = key == completed and candidate is not None
+                    if not routine and self._published_tasks.get(key) == version:
+                        continue
+                    data = self.describe(t)
+                    if routine and data["state"] == "done":
+                        data["routine"] = candidate.payload()  # even if done was already sent
+                    await self.emit("task.updated", **data)
+                except BaseException:
+                    self._changed_tasks.update(batch[index:])  # failed and not-yet-attempted tasks
+                    raise
+                self._published_tasks[key] = version
 
     @property
     def private_capture(self):

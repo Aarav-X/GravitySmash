@@ -48,6 +48,59 @@ def test_new_task_does_not_replay_completed_tasks_or_read_their_notes():
     asyncio.run(run())
 
 
+def test_single_update_cost_is_independent_of_completed_history():
+    async def run():
+        async with session() as s:
+            for i in range(1000):
+                s.tasks.done(s.tasks.add(str(i)).id)
+            await s.publish_tasks()
+            assert len(take_updates(s)) == 1000
+            # Count VM instructions, including any scans hidden inside SQL.
+            steps = 0
+
+            def count():
+                nonlocal steps
+                steps += 1
+
+            s.tasks.db.set_progress_handler(count, 1)
+            s.tasks.note_for(5, "only this task")
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(s.tasks.get(5))]
+            await s.publish_tasks()
+            assert take_updates(s) == []
+            task = s.tasks.add("next", activate=True)
+            await s.publish_tasks()
+            assert take_updates(s) == [s.describe(task)]
+            assert s.tasks.summary() == f"#{task.id} [active] next"
+            assert steps < 1500
+
+    asyncio.run(run())
+
+
+def test_edits_during_successful_send_are_not_acknowledged_too_early():
+    async def run():
+        async with session() as s:
+            first = s.tasks.add("first")
+            second = s.tasks.add("second")
+
+            async def changed(kind, **data):
+                if data["task_id"] == first.id:
+                    s.tasks.activate(second.id)
+                    s.tasks.note_for(first.id, "changed in flight")
+
+            s.emit.side_effect = changed
+            await s.publish_tasks()
+            s.emit.side_effect = None
+            delivered = {row["task_id"]: row for row in take_updates(s)}
+            await s.publish_tasks()
+            delivered.update((row["task_id"], row) for row in take_updates(s))
+            assert list(delivered.values()) == await s.call("tasks")
+            await s.publish_tasks()
+            assert not take_updates(s)
+
+    asyncio.run(run())
+
+
 def test_updates_include_both_sides_of_a_switch_and_note_and_origin_changes():
     async def run():
         async with session() as s:
@@ -80,13 +133,14 @@ def test_retry_only_the_undelivered_task():
         async with session() as s:
             s.tasks.add("first")
             pending = s.tasks.add("second")
+            later = s.tasks.add("third")
             s.emit.side_effect = [None, ConnectionError]
             with pytest.raises(ConnectionError):
                 await s.publish_tasks()
             take_updates(s)
             s.emit.side_effect = None
             await s.publish_tasks()
-            assert take_updates(s) == [s.describe(pending)]
+            assert take_updates(s) == [s.describe(pending), s.describe(later)]
 
     asyncio.run(run())
 
