@@ -32,6 +32,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
+    "sarvam": ["SARVAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
@@ -44,6 +45,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
+    "sarvam": "https://api.sarvam.ai",  # speech-to-text only
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
@@ -231,6 +233,10 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # What stt = "sarvam:..." writes: "translate" (English, whatever is spoken),
+    # "codemix" (English words in English, Indian words in their own script),
+    # "transcribe", "verbatim" or "translit".
+    sarvam_mode: str = "translate"
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
@@ -315,6 +321,14 @@ class Config:
         if env_name in envs:
             envs.remove(env_name)
         envs.insert(0, env_name)
+
+    @property
+    def planner_language(self) -> str:
+        """The spoken language to name in the planner prompt. "" when Sarvam
+        already turned the speech into English."""
+        if split_spec(self.stt)[0] == "sarvam" and self.sarvam_mode == "translate":
+            return ""
+        return self.stt_language
 
     def turns_for(self, mode: str) -> int:
         """The turn limit for a run in `mode` (dry-run, background, drive,
