@@ -181,9 +181,17 @@ async def serve(host, port, cfg):
     hub = Hub(cfg)
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+        unix_path = None
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
-        async with control:
-            await asyncio.Future()
+            # The server closes its socket but does not remove the file: a
+            # second brain on this port would find it taken by a dead one.
+            unix_path = path
+        try:
+            async with control:
+                await asyncio.Future()
+        finally:
+            if unix_path is not None:
+                unix_path.unlink(missing_ok=True)
