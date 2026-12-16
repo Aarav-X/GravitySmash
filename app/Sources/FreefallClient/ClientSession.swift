@@ -310,9 +310,9 @@ public final class ClientSession {
         appObservers.removeAll()
         capturing = true  // no more retries
         capturer?.stop()
-        // Electron apps asked for their accessibility tree go back as they
-        // were: here, not on a capture restart inside the session.
-        if capturer != nil { SecureFieldMask.restoreElectronAccessibility() }
+        // Electron apps and browsers asked for their accessibility tree go
+        // back as they were: here, not on a capture restart inside the session.
+        if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
@@ -387,8 +387,6 @@ public final class ClientSession {
         return c
     }
 
-    private static let allowAccessibility = String(localized: "Allow Accessibility to share the screen")
-
     func startCapture() {
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
@@ -400,7 +398,7 @@ public final class ClientSession {
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
-                    self?.overlay?.model.showError(Self.allowAccessibility)
+                    self?.overlay?.model.showError(String(localized: "Allow Accessibility to share the screen"))
                     self?.events.error(ErrorEvent(code: "accessibility", message: e))
                 }
             }
@@ -706,9 +704,7 @@ public final class ClientSession {
         framesHeld = why.map { ($0, since) }
         if let why {
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
-            overlay?.model.showError(why == .noAccess
-                ? Self.allowAccessibility
-                : String(localized: "Screen paused: a password field"))
+            overlay?.model.showError(NSLocalizedString(why.overlayText, comment: "Reason screen sharing is paused"))
         } else {
             events.log("frames flow again")
         }

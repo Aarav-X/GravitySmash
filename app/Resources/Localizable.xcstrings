@@ -4207,6 +4207,42 @@
         }
       }
     },
+    "Freefall can't check the focused field for a password. Click into the app to continue." : {
+      "comment" : "Safety review: Keep the Chinese overlay within 40 characters. Distinguish a focused password field from an incomplete check.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 无法判断当前输入框是否为密码框。请在应用内点按以继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 無法判斷此欄位是否為密碼欄位。請在 App 內按一下以繼續。"
+          }
+        }
+      }
+    },
+    "Freefall can't check this page for password fields. Click into the page to continue." : {
+      "comment" : "Safety review: Keep the Chinese overlay within 40 characters. Distinguish a focused password field from an incomplete check.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 无法检查此网页是否有密码框。请点按网页以继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freefall 無法檢查此網頁是否有密碼欄位。請按一下網頁以繼續。"
+          }
+        }
+      }
+    },
     "Freefall cannot use Antigravity yet. A Gemini API key works today." : {
       "comment" : "Safety review: preserve key handling, sign-in state and verification limits.",
       "extractionState" : "manual",
@@ -8967,20 +9003,20 @@
         }
       }
     },
-    "Screen paused: a password field" : {
-      "comment" : "Safety review: Keep the overlay message within 40 characters.",
+    "Screen paused: a password field is focused" : {
+      "comment" : "Safety review: Keep the Chinese overlay within 40 characters. Distinguish a focused password field from an incomplete check.",
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "为保护密码输入框，已暂停共享屏幕"
+            "value" : "焦点在密码输入框中，已暂停共享屏幕"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "為保護密碼欄位，已暫停共享螢幕"
+            "value" : "焦點位於密碼欄位，已暫停共享螢幕"
           }
         }
       }
@@ -11004,6 +11040,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "這是使用預設指令稿的示範模型，只顯示計畫和預定操作的位置，不會點按或輸入文字。若要執行任務，請選擇實際的模型。"
+          }
+        }
+      }
+    },
+    "This page is too large to check for password fields. Click into a field to continue." : {
+      "comment" : "Safety review: Keep the Chinese overlay within 40 characters. Distinguish a focused password field from an incomplete check.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此网页过大，无法检查是否有密码框。请点按输入框以继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此網頁太大，無法檢查是否有密碼欄位。請按一下欄位以繼續。"
           }
         }
       }

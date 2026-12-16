@@ -106,14 +106,33 @@ def test_client_overlay_errors_use_localized_text() -> None:
     source = (localize.RESOURCES.parent / "Sources/FreefallClient/ClientSession.swift").read_text(encoding="utf-8")
     # A raw literal bypasses the lookup coverage test above.
     assert not re.findall(r'\.showError\(\s*"([^"]+)"', source)
+    assert re.search(r"\.showError\(\s*NSLocalizedString\(\s*why\.overlayText\s*,", source)
     messages = (
         "Another program answered as the brain",
         "Allow Accessibility to share the screen",
-        "Screen paused: a password field",
     )
     for table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").values():
         for message in messages:
             assert len(table[message]) <= 40
+
+
+def test_screen_sharing_holds_use_distinct_localized_notices() -> None:
+    # Hold.overlayText supplies the English keys at runtime, outside the literal lookup scan.
+    root = localize.RESOURCES.parent / "Sources/FreefallClient"
+    source = (root / "SecureFieldMask.swift").read_text(encoding="utf-8")
+    hold, overlay = source.split("enum Hold:", 1)[1].split("var overlayText:", 1)
+    cases = set(re.findall(r"\bcase\s+(\w+)\s*=", hold))
+    keys = dict(re.findall(r'case\s+\.(\w+):\s*return\s+"([^"]+)"', overlay.split("}", 1)[0]))
+    assert keys.keys() == cases
+    assert keys["noAccess"] == "Allow Accessibility to share the screen"
+    messages = list(keys.values())
+    for language, table in localize.compile_catalog(localize.RESOURCES / "Localizable.xcstrings").items():
+        notices = [table[key] for key in messages]
+        assert len(set(notices)) == len(messages)
+        if language == "en":
+            assert notices == messages
+        else:
+            assert all(len(notice) <= 40 for notice in notices)
 
 
 def test_capture_permission_notice_matches_the_system_setting() -> None:
