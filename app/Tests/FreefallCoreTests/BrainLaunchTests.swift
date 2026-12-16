@@ -17,7 +17,7 @@ import Testing
     }
 
     @Test func localVisionDefaultPreservesAnExplicitModel() {
-        #expect(BrainLaunch.spec(provider: "Local", model: "") == "ollama:qwen3-vl:2b-instruct")
+        #expect(BrainLaunch.spec(provider: "Local", model: "") == "ollama:qwen3-vl:4b-instruct")
         #expect(BrainLaunch.spec(provider: "Local", model: "qwen2.5vl:7b") == "ollama:qwen2.5vl:7b")
     }
 
