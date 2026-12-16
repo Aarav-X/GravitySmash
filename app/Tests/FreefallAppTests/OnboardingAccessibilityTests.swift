@@ -208,3 +208,22 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let onboarding = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/OnboardingView.swift"), encoding: .utf8)
     #expect(onboarding.contains("didBecomeActiveNotification"))
 }
+
+// MARK: - Onboarding window must surface over the frontmost app
+
+/// Freefall launches as an LSUIElement accessory app. `activate` alone does
+/// not reliably bring an accessory app's window forward while another app
+/// is frontmost, so first-run onboarding could stay hidden. `show()` must
+/// switch to `.regular` for onboarding/disclosure (and back to `.accessory`
+/// when the last such window closes). Pin the source pattern; live window
+/// ordering needs a WindowServer and is covered by the manual check.
+@Test func showMakesOnboardingAFrontmostWindow() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let src = try String(contentsOf: root.appendingPathComponent("Sources/FreefallApp/main.swift"), encoding: .utf8)
+    #expect(src.contains("func updateActivationPolicyForWindows()"))
+    #expect(src.contains("NSApp.setActivationPolicy(needsRegular ? .regular : .accessory)"))
+    #expect(src.contains("if name == \"onboarding\" || name == \"disclosure\""))
+    // Policy is refreshed after ordering front and on window close.
+    #expect(src.contains("updateActivationPolicyForWindows()"))
+}

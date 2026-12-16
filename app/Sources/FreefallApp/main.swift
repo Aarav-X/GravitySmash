@@ -386,6 +386,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateItem.isEnabled = u.menuEnabled
     }
 
+    /// Onboarding/disclosure are document-like windows the user must see
+    /// and answer. Freefall normally runs as an LSUIElement accessory app
+    /// (menu-bar only, no Dock icon): as an accessory, `activate` does not
+    /// reliably bring its windows forward while another app is frontmost,
+    /// so first-run onboarding could stay hidden behind the user's current
+    /// app. While one of these windows is shown the app becomes `.regular`
+    /// (Dock icon + normal activation); when the last one closes it returns
+    /// to `.accessory`. Other windows (Settings/History) keep accessory
+    /// behavior, reached from the menu bar / command box.
+    func updateActivationPolicyForWindows() {
+        let needsRegular = ["onboarding", "disclosure"].contains { windows[$0]?.isVisible == true }
+        NSApp.setActivationPolicy(needsRegular ? .regular : .accessory)
+    }
+
     func show(_ name: String) {
         popover.performClose(nil)
         // Activate FIRST, then order the window front. Freefall is an
@@ -393,7 +407,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // while another app is frontmost can leave it behind that app, so
         // an onboarding/disclosure window (and the macOS permission prompts
         // it triggers) may never surface for the user to accept. Activating
-        // first makes the window reliably visible and key.
+        // first (as .regular for onboarding/disclosure) makes the window
+        // reliably visible and key.
+        if name == "onboarding" || name == "disclosure" {
+            NSApp.setActivationPolicy(.regular)
+        }
         NSApp.activate(ignoringOtherApps: true)
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
@@ -401,12 +419,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
+            self?.updateActivationPolicyForWindows()
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
+        updateActivationPolicyForWindows()
     }
 }
 
