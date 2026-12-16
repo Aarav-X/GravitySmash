@@ -517,12 +517,18 @@ LOCAL_STT_START = (
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
+    from .audio import local_speech
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if local_speech.is_local(cfg.stt):
+        # Built-in on-device model: check the runtime and the weights, nothing is sent.
+        issue = local_speech.problem(cfg.stt)
+        status = "ready" if issue is None else "not ready"
+        return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
@@ -698,7 +704,14 @@ def watch_user_input(brain, executor, loop):
     keys that answer a terminal confirmation, which the raw monitor count
     would include)."""
     executor.user_event_count = lambda: brain.takeovers
-    return lambda kind, keycode=None: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode)
+
+    def on_user_input(kind, keycode=None, at=None):
+        # `at`: when the monitor saw the key (UserInputMonitor.handle), else
+        # now, on the monitor's thread. The loop may be busy and handle it
+        # much later (Brain._answers_prompt).
+        loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode, time.monotonic() if at is None else at)
+
+    return on_user_input
 
 
 async def _run_async(args, cfg: Config) -> int:
@@ -931,6 +944,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
     from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    from .audio.early import early_enabled
 
     try:
         stt = make_stt(cfg.stt, cfg)
@@ -956,7 +970,14 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
-    pipe = VoicePipeline(stt, decider, partial_every_s=cfg.partial_every_s, on_intent=on_intent, on_final=on_final)
+    pipe = VoicePipeline(
+        stt,
+        decider,
+        partial_every_s=cfg.partial_every_s,
+        on_intent=on_intent,
+        on_final=on_final,
+        early=early_enabled(cfg),
+    )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
