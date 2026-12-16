@@ -161,6 +161,24 @@ def test_a_second_stop_on_the_same_tick_requires_another_heartbeat(monkeypatch):
     asyncio.run(run())
 
 
+def test_live_interruption_can_set_a_timestamp_without_running_stop(monkeypatch):
+    async def run():
+        async with client() as (_, s):
+            first = s.ring.newest()
+            monkeypatch.setattr(s.clock, "now", lambda: first.t)
+            planner = s.brain(planning=True)
+            # A speech interruption can cancel its own job synchronously.
+            s.fresh_after = s.clock.now()
+            assert s.fresh_after == first.t
+            assert not planner.frame_ready(first)
+            s.media(frame(18))
+            assert planner.frame_ready(s.ring.newest())
+            await asyncio.wait_for(s.fresh(), 1)
+            assert s.fresh_after is None
+
+    asyncio.run(run())
+
+
 def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
