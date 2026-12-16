@@ -31,6 +31,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 
 from .act.keys import parse_combo
 from .platforms import resolve_platform
@@ -127,18 +128,26 @@ _BROWSER_NAMES = frozenset(
 )
 # Families with channels and editions: "Google Chrome Canary", "Firefox
 # Developer Edition", "Safari Technology Preview", "Microsoft Edge Beta".
-_BROWSER_FAMILY = re.compile(
-    r"^(?:google\s+chrome|chromium|microsoft\s+edge|mozilla\s+firefox|firefox|safari|brave(?:\s+browser)?|opera)"
-    r"(?:\s.*)?$"
+_BROWSER_FAMILY = (
+    r"(?:google\s+chrome|chromium|microsoft\s+edge|mozilla\s+firefox|firefox|safari|brave(?:\s+browser)?|opera)"
 )
+_BROWSER_DISPLAY_NAME = re.compile(_BROWSER_FAMILY + r"(?:\s.*)?")
 
 
-def is_browser(app: str | None) -> bool:
+def is_browser(app: str | None, *, platform: str | None = None) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
         return False
-    name = re.sub(r"\.exe$", "", app.strip().lower()).strip()
-    return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
+    name = app.strip().lower()
+    if "\\" in name or "/" in name:
+        # Windows --private accepts an executable path. Only display names
+        # can have edition suffixes (avoid matching e.g. Firefox Helper.exe).
+        path = PureWindowsPath(name)
+        if resolve_platform(platform) != "windows" or not path.is_absolute() or path.suffix != ".exe":
+            return False
+        return path.stem in _BROWSER_NAMES or bool(re.fullmatch(_BROWSER_FAMILY, path.stem))
+    name = name.removesuffix(".exe").strip()
+    return name in _BROWSER_NAMES or bool(_BROWSER_DISPLAY_NAME.fullmatch(name))
 
 
 def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
@@ -249,7 +258,7 @@ def match(
     if not any(q in s for q in "\"'“”‘«»"):
         m = _SHORTCUT.match(low.lstrip("¡¿").strip())
         if m and m.lastgroup:
-            if m.lastgroup in BROWSER_ONLY and not is_browser(app):
+            if m.lastgroup in BROWSER_ONLY and not is_browser(app, platform=platform):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
