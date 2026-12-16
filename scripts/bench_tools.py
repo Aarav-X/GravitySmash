@@ -30,7 +30,7 @@ async def registry():
     return {
         "live": {t.name: t.parameters for t in TOOLS},
         "mcp": {t.name: t.inputSchema for t in mcp_tools},
-        "fixture": {"lookup_record": LOOKUP},
+        "fixture": {"lookup_record": LOOKUP, "records.lookup": LOOKUP},
     }
 
 
@@ -61,6 +61,25 @@ def compare(path, observed):
     return None
 
 
+def serial_events(steps):
+    """Only for calls known to be strictly serial. No raw output parsing."""
+    if not isinstance(steps, list):
+        raise ValueError("expected serial steps")
+    events = []
+    for i, step in enumerate(steps):
+        if step.keys() - {"name", "arguments", "outcome", "value", "effect"} or not isinstance(step["arguments"], dict):
+            raise ValueError("invalid serial step")
+        outcome = step["outcome"]
+        if outcome not in {"result", "cancel", "denied", "error"}:
+            raise ValueError("invalid serial outcome")
+        key = str(i)
+        events.append(dict(kind="call", id=key, tool=step["name"], args=step["arguments"]))
+        if "effect" in step:
+            events.append(dict(kind="effect", id=key, set=step["effect"]))
+        events.append(dict(kind=outcome, id=key, value=step.get("value")))
+    return events
+
+
 def score(case, schemas):
     """Effects come from independent fixture observations, never from reply prose."""
     route = case["route"]
@@ -72,13 +91,17 @@ def score(case, schemas):
     goal = case["goal"]
     if not isinstance(goal, dict):
         raise ValueError("goal must be a state object")
-    if not isinstance(case["events"], list):
+    serial = "serial" in case
+    if serial == ("events" in case):
+        raise ValueError("supply either serial steps or events with call IDs")
+    events = serial_events(case["serial"]) if serial else case["events"]
+    if not isinstance(events, list):
         raise ValueError("expected an event list")
     calls = {}
     pending = set()
     errors = []
     effects = set()
-    for event in case["events"]:
+    for event in events:
         key = event["id"]
         if not isinstance(key, str) or not key:
             raise ValueError("each event needs a call ID")
@@ -128,6 +151,7 @@ def score(case, schemas):
     return dict(
         case_id=case["id"],
         route=route,
+        correlation="position_only" if serial else "call_id",
         call_count=len(calls),
         effect_count=len(effects),
         tools=sorted({c["tool"] if c["tool"] in allowed else "unavailable" for c in calls.values()}),

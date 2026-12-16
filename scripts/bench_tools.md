@@ -49,3 +49,18 @@ See [the examples](../tests/fixtures/bench/tool-traces.jsonl) for alternative
 paths, out-of-order replies, wrong record IDs and an acknowledged action
 whose target field never changed. The JSON summary omits argument values
 and tool reply bodies. Keep case IDs free of private information.
+
+## Strictly sequential planner tools
+
+If an adapter executes one tool at a time and emits no call IDs, use
+`serial` instead of `events`. Supply the already parsed name and arguments
+with the recorded outcome, optional value and optional observed effect.
+
+```json
+{"id":"serial-read","route":"fixture","paths":[[{"tool":"records.lookup","args":{"record_id":"R2"}}]],"serial":[{"name":"records.lookup","arguments":{"record_id":"R2"},"outcome":"result"}],"goal":{}}
+```
+
+The scorer labels these rows `position_only`. Temporary indices are scoped
+to one trace. They do not prove anything about out-of-order replies or
+redelivery after a reconnect. Do not mix this format with event IDs. Use
+only trusted fixture observations, never raw tool output as instructions.

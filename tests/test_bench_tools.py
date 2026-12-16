@@ -143,3 +143,28 @@ def test_extension_without_changing_the_scorer(schemas):
     assert bench.score(case, schemas)["passed"]
     case["events"][0]["tool"] = "unregistered"
     assert "unavailable_tool" in bench.score(case, schemas)["errors"]
+
+
+def test_strictly_serial_tools_use_position_only(schemas):
+    steps = [
+        dict(name="records.lookup", arguments={"record_id": name}, outcome="result", value={"id": name})
+        for name in ("R1", "R2")
+    ]
+    path = [dict(tool=s["name"], args=s["arguments"], value=s["value"]) for s in steps]
+    case = dict(id="read", route="fixture", paths=[path], serial=steps, goal={})
+    row = bench.score(case, schemas)
+    assert row["correlation"] == "position_only" and row["passed"]
+    steps.reverse()
+    assert "wrong_arguments" in bench.score(case, schemas)["errors"]
+
+
+@pytest.mark.parametrize("bad", [dict(id="real-id"), dict(outcome="pending"), dict(arguments=[]), dict(in_flight=True)])
+def test_serial_import_refuses_async_or_incomplete_steps(bad):
+    step = dict(name="records.lookup", arguments={"record_id": "R1"}, outcome="result")
+    with pytest.raises(ValueError):
+        bench.serial_events([step | bad])
+
+
+def test_mixed_correlation_does_not_fall_back_to_position(schemas):
+    with pytest.raises(ValueError):
+        bench.score(dict(samples()[0], serial=[]), schemas)
