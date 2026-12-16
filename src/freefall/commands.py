@@ -712,4 +712,6 @@ def model_space(model: str) -> str:
     name = model.rsplit("/", 1)[-1]
     if re.match(r"qwen3-vl(?:$|[:-])", name):
         return NORM1000
-    return NORM1000 if "gemini" in model else PIXELS
+    # DeepSeek misses vertically in pixels and lands on the 0-1000 grid, as
+    # its own provider plans (providers/deepseek.py); routed ids do the same.
+    return NORM1000 if "gemini" in model or "deepseek" in model else PIXELS
