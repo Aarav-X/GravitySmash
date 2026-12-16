@@ -59,7 +59,7 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}"), MARK),
     (re.compile(r"\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,}"), MARK),
     # Password in a URL's userinfo: https://user:<redacted>@host/...
-    (re.compile(r"(://[^/\s:@]+:)[^@\s/]+(@)"), r"\1" + MARK + r"\2"),
+    (re.compile(r"(://[^/\s:@]*:)[^\s/?#]+(@)"), r"\1" + MARK + r"\2"),
 ]
 
 
