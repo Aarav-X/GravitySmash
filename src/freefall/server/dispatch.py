@@ -336,6 +336,8 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if isinstance(observed, dict):
+            result.observed = observed
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -348,6 +350,9 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
+    "input_not_focused": "the text was not typed: no text field had keyboard focus, or focus was in a different "
+    "field than the one clicked. Click inside the text field itself (or use type #N with the field's id), then "
+    "type again.",
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
@@ -373,9 +378,18 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    key = error.split(":")[0].strip()
+    if mode in ("background", "dry-run") or (mode == "drive" and key in DRIVE_RECOVERABLE):
+        return RECOVERY_HINTS.get(key)
+    return None
+
+
+# Drive-mode refusals after which another turn is still safe: the client
+# typed nothing (input_not_focused; at most it clicked the same, already
+# approved point again to focus the field).
+DRIVE_RECOVERABLE = {"input_not_focused"}
 
 
 def client_to_session(at, frame):
