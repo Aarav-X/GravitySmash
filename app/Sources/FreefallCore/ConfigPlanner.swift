@@ -226,6 +226,7 @@ extension BrainLaunch {
         let cleaned = normalized.hasPrefix("\u{FEFF}") ? String(normalized.dropFirst()) : normalized
         var out = ParsedConfig()
         var section = ""
+        var seenKeys = Set<String>()
         var pendingBrackets = 0  // multiline arrays/inline tables in unknown keys
         var pendingQuote: Character?
         let lines = cleaned.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -265,6 +266,12 @@ extension BrainLaunch {
             if section == "" && parts.isEmpty {
                 throw ConfigPlannerError("line \(lineNo): invalid key")
             }
+            if section != "__array__" {
+                let keyID = ([section] + parts).joined(separator: ".")
+                if !seenKeys.insert(keyID).inserted {
+                    throw ConfigPlannerError("line \(lineNo): duplicate key \(keyID)")
+                }
+            }
             if section == "base_urls" && parts.count == 1 {
                 guard let value = parseTOMLString(rawValue) else {
                     throw ConfigPlannerError("line \(lineNo): base_urls.\(parts[0]) must be a string")
@@ -279,6 +286,14 @@ extension BrainLaunch {
                 }
                 if out.provider != nil { throw ConfigPlannerError("line \(lineNo): duplicate provider") }
                 out.provider = value
+            } else if section == "" && parts == ["base_urls"] && rawValue.hasPrefix("{") {
+                let table = try parseInlineStringTable(rawValue, line: lineNo)
+                for (vendor, value) in table {
+                    if out.baseURLs[vendor] != nil {
+                        throw ConfigPlannerError("line \(lineNo): duplicate base_urls.\(vendor)")
+                    }
+                    out.baseURLs[vendor] = value
+                }
             } else if section == "" && parts.count == 2 && parts[0] == "base_urls" {
                 guard let value = parseTOMLString(rawValue) else {
                     throw ConfigPlannerError("line \(lineNo): base_urls.\(parts[1]) must be a string")
@@ -378,6 +393,64 @@ extension BrainLaunch {
         }
         out.append(current.trimmingCharacters(in: .whitespaces))
         return out.isEmpty ? [key] : out
+    }
+
+    static func parseInlineStringTable(_ raw: String, line: Int) throws -> [String: String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}") else {
+            throw ConfigPlannerError("line \(line): base_urls must be a table of strings")
+        }
+        let inner = trimmed.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+        if inner.isEmpty { return [:] }
+        var entries: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+        for ch in inner {
+            if let q = quote {
+                current.append(ch)
+                if q == "\"" && escaped {
+                    escaped = false
+                } else if q == "\"" && ch == "\\" {
+                    escaped = true
+                } else if ch == q {
+                    quote = nil
+                }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+                current.append(ch)
+            } else if ch == "," {
+                entries.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if quote != nil { throw ConfigPlannerError("line \(line): unterminated string") }
+        entries.append(current)
+        var out: [String: String] = [:]
+        for entry in entries {
+            let part = entry.trimmingCharacters(in: .whitespaces)
+            guard let eq = firstUnquotedIndex(of: "=", in: part) else {
+                throw ConfigPlannerError("line \(line): base_urls entries must be key = string")
+            }
+            let rawKey = String(part[..<eq]).trimmingCharacters(in: .whitespaces)
+            let rawValue = String(part[part.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            let key: String
+            if let quoted = parseTOMLString(rawKey) {
+                key = quoted
+            } else {
+                guard !rawKey.isEmpty, rawKey.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else {
+                    throw ConfigPlannerError("line \(line): invalid base_urls key")
+                }
+                key = rawKey
+            }
+            guard !key.isEmpty, out[key] == nil, let value = parseTOMLString(rawValue) else {
+                throw ConfigPlannerError("line \(line): base_urls.\(key) must be a unique string")
+            }
+            out[key] = value
+        }
+        return out
     }
 
     static func parseTOMLString(_ raw: String) -> String? {

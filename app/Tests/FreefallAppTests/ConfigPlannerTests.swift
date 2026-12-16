@@ -49,6 +49,27 @@ private func configState(_ configText: String?) throws -> (AppState, URL, UserDe
     }
 }
 
+@Test func configPlannerAcceptsInlineBaseURLsAndRejectsDuplicateKeys() {
+    let inline = """
+    provider = "openai-compatible:x"
+    base_urls = { openai-compatible = "http://127.0.0.1:9000/v1", "openai" = "https://proxy.example.test/v1" }
+    """
+    guard case .ready(let planner) = BrainLaunch.resolveConfigText(inline, path: "/tmp/config.toml") else {
+        Issue.record("expected inline base_urls to resolve")
+        return
+    }
+    #expect(planner.providerSpec == "openai-compatible:x")
+    #expect(planner.baseURL == "http://127.0.0.1:9000/v1")
+    #expect(planner.isLoopbackGateway)
+
+    let duplicate = "provider = \"fake:demo\"\nmax_turns = 5\nmax_turns = 6\n"
+    guard case .invalid(_, let reason) = BrainLaunch.resolveConfigText(duplicate, path: "/tmp/config.toml") else {
+        Issue.record("expected duplicate keys to be invalid")
+        return
+    }
+    #expect(reason.contains("duplicate key"))
+}
+
 @MainActor
 @Test func configChoiceExplainsMissingFileBeforeStartingTheBrain() throws {
     let (state, dir, store, suite) = try configState(nil)
