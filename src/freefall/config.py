@@ -77,6 +77,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "base_urls",
         "keys",
         "key_envs",
+        "fallback",
         "decider",
         # Which other providers and deciders an MCP caller or a client may
         # pick (safety/egress.py).
@@ -178,6 +179,9 @@ DRIVE_MAX_TURNS = 10
 @dataclass
 class Config:
     provider: str = "openrouter:google/gemini-3.1-flash-lite"
+    # Models tried in order when the provider fails (429/5xx/timeout) before
+    # the first token. Another provider receives the same screen frames.
+    fallback: list[str] = field(default_factory=list)
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
 

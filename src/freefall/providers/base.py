@@ -23,9 +23,12 @@ Adapter conventions (all providers, including the OpenAI ones):
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
+
+import httpx
 
 from ..types import Frame, Message, ToolSpec
 
@@ -37,7 +40,10 @@ __all__ = [
     "StreamTiming",
     "ProviderError",
     "Delta",
+    "is_retryable_error",
 ]
+
+_RETRYABLE_HTTP = re.compile(r"\bHTTP\s+(?:429|5\d\d)\b", re.I)
 
 
 class Delta(str):
@@ -61,10 +67,26 @@ class ProviderError(RuntimeError):
     configured keys and token shapes (`freefall.redact`) as a backstop;
     adapters should still never put a key in it."""
 
-    def __init__(self, *args: object) -> None:
+    def __init__(self, *args: object, status_code: int | None = None) -> None:
         from ..redact import redact
 
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
+        self.status_code = status_code
+
+
+def is_retryable_error(exc: BaseException) -> bool:
+    """True when another provider might succeed where this one failed:
+    rate limits (429), server errors (5xx) and connection/timeout failures
+    before any reply. Client/auth errors (400, 401, 403, ...) are final."""
+    if isinstance(exc, ProviderError):
+        code = exc.status_code
+        if isinstance(code, int):
+            return code == 429 or 500 <= code < 600
+        return bool(_RETRYABLE_HTTP.search(str(exc)))
+    return isinstance(
+        exc,
+        (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.ProxyError, httpx.RemoteProtocolError),
+    )
 
 
 @dataclass

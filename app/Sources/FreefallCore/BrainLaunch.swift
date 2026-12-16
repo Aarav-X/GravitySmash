@@ -62,17 +62,23 @@ public enum BrainLaunch {
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
 
     /// The accounts handed to the brain the app starts: the selected
-    /// provider's key, the Live model's key, and the OpenAI key, which the
-    /// brain uses for push-to-talk speech-to-text and the safety checker (it
-    /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+    /// provider's key, the backup model's key if one is picked, the Live
+    /// model's key, and the OpenAI key, which the brain uses for
+    /// push-to-talk speech-to-text and the safety checker (it falls back to
+    /// an offline checker without one). Other saved keys stay in the Keychain.
+    public static func brainKeyAccounts(provider name: String, liveProvider: String,
+                                        fallbackProvider: String? = nil) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
                        "openai": "OPENAI_API_KEY"][liveVendor]
+        let fallbackKey: String? = fallbackProvider.flatMap { name in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : provider(named: trimmed).keyAccount
+        }
         var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
+        for a in [provider(named: name).keyAccount, fallbackKey, liveKey, "OPENAI_API_KEY"].compactMap({ $0 })
+        where !out.contains(a) {
             out.append(a)
         }
         return out
@@ -83,9 +89,12 @@ public enum BrainLaunch {
     /// the WebSocket), plus the key names (never values) so the brain can say
     /// where its key came from, plus the exit-with-app switch: the brain quits
     /// when the app closes its stdin, so a crashed app never leaves a brain
-    /// with stale keys behind.
+    /// with stale keys behind. `fallbackSpec` is only set when the app picked
+    /// a backup model: omitting it leaves a user's `fallback` in config.toml
+    /// in force.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil,
+                                        fallbackSpec: String? = nil) -> [String: String] {
         var env = base
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
@@ -94,6 +103,9 @@ public enum BrainLaunch {
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        if let fallback = fallbackSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
+            env["FREEFALL_FALLBACK"] = fallback
+        }
         return env
     }
 
@@ -272,9 +284,13 @@ public enum BrainLaunch {
     /// the repo. `exists` is injected for tests.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
+                               fallbackSpec: String? = nil,
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        var serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
             + extraArguments
+        if let fb = fallbackSpec?.trimmingCharacters(in: .whitespacesAndNewlines), !fb.isEmpty {
+            serve += ["--fallback", fb]
+        }
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)
     }

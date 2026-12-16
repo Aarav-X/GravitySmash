@@ -153,6 +153,11 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    /// Backup model, used when the main provider fails or rate-limits before
+    /// replying. Empty provider = no backup. The backup provider receives the
+    /// same screen frames, so it is part of the disclosure.
+    @Published var fallbackProvider: String { didSet { defaults.set(fallbackProvider, forKey: "fallbackProvider") } }
+    @Published var fallbackModel: String { didSet { defaults.set(fallbackModel, forKey: "fallbackModel") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -312,6 +317,9 @@ final class AppState: ObservableObject {
 
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
+    /// Visible while a task runs after a provider fallback switch; cleared when
+    /// that task ends or a new one starts.
+    @Published var fallbackNote: String?
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
@@ -390,6 +398,8 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
+        fallbackProvider = d.string(forKey: "fallbackProvider") ?? ""
+        fallbackModel = d.string(forKey: "fallbackModel") ?? ""
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -444,6 +454,11 @@ final class AppState: ObservableObject {
     }
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var fallbackSpec: String? {
+        let name = fallbackProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        return BrainLaunch.spec(provider: name, model: fallbackModel)
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
@@ -476,7 +491,8 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+                              voiceLocal: voiceStaysLocal,
+                              fallbackProviders: fallbackSpec.map { [$0] } ?? [])
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -558,10 +574,12 @@ final class AppState: ObservableObject {
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
-    /// of that process only: the selected provider's, the Live model's, and
-    /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
+    /// of that process only: the selected provider's, the backup model's, the
+    /// Live model's, and OpenAI's (speech-to-text, safety checker). Read only
+    /// for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider),
+                                     fallbackProvider: fallbackProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -580,13 +598,18 @@ final class AppState: ObservableObject {
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
+    /// A task of this brain session is active (never a stale record from history).
+    var hasActiveTask: Bool { TaskBook.activeIndex(session: brainSession, in: tasks) != nil }
 
     // MARK: - Session
 
     private var connectionAttempt = UUID()
+    /// A setting changed while a task was active: apply it when the task ends.
+    private(set) var brainSettingsPending = false
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        brainSettingsPending = false
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -643,7 +666,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          fallbackSpec: self.fallbackSpec, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -656,7 +679,13 @@ final class AppState: ObservableObject {
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
+    /// While a task is active, wait for it to end instead of interrupting it.
     func brainSettingsChanged() {
+        guard !hasActiveTask else {
+            brainSettingsPending = true
+            return
+        }
+        brainSettingsPending = false
         switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
         case .nothing:
             return
@@ -738,6 +767,7 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        fallbackNote = nil
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -767,6 +797,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.fallbackNote = nil
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -780,7 +811,15 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            guard let self else { return }
+            self.label = BuddyState(label: l.label)
+            if let detail = l.detail, !detail.isEmpty {
+                self.fallbackNote = detail
+            } else if l.label == "Listening" || l.label == "Paused" {
+                self.fallbackNote = nil
+            }
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -803,6 +842,7 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        fallbackNote = nil
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
@@ -871,6 +911,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        fallbackNote = nil
         session?.userStop()
     }
 
@@ -1073,7 +1114,10 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
+        let key = TaskBook.run(session: brainSession, task: t.task_id)
+        if t.state == "active" && !tasks.contains(where: { $0.run == key }) { fallbackNote = nil }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        if !hasActiveTask && (t.state == "done" || t.state == "stopped") { fallbackNote = nil }
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
@@ -1081,6 +1125,10 @@ final class AppState: ObservableObject {
         }
         HistoryStore.save(tasks, session: brainSession)
         demoProgress(t)
+        if brainSettingsPending && !hasActiveTask {
+            brainSettingsPending = false
+            brainSettingsChanged()
+        }
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {

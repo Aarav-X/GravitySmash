@@ -25,6 +25,20 @@ import Testing
         #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
     }
 
+    @Test func brainGetsTheBackupModelsKeyToo() {
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live",
+                                             fallbackProvider: "Anthropic")
+            == ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
+        // The same vendor as the main model is not handed twice; Local needs no key.
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live",
+                                             fallbackProvider: "OpenRouter")
+            == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x", fallbackProvider: "Local")
+            == ["OPENAI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x", fallbackProvider: "")
+            == ["OPENAI_API_KEY"])
+    }
+
     @Test func childEnvironmentCarriesKeysAndOnlyTheirNames() {
         let env = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin", "OPENAI_API_KEY": "inherited"],
                                                keys: ["OPENROUTER_API_KEY": Self.fake, "OPENAI_API_KEY": ""])
@@ -45,6 +59,16 @@ import Testing
         let stale = BrainLaunch.childEnvironment(base: [BrainLaunch.ownerTokenEnv: b], keys: [:])
         #expect(stale[BrainLaunch.ownerTokenEnv] == nil)
         #expect(BrainLaunch.childEnvironment(base: [BrainLaunch.ownerTokenEnv: b], keys: [:], ownerToken: a)[BrainLaunch.ownerTokenEnv] == a)
+    }
+
+    @Test func childEnvironmentCarriesTheBackupModelOnlyWhenOneIsPicked() {
+        // Empty asks for no backup: omitting FREEFALL_FALLBACK leaves config.toml in force.
+        #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_FALLBACK"] == nil)
+        let blank = BrainLaunch.childEnvironment(base: ["PATH": "/usr/bin"], keys: [:], fallbackSpec: "  ")
+        #expect(blank["FREEFALL_FALLBACK"] == nil)
+        let picked = BrainLaunch.childEnvironment(base: [:], keys: [:], fallbackSpec: "anthropic:claude-haiku-5-5")
+        #expect(picked["FREEFALL_FALLBACK"] == "anthropic:claude-haiku-5-5")
+        #expect(picked["PATH"] == nil && picked["FREEFALL_APP_KEYS"] == "")
     }
 
     @Test func keyFingerprintChangesWithTheKey() {
@@ -110,6 +134,21 @@ import Testing
         #expect(recorded.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "8765", "--provider", "fake:demo"])
         let near = try command(nil, files: ["/src/freefall/pyproject.toml", "/src/freefall/.venv/bin/python"])
         #expect(near.executable == "/src/freefall/.venv/bin/python")
+    }
+
+    @Test func commandPassesBackupModelWhenConfigured() throws {
+        let files: Set<String> = ["/src/freefall/pyproject.toml", "/src/freefall/.venv/bin/python"]
+        let with = try BrainLaunch.command(
+            install: nil, bundlePath: app, uvCandidates: ["/u/.local/bin/uv"],
+            host: "127.0.0.1", port: 8765, providerSpec: "openrouter:x/y",
+            fallbackSpec: "anthropic:claude-haiku-5-5", exists: { files.contains($0) })
+        #expect(with.arguments == ["-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "8765",
+                                   "--provider", "openrouter:x/y", "--fallback", "anthropic:claude-haiku-5-5"])
+        let without = try BrainLaunch.command(
+            install: nil, bundlePath: app, uvCandidates: ["/u/.local/bin/uv"],
+            host: "127.0.0.1", port: 8765, providerSpec: "openrouter:x/y",
+            fallbackSpec: nil, exists: { files.contains($0) })
+        #expect(!without.arguments.contains("--fallback"))
     }
 
     @Test func prefersTheBrainBundledInTheApp() throws {

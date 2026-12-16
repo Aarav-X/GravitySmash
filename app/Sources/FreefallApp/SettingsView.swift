@@ -183,6 +183,25 @@ struct SettingsView: View {
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
+            LabeledContent("Backup model") {
+                HStack {
+                    Picker("", selection: Binding(get: { state.fallbackProvider }, set: { name in
+                        state.fallbackProvider = name
+                        if !name.isEmpty { state.fallbackModel = BrainLaunch.provider(named: name).defaultModel }
+                        state.brainSettingsChanged()
+                    })) {
+                        Text("None").tag("")
+                        ForEach(BrainLaunch.providers.filter { !$0.scripted }, id: \.name) { Text($0.name).tag($0.name) }
+                    }.labelsHidden().frame(width: 110)
+                    TextField("", text: $state.fallbackModel).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                        .onSubmit { state.brainSettingsChanged() }
+                        .disabled(state.fallbackProvider.isEmpty)
+                }
+            }
+            Text(state.fallbackProvider.isEmpty
+                 ? "Optional backup model. If the main model fails, is rate-limited or times out before replying, Freefall retries the turn on the backup. The backup provider receives the same screen frames, voice and app text as the main model."
+                 : "If \(BrainLaunch.provider(named: state.provider).name) fails, is rate-limited or times out before replying, Freefall retries the turn on \(BrainLaunch.provider(named: state.fallbackProvider).name). The backup provider receives the same screen frames, voice and app text as the main model; save its key under API keys below if it needs one.")
+                .font(T.callout).foregroundStyle(P.ink2)
             ChatGPTPlanRow(state: state)
         }
     }
@@ -230,7 +249,7 @@ struct SettingsView: View {
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text("Keys stay in your login Keychain. Freefall hands the selected model's key, the backup model's key if one is picked (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
