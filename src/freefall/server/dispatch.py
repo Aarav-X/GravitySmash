@@ -12,7 +12,7 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
-from ..safety.gate import SafetyGate
+from ..safety.gate import MODIFIER_KEYS, SafetyGate
 
 
 def target(cmd, frame):
@@ -91,9 +91,30 @@ class WireGate(SafetyGate):
             mode=cfg.risk_check if not live else "mutating",
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
+            fast_path=cfg.risk_fast_path,
         )
 
         self.held = session.held
+
+    def reported_held(self) -> set[str]:
+        """Keys the client says are down (client.state `held`), named as the
+        gate names them (mouse_left is the mouse). A report the gate cannot
+        read counts as every modifier held."""
+        names = self.s.state.get("held") or []
+        if not isinstance(names, list) or not all(isinstance(k, str) for k in names):
+            return set(MODIFIER_KEYS)
+        return {"mouse" if k.startswith("mouse") else k for k in names}
+
+    # The gate's own held set holds only keys it approved; the client
+    # reports what is really down. After a desync (a reconnect with cmd
+    # still down, the set cleared on Paused or Listening) either can miss a
+    # key, so a key either one holds counts: `press delete` under a reported
+    # cmd asks like `press cmd+delete`.
+    def held_keys(self, held=()):
+        return super().held_keys(set(held) | self.reported_held())
+
+    def mouse_held(self, held=()):
+        return super().mouse_held(set(held) | self.reported_held())
 
     async def ask(self, cmd, verdict):
         s = self.s
@@ -169,7 +190,7 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
-        if cmd.verb in ("task", "note"):
+        if cmd.verb == "task":
             await s.publish_tasks()
         if s.local:
             res = await super().execute(cmd, frame)
@@ -202,6 +223,10 @@ class WireSink(Executor):
                 return ExecResult(cmd, error="no element table")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
+            if cmd.args.get("ax_only"):
+                # The line took the gate's fast path: no click or keys at the
+                # element's centre if AX focus fails (ax_focus_failed).
+                item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
@@ -272,7 +297,7 @@ def client_to_session(at, frame):
 
 class SessionBrain(Brain):
     _recoveries = 0
-    stops_on_refused_point_line = False  # _dispatch below stops or recovers on each line
+    stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -349,6 +374,8 @@ class SessionBrain(Brain):
         await super()._dispatch(cmd, timing, frame, assessment)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
+        if timing.extra.get("repeat_skipped"):
+            return  # The repeat guard skips this line. A different action may follow.
         error = timing.extra.get("error")
         if error and cmd.verb in draw.ALL_DRAW_VERBS:
             # A drawing the client could not show (over a password field, too
@@ -357,6 +384,8 @@ class SessionBrain(Brain):
             return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
+            # A previous click may have succeeded. Its screen cannot verify the refused step.
+            self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
@@ -368,6 +397,8 @@ class SessionBrain(Brain):
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
+        elif cmd.verb == "note":
+            await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
 
@@ -414,10 +445,28 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
-        for i, cmd in enumerate(commands, 1):
-            t = self.clock.now()
-            await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
-            last = self.timings[-1].extra
-            if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
-                break
+        try:
+            for i, cmd in enumerate(commands, 1):
+                t = self.clock.now()
+                await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                last = self.timings[-1].extra
+                if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
+                    break
+        finally:
+            # MCP act, Live act and Insert end here, and the caller then goes
+            # back to Listening: never leave the mouse button down.
+            await self._let_go_bounded("direct commands ended")
         return self.confirmed
+
+    async def _release_after_stalled_move(self):
+        """The move back stalled: send `release mouse` without waiting for
+        its acknowledgement. The client runs lines in order, so the button
+        goes up after the move, where it went down."""
+        s = self.executor.s
+        frame = self.ring.newest()
+        if s.local or frame is None:
+            return
+        s.serial += 1
+        s.cmd_id = f"c_{s.serial:012d}"
+        item = dict(cmd_id=s.cmd_id, line="release mouse", seq=frame.seq, frame_seq=frame.seq, mode=s.mode)
+        await s.emit("computer.commands", cmds=[item])

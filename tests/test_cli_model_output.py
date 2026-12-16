@@ -53,7 +53,7 @@ def test_bench_finishes_all_provider_pings(monkeypatch, encoding, text):
     fake = SimpleNamespace(name="fake", grab=lambda *_: Image.new("RGB", (8, 8)))
     monkeypatch.setattr(displays, "pick_display", lambda *_: None)
     monkeypatch.setattr(backends, "make_backend", lambda *_: fake)
-    ping = AsyncMock(return_value="ok 模型")
+    ping = AsyncMock(return_value=(True, "ok 模型"))
     monkeypatch.setattr(cli, "_ping", ping)
     args = ["bench", "capture", "-n", "1", "--provider", "ollama:模型", "--provider-n", "2"]
     code, out = run(args, encoding)
