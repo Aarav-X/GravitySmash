@@ -518,12 +518,18 @@ LOCAL_STT_START = (
 
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
+    from .audio import local_speech
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local
 
     vendor, _ = split_spec(cfg.stt)
     lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
+    if local_speech.is_local(cfg.stt):
+        # Built-in on-device model: check the runtime and the weights, nothing is sent.
+        issue = local_speech.problem(cfg.stt)
+        status = "ready" if issue is None else "not ready"
+        return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
@@ -692,6 +698,22 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
+def watch_user_input(brain, executor, loop):
+    """Connect the CLI input monitor to the brain. Returns the monitor's
+    on_user_input hook: each event goes to brain.interrupt on the loop. A
+    type line stops only on a takeover the brain did not ignore (not on the
+    keys that answer a terminal confirmation, which the raw monitor count
+    would include)."""
+    executor.user_event_count = lambda: brain.takeovers
+
+    def on_user_input(kind, keycode=None):
+        # Stamped here, on the monitor's thread, when the key is pressed: the
+        # loop may be busy and handle it much later (Brain._answers_prompt).
+        loop.call_soon_threadsafe(brain.interrupt, f"user {kind}", keycode, time.monotonic())
+
+    return on_user_input
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
@@ -813,13 +835,13 @@ async def _run_async(args, cfg: Config) -> int:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
+        on_user_input = watch_user_input(brain, executor, loop)
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=(lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")) if live else None,
+            on_user_input=on_user_input if live else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
-        executor.user_event_count = lambda: monitor.user_events
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
