@@ -5,16 +5,15 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from .base import Frame, Message, ProviderError
+from .base import Frame, Message
 from .openai_compatible import OpenAICompatibleProvider
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
+    _missing_key_error = "no OpenRouter API key (set OPENROUTER_API_KEY)"
 
     def headers(self) -> dict[str, str]:
-        if not self._key:
-            raise ProviderError("no OpenRouter API key (set OPENROUTER_API_KEY)")
         h = super().headers()
         h["x-title"] = "Freefall"
         return h
