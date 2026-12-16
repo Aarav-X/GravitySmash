@@ -313,3 +313,11 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+def test_bench_rejects_truncated_input(tmp_path):
+    path = tmp_path / "short.wav"
+    write_wav(path, bytes(960), 24000)
+    path.write_bytes(path.read_bytes()[:-2])
+    with pytest.raises(ValueError, match="incomplete benchmark WAV"):
+        bench_live.read_wav(path)

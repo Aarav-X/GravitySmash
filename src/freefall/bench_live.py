@@ -105,7 +105,11 @@ def read_wav(path: Path) -> tuple[bytes, int]:
     with wave.open(str(path)) as w:
         if w.getsampwidth() != 2 or w.getnchannels() != 1:
             raise ValueError("need 16-bit mono WAV")
-        return resample(w.readframes(w.getnframes()), w.getframerate(), WIRE_RATE), WIRE_RATE
+        frames = w.getnframes()
+        pcm = w.readframes(frames)
+        if len(pcm) != frames * 2 or w.readframes(1):
+            raise ValueError("incomplete benchmark WAV samples")
+        return resample(pcm, w.getframerate(), WIRE_RATE), WIRE_RATE
 
 
 def voiced_span(pcm: bytes, rate: int, threshold_db: float = -40.0) -> tuple[float, float]:
