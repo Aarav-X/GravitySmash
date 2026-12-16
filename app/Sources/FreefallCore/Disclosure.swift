@@ -77,12 +77,18 @@ public enum Disclosure {
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
+    /// `customEndpointUnknown`: a `base_urls` entry for the provider's vendor
+    /// (or for Ollama) exists in the brain's config in a form the app cannot
+    /// read, so the gateway's host cannot be named: "your configured
+    /// endpoint" is added, and acceptance is required for it too.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, customBaseURL: String? = nil,
+                                  customEndpointUnknown: Bool = false,
                                   voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model, via: gatewayHost(customBaseURL)))
+        if customEndpointUnknown { add("your configured endpoint") }
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
@@ -108,6 +114,153 @@ public enum Disclosure {
         return isLoopback(host: host) ? nil : "the Ollama server at \(host)"
     }
 
+    /// What the config file says about a vendor's base URL, resolved as far
+    /// as the app can. `unknown` means the config configures a `base_urls`
+    /// entry for the vendor in a form the app cannot read (for example an
+    /// inline table with a shape this scanner misses); the disclosure then
+    /// names "your configured endpoint" instead of claiming the company's
+    /// own API receives the data. The brain reads the same file with a
+    /// full TOML parser, so it would send the key there.
+    public enum Resolution: Equatable, Sendable {
+        case nothing, url(String), unknown
+    }
+
+    private static func sectionName(_ line: String) -> String {
+        line.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            .lowercased().replacingOccurrences(of: "-", with: "_")
+    }
+
+    private static func stripComment(_ raw: Substring) -> String {
+        raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+    }
+
+    /// Find `base[-_]urls = { ... }`, possibly spanning lines, and return
+    /// the inner table's source. Braces inside quoted strings do not count
+    /// toward the depth; TOML inline tables allow nesting.
+    private static func inlineBaseURLsTable(in text: String) -> Substring? {
+        guard let token = text.range(of: #"base[-_]urls\s*=\s*\{"#,
+                                      options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let innerStart = token.upperBound
+        var depth = 1
+        var quote: Character?
+        var i = innerStart
+        while i < text.endIndex {
+            let c = text[i]
+            if let q = quote {
+                if c == q { quote = nil }
+            } else if c == "\"" || c == "'" {
+                quote = c
+            } else if c == "{" {
+                depth += 1
+            } else if c == "}" {
+                depth -= 1
+                if depth == 0 { return text[innerStart..<i] }
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+
+    /// Split an inline table's source into its `key = value` parts,
+    /// respecting quoted strings (URLs can hold commas).
+    private static func splitInlineTable(_ block: Substring) -> [Substring] {
+        var parts: [Substring] = []
+        var start = block.startIndex
+        var quote: Character?
+        var i = block.startIndex
+        while i < block.endIndex {
+            let c = block[i]
+            if let q = quote {
+                if c == q { quote = nil }
+            } else if c == "\"" || c == "'" {
+                quote = c
+            } else if c == "," && quote == nil {
+                parts.append(block[start..<i])
+                start = block.index(after: i)
+            }
+            i = block.index(after: i)
+        }
+        parts.append(block[start...])
+        return parts
+    }
+
+    /// The plain and inline `base_urls` forms the line scanner can read.
+    static func extractBaseURL(vendor: String, text: String) -> String? {
+        let name = vendor.lowercased()
+        if let block = inlineBaseURLsTable(in: text) {
+            for part in splitInlineTable(block) {
+                let kv = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard kv.count == 2 else { continue }
+                let key = kv[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    .lowercased().replacingOccurrences(of: "-", with: "_")
+                let value = kv[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                if key == name { return value.isEmpty ? nil : value }
+            }
+        }
+        var section = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let t = stripComment(raw).trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") { section = sectionName(t); continue }
+            guard let eq = t.firstIndex(of: "=") else { continue }
+            let key = t[..<eq].trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: "\"", with: "")
+                .lowercased().replacingOccurrences(of: "-", with: "_")
+            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if (section == "base_urls" && key == name) || (section.isEmpty && key == "base_urls.\(name)") {
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
+    }
+
+    /// Whether the config sets `base_urls` for the vendor in a form the
+    /// scanner could not read. Conservative on purpose: "your configured
+    /// endpoint" is named, so the disclosure asks before sharing there.
+    static func mentionsBaseURL(vendor: String, text: String) -> Bool {
+        let name = vendor.lowercased()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var section = ""
+        var i = 0
+        while i < lines.count {
+            let t = stripComment(lines[i]).trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") { section = sectionName(t); i += 1; continue }
+            if section == "base_urls", let eq = t.firstIndex(of: "=") {
+                let key = t[..<eq].trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    .lowercased().replacingOccurrences(of: "-", with: "_")
+                if key == name { return true }  // value in a form extractBaseURL rejected
+            }
+            if t.range(of: #"base[-_]urls"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                if t.range(of: #"base[-_]urls\s*=\s*\{"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                    // Inline table that extraction could not read: check the
+                    // accumulated block (up to its closing brace).
+                    if let block = inlineBaseURLsTable(in: text),
+                       block.lowercased().contains(name) { return true }
+                    return false
+                }
+                // Anything else mentioning base_urls with the vendor on the same line.
+                if t.lowercased().contains(name) { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// A vendor's base URL as the brain the app starts will read it, resolved
+    /// as far as the app can (`Config.base_url_unchecked`): the environment
+    /// first, then the config file. `.unknown` when the config configures the
+    /// vendor in a form this scanner cannot read.
+    public static func resolveBaseURL(vendor: String, env: [String: String], configText: String?) -> Resolution {
+        if let v = env[BrainLaunch.baseURLEnv(vendor: vendor)], !v.isEmpty { return .url(v) }
+        guard let text = configText else { return .nothing }
+        if let extracted = extractBaseURL(vendor: vendor, text: text) { return .url(extracted) }
+        return mentionsBaseURL(vendor: vendor, text: text) ? .unknown : .nothing
+    }
+
     /// The Ollama base URL the brain the app starts will use: the
     /// FREEFALL_OLLAMA_BASE_URL variable, else `ollama` under
     /// `[base_urls]` (or `base_urls.ollama`) in the brain's config file.
@@ -118,24 +271,10 @@ public enum Disclosure {
     /// A vendor's base URL as the brain the app starts will read it
     /// (`Config.base_url_unchecked`): FREEFALL_<VENDOR>_BASE_URL, else
     /// `<vendor>` under `[base_urls]` (or `base_urls.<vendor>`) in the config
-    /// file. nil when neither is set (the brain's default).
+    /// file. nil when neither is set (the brain's default), or when the
+    /// config sets it in a form the app cannot read.
     public static func baseURL(vendor: String, env: [String: String], configText: String?) -> String? {
-        let name = "FREEFALL_\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
-        if let v = env[name], !v.isEmpty { return v }
-        guard let text = configText else { return nil }
-        var section = ""
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("[") { section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")); continue }
-            guard let eq = t.firstIndex(of: "=") else { continue }
-            let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
-            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            if (section == "base_urls" && key == vendor) || (section.isEmpty && key == "base_urls.\(vendor)") {
-                return value.isEmpty ? nil : value
-            }
-        }
+        if case .url(let u) = resolveBaseURL(vendor: vendor, env: env, configText: configText) { return u }
         return nil
     }
 
@@ -166,9 +305,12 @@ public enum Disclosure {
 
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
-    /// not on this Mac. nil: they stay on this Mac.
+    /// not on this Mac. nil: they stay on this Mac. When the configured
+    /// endpoint cannot be read, notes name it too.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?,
-                                      customBaseURL: String? = nil) -> String? {
+                                      customBaseURL: String? = nil,
+                                      customEndpointUnknown: Bool = false) -> String? {
+        if customEndpointUnknown { return "your configured endpoint" }
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
         return plannerName(provider: provider, model: model, via: gatewayHost(customBaseURL))
     }

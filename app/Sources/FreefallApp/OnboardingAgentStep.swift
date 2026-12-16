@@ -37,7 +37,9 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, customBaseURL: state.customBaseURL(for: provider),
+                                      localBaseURL: state.localBaseURL,
+                                      customBaseURL: state.effectiveCustomBaseURL(for: provider),
+                                      customEndpointUnknown: state.customBaseURLUnknown(for: provider),
                                       voiceLocal: state.voiceStaysLocal)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
@@ -48,8 +50,11 @@ extension OnboardingView {
         if state.provider != before {
             keyDraft = KeychainDraft()
             keyCheck = .idle
-            endpointDraft = ""
-            endpointSeeded = false
+            // Seed from the newly selected provider right away: the Endpoint
+            // row stays mounted across provider switches, so its onAppear
+            // will not run again to fill the field.
+            endpointDraft = state.endpoints[state.provider] ?? ""
+            endpointSeeded = true
         }
     }
 

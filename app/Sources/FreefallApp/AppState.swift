@@ -486,20 +486,61 @@ final class AppState: ObservableObject {
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              customBaseURL: customBaseURL(for: provider), voiceLocal: voiceStaysLocal)
+                              customBaseURL: effectiveCustomBaseURL, customEndpointUnknown: customBaseURLUnknown,
+                              voiceLocal: voiceStaysLocal)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
     var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
 
+    /// True when Freefall itself starts the brain on this Mac. When the
+    /// brain URL points elsewhere, or auto-start is off, an endpoint saved
+    /// in the app never reaches that brain, so the disclosure names the
+    /// company only (what an external brain does with its own environment
+    /// and its own config the app cannot vouch for).
+    var managedBrain: Bool { autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil }
+
+    private func brainConfigText() -> String? {
+        try? String(contentsOf: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/freefall/config.toml"), encoding: .utf8)
+    }
+
     /// A vendor's custom base URL as the brain will read it (environment, then
     /// its config file); nil for the company's own API. The onboarding key
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
-        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
-                                  configText: try? String(contentsOf: config, encoding: .utf8))
+        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
+                           configText: brainConfigText())
     }
+
+    /// Where the connection used NOW sends a named provider's traffic instead
+    /// of its company's own API: a saved override only when Freefall starts
+    /// the brain on this Mac; the environment or the brain's config file
+    /// likewise (only for the selected provider, and only on this machine).
+    /// nil for an external or remote brain, and for the company's own API.
+    func effectiveCustomBaseURL(for name: String) -> String? {
+        managedBrain ? customBaseURL(for: name) : nil
+    }
+    var effectiveCustomBaseURL: String? { effectiveCustomBaseURL(for: provider) }
+
+    /// Fail closed: the brain's config configures `base_urls` for the named
+    /// provider's vendor in a form the app cannot read, so the gateway's host
+    /// cannot be named. Only for the managed brain; an external one is named
+    /// as the company (the app cannot vouch for it either way).
+    func customBaseURLUnknown(for name: String) -> Bool {
+        guard managedBrain else { return false }
+        if let vendor = KeyCheck.vendor(provider: name) {
+            let own = endpoints[name]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !own.isEmpty { return false }  // the app knows exactly where its own override points
+            guard name == provider else { return false }  // the environment applies to the selected provider
+            return Disclosure.resolveBaseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
+                                             configText: brainConfigText()) == .unknown
+        }
+        guard name == provider else { return false }
+        return Disclosure.resolveBaseURL(vendor: "ollama", env: ProcessInfo.processInfo.environment,
+                                         configText: brainConfigText()) == .unknown
+    }
+    var customBaseURLUnknown: Bool { customBaseURLUnknown(for: provider) }
 
     /// Where a named provider's requests go instead of its company's own API:
     /// the endpoint saved in the app for it, else (only while it is the
@@ -544,7 +585,8 @@ final class AppState: ObservableObject {
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
         Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL,
-                                  customBaseURL: customBaseURL(for: provider))
+                                  customBaseURL: effectiveCustomBaseURL,
+                                  customEndpointUnknown: customBaseURLUnknown)
     }
 
     var disclosureText: String {

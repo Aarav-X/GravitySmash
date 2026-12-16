@@ -65,3 +65,23 @@ import Testing
         #expect((KeyCheck.route(provider.name) != nil) == hasKey)
     }
 }
+
+@MainActor
+@Test func anExternalBrainKeepsTheCompanyInTheDisclosure() {
+    let state = onboardingState()
+    state.provider = "Anthropic"
+    state.setEndpoint("https://gateway.example.net/v1", for: "Anthropic")
+    // Auto-start off: the app never reaches an external brain with the
+    // override, so the disclosure names the company, not the gateway.
+    state.autoStartBrain = false
+    #expect(!state.managedBrain)
+    #expect(state.effectiveCustomBaseURL == nil)
+    #expect(state.recipients(includeLive: false) == ["Anthropic"])
+    // Auto-start on with a local brain: the saved endpoint is named again.
+    state.autoStartBrain = true
+    #expect(state.recipients(includeLive: false) == ["Anthropic via gateway.example.net"])
+    // A remote brain URL is never managed, even with auto-start on.
+    state.brainURL = "wss://brain.example.com/v1/session"
+    #expect(!state.managedBrain)
+    #expect(state.recipients(includeLive: false) == ["Anthropic"])
+}
