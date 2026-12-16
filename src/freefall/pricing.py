@@ -2,21 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from importlib.resources import files
 from urllib.parse import urlsplit
 
 from .config import _is_loopback
 
-# $ per 1M tokens, from research/08-pricing.md (paid tier, 2026-12-14).
-# Keys: in_text, in_audio, in_image, out_text, out_audio.
 PRICES: dict[str, dict[str, float]] = {
-    "gemini-4-live": dict(in_text=0.75, in_audio=3.00, in_image=1.00, out_text=4.50, out_audio=12.00),
-    "gpt-realtime-2.1": dict(in_text=4.00, in_audio=32.00, in_image=5.00, out_text=24.00, out_audio=64.00),
-    "gpt-realtime-2.1-mini": dict(in_text=0.60, in_audio=10.00, in_image=0.80, out_text=2.40, out_audio=20.00),
-    "qwen3.8-omni-flash-realtime": dict(in_text=0.23, in_audio=0.93, in_image=0.23, out_text=0.70, out_audio=1.87),
-    # planner and helper models
-    "gemini-3.5-flash-lite": dict(in_text=0.30, in_audio=0.30, in_image=0.30, out_text=2.50, out_audio=2.50),
-    "gemini-3.1-flash-lite": dict(in_text=0.25, in_audio=0.50, in_image=0.25, out_text=1.50, out_audio=1.50),
-    "gpt-6-luna": dict(in_text=0.10, in_audio=0.10, in_image=0.10, out_text=0.50, out_audio=0.50),
+    model: row["usd_per_million_tokens"]
+    for model, row in json.loads(files("freefall").joinpath("prices.json").read_text(encoding="utf-8")).items()
 }
 
 

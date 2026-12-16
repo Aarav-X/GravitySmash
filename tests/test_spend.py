@@ -159,3 +159,21 @@ def test_budget_sent_before_first_turn(tmp_path):
             await s.close()
 
     asyncio.run(run())
+
+
+def test_packaged_prices_have_dated_sources_and_all_modalities():
+    import json
+    import math
+    from importlib.resources import files
+
+    from freefall.live.base import PRICES
+
+    rows = json.loads(files("freefall").joinpath("prices.json").read_text(encoding="utf-8"))
+    assert rows.keys() == PRICES.keys()
+    for model, row in rows.items():
+        assert date.fromisoformat(row["date"])
+        assert row["source"].strip()
+        rates = row["usd_per_million_tokens"]
+        assert rates == PRICES[model]
+        assert set(rates) == {"in_text", "in_audio", "in_image", "out_text", "out_audio"}
+        assert all(math.isfinite(rate) and rate >= 0 for rate in rates.values())
