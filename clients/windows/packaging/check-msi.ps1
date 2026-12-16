@@ -108,7 +108,7 @@ $Stamped = [IO.File]::ReadAllText((Join-Path $InstallDir "version.txt")).Trim()
 if ($Stamped -ne $Version) { throw "version.txt says '$Stamped', expected $Version" }
 Write-Host "version.txt: $Stamped"
 $WantMachine = @{ "x64" = 0x8664; "arm64" = 0xAA64 }[$Arch]
-foreach ($f in @("bin\freefall-windows.exe", "brain\python\python.exe", "brain\python\python313.dll")) {
+foreach ($f in @("bin\freefall-windows.exe", "brain\python\python.exe", "brain\python\python313.dll", "brain\ant\ant.exe")) {
   $m = Get-PeMachine (Join-Path $InstallDir $f)
   if ($m -ne $WantMachine) { throw ("{0} is machine 0x{1:X4}, not {2}" -f $f, $m, $Arch) }
 }
@@ -148,6 +148,14 @@ $Python = Join-Path $InstallDir "brain\python\python.exe"
 if ($CanRun) {
   & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
   if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
+  # The Claude Console sign-in: the bundled ant.exe runs, and the brain finds
+  # it (freefall.claude_signin.ant_path) next to its Python.
+  & (Join-Path $InstallDir "brain\ant\ant.exe") --version
+  if ($LASTEXITCODE -ne 0) { throw "the installed ant.exe does not run" }
+  $Found = & $Python -I -B -c "from freefall import claude_signin; print(claude_signin.ant_path())"
+  if ($LASTEXITCODE -ne 0 -or "$Found".Trim() -ne (Join-Path $InstallDir "brain\ant\ant.exe")) {
+    throw "the installed brain does not find its ant.exe (found '$Found')"
+  }
 
   # The installed client reaches the installed brain, as the Start menu
   # entry's connection check does: --fake (no input hooks, no capture) and no

@@ -102,7 +102,19 @@ def _key_vendor(spec: str) -> str | None:
 
 def _vendor_has_key(cfg: Config, spec: str) -> bool:
     key_vendor = _key_vendor(spec)
-    return key_vendor is None or cfg.api_key(key_vendor) is not None
+    if key_vendor is None or cfg.api_key(key_vendor) is not None:
+        return True
+    return key_vendor == "anthropic" and _claude_signed_in(cfg)
+
+
+def _claude_signed_in(cfg: Config) -> bool:
+    """A Claude Console sign-in stands in for an Anthropic key on Windows, and
+    only for Anthropic's own API (freefall.claude_signin)."""
+    if sys.platform != "win32":
+        return False
+    from . import claude_signin
+
+    return cfg.base_url("anthropic").rstrip("/") == claude_signin.ANTHROPIC_API and claude_signin.signed_in()
 
 
 # ---------------------------------------------------------------------- doctor
@@ -1603,7 +1615,7 @@ def windows_planner_with_a_key(cfg: Config) -> str | None:
 
     first = winkeys.preferred()
     for vendor in ([first] if first else []) + [v for v in winkeys.SERVICES if v != first]:
-        if vendor in DEFAULT_PING_MODELS and cfg.api_key(vendor) is not None:
+        if vendor in DEFAULT_PING_MODELS and _vendor_has_key(cfg, DEFAULT_PING_MODELS[vendor]):
             return DEFAULT_PING_MODELS[vendor]
     return None
 

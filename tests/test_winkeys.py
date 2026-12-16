@@ -79,7 +79,13 @@ def test_unknown_service_is_refused(env, plain_dpapi):
 def _run_setup(env, answers, secrets):
     out = []
     answers, secrets = iter(answers), iter(secrets)
-    code = winkeys.setup(read=lambda _p: next(answers), secret=lambda _p: next(secrets), write=out.append, environ=env)
+    code = winkeys.setup(
+        read=lambda _p: next(answers),
+        secret=lambda _p: next(secrets),
+        write=out.append,
+        environ=env,
+        sign_in_available=False,
+    )
     return code, "\n".join(out)
 
 
@@ -108,7 +114,9 @@ def test_setup_without_a_terminal_cancels(env, plain_dpapi):
     def eof(_p):
         raise EOFError
 
-    assert winkeys.setup(read=eof, secret=eof, write=lambda _s: None, environ=env) == winkeys.EXIT_CANCELLED
+    assert winkeys.setup(read=eof, secret=eof, write=lambda _s: None, environ=env, sign_in_available=False) == (
+        winkeys.EXIT_CANCELLED
+    )
 
 
 def test_planner_falls_back_to_the_service_that_has_a_key(env, plain_dpapi, monkeypatch):

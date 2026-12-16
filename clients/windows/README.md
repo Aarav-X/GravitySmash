@@ -130,7 +130,14 @@ they are.
   entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
   Windows preview plans each task and shows what it would do, and does not
   click or type yet. On first launch, when no API key is in the environment
-  or saved, it asks which service to use and for its key (not shown as it
+  or saved, it first offers "Sign in with your Claude Console account": the
+  bundled `brain\ant\ant.exe` (Anthropic's `ant` CLI, Apache-2.0, release zip
+  pinned by SHA-256) runs `ant auth login`, which opens the browser; no key
+  is copied. The brain then asks `ant auth print-credentials --access-token`
+  for a short-lived token and sends it only to `https://api.anthropic.com`
+  (`freefall.claude_signin`). That is a Console (API) account billed per use;
+  a claude.ai Pro or Max plan does not pay for it. Or it asks which service
+  to use and for its key (not shown as it
   is typed), and saves the key with Windows DPAPI under
   `%LOCALAPPDATA%\Freefall\keys`, encrypted for that Windows account on that
   PC (`python -m freefall.winkeys`; `setx` would leave it in plain text in
