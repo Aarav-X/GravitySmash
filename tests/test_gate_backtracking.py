@@ -77,7 +77,8 @@ def _sweep(say) -> None:
     for prefix in DATA["prefixes"]:
         for unit in DATA["units"]:
             for name, check in CHECKS.items():
-                label = f"{name} {prefix!r} + {unit!r}"
+                # ascii(): a unit like 'ſ' cannot be printed on a cp1252 console (Windows)
+                label = f"{name} {prefix!a} + {unit!a}"
                 say(f"case {label}")
                 aborted = next((n for n in DATA["sizes"] if _ms(check, prefix + unit * n, 1) > ABORT_MS), None)
                 if aborted is not None:
