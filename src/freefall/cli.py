@@ -7,6 +7,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import sys
 import time
 from contextlib import aclosing
@@ -1487,6 +1488,27 @@ def _notes_json(args, cfg, store) -> int:
     return 0 if out["ok"] else 1
 
 
+_PS_PLAIN_NAME = re.compile(r"[A-Za-z0-9_]+")
+_PS_BRACED_NAME = re.compile(r"(?=.*[A-Za-z0-9_])[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*")
+
+
+def _powershell_set_env(name: str) -> str | None:
+    """A PowerShell line that sets the environment variable `name`, or None.
+
+    $env:NAME reads only letters, digits and _: PowerShell stops a name at -,
+    fails on a space and reads .KEY as a property. Braces also take -, . and
+    inner spaces, around at least one letter, digit or _ (`.` and `..` are
+    path names to PowerShell). Other characters (wildcards, colons, slashes,
+    quotes, braces, backticks) can make PowerShell read a path, a pattern or
+    an escape, so no line is offered for them.
+    """
+    if _PS_PLAIN_NAME.fullmatch(name):
+        return f"$env:{name} = '...'"
+    if _PS_BRACED_NAME.fullmatch(name):
+        return f"${{env:{name}}} = '...'"
+    return None
+
+
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
@@ -1517,11 +1539,19 @@ def serve_notes(cfg: Config) -> list[str]:
             # the variable this brain reads first, a custom key env included.
             names = cfg.key_envs.get(key_vendor or "", [])
             name = names[0] if names else env
-            how = f" with $env:{name} = '...'" if names else ""
-            notes.append(
-                f"model {cfg.provider} needs {name}, which is not set: tasks will fail until you set it in "
-                f"PowerShell{how} and start this brain again from that same window, or pick another model"
-            )
+            line = _powershell_set_env(name) if names else None
+            if names and line is None:
+                notes.append(
+                    f"model {cfg.provider} needs {name}, which is not set: tasks will fail until you set an "
+                    f'environment variable named exactly "{name}" for this brain and start it again, or pick '
+                    "another model"
+                )
+            else:
+                how = f" with {line}" if line else ""
+                notes.append(
+                    f"model {cfg.provider} needs {name}, which is not set: tasks will fail until you set it in "
+                    f"PowerShell{how} and start this brain again from that same window, or pick another model"
+                )
         else:
             notes.append(
                 f"model {cfg.provider} needs {env}, which is not set: tasks will fail until you export "
