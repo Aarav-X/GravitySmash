@@ -106,10 +106,12 @@ above are fully tested on macOS.
 ## Packaging
 
 `packaging/build-msi.ps1` builds `Freefall-<version>-x64.msi` (WiX 5, pinned):
-the release client in `bin\` (added to PATH), the python.org Windows
-embeddable Python in `brain\python\` (version and SHA-256 pinned in the
-script), the brain and its dependencies next to it, `freefall-brain.cmd`
-to start it on loopback, and `freefall.cmd`, the Start menu entry.
+the release client in `bin\` (added to PATH, along with forwarding shims for
+`freefall-brain.cmd` and `freefall.cmd` so both work from `cmd.exe`), the
+python.org Windows embeddable Python in `brain\python\` (version and SHA-256
+pinned in the script), the brain and its dependencies next to it,
+`freefall-brain.cmd` to start it on loopback, and `freefall.cmd`, the Start
+menu entry.
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the

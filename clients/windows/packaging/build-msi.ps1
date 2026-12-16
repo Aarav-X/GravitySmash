@@ -236,6 +236,10 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd")) {
   $Text = [IO.File]::ReadAllText((Join-Path $Here $Launcher))
   if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
+  # bin\ is the folder Freefall.wxs adds to PATH, so place a forwarding shim
+  # there too so `freefall` and `freefall-brain.cmd` work from any terminal.
+  $Shim = "@echo off`r`n`"%~dp0..\$Launcher`" %*`r`n"
+  [IO.File]::WriteAllText((Join-Path $Stage "bin\$Launcher"), $Shim, [Text.Encoding]::ASCII)
 }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 # The installer's license page needs RTF: the LICENSE text, escaped, one

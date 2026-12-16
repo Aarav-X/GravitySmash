@@ -157,6 +157,28 @@ def test_no_new_program_ships_for_the_start_menu():
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
 
+def test_launchers_are_also_staged_on_path_in_bin():
+    pkg = wxs().find(f"{W}Package")
+    path_comp = [c for c in pkg.findall(f"{W}Component") if c.get("Id") == "PathEntry"]
+    assert len(path_comp) == 1
+    (env,) = path_comp[0].findall(f"{W}Environment")
+    assert env.get("Name") == "PATH" and env.get("Value") == "[INSTALLFOLDER]bin"
+    assert env.get("System") == "yes" and env.get("Permanent") == "no"
+    feature = pkg.find(f"{W}Feature")
+    assert "PathEntry" in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
+    assert '$Shim = "@echo off`r`n`"%~dp0..\\$Launcher`" %*`r`n"' in SCRIPT
+    assert '[IO.File]::WriteAllText((Join-Path $Stage "bin\\$Launcher"), $Shim, [Text.Encoding]::ASCII)' in SCRIPT
+    for needle in (
+        '"bin\\freefall.cmd"',
+        '"bin\\freefall-brain.cmd"',
+        "machine PATH is missing $BinDir",
+        "where $Cmd",
+        "freefall-brain.cmd --help",
+        "machine PATH still has $BinDir after uninstall",
+    ):
+        assert needle in CHECK, needle
+
+
 def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     assert START.isascii()
     lines = [ln.strip() for ln in START.splitlines() if not ln.strip().lower().startswith(("rem", "echo"))]

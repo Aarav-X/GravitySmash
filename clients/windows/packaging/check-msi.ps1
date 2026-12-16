@@ -62,12 +62,38 @@ if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($E
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 # The launchers keep CRLF line ends (cmd can miss a goto label in LF-only files).
-$Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "freefall.cmd"))
-if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only line ends" }
+foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall.cmd", "bin\freefall-brain.cmd")) {
+  $Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir $f))
+  if ($Launcher -match "[^\r]`n") { throw "$f was installed with LF-only line ends" }
+}
+
+function Get-MachinePathEntries {
+  @(([Environment]::GetEnvironmentVariable("PATH", "Machine") + "") -split ";" |
+    Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") })
+}
+
+$BinDir = Join-Path $InstallDir "bin"
+if ((Get-MachinePathEntries) -notcontains $BinDir.TrimEnd("\")) { throw "machine PATH is missing $BinDir" }
+$PrevPath = $env:PATH
+Push-Location -LiteralPath $env:TEMP
+try {
+  $env:PATH = "$BinDir;$PrevPath"
+  foreach ($Cmd in @("freefall.cmd", "freefall-brain.cmd", "freefall-windows.exe")) {
+    $Resolved = @(& cmd.exe /d /c "where $Cmd" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $Resolved.Count -lt 1 -or $Resolved[0].Trim() -ne (Join-Path $BinDir $Cmd)) {
+      throw "where $Cmd returned '$($Resolved -join '; ')', expected '$(Join-Path $BinDir $Cmd)'"
+    }
+  }
+  & cmd.exe /d /c "freefall-brain.cmd --help" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "freefall-brain.cmd --help exited with $LASTEXITCODE" }
+} finally {
+  $env:PATH = $PrevPath
+  Pop-Location
+}
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
@@ -84,4 +110,5 @@ Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
+if ((Get-MachinePathEntries) -contains $BinDir.TrimEnd("\")) { throw "machine PATH still has $BinDir after uninstall" }
 Write-Host "install check: PASS"
