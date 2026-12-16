@@ -18,8 +18,16 @@ public final class BrainProcess {
 
     public private(set) var process: Process?
     public private(set) var spec: String?
+    public private(set) var args: [String] = []
+    /// The command of the brain this object started last (nil before the first start).
+    public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
     private var stdinPipe: Pipe?
+    /// The owner token of the brain this object started, and where it
+    /// listens (public #958). Behind a lock: start() runs on `queue` and can
+    /// take seconds, while sessions read the token on the main thread.
+    private let tokenLock = NSLock()
+    private var owner: (token: String, host: String, port: Int)?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
     public var install: BrainLaunch.Install? = BrainProcess.readInstall()
@@ -46,14 +54,50 @@ public final class BrainProcess {
         return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
     }
 
-    static var uvCandidates: [String] {
+    public static var uvCandidates: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return [home + "/.local/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv", home + "/.cargo/bin/uv"]
+    }
+
+    /// A `freefall` subcommand run with the installed brain's Python.
+    public static func tool(_ arguments: [String]) throws -> BrainLaunch.Command {
+        try BrainLaunch.tool(install: readInstall(), bundlePath: Bundle.main.bundlePath, uvCandidates: uvCandidates,
+                             arguments: arguments, exists: { FileManager.default.fileExists(atPath: $0) })
     }
 
     public init() {}
 
     public var running: Bool { process?.isRunning == true }
+
+    /// The owner token for a session to `brainURL`, only when that is the
+    /// brain this object started and it still runs; never for a remote brain
+    /// or one someone else started.
+    public func ownerToken(for brainURL: URL) -> String? {
+        guard running, let ep = BrainLaunch.localEndpoint(brainURL.absoluteString) else { return nil }
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        guard let o = owner, o.host == ep.host, o.port == ep.port else { return nil }
+        return o.token
+    }
+
+    /// The session URL and owner token for the brain this object started:
+    /// the URL names the literal address that brain bound (127.0.0.1, not
+    /// "localhost"), so the name cannot resolve to another listener such
+    /// as one on [::1] that would relay the proof. nil for any other brain.
+    public func ownerConnection(for brainURL: URL) -> (url: URL, token: String)? {
+        guard let token = ownerToken(for: brainURL), let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
+              var c = URLComponents(url: brainURL, resolvingAgainstBaseURL: false) else { return nil }
+        c.percentEncodedHost = ep.host.contains(":") ? "[\(ep.host)]" : ep.host
+        c.port = ep.port
+        guard let url = c.url else { return nil }
+        return (url, token)
+    }
+
+    private func setOwner(_ value: (token: String, host: String, port: Int)?) {
+        tokenLock.lock()
+        owner = value
+        tokenLock.unlock()
+    }
 
     /// True when something accepts TCP connections on host:port.
     public static func listening(host: String, port: Int) -> Bool {
@@ -74,8 +118,9 @@ public final class BrainProcess {
     /// when the URL is local and nothing listens; restarts our own child when
     /// the spec or a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
-    public func ensure(brainURL: String, providerSpec: String, keys: @escaping () -> [String: String],
-                       done: @escaping (Outcome) -> Void) {
+    /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
+    public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
+                       keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
@@ -85,32 +130,36 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
                 DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
                 return
             }
-            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, keys: current ?? keys())
+            let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, arguments: arguments,
+                                keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
-    func start(host: String, port: Int, providerSpec: String, keys: [String: String]) -> Outcome {
+    func start(host: String, port: Int, providerSpec: String, arguments: [String] = [],
+               keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
                 install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
-                host: host, port: port, providerSpec: providerSpec,
+                host: host, port: port, providerSpec: providerSpec, extraArguments: arguments,
                 exists: { FileManager.default.fileExists(atPath: $0) })
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)
         }
+        lastCommand = cmd
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
+        let token = BrainLaunch.newOwnerToken()
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -126,7 +175,9 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        setOwner((token, host, port))
         spec = providerSpec
+        args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
@@ -137,7 +188,7 @@ public final class BrainProcess {
         }
         let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
         stopNow()
-        return .failed(BrainLaunch.explain(logTail: tail, port: port))
+        return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
     }
 
     /// The app went away without quitting cleanly (tests only): close the
@@ -163,7 +214,9 @@ public final class BrainProcess {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
+        setOwner(nil)
         spec = nil
+        args = []
         keysPrint = nil
     }
 

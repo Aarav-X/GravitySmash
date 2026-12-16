@@ -16,8 +16,46 @@ extension AppState {
             provider = ChatGPTPlan.providerName
             model = BrainLaunch.provider(named: provider).defaultModel
         } else {
-            provider = defaults.string(forKey: "providerBeforeChatGPT") ?? "OpenAI"
-            model = defaults.string(forKey: "modelBeforeChatGPT") ?? BrainLaunch.provider(named: provider).defaultModel
+            // Never back to the Demo model: the user already chose a real one.
+            let before = defaults.string(forKey: "providerBeforeChatGPT")
+            provider = ModelChoice.providerAfterChatGPTOff(previous: before)
+            model = (provider == before ? defaults.string(forKey: "modelBeforeChatGPT") : nil)
+                ?? BrainLaunch.provider(named: provider).defaultModel
+        }
+        brainSettingsChanged()
+    }
+
+    /// What the popover offers while the selected model cannot do real work
+    /// (the Demo model, or a provider with no key): the ChatGPT plan when the
+    /// Codex CLI is signed in, else a provider whose key is saved, else Settings.
+    var modelOffer: ModelChoice.Offer? {
+        ModelChoice.offer(provider: provider, chatgpt: chatgptSignIn, keySaved: keyIsSaved)
+    }
+
+    /// The offer's button. Returns false when there is nothing to switch to
+    /// (the caller opens Settings > Models). A new company gets the
+    /// disclosure again before any frame goes to it (connect() waits for it).
+    @discardableResult
+    func acceptModelOffer() -> Bool {
+        guard let name = modelOffer?.provider else { return false }
+        if name == ChatGPTPlan.providerName {
+            setUseChatGPTPlan(true)
+        } else {
+            provider = name
+            model = BrainLaunch.provider(named: name).defaultModel
+            brainSettingsChanged()
+        }
+        if session == nil { connect() }
+        return true
+    }
+
+    /// A key was saved for `account`. On the Demo model this selects that
+    /// key's provider, so Demo never silently stays on; then the brain restarts.
+    func keySaved(account: String) {
+        AppState.keyPresence.clear()
+        if let name = ModelChoice.providerAfterSavingKey(current: provider, account: account) {
+            provider = name
+            model = BrainLaunch.provider(named: name).defaultModel
         }
         brainSettingsChanged()
     }
@@ -40,6 +78,32 @@ extension AppState {
                 result = .missing
             }
             DispatchQueue.main.async { self?.chatgptSignIn = result }
+        }
+    }
+
+    /// Onboarding's agent page: run every agent CLI's own status command at
+    /// once (`codex login status`, `claude auth status`, `agy login --status`),
+    /// each with its own deadline. Only categories are kept; no credential
+    /// file of any of them is opened. Codex's answer also updates the ChatGPT plan state.
+    func checkAgentAccounts() {
+        let env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
+                .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
+            let found = AgentAccounts.detect(env: env, home: home, nvmBins: nvm)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.agentAccounts = found
+                switch found[.codex] {
+                case .signedIn?: self.chatgptSignIn = .chatgpt
+                case .apiKeyOnly?: self.chatgptSignIn = .apiKey
+                case .signedOut?: self.chatgptSignIn = .signedOut
+                case .missing?: self.chatgptSignIn = .missing
+                default: self.chatgptSignIn = .unknown
+                }
+            }
         }
     }
 

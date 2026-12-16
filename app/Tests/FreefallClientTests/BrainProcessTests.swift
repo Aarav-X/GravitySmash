@@ -156,6 +156,32 @@ import Testing
         b.stop()
     }
 
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func ownerTokenGoesOnlyToTheBrainWeStarted() throws {
+        let b = repoBrain("owner")
+        let port = freePort()
+        #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started,
+                "log: \(b.logTail())")
+        let ours = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/session"))
+        let token = try #require(b.ownerToken(for: ours))
+        #expect(token.count == 64)
+        #expect(b.ownerToken(for: try #require(URL(string: "ws://localhost:\(port)/v1/session"))) == token)
+        // The session goes to the literal address the brain bound, never a
+        // name that could resolve to another listener (such as one on [::1]).
+        let named = try #require(URL(string: "ws://localhost:\(port)/v1/session"))
+        let own = try #require(b.ownerConnection(for: named))
+        #expect(own.url.absoluteString == "ws://127.0.0.1:\(port)/v1/session" && own.token == token)
+        let remote = try #require(URL(string: "ws://brain.example.com:\(port)/v1/session"))
+        #expect(b.ownerConnection(for: remote) == nil)
+        // Never for a remote brain or another port, never in argv or the log.
+        #expect(b.ownerToken(for: try #require(URL(string: "ws://brain.example.com:\(port)/v1/session"))) == nil)
+        #expect(b.ownerToken(for: try #require(URL(string: "ws://127.0.0.1:\(port + 1)/v1/session"))) == nil)
+        let pid = try #require(b.process?.processIdentifier)
+        #expect(!arguments(of: pid).joined(separator: " ").contains(token))
+        #expect(!b.logTail().contains(token))
+        b.stop()
+        #expect(b.ownerToken(for: ours) == nil)  // the next brain gets a new one
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {
         let b = repoBrain("restart")
         let port = freePort()
@@ -167,6 +193,36 @@ import Testing
         key = "sk-or-v1-second-\(UUID().uuidString)"
         #expect(ensure(b, port: port, spec: "fake:demo", keys: { ["OPENROUTER_API_KEY": key] }) == .started)
         #expect(b.process?.processIdentifier != first, "a new key restarts the brain")
+        b.stop()
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func voiceSettingsReachTheBrainAndRestartIt() throws {
+        let b = repoBrain("voice")
+        let port = freePort()
+        let url = "ws://127.0.0.1:\(port)/v1/session"
+        func go(_ v: BrainLaunch.Voice) -> BrainProcess.Outcome {
+            let lock = NSLock()
+            var out: BrainProcess.Outcome?
+            b.ensure(brainURL: url, providerSpec: "fake:demo", arguments: v.serveArguments, keys: { [:] }) { o in
+                lock.withLock { out = o }
+            }
+            let deadline = Date().addingTimeInterval(30)
+            while lock.withLock({ out }) == nil, Date() < deadline {
+                if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
+            }
+            return lock.withLock { out } ?? .failed("timeout")
+        }
+        #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started, "log: \(b.logTail())")
+        let first = try #require(b.process?.processIdentifier)
+        let argv = arguments(of: first)
+        #expect(Array(argv.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"], "argv: \(argv)")
+        let log = b.logTail()
+        #expect(log.contains("audio stays on this Mac") && log.contains("Spanish"), "log: \(log)")
+        #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started)
+        #expect(b.process?.processIdentifier == first, "same settings, same brain")
+        #expect(go(BrainLaunch.Voice(local: false, language: "es")) == .started)
+        #expect(b.process?.processIdentifier != first, "a voice change restarts the brain")
+        #expect(b.args == ["--stt-language", "es"])
         b.stop()
     }
 
