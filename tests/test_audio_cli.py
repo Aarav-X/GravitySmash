@@ -295,7 +295,12 @@ def test_gemini_stt_mocked(monkeypatch):
         seen["key"] = req.headers.get("x-goog-api-key")
         body = json.loads(req.content)
         seen["mime"] = body["contents"][0]["parts"][0]["inline_data"]["mime_type"]
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "open settings"}]}}]})
+        parts = [{"text": "private", "thought": True}, {"text": "open "}, {"text": "settings"}]
+        candidates = [
+            {"content": {"parts": parts}},
+            {"content": {"parts": [{"text": "open preferences"}]}},
+        ]
+        return httpx.Response(200, json={"candidates": candidates})
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
