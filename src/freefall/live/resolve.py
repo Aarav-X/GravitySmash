@@ -96,6 +96,12 @@ STOP = {
     "press",
     "tap",
 }
+# Only presentation words may qualify a shorter visible name. In particular,
+# verbs such as "Open" can themselves be the entire requested button label.
+BUTTON_PREFIXES = frozenset(
+    "the a an click press tap please top bottom left right toolbar header footer sidebar "
+    "black white gray grey blue red green yellow orange purple pink".split()
+)
 INTERACTIVE = (
     TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 )
@@ -133,7 +139,7 @@ class Found:
 
 @dataclass(frozen=True)
 class Ambiguous:
-    """A fresh AX reply gives us multiple points for the same request."""
+    """A fresh AX reply leaves the requested control uncertain."""
 
     target: str
 
@@ -186,11 +192,60 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
 
 
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Return a unique AX point, or None for both a miss and a tie."""
-    result = _match_ax(target, candidates, threshold)
+    """Return a supported AX point, or None for a miss or an uncertain match."""
+    result = _direct_ax(target, candidates, threshold)
     if result is None or isinstance(result, Ambiguous) or result[0].get("enabled") is False:
         return None
     return result
+
+
+def _direct_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
+    """A lone fuzzy hit can still be a different action, e.g. Reply All for Reply."""
+    result = _match_ax(target, candidates, threshold)
+    if not isinstance(result, tuple) or result[0].get("enabled") is False:
+        return result
+    text = " ".join(target.casefold().split()).rstrip(".!?")
+    named = re.fullmatch(r"(.+) button|(?:the )?button (?:named|called|labeled) (.+)", text)
+    if not named:
+        return result
+    requested = " ".join(p.strip("\"'“”‘’「」『』") for p in (named[1] or named[2]).split()).rstrip(" .…")
+    terms = set(words(requested))
+    if terms.intersection(ORDINALS) or not terms.difference({"a", "an", "the", "click", "press", "tap", "please"}):
+        return result
+    labels = _visible_names(result[0])
+    if not any(words(name) for name in labels):
+        return result  # No readable name to contradict the request.
+    identifier = str(result[0].get("id", "")).casefold()
+    if any(_supports_button(requested, name, identifier) for name in labels):
+        return result
+    return Ambiguous(target)
+
+
+def _supports_button(requested: str, name: str, identifier: str) -> bool:
+    """Ignore a leading icon and a displayed shortcut, but keep action words."""
+    label = re.split(
+        r"\t|\s+\(?(?:[⌘⌥⌃⇧]|(?:ctrl|control|cmd|command|alt|option|shift)\s*\+|esc(?:ape)?\)?$)",
+        name,
+        maxsplit=1,
+    )[0]
+    label = " ".join(label.split()).removesuffix(" button").rstrip(" .…")
+    icon, _, rest = label.partition(" ")
+    if rest and not any(ch.isalnum() for ch in icon):
+        label = rest
+    if not label:
+        return False
+    # A structured identifier can qualify a visible label ("toolbar-download").
+    if requested == identifier and label in re.split(r"[-_.]", identifier):
+        return True
+    # Descriptors can precede the name, but "Delete account" must not
+    # resolve to "Account" just because the final word matched.
+    if requested == label:
+        return True
+    prefix, _, rest = requested.rpartition(" " + label)
+    if prefix and not rest and set(prefix.split()) <= BUTTON_PREFIXES:
+        return True
+    short = requested.removeprefix("the ")
+    return short.isalpha() and label.isalpha() and label.startswith(short)
 
 
 def _match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | Ambiguous | None:
@@ -425,7 +480,9 @@ class Resolver:
             return saved
         if candidates is None:
             candidates = await self.ax_query() or []
-        current = _match_ax(target, candidates)
+        # Saved AX controls have a complete identity check below. A point
+        # from vision alone still needs the visible-name check.
+        current = _match_ax(target, candidates) if saved.ax_key else _direct_ax(target, candidates)
         if current is None and saved.via == "ax+choice" and saved.ax_key:
             # A chooser may have resolved "Continue" to "Next". Recheck the
             # actual AX name even when the original wording still misses.
@@ -474,7 +531,7 @@ class Resolver:
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
-            m = _match_ax(target, cands)
+            m = _direct_ax(target, cands)
             if isinstance(m, Ambiguous):
                 self.stats["ambiguous"] += 1
                 return m

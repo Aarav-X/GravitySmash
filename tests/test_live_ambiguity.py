@@ -364,3 +364,106 @@ def test_literal_control_names_survive_sentence_punctuation(name, other):
     wanted, distractor = button(name, y=80), button(other)
     for query in (name, f"{name}.", f"the “{name}” button"):
         assert match_ax(query, [distractor, wanted])[0] is wanted
+
+
+@pytest.mark.parametrize(
+    ("query", "visible"),
+    [
+        ("Reply button", "Reply All"),
+        ("the “Sign In” button", "Sign Out"),
+        ("button named Save", "Save As…"),
+        ("Printer button", "Print"),
+        ("Notes button", "Note"),
+        ("Export PDF button", "Export CSV"),
+        ("Send Later button", "Send"),
+        ("C++ button", "C#"),
+        ("Reply All button", "All"),
+        ("Delete account button", "Account"),
+        ("the Close button", "Close All (Ctrl + W)"),
+        ("button called Sign In", "Sign Out"),
+    ],
+)
+def test_one_conflicting_button_name_stops_find_and_act_without_a_fallback(query, visible):
+    async def run():
+        controls = [button(visible)]
+        agent = make_agent(controls)
+        assert match_ax(query, controls) is None
+        found = await agent.tool_find(query)
+        assert found["clarify"] and not found["found"] and "ref" not in found
+        action = await agent.tool_act([f'click @"{query}"', "press enter"])
+        assert not action["ok"] and action["clarify"] and action["done"] == []
+        assert not agent.decider.calls and not agent.refs
+        agent.resolver.grounder.locate.assert_not_awaited()
+        agent.s.emit.assert_not_awaited()
+        agent.s.live_act.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("query", "candidate"),
+    [
+        ("Reply", button("Reply All")),
+        ("Reply button", button("REPLY…")),
+        ("the 「Search」 button", button("Search...")),
+        ("Sign In button", button("↪", label="Sign In")),
+        ("Save button", button("Save ⌘S")),
+        ("Save button", button("Save (Ctrl+S)")),
+        ("Print button", button("Print\tCtrl+P")),
+        ("Save button", button("Save (Ctrl + S)")),
+        ("Save button", button("Save  (Control+S)")),
+        ("Close button", button("Close (Esc)")),
+        ("Find button", button("🔎 Find")),
+        ("Pref button", button("Preferences")),
+        ("the Pref button", button("Preferences")),
+        ("the blue Save button", button("Save")),
+        ("the top orange Print Preview button", button("Print Preview")),
+        ("left toolbar Save button", button("Save")),
+        ("search button", button("", id="search-button")),
+        ("toolbar-download button", button("Download", id="toolbar-download")),
+        ("button", button("Reply All")),
+        ("first Reply button", button("Reply All")),
+        ("search field", dict(button("Search messages"), role="AXTextField")),
+    ],
+)
+def test_valid_button_names_and_ordinary_descriptions_still_resolve(query, candidate):
+    assert match_ax(query, [candidate])[0] is candidate
+
+
+def test_a_real_miss_retries_and_uses_the_button_that_appears(monkeypatch):
+    monkeypatch.setattr("freefall.live.resolve.AX_POLL_S", 0)
+
+    async def run():
+        agent = make_agent([])
+        agent.resolver.ax_query.side_effect = [[button("Cancel")], [button("Reply All"), button("Reply", y=80)]]
+        assert (await agent.tool_act('click @"Reply button"'))["ok"]
+        assert agent.resolver.ax_query.await_count == 2 and not agent.decider.calls
+        agent.s.live_act.assert_awaited_once_with(["click 50 90"])
+
+    asyncio.run(run())
+
+
+def test_an_id_or_value_matching_the_request_cannot_hide_a_conflicting_visible_label():
+    for field in ("id", "value"):
+        misleading = button("Reply All", **{field: "reply"})
+        assert match_ax("Reply button", [misleading]) is None
+        assert match_ax("Delete account button", [button("Account", **{field: "delete-account"})]) is None
+
+
+def test_grounded_point_cannot_mask_a_new_conflicting_ax_button():
+    async def run():
+        agent = make_agent([])
+        agent.decider.answers["target"] = "none of these"
+        # The first search has no AX answer. The saved point later acquires
+        # a conflicting name at the very same coordinates.
+        agent.resolver.ax_query = AsyncMock(return_value=None)
+        found = await agent.tool_find("Reply button")
+        assert found["via"] == "grounder:fake"
+        agent.resolver.ax_query = AsyncMock(return_value=[button("Reply All")])
+        for command in ("click @t1", "click 50 30"):
+            result = await agent.tool_act(command)
+            assert not result["ok"] and result["clarify"]
+        agent.s.live_act.assert_not_awaited()
+        assert agent.resolver.grounder.locate.await_count == 1
+
+    asyncio.run(run())
