@@ -22,7 +22,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+Published macOS downloads require macOS 14 or later. To use macOS 13 Ventura, build from source below. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>
@@ -40,7 +40,7 @@ Homebrew:
 brew install --cask walidboulanouar/freefall/freefall
 ```
 
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
+From source on macOS 13 or later (needs Swift 5.9+ from `xcode-select --install` and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
 
 ```bash
 git clone https://github.com/walidboulanouar/freefall && cd freefall
@@ -208,7 +208,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 13 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed

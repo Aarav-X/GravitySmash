@@ -102,7 +102,11 @@ public enum Theme {
             case slow, normal, fast
             public var factor: Double { self == .slow ? 0.65 : self == .fast ? 1.6 : 1 }
         }
+        #if compiler(>=5.10)
         nonisolated(unsafe) public static var speed: Speed = .normal
+        #else
+        public static var speed: Speed = .normal
+        #endif
         public static func arcLift(_ d: CGFloat) -> CGFloat { min(d * 0.22, 110) }
         public static let trailSamples = 12
         public static let trailStep: Double = 0.022
