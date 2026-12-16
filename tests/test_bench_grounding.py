@@ -64,6 +64,47 @@ def test_hidden_requires_abstention_not_an_empty_file():
     assert bench.score(c, "elements", {"ref": 1})["status"] == "false_pick"
 
 
+def test_ambiguity_needs_clarification_instead_of_guessing_a_reference():
+    rows = list(bench.cases(ambiguous=True))
+    assert len(rows) == 20
+    for c in rows:
+        refs = [n for n, item in c["table"].elements.items() if item["title"] + " button" == c["query"]]
+        assert len(refs) == 2 and c["target"] is None
+        for ref in refs:
+            assert bench.score(c, "elements", {"ref": ref})["status"] == "false_pick"
+        assert bench.score(c, "elements", {"abstain": True})["status"] == "abstained"
+        assert bench.score(c, "elements", {"clarify": True})["status"] == "passed"
+    assert bench.score(case(), "elements", {"clarify": True})["status"] != "passed"
+
+
+def test_ambiguity_is_opt_in_on_both_sides(tmp_path, capsys):
+    d = tmp_path / "ambiguous"
+    assert bench.main(["--ambiguous", "--export", str(d)]) == 0
+    requests = [json.loads(line) for line in (d / "requests.jsonl").read_text().splitlines()]
+    assert len(requests) == 60
+    path = tmp_path / "responses.jsonl"
+    path.write_text("".join(json.dumps(r | {"response": {"clarify": True}}) + "\n" for r in requests))
+    with pytest.raises(bench.RequestMismatch):
+        bench.load(path)
+    assert bench.main(["--ambiguous", "--predictions", str(path)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert set(result["external_runs"].values()) == {"not_run"}
+    for summary in result["summary"].values():
+        assert summary["outcomes"] == {"passed": 20} and summary["recall_trials"] == 0
+
+
+def test_renumbering_preserves_the_requested_control_in_every_layout():
+    for mirror in (True, False):
+        rows = list(bench.cases(mirror))
+        base = [r for r in rows if r["change"] == "base"]
+        reordered = [r for r in rows if r["change"] == "renumber"]
+        assert len(base) == 20
+        for a, b in zip(base, reordered, strict=True):
+            assert a["query"] == b["query"] and a["target"] == b["target"]
+            for c in (a, b):
+                assert bench.score(c, "elements", {"ref": target_ref(c)})["status"] == "passed"
+
+
 @pytest.mark.parametrize("xy", [[True, 1], [-1, 0], [800, 0], [1, 600], [3], [1, 2, 3]])
 def test_strict_pixels(xy):
     assert bench.score(case(), "pixels", {"point": xy})["status"] == "invalid_point"

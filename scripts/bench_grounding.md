@@ -6,6 +6,7 @@ checkout with the Python environment active:
 ```sh
 python scripts/bench_grounding.py > distractor-first.json
 python scripts/bench_grounding.py --mirror > target-first.json
+python scripts/bench_grounding.py --ambiguous > clarification.json
 ```
 
 By default the tool calls Freefall's current `match_ax` on synthetic element
@@ -43,8 +44,8 @@ Copy both the ID and request_sha256 from the exact exported request. The
 digest binds the ID, query and view to the visible element order and/or
 the JPEG digest. It catches accidental joins, not a dishonest producer
 that rewrites both fields. Regenerate older exports before importing.
- Ref numbers are
-specific to the visible table in that case. Points are screenshot pixels.
+Ref numbers are specific to the visible table in that case. Points are
+screenshot pixels.
 An unreported prediction is missing, not an abstention. Unavailable
 strategies should be left unreported. The tool rejects duplicate IDs per
 view and unknown cases.
@@ -55,6 +56,15 @@ these cases. The pixels-only view has no candidate recall denominator.
 Per-trial data includes center error, table bytes and JPEG bytes. These
 sizes describe the input, not billable tokens. No additional OCR or
 numbered-mark implementation is required.
+
+The optional `--ambiguous` set replaces the standard matrix with 20
+cases. Two buttons share exactly the same requested name. Either pick
+is a guess. Use `{"clarify":true}` for a request to disambiguate. An
+abstention without a question is scored separately. The built-in matcher
+can only select or abstain. Use the same flag for export and import.
+The `external_runs` section records what this process actually ran.
+Imported predictions alone cannot establish which external service
+produced them.
 
 The paired section lists cases fixed or lost between two views, restricted
 to cases with both predictions. Unmatched cases remain visible separately.

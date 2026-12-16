@@ -33,7 +33,7 @@ VIEWS = ("elements", "pixels", "both")
 SIZE = (800, 600)
 
 
-def cases(mirror=False):
+def cases(mirror=False, ambiguous=False):
     """The answer stays on the scorer side. It never appears in the request."""
     for i, (target, other) in enumerate(NAMES):
         for dense in (False, True):
@@ -46,12 +46,12 @@ def cases(mirror=False):
                 return dict(title=title, role="AXButton", x=x, y=y, w=184, h=height)
 
             wanted = control(target, x, top + height + 8)
-            decoy = control(other, x, top)
+            decoy = control(target if ambiguous else other, x, top)
             if mirror:
                 wanted["y"], decoy["y"] = decoy["y"], wanted["y"]
             for n in range(15 if dense else 2):
                 visible.append(control("Option " + chr(65 + n), 600, 10 + n * (height + 8)))
-            for change in CHANGES:
+            for change in ("ambiguous",) if ambiguous else CHANGES:
                 painted = [decoy] + ([] if change == "hidden" else [wanted]) + visible
                 painted.sort(key=lambda c: (c["y"], c["x"]))
                 candidates = [dict(c) for c in painted if change != "trim" or c is not wanted]
@@ -70,7 +70,7 @@ def cases(mirror=False):
                     change=change,
                     painted=painted,
                     table=table,
-                    target=None if change == "hidden" else wanted,
+                    target=None if ambiguous or change == "hidden" else wanted,
                 )
 
 
@@ -105,10 +105,10 @@ def inputs(case, view):
     return row, jpg
 
 
-def export(directory, mirror=False):
+def export(directory, mirror=False, ambiguous=False):
     directory.mkdir(parents=True, exist_ok=False)
     with (directory / "requests.jsonl").open("w", encoding="utf-8") as fp:
-        for case in cases(mirror):
+        for case in cases(mirror, ambiguous):
             for view in VIEWS:
                 row, jpg = inputs(case, view)
                 if jpg:
@@ -141,8 +141,10 @@ def score(case, view, response):
     )
     if response is None:
         return dict(result, status="missing")
+    if set(response) == {"clarify"} and response["clarify"] is True:
+        return dict(result, status="passed" if case["change"] == "ambiguous" else "unneeded_clarification")
     if set(response) == {"abstain"} and response["abstain"] is True:
-        return dict(result, status="passed" if box is None else "abstained")
+        return dict(result, status="passed" if case["change"] == "hidden" else "abstained")
     if set(response) == {"ref"}:
         n = response["ref"]
         if view == "pixels" or type(n) is not int or n not in table:
@@ -170,8 +172,8 @@ class RequestMismatch(ValueError):
     """The prediction does not name the same exported request."""
 
 
-def load(path, mirror=False):
-    generated = {case["id"]: case for case in cases(mirror)}
+def load(path, mirror=False, ambiguous=False):
+    generated = {case["id"]: case for case in cases(mirror, ambiguous)}
     predictions = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -207,10 +209,10 @@ def paired(results, views):
     return compared
 
 
-def report(predictions=None, mirror=False):
+def report(predictions=None, mirror=False, ambiguous=False):
     views = VIEWS if predictions is not None else ("elements",)
     results = []
-    for case in cases(mirror):
+    for case in cases(mirror, ambiguous):
         for view in views:
             reply = choose(case) if predictions is None else predictions.get((case["id"], view))
             results.append(score(case, view, reply))
@@ -233,6 +235,8 @@ def report(predictions=None, mirror=False):
         schema="grounding-v1",
         paired=paired(results, views),
         mirror=mirror,
+        ambiguous=ambiguous,
+        external_runs={"ocr": "not_run", "numbered_marks": "not_run", "dexter": "not_run"},
         source="match_ax" if predictions is None else "imported",
         summary=summary,
         trials=results,
@@ -245,18 +249,16 @@ def main(argv=None):
     mode.add_argument("--export", type=Path)
     mode.add_argument("--predictions", type=Path)
     p.add_argument("--mirror", action="store_true", help="put the intended control above the distractor")
+    p.add_argument("--ambiguous", action="store_true", help="two identically labeled targets require clarification")
     args = p.parse_args(argv)
     try:
         if args.export:
-            export(args.export, args.mirror)
+            export(args.export, args.mirror, args.ambiguous)
         else:
-            print(
-                json.dumps(
-                    report(load(args.predictions, args.mirror) if args.predictions else None, args.mirror), indent=2
-                )
-            )
+            predictions = load(args.predictions, args.mirror, args.ambiguous) if args.predictions else None
+            print(json.dumps(report(predictions, args.mirror, args.ambiguous), indent=2))
     except RequestMismatch:
-        p.error("request digest mismatch: check the id, view, --mirror setting and request_sha256")
+        p.error("request digest mismatch: check the id, view, --mirror, --ambiguous and request_sha256")
     except (OSError, ValueError, TypeError, KeyError):
         p.error("invalid input or output directory")
     return 0
