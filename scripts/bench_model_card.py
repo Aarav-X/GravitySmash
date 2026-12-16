@@ -14,6 +14,11 @@ from pathlib import Path
 
 from freefall.catalog import tested_ids
 
+if __package__:
+    from .bench_click_timing import click_timing
+else:
+    from bench_click_timing import click_timing
+
 UNKNOWN = {"unknown", "unresolved", "latest", "default", ""}
 FIELDS = ("provider", "revision", "gateway", "role", "client", "device", "checkout", "coordinate_space", "policy")
 SIDE_REPORTS = {"adapter": "provider-contract-v1", "tools": "tool-traces-v1", "share": "benchmark-summary-v1"}
@@ -47,11 +52,13 @@ def interval(k, n):
 
 def measurements(data, meta):
     spec = meta["provider"]
+    withheld = None
     if data.get("schema") == "click-v1":
         if meta["role"] != "planner":
             raise ValueError("click evidence requires a planner")
         trials = [r for r in data["trials"] if r["provider"] == spec]
         planned = data["summary"][spec]["trials"]
+        withheld = click_timing(data, spec, trials)
         if any(type(r["scripted"]) is not bool or r["space"] != meta["coordinate_space"] for r in trials):
             raise ValueError("wrong coordinate space or missing source")
         keys = [(r["case_id"], r["repeat"]) for r in trials]
@@ -92,14 +99,20 @@ def measurements(data, meta):
         failures = Counter("unverified" for r in trials if not r["ok"])
     if type(planned) is not int or planned < len(trials) or not trials or len(keys) != len(set(keys)):
         raise ValueError("empty or repeated observations")
-    for ok, t, _ in results:
+    timed = []
+    for trial, (ok, t, _) in zip(trials, results, strict=True):
         if type(ok) is not bool or t is not None and (type(t) not in (float, int) or not math.isfinite(t)):
             raise ValueError("invalid measurement")
-    timed = [t for ok, t, _ in results if ok and t is not None]
+        if clock == "first_hit_ms" and (
+            withheld or trial.get("intent", "click") != "click" or trial.get("first_correct", True) is not True
+        ):
+            continue
+        if ok and t is not None:
+            timed.append(t)
     n = len(results)
     k = sum(ok for ok, _, _ in results)
     groups = Counter(group for _, _, group in results)
-    return dict(
+    measured = dict(
         planned=planned,
         failures=failures,
         observed=n,
@@ -114,6 +127,9 @@ def measurements(data, meta):
         incomplete=planned != n or missing > 0,
         scripted=scripted,
     )
+    if withheld:
+        measured["timing_withheld"] = withheld
+    return measured
 
 
 def build(meta, root, as_of, previous=None):
@@ -150,6 +166,8 @@ def build(meta, root, as_of, previous=None):
         flags.append("incomplete_run")
     if not evidence["timed_successes"]:
         flags.append("no_timed_success")
+    if evidence.get("timing_withheld"):
+        flags.append(evidence["timing_withheld"])
     if data.get("schema") != "click-v1":
         flags.append("provider_from_manifest_only")
     if evidence["passed"] < evidence["observed"]:
@@ -215,7 +233,7 @@ def main(argv=None):
         meta = json.loads(args.manifest.read_text(encoding="utf-8"))
         prev = json.loads(args.previous.read_text(encoding="utf-8")) if args.previous else None
         card = build(meta, args.manifest.parent, args.as_of, prev)
-    except (ValueError, TypeError, OSError, KeyError, AttributeError):
+    except (ValueError, TypeError, OSError, KeyError, AttributeError, OverflowError):
         p.error("invalid manifest, settings or evidence file")
     print(json.dumps(card, indent=2))
     return 0

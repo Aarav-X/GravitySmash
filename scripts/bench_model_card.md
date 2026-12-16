@@ -54,7 +54,20 @@ Missing evidence, expiration, failures and scripted responses are visible.
 The nominal 95% Wilson interval is shown only for at least 20 complete
 observations, one per distinct family. Distinct names alone cannot prove
 independence. Only independently sampled families justify interpretation.
-Median latency uses successful timed rows. A prior identity comparison
+Median latency uses successful timed rows. For click-v1, the selected
+provider must have passed a position check. A provider with no check or
+no passed check keeps its success counts and gets a flag explaining the
+missing median. Other providers cannot supply that evidence. Inconsistent
+checks are errors. For older click-v1 reports without either position
+field, the card flags `legacy_fixed_point` for the built-in fixed control
+or for a single point repeated across distinct positive frames with a
+miss. It checks both pixels and model coordinates in the same coordinate
+space. For example, a constant `norm1000` point can map to different
+pixels as frame size changes. Other legacy times remain descriptive only.
+They cannot establish a passed position check.
+Scripted speed reports are outside the card's two input formats.
+
+A prior identity comparison
 requires matching route, revision, policy, environment, code and test
 configuration. A descriptive percentage-point change additionally needs
 two complete reports with the same clock and planned count. It is not a
