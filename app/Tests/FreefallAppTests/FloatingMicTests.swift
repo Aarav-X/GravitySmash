@@ -32,3 +32,26 @@ import Testing
     state.stopFloatingMic()
     #expect(!state.listening && state.floatingMicLabel == "Mic off")
 }
+
+@MainActor @Test func changingModeWhileHandsFreeIsArmedClosesTheMicAndReconnects() async {
+    let state = onboardingState()
+    state.mode = .dryRun
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    state.supportsHandsFree = true
+    state.session = ClientSession(config: SessionConfig())
+    state.status = .connected
+    var connects = 0
+    var starts = 0
+    state.ensureBrain = { _, _ in connects += 1 }
+    state.requestFloatingMicAccess = { $0(true) }
+    state.startFloatingMicInput = { starts += 1 }
+    state.toggleFloatingMic()
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    #expect(state.listening && starts == 1)
+
+    state.mode = .guide
+    #expect(!state.floatingRequested && !state.listening)
+    #expect(connects == 1 && state.status == .connecting)
+    #expect(starts == 1)
+}

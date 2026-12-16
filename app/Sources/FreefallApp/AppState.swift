@@ -141,12 +141,14 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
+                let wasHandsFree = floatingRequested
+                stopFloatingMic()
                 active.close()
                 session = nil
                 status = .off
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // Live and the floating mic need a session for the new mode.
+                // Hands-free starts off again until the user clicks the panel.
+                if live || wasHandsFree { connect() }
             }
         }
     }
