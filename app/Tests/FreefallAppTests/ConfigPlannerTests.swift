@@ -35,6 +35,20 @@ private func configState(_ configText: String?) throws -> (AppState, URL, UserDe
     #expect(planner.baseURL == "http://localhost:11434/v1")
 }
 
+@Test func configPlannerRejectsBareAndMixedCRLineEndings() {
+    for text in [
+        "provider = 'ollama:demo-model'\r",
+        "provider = 'ollama:demo-model'\r\nmax_turns = 5\r",
+    ] {
+        guard case .invalid(let path, let reason) = BrainLaunch.resolveConfigText(text, path: "/tmp/config.toml") else {
+            Issue.record("expected bare/mixed CR to be invalid")
+            continue
+        }
+        #expect(path == "/tmp/config.toml")
+        #expect(reason.contains("CR"))
+    }
+}
+
 @MainActor
 @Test func configChoiceExplainsMissingFileBeforeStartingTheBrain() throws {
     let (state, dir, store, suite) = try configState(nil)

@@ -216,10 +216,13 @@ extension BrainLaunch {
     }
 
     static func parseConfigPlanner(_ text: String) throws -> ParsedConfig {
-        // Swift treats CRLF as one grapheme, so split after normalizing both
-        // CRLF and bare CR line endings to LF.
+        // Swift treats CRLF as one grapheme, so split only after normalizing
+        // CRLF to LF. A bare CR or mixed CR/CRLF is rejected, matching
+        // Python's tomllib (TOML allows LF and CRLF only).
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        guard !normalized.contains("\r") else {
+            throw ConfigPlannerError("bare CR line endings are not valid TOML; use LF or CRLF")
+        }
         let cleaned = normalized.hasPrefix("\u{FEFF}") ? String(normalized.dropFirst()) : normalized
         var out = ParsedConfig()
         var section = ""
