@@ -141,6 +141,7 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode != oldValue, let active = session {
+                discardTalkOnDisconnect()
                 active.close()
                 session = nil
                 status = .off

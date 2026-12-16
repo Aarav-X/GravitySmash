@@ -72,3 +72,17 @@ import Testing
     #expect(!state.listening && state.overlay.model.state == .thinking)
     #expect(next.connection.sentEvents == 1 && next.connection.sentFrames == 1)
 }
+
+@MainActor
+@Test func changingModeDiscardsTalkBeforeClosingItsSession() {
+    let state = onboardingState()
+    state.mode = .dryRun
+    state.session = ClientSession(config: SessionConfig())
+    state.status = .connected
+    state.startTalkInput = {}
+    state.startListening()
+    state.mode = .guide
+    #expect(!state.listening && state.session == nil)
+    state.stopListening()
+    #expect(state.overlay.model.state != .thinking)
+}
