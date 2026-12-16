@@ -1193,10 +1193,18 @@ class Brain:
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
-        # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        self.table = None
+        if self.elements:
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            # A newer screenshot and its table can arrive while we wait.
+            # Take the pair together, without waiting again or moving an
+            # older table's coordinates onto a different screenshot.
+            if self.ring.newest() is not frame:
+                recent = self.ring.latest(self.cfg.frames_per_turn)
+                latest = recent[-1]
+                paired = self.elements.for_frame(latest.width, latest.height)
+                if paired is not None and paired.frame_seq == latest.seq:
+                    frames, frame, self.table = recent, latest, paired
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1305,7 +1313,7 @@ class Brain:
         replan_task = None
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
-            replan_task = asyncio.create_task(self._replan_watch(request_t))
+            replan_task = asyncio.create_task(self._replan_watch(frame))
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
@@ -1456,21 +1464,35 @@ class Brain:
             )
         return False
 
-    async def _replan_watch(self, request_t: float) -> None:
-        """Mid-stream stale-plan detection: an unexpected screen change (not
-        right after our own action) triggers a `needs_replan` question."""
-        checked_seq = 0
-        base = self.ring.newest()  # what the planner was shown
+    async def _replan_watch(self, base: Frame) -> None:
+        """Check for unexpected changes since the frame shown to the planner."""
+        # Capture can advance before the watcher starts, even on a clock tie.
+        checked_seq = base.seq
         while True:
             await asyncio.sleep(0.1)
             f = self.ring.newest()
-            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
+            if f is None or f.seq <= checked_seq:
                 continue
-            if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
+            # A duplicate or caret can follow a large change between polls.
+            # Check the kept changes but ask only once, on the newest image.
+            pending = (f,) if f.seq == checked_seq + 1 else self.ring.latest(sys.maxsize)
+            f = pending[-1]
+            previous, checked_seq = checked_seq, f.seq
+            if not any(
+                candidate.seq > previous
+                and candidate.changed
+                and (self._last_dispatch_t is None or candidate.t - self._last_dispatch_t >= 1.0)
+                and not self._small_change(candidate, base)
+                for candidate in reversed(pending)
+            ):
                 continue
-            checked_seq = f.seq
-            if self._small_change(f, base):
-                continue  # a caret, a counter, the pointer: not a stale plan
+            if (
+                not f.changed
+                and f.jpeg == base.jpeg
+                and (f.width, f.height) == (base.width, base.height)
+                and f.meta.get("windows") == base.meta.get("windows")
+            ):
+                continue  # the duplicate confirms a return to the planner's view
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
