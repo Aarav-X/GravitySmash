@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Brush, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
@@ -279,6 +279,12 @@ impl Renderer {
                                 v(rect.x, rect.y),
                                 v(rect.x, rect.bottom()),
                             )?,
+                            Paint::Stops(c) => self.gradient(
+                                rt,
+                                &[(0.0, c[0]), (1.0 / 3.0, c[1]), (2.0 / 3.0, c[2]), (1.0, c[3])],
+                                v(rect.x, rect.y),
+                                v(rect.x, rect.bottom()),
+                            )?,
                         };
                         rt.FillRoundedRectangle(&rr, &b);
                     }
@@ -342,6 +348,8 @@ impl Renderer {
                     state,
                     shimmer,
                 } => self.drop(rt, *x, *y, *size, *state, *shimmer, p)?,
+                Op::Clip(Some(r)) => rt.PushAxisAlignedClip(&rectf(*r), D2D1_ANTIALIAS_MODE_ALIASED),
+                Op::Clip(None) => rt.PopAxisAlignedClip(),
                 Op::Shadow {
                     rect,
                     radius,
@@ -576,6 +584,53 @@ impl Renderer {
                     for dx in [-0.3, 0.0, 0.3] {
                         line(dx, -0.12, dx + 0.01, -0.12, 0.12);
                     }
+                }
+                Glyph::Play => {
+                    let g = self.path(
+                        &[
+                            (cx - 0.35 * s, cy - 0.45 * s),
+                            (cx + 0.45 * s, cy),
+                            (cx - 0.35 * s, cy + 0.45 * s),
+                        ],
+                        true,
+                    )?;
+                    rt.FillGeometry(&g, &b, None);
+                }
+                Glyph::ChevronLeft => {
+                    let g = self.path(
+                        &[
+                            (cx + 0.2 * s, cy - 0.45 * s),
+                            (cx - 0.25 * s, cy),
+                            (cx + 0.2 * s, cy + 0.45 * s),
+                        ],
+                        false,
+                    )?;
+                    rt.DrawGeometry(&g, &b, 0.16 * s, &self.round);
+                }
+                Glyph::Updown => {
+                    for sign in [-1.0f32, 1.0] {
+                        let g = self.path(
+                            &[
+                                (cx - 0.3 * s, cy + sign * 0.15 * s),
+                                (cx, cy + sign * 0.45 * s),
+                                (cx + 0.3 * s, cy + sign * 0.15 * s),
+                            ],
+                            false,
+                        )?;
+                        rt.DrawGeometry(&g, &b, 0.14 * s, &self.round);
+                    }
+                }
+                Glyph::Hand => {
+                    let palm = D2D1_ROUNDED_RECT {
+                        rect: rectf(Rect::new(cx - 0.32 * s, cy - 0.1 * s, 0.64 * s, 0.6 * s)),
+                        radiusX: 0.2 * s,
+                        radiusY: 0.2 * s,
+                    };
+                    rt.FillRoundedRectangle(&palm, &b);
+                    for (dx, top) in [(-0.26, 0.38), (-0.09, 0.5), (0.08, 0.48), (0.25, 0.36)] {
+                        line(dx, -top, dx, 0.0, 0.15);
+                    }
+                    line(-0.32, 0.18, -0.48, 0.0, 0.14);
                 }
             }
         }

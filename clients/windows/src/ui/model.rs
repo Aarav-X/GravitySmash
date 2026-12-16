@@ -139,8 +139,15 @@ pub struct Model {
     pub notice: Option<String>,
     /// The shortcut that opens the ask box, in words ("Ctrl+Space").
     pub hotkey: String,
-    /// The user agreed to what is shared (first run).
+    /// The accepted disclosure covers everyone who would receive data now.
     pub consent: bool,
+    /// Who receives data with the selected model (`disclosure::recipients`).
+    pub recipients: Vec<String>,
+    /// The disclosure text for them, and who is new since the last "I understand".
+    pub disclosure: String,
+    pub disclosure_new: Option<String>,
+    /// The selected model cannot do real work: what to offer instead.
+    pub offer: Option<super::choice::Offer>,
     pub field_focused: bool,
     pub hover: Option<super::draw::Hit>,
 }
@@ -174,8 +181,10 @@ impl Model {
 
     /// What is shared, and with whom, in the words of the macOS app.
     pub fn sending_text(&self) -> String {
-        let to = "the brain on this PC";
+        let to = super::disclosure::list(&self.recipients);
+        let local = self.recipients.is_empty();
         match (self.mode, &self.target_app) {
+            (Mode::Background, Some(app)) if local => format!("Private: only {app}, and it stays on this PC"),
             (Mode::Background, Some(app)) => {
                 if self.busy() {
                     format!("Private: sending only {app} to {to}")
@@ -184,6 +193,7 @@ impl Model {
                 }
             }
             (Mode::Background, None) => "Background: click into an app, then open Freefall".into(),
+            _ if local => "Your screen and app text stay on this PC".into(),
             _ if self.busy() => format!("Sending your screen and app text to {to}"),
             _ => format!("Shared with {to} when you ask: your screen and app text"),
         }
@@ -603,9 +613,17 @@ mod tests {
     #[test]
     fn sharing_is_named() {
         let mut m = Model::new("Ctrl+Space", true, Vec::new());
-        assert!(m.sending_text().contains("when you ask"));
+        assert_eq!(m.sending_text(), "Your screen and app text stay on this PC");
+        m.recipients = vec!["Anthropic".into(), "OpenAI".into()];
+        assert_eq!(
+            m.sending_text(),
+            "Shared with Anthropic and OpenAI when you ask: your screen and app text"
+        );
         m.mode = Mode::Background;
         m.target_app = Some("Notepad".into());
-        assert!(m.sending_text().contains("Notepad only"));
+        assert_eq!(
+            m.sending_text(),
+            "Private: Notepad only, shared with Anthropic and OpenAI when you ask"
+        );
     }
 }

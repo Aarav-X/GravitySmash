@@ -2,6 +2,8 @@
 //! Layout and state are OS-neutral (`crate::ui`); this draws and runs them.
 
 mod app;
+mod keys;
+mod net;
 mod render;
 mod surface;
 mod system;

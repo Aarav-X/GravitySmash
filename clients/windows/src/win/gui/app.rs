@@ -3,7 +3,10 @@
 //! on a worker thread with the real Windows backends and reports back
 //! through a channel (`WM_APP_EVENT` wakes this thread).
 
+mod setup;
+
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,12 +54,14 @@ use super::system;
 use crate::ui::companion;
 use crate::ui::draw::{Hit, Scene};
 use crate::ui::model::{Model, SessionEvent, Status};
+use crate::ui::onboarding;
 use crate::ui::popover;
 use crate::ui::store::{Settings, Store};
 use crate::ui::theme::{BuddyState, Palette, Rgba};
 use crate::ui::worker;
 use crate::ui::{history, settings};
 use crate::win;
+use setup::{Field, KeyChecked, SetupState};
 
 const WM_APP_EVENT: u32 = WM_APP + 1;
 const WM_APP_TRAY: u32 = WM_APP + 2;
@@ -107,6 +112,7 @@ struct Companion {
 enum PageKind {
     History,
     Settings,
+    Onboarding,
 }
 
 /// The History and Settings windows.
@@ -118,6 +124,9 @@ struct Page {
     scale: f32,
     history: history::View,
     settings: settings::View,
+    setup: SetupState,
+    fields: Vec<Field>,
+    max_scroll: f32,
 }
 
 struct App {
@@ -147,6 +156,25 @@ struct App {
     /// Popover bottom edge when it opens above the taskbar (kept as it grows).
     anchor_bottom: Option<i32>,
     shown_at: Instant,
+    /// Accounts with a key in Credential Manager.
+    saved_keys: Vec<&'static str>,
+    /// What the brain the app started runs with (model and keys), to see a change.
+    brain_fingerprint: Option<u64>,
+    brain_bundled: bool,
+    brain_port: u16,
+    /// Key values of that brain, kept out of anything shown.
+    brain_secrets: Vec<String>,
+    /// The brain the app started stopped: not again until a retry or a change.
+    brain_failed: bool,
+    /// Why it stopped, in one sentence (kept over later connection checks).
+    brain_why: Option<String>,
+    checks_tx: Sender<KeyChecked>,
+    checks: Receiver<KeyChecked>,
+    field_brushes: HashMap<u32, HBRUSH>,
+    demo: onboarding::Demo,
+    demo_instant: bool,
+    hotkey_note: Option<String>,
+    frames: u32,
 }
 
 /// Run the app. Returns the process exit code.
@@ -317,9 +345,10 @@ unsafe fn setup() -> Result<(), String> {
                 note = Some("No shortcut is free for Freefall; open it from its icon in the taskbar corner.".into());
             }
         }
-        let mut model = Model::new(hotkey, settings.consent, store.history());
+        let mut model = Model::new(hotkey, false, store.history());
         model.mode = settings.mode;
-        model.notice = note;
+        model.notice = note.clone();
+        let (checks_tx, checks) = channel();
         let app = App {
             pages: Vec::new(),
             popover,
@@ -355,12 +384,33 @@ unsafe fn setup() -> Result<(), String> {
             tray_state: None,
             anchor_bottom: None,
             shown_at: Instant::now(),
+            saved_keys: Vec::new(),
+            brain_fingerprint: None,
+            brain_bundled: false,
+            brain_port: 8765,
+            brain_secrets: Vec::new(),
+            brain_failed: false,
+            brain_why: None,
+            checks_tx,
+            checks,
+            field_brushes: HashMap::new(),
+            demo: onboarding::Demo::Idle,
+            demo_instant: false,
+            hotkey_note: note,
+            frames: 0,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|app| {
             app.apply_theme();
             app.add_tray(NIM_ADD);
-            app.check_brain();
+            app.refresh_keys();
+            app.refresh_disclosure();
+            if app.settings.onboarded {
+                app.check_brain();
+            } else {
+                // First run: nothing connects before the setup is done, as on macOS.
+                app.open_onboarding(false);
+            }
             app.relayout();
         });
         SetTimer(Some(popover), TIMER_FRAME, 16, None);
@@ -681,11 +731,14 @@ impl App {
     fn click(&mut self, hit: Hit) {
         match hit {
             Hit::Settings => self.open_page(PageKind::Settings),
-            Hit::Retry => self.check_brain(),
+            Hit::Retry => self.retry_brain(),
+            Hit::UseOffer => match self.model.offer.as_ref().and_then(|o| o.provider) {
+                Some(name) => self.choose_provider(name),
+                None => self.open_models(),
+            },
+            Hit::OtherModels => self.open_models(),
             Hit::Allow => {
-                self.model.consent = true;
-                self.settings.consent = true;
-                self.store.save_settings(&self.settings);
+                self.accept_disclosure();
                 // SAFETY: focus our own field.
                 unsafe {
                     let _ = SetFocus(Some(self.edit));
@@ -748,7 +801,7 @@ impl App {
             return;
         }
         if !self.model.consent {
-            self.model.notice = Some("Read what is shared and press Allow first.".into());
+            self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
             self.relayout();
             return;
         }
@@ -760,11 +813,18 @@ impl App {
     }
 
     fn start_task(&mut self, text: String) {
+        self.start_task_in(text, None);
+    }
+
+    /// Run a task; `forced` overrides the mode (the practice dry run). The
+    /// Demo model always runs as a dry run or Guide.
+    fn start_task_in(&mut self, text: String, forced: Option<Mode>) {
         self.stop = Arc::new(AtomicBool::new(false));
         let stop = self.stop.clone();
         let tx = self.sender.clone();
         let hwnd = self.popover.0 as isize;
-        let mode = self.model.mode;
+        let mode = crate::ui::brain::effective_mode(forced.unwrap_or(self.model.mode), &self.settings.provider);
+        let wait = self.brain_to_wait_for();
         let target = if mode == Mode::Background {
             LAST_FOREGROUND.get()
         } else {
@@ -781,6 +841,13 @@ impl App {
                         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APP_EVENT, WPARAM(0), LPARAM(0));
                     }
                 };
+                if let Some((host, port)) = wait {
+                    // The brain the app just started: wait until it listens.
+                    let until = Instant::now() + App::BRAIN_WAIT;
+                    while Instant::now() < until && !listening(&host, port) {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
                 match prepare(mode, target, stop) {
                     Ok((cfg, backends, monitor)) => worker::run(
                         cfg,
@@ -805,6 +872,12 @@ impl App {
 
     /// Is the brain there? Start it if the app can and it is not.
     fn check_brain(&mut self) {
+        if !crate::ui::brain::valid_brain_url(&self.settings.brain) {
+            self.model.status = Status::Unreachable;
+            self.model.brain_note = Some("Enter a valid ws:// or wss:// address in Settings > Brain.".into());
+            self.relayout_pages();
+            return;
+        }
         self.model.apply(SessionEvent::Connecting, self.now(), unix_now());
         let tx = self.sender.clone();
         let hwnd = self.popover.0 as isize;
@@ -824,37 +897,25 @@ impl App {
         });
     }
 
-    fn start_brain(&mut self) -> bool {
-        if self.brain.is_some() {
-            return false;
-        }
-        let Some((python, args)) = std::env::current_exe().ok().and_then(|e| system::brain_command(&e)) else {
-            return false;
-        };
-        use std::os::windows::process::CommandExt;
-        match std::process::Command::new(&python)
-            .args(&args)
-            .creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                self.brain = Some(child);
-                self.brain_started = Some(Instant::now());
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
     fn on_events(&mut self) {
         let mut ended = false;
+        while let Ok(c) = self.checks.try_recv() {
+            self.key_checked(c);
+        }
         while let Ok(e) = self.events.try_recv() {
             let unreachable = matches!(e, SessionEvent::Unreachable { .. });
-            ended |= matches!(e, SessionEvent::Ended { .. });
+            let end = match &e {
+                SessionEvent::Ended { error, .. } => Some(error.clone()),
+                _ => None,
+            };
+            ended |= end.is_some();
             self.model.apply(e, self.now(), unix_now());
+            if let Some(error) = end {
+                self.demo_ended(error);
+            }
+            if unreachable && self.brain_failed && self.brain_why.is_some() {
+                self.model.brain_note = self.brain_why.clone();
+            }
             if unreachable && self.model.current.is_none() && self.settings.start_brain {
                 if self.start_brain() {
                     self.model.status = Status::Connecting;
@@ -905,6 +966,11 @@ impl App {
         let now = self.now();
         let before = self.model.buddy;
         self.model.tick(now);
+        self.frames = self.frames.wrapping_add(1);
+        if self.frames % 30 == 0 {
+            self.poll_brain();
+        }
+        self.tick_guide();
         if before != self.model.buddy {
             self.refresh_tray();
         }
@@ -1003,6 +1069,7 @@ impl App {
         let (w, h, title) = match kind {
             PageKind::History => (history::WIDTH, history::HEIGHT, w!("Freefall History")),
             PageKind::Settings => (settings::WIDTH, settings::HEIGHT, w!("Freefall Settings")),
+            PageKind::Onboarding => (onboarding::WIDTH, onboarding::HEIGHT, w!("Set up Freefall")),
         };
         // SAFETY: creating and placing our own window.
         unsafe {
@@ -1017,6 +1084,11 @@ impl App {
                 right: (w * scale).ceil() as i32,
                 bottom: (h * scale).ceil() as i32,
             };
+            // A short screen gets a shorter first-run window; its middle scrolls.
+            let room = (work.bottom - work.top) - (48.0 * scale) as i32;
+            if kind == PageKind::Onboarding && r.bottom > room {
+                r.bottom = room.max((420.0 * scale) as i32);
+            }
             let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
                 &mut r,
                 style,
@@ -1067,6 +1139,9 @@ impl App {
                 scale,
                 history: history::View::default(),
                 settings: settings::View::default(),
+                setup: SetupState::default(),
+                fields: Vec::new(),
+                max_scroll: 0.0,
             });
             self.style_page(self.pages.len() - 1);
             self.layout_page(self.pages.len() - 1);
@@ -1077,7 +1152,12 @@ impl App {
 
     /// Title bar in the page's own colours, so window and content read as one.
     fn style_page(&self, i: usize) {
-        let p = self.palette;
+        let mut p = self.palette;
+        if self.pages[i].kind == PageKind::Onboarding {
+            let o = onboarding::Ob::new(p.appearance);
+            p.surface = o.surface;
+            p.ink = o.ink;
+        }
         let hwnd = self.pages[i].hwnd;
         // SAFETY: window attributes on our own window.
         unsafe {
@@ -1095,13 +1175,24 @@ impl App {
     fn layout_page(&mut self, i: usize) {
         let data_dir = system::data_dir().display().to_string();
         let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+        let note = self.brain_facts_note();
+        let saved = self.saved_keys.clone();
+        let key_saved = move |a: &str| saved.contains(&a);
         let facts = settings::Facts {
             open_at_sign_in: system::opens_at_sign_in(),
             data_dir: &data_dir,
             version: &version,
+            brain_note: note.as_deref(),
+            key_saved: &key_saved,
         };
         let pg = &self.pages[i];
+        let mut max_scroll = 0.0;
         let scene = match pg.kind {
+            PageKind::Onboarding => {
+                let (s, m) = self.onboarding_scene(pg);
+                max_scroll = m;
+                s
+            }
             PageKind::History => history::layout(
                 &self.model.history,
                 &pg.history,
@@ -1121,10 +1212,15 @@ impl App {
         };
         let pg = &mut self.pages[i];
         pg.scene = scene;
+        pg.max_scroll = max_scroll;
+        if pg.setup.scroll > max_scroll {
+            pg.setup.scroll = max_scroll;
+        }
         // SAFETY: repaint request for our own window.
         unsafe {
             let _ = InvalidateRect(Some(pg.hwnd), None, false);
         }
+        self.sync_fields(i);
     }
 
     fn relayout_pages(&mut self) {
@@ -1134,6 +1230,12 @@ impl App {
     }
 
     fn page_click(&mut self, i: usize, hit: Hit) {
+        if self.pages[i].kind == PageKind::Onboarding && !matches!(hit, Hit::Toggle(_)) {
+            self.onboarding_click(i, hit);
+            self.relayout_pages();
+            self.relayout();
+            return;
+        }
         match hit {
             Hit::Select(n) => {
                 self.pages[i].history.selected = n;
@@ -1144,6 +1246,7 @@ impl App {
                 let sel = self.pages[i].history.selected;
                 if let Some(r) = self.model.history.get(sel).cloned()
                     && !self.model.busy()
+                    && self.model.consent
                 {
                     self.model.mode = Mode::DryRun;
                     self.settings.mode = Mode::DryRun;
@@ -1159,28 +1262,19 @@ impl App {
                 }
             }
             Hit::Tab(t) => self.pages[i].settings.tab = t,
-            Hit::Toggle(setting) => {
-                use crate::ui::draw::Setting;
-                match setting {
-                    Setting::Companion => {
-                        self.settings.show_companion = !self.settings.show_companion;
-                        if !self.settings.show_companion {
-                            // SAFETY: hide our own window.
-                            unsafe {
-                                let _ = ShowWindow(self.companion.hwnd, SW_HIDE);
-                            }
-                        }
-                    }
-                    Setting::FollowPointer => self.settings.follow_pointer = !self.settings.follow_pointer,
-                    Setting::StartBrain => self.settings.start_brain = !self.settings.start_brain,
-                    Setting::OpenAtSignIn => system::set_open_at_sign_in(!system::opens_at_sign_in()),
+            Hit::Toggle(setting) => self.toggle(setting),
+            Hit::RunOnboarding => {
+                let hwnd = self.pages[i].hwnd;
+                self.close_page(i);
+                // SAFETY: our own window.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
                 }
-                self.store.save_settings(&self.settings);
+                self.open_onboarding(true);
+                return;
             }
-            Hit::ResetConsent => {
-                self.settings.consent = false;
-                self.model.consent = false;
-                self.store.save_settings(&self.settings);
+            Hit::PickProvider | Hit::PickKeyAccount | Hit::SaveKey | Hit::ReplaceKey | Hit::Input(_) => {
+                self.models_click(i, hit)
             }
             Hit::OpenData => system::open_folder(&system::data_dir()),
             Hit::ClearHistory => {
@@ -1190,16 +1284,38 @@ impl App {
                     pg.history = history::View::default();
                 }
             }
-            Hit::Retry => self.check_brain(),
+            Hit::Retry => self.retry_brain(),
             _ => {}
         }
         self.relayout_pages();
         self.relayout();
     }
 
+    /// Settings, on its Models tab.
+    fn open_models(&mut self) {
+        self.open_page(PageKind::Settings);
+        if let Some(i) = self.pages.iter().position(|p| p.kind == PageKind::Settings) {
+            self.pages[i].settings.tab = 1;
+            self.layout_page(i);
+        }
+    }
+
+    /// Forget a page whose window is going away.
+    fn close_page(&mut self, i: usize) {
+        self.destroy_fields(i);
+        self.pages.remove(i);
+    }
+
     fn page_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let i = self.pages.iter().position(|p| p.hwnd == hwnd)?;
+        if let Some(r) = self.field_message(i, msg, wparam, lparam) {
+            return Some(r);
+        }
         match msg {
+            WM_KEYDOWN if self.pages[i].kind == PageKind::Onboarding => {
+                self.onboarding_key(i, wparam.0 as u16);
+                Some(LRESULT(0))
+            }
             WM_PAINT => {
                 let palette = self.palette;
                 let pg = &mut self.pages[i];
@@ -1214,7 +1330,9 @@ impl App {
                 let changed = match pg.kind {
                     PageKind::History => std::mem::replace(&mut pg.history.hover, hover) != hover,
                     PageKind::Settings => std::mem::replace(&mut pg.settings.hover, hover) != hover,
+                    PageKind::Onboarding => std::mem::replace(&mut pg.setup.hover, hover) != hover,
                 };
+                let hover = hover.filter(|h| !matches!(h, Hit::Input(_)));
                 // SAFETY: cursor shape.
                 unsafe {
                     if let Ok(c) = LoadCursorW(None, if hover.is_some() { IDC_HAND } else { IDC_ARROW }) {
@@ -1246,7 +1364,10 @@ impl App {
                 }
                 let n = self.model.history.len() as f32;
                 let pg = &mut self.pages[i];
-                if pg.kind == PageKind::History {
+                if pg.kind == PageKind::Onboarding {
+                    pg.setup.scroll = (pg.setup.scroll - delta).clamp(0.0, pg.max_scroll);
+                    self.layout_page(i);
+                } else if pg.kind == PageKind::History {
                     if (pt.x as f32 / pg.scale) < 230.0 {
                         let max = (n * 34.0 + 3.0 * 24.0 + 24.0 - history::HEIGHT).max(0.0);
                         pg.history.list_scroll = (pg.history.list_scroll - delta).clamp(0.0, max);
@@ -1284,7 +1405,7 @@ impl App {
                 None
             }
             WM_CLOSE => {
-                self.pages.remove(i);
+                self.close_page(i);
                 // SAFETY: our own window; WM_DESTROY goes to the default handler.
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -1301,9 +1422,8 @@ impl App {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
         }
-        if let Some(mut child) = self.brain.take() {
-            let _ = child.kill();
-        }
+        self.stop_brain();
+        self.free_brushes();
         self.store.save_history(&self.model.history);
     }
 }
@@ -1356,6 +1476,16 @@ fn prepare(
     let monitor = win::monitor::Monitor::start()?;
     let user = worker::with_stop(Box::new(move || monitor.drain()), stop);
     Ok((cfg, backends, user))
+}
+
+/// Does something accept connections at host:port?
+fn listening(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    (host, port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+        .is_some_and(|a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(400)).is_ok())
 }
 
 /// The app's name from its executable ("notepad" for Notepad).

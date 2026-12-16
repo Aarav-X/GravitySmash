@@ -2,7 +2,9 @@
 //! with coloured icons, and grouped forms (a caption over a rounded card of
 //! rows). Only what Windows supports today is offered; what isn't says so.
 
-use super::draw::{Align, Glyph, Hit, Measure, Op, Rect, Scene, Setting};
+use super::brain;
+use super::draw::{Align, FieldId, Glyph, Hit, Input, Measure, Op, Rect, Scene, Setting};
+use super::keycheck::Draft;
 use super::model::{Model, Status};
 use super::store::Settings;
 use super::theme::{BuddyState, Font, Palette, Rgba, hex, radius};
@@ -18,12 +20,18 @@ pub struct Facts<'a> {
     pub open_at_sign_in: bool,
     pub data_dir: &'a str,
     pub version: &'a str,
+    /// Why the brain is not there, or that it is one the app did not start.
+    pub brain_note: Option<&'a str>,
+    pub key_saved: &'a dyn Fn(&str) -> bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct View {
     pub tab: usize,
     pub hover: Option<Hit>,
+    /// Settings > Models > API keys: which key (index in `brain::key_accounts`).
+    pub key_account: usize,
+    pub draft: Draft,
 }
 
 fn tab_icon(p: &Palette, i: usize) -> (Glyph, Rgba) {
@@ -55,7 +63,50 @@ enum Trailing<'a> {
     Switch(bool, Option<Setting>),
     Button(&'a str, Hit),
     Keycap(&'a str),
-    Status(&'a str, Rgba, Option<Hit>),
+    /// Several controls side by side, left to right.
+    Controls(Vec<Ctl<'a>>),
+}
+
+enum Ctl<'a> {
+    Field {
+        id: FieldId,
+        w: f32,
+        secret: bool,
+        mono: bool,
+        placeholder: &'a str,
+        value: &'a str,
+    },
+    /// A popup button: the choice and an up-down chevron.
+    Popup {
+        text: &'a str,
+        w: f32,
+        mono: bool,
+        hit: Hit,
+    },
+    Button {
+        text: &'a str,
+        hit: Hit,
+        enabled: bool,
+    },
+    Status {
+        text: &'a str,
+        dot: Rgba,
+    },
+    Link {
+        text: &'a str,
+        hit: Hit,
+    },
+}
+
+impl Ctl<'_> {
+    fn width(&self, ms: &dyn Measure) -> f32 {
+        match self {
+            Ctl::Field { w, .. } | Ctl::Popup { w, .. } => *w,
+            Ctl::Button { text, .. } => ms.width(text, Font::ui(12.5, 500)).ceil() + 24.0,
+            Ctl::Status { text, .. } => ms.width(text, Font::CAPTION).ceil() + 14.0,
+            Ctl::Link { text, .. } => ms.width(text, Font::CALLOUT).ceil() + 2.0,
+        }
+    }
 }
 
 impl Form<'_> {
@@ -81,11 +132,11 @@ impl Form<'_> {
             Trailing::Text(t) => ms.width(t, Font::BODY).ceil() + 2.0,
             Trailing::Button(t, _) => ms.width(t, Font::ui(12.5, 500)).ceil() + 24.0,
             Trailing::Keycap(t) => ms.width(t, Font::MONO).ceil() + 12.0,
-            Trailing::Status(t, ..) => ms.width(t, Font::BODY).ceil() + 70.0,
+            Trailing::Controls(cs) => cs.iter().map(|c| c.width(ms)).sum::<f32>() + 8.0 * (cs.len().max(1) - 1) as f32,
             Trailing::None => 0.0,
         };
         let lx = self.x + 12.0;
-        let lw = self.w - 24.0 - tw_trailing - 12.0;
+        let lw = (self.w - 24.0 - tw_trailing - 12.0).max(0.0);
         let nh = note.map(|n| ms.height(n, Font::CALLOUT, lw).ceil()).unwrap_or(0.0);
         let h = (10.0 + 17.0 + if nh > 0.0 { 2.0 + nh } else { 0.0 } + 10.0).max(40.0);
         let r = Rect::new(self.x, self.y, self.w, h);
@@ -164,29 +215,93 @@ impl Form<'_> {
                 sub.stroke(k.inset(0.25, 0.25), radius::KEYCAP, p.hairline_strong, 0.5);
                 sub.text(k, t, Font::MONO, p.ink2, Align::Center);
             }
-            Trailing::Status(t, dot, retry) => {
-                let mut x = right;
-                if let Some(h) = retry {
-                    let w = ms.width("Retry", Font::CALLOUT).ceil() + 2.0;
-                    let rr = Rect::new(x - w, r.y, w, r.h);
-                    sub.text(
-                        rr,
-                        "Retry",
-                        Font::CALLOUT,
-                        if self.v.hover == Some(h) { p.ink } else { p.ink2 },
-                        Align::Trailing,
-                    );
-                    sub.hit_area(rr.inset(-4.0, 8.0), h);
-                    x -= w + 12.0;
+            Trailing::Controls(cs) => {
+                let mut x = right - tw_trailing;
+                for c in cs {
+                    let w = c.width(ms);
+                    match c {
+                        Ctl::Field {
+                            id,
+                            secret,
+                            mono,
+                            placeholder,
+                            value,
+                            ..
+                        } => {
+                            let f = Rect::new(x, cy - 12.0, w, 24.0);
+                            sub.fill(f, 5.0, p.surface);
+                            sub.stroke(f.inset(0.25, 0.25), 5.0, p.hairline_strong, 0.5);
+                            sub.hit_area(f, Hit::Input(id));
+                            sub.inputs.push(Input {
+                                id,
+                                rect: f,
+                                secret,
+                                mono,
+                                placeholder: placeholder.to_string(),
+                                value: value.to_string(),
+                            });
+                        }
+                        Ctl::Popup { text, mono, hit, .. } => {
+                            let b = Rect::new(x, cy - 12.0, w, 24.0);
+                            let hover = self.v.hover == Some(hit);
+                            sub.fill(b, radius::BUTTON, if hover { p.surface_sunken } else { p.surface });
+                            sub.stroke(b.inset(0.25, 0.25), radius::BUTTON, p.hairline_strong, 0.5);
+                            let font = if mono { Font::MONO } else { Font::BODY };
+                            sub.text(
+                                Rect::new(b.x + 9.0, b.y, b.w - 30.0, b.h),
+                                text,
+                                font,
+                                p.ink,
+                                Align::Leading,
+                            );
+                            sub.glyph(Glyph::Updown, b.right() - 12.0, cy, 9.0, p.ink2);
+                            sub.hit_area(b, hit);
+                        }
+                        Ctl::Button { text, hit, enabled } => {
+                            let b = Rect::new(x, cy - 14.0, w, 28.0);
+                            let a = if enabled { 1.0 } else { 0.45 };
+                            let fill = if enabled && self.v.hover == Some(hit) {
+                                p.surface_sunken
+                            } else {
+                                p.surface
+                            };
+                            sub.fill(b, radius::BUTTON, fill);
+                            sub.stroke(b.inset(0.25, 0.25), radius::BUTTON, p.hairline_strong, 0.5);
+                            sub.text(b, text, Font::ui(12.5, 500), p.ink.opacity(a), Align::Center);
+                            if enabled {
+                                sub.hit_area(b, hit);
+                            }
+                        }
+                        Ctl::Status { text, dot } => {
+                            sub.circle(x + 3.0, cy, 3.0, Some(dot), None);
+                            sub.text(
+                                Rect::new(x + 11.0, r.y, w - 11.0, r.h),
+                                text,
+                                Font::CAPTION,
+                                p.ink2,
+                                Align::Leading,
+                            );
+                        }
+                        Ctl::Link { text, hit } => {
+                            let rr = Rect::new(x, r.y, w, r.h);
+                            sub.text(
+                                rr,
+                                text,
+                                Font::CALLOUT,
+                                if self.v.hover == Some(hit) { p.ink } else { p.ink2 },
+                                Align::Leading,
+                            );
+                            sub.hit_area(rr.inset(-4.0, 8.0), hit);
+                        }
+                    }
+                    x += w + 8.0;
                 }
-                let w = ms.width(t, Font::BODY).ceil() + 2.0;
-                sub.text(Rect::new(x - w, r.y, w, r.h), t, Font::BODY, p.ink2, Align::Trailing);
-                sub.circle(x - w - 8.0, cy, 3.0, Some(dot), None);
             }
         }
         self.s.ops.extend(ops);
         self.s.ops.extend(sub.ops);
         self.s.hits.extend(sub.hits);
+        self.s.inputs.extend(sub.inputs);
         self.rows.push(r);
         self.y += h;
     }
@@ -313,9 +428,9 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
             });
             section!("Setup", {
                 f.row(
-                    "First-run card",
-                    Some("Shows again what is shared and asks before the next task."),
-                    Trailing::Button("Show again", Hit::ResetConsent),
+                    "Onboarding",
+                    Some("Opens the first-run setup from the start. Your settings and consent stay."),
+                    Trailing::Button("Run onboarding again", Hit::RunOnboarding),
                 );
             });
         }
@@ -327,18 +442,106 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 Status::Off => ("Not connected", p.ink3),
             };
             section!("Brain", {
-                f.row(
-                    &settings.brain,
-                    None,
-                    Trailing::Status(word, dot, (model.status == Status::Unreachable).then_some(Hit::Retry)),
-                );
+                let mut controls = vec![
+                    Ctl::Status { text: word, dot },
+                    Ctl::Field {
+                        id: FieldId::BrainUrl,
+                        w: 230.0,
+                        secret: false,
+                        mono: true,
+                        placeholder: "ws://127.0.0.1:8765/v1/session",
+                        value: &settings.brain,
+                    },
+                ];
+                if model.status == Status::Unreachable {
+                    controls.push(Ctl::Link {
+                        text: "Retry",
+                        hit: Hit::Retry,
+                    });
+                }
+                f.row("Brain", None, Trailing::Controls(controls));
                 f.row(
                     "Start the brain automatically",
-                    Some("When nothing answers at the brain URL, Freefall starts the one installed with it."),
+                    Some("When nothing answers at a local brain URL, Freefall starts one with your model and keys."),
                     Trailing::Switch(settings.start_brain, Some(Setting::StartBrain)),
                 );
+                f.row(
+                    "Provider and model",
+                    None,
+                    Trailing::Controls(vec![
+                        Ctl::Popup {
+                            text: brain::provider(&settings.provider).name,
+                            w: 116.0,
+                            mono: false,
+                            hit: Hit::PickProvider,
+                        },
+                        Ctl::Field {
+                            id: FieldId::Model,
+                            w: 150.0,
+                            secret: false,
+                            mono: true,
+                            placeholder: brain::provider(&settings.provider).default_model,
+                            value: &settings.model,
+                        },
+                    ]),
+                );
             });
-            f.note("On Windows the brain reads its model and key from its own environment: FREEFALL_PROVIDER and the provider's key (for example ANTHROPIC_API_KEY). Picking a model here comes in a later version.");
+            if let Some(note) = facts.brain_note {
+                f.y -= 8.0;
+                f.note(note);
+                f.y += 12.0;
+            }
+            if brain::provider(&settings.provider).scripted() {
+                f.y -= 8.0;
+                f.note(super::choice::DEMO_NOTICE);
+                f.y += 12.0;
+            }
+            let accounts = brain::key_accounts();
+            let account = accounts[v.key_account.min(accounts.len() - 1)];
+            section!("API keys", {
+                f.row(
+                    "Key",
+                    None,
+                    Trailing::Controls(vec![Ctl::Popup {
+                        text: account,
+                        w: 200.0,
+                        mono: true,
+                        hit: Hit::PickKeyAccount,
+                    }]),
+                );
+                if (facts.key_saved)(account) && !v.draft.replacing {
+                    f.row(
+                        "Saved in Credential Manager",
+                        None,
+                        Trailing::Button("Replace", Hit::ReplaceKey),
+                    );
+                } else {
+                    f.row(
+                        "",
+                        None,
+                        Trailing::Controls(vec![
+                            Ctl::Field {
+                                id: FieldId::Key,
+                                w: f.w - 24.0 - 80.0,
+                                secret: true,
+                                mono: false,
+                                placeholder: "Paste the key",
+                                value: "",
+                            },
+                            Ctl::Button {
+                                text: "Save",
+                                hit: Hit::SaveKey,
+                                enabled: v.draft.can_save(),
+                            },
+                        ]),
+                    );
+                }
+                if v.draft.save_failed {
+                    f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
+                }
+            });
+            f.y -= 8.0;
+            f.note("Keys stay in Windows Credential Manager. Freefall hands the selected model's key (and the OpenAI key, for the safety check) only to the brain it starts on this PC, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.");
         }
         2 => {
             section!("Safety", {
@@ -428,6 +631,8 @@ mod tests {
             open_at_sign_in: false,
             data_dir: "C:\\Users\\me\\AppData\\Roaming\\Freefall",
             version: "Version 0.2.0",
+            brain_note: None,
+            key_saved: &|a| a == "OPENAI_API_KEY",
         }
     }
 
@@ -435,7 +640,7 @@ mod tests {
     fn every_tab_lays_out() {
         let m = Model::new("Ctrl+Space", true, Vec::new());
         for (tab, name) in TABS.iter().enumerate() {
-            let v = View { tab, hover: None };
+            let v = View { tab, ..View::default() };
             let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::light(), &Estimate);
             assert!(s.texts().contains(name));
             assert_eq!(
@@ -466,10 +671,50 @@ mod tests {
             s.hit(r.right() - 10.0, r.mid_y()),
             Some(Hit::Toggle(Setting::Companion))
         );
-        assert!(s.hits.iter().any(|(_, h)| *h == Hit::ResetConsent));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::RunOnboarding));
         // Drive's switch is drawn but does nothing.
-        let v = View { tab: 2, hover: None };
+        let v = View {
+            tab: 2,
+            ..View::default()
+        };
         let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::dark(), &Estimate);
         assert!(!s.hits.iter().any(|(_, h)| matches!(h, Hit::Toggle(_))));
+    }
+
+    #[test]
+    fn models_pick_a_provider_and_keep_keys() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let mut v = View {
+            tab: 1,
+            ..View::default()
+        };
+        let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::light(), &Estimate);
+        let t = s.texts();
+        assert!(t.contains(&"OpenAI"), "the provider popup");
+        assert!(t.contains(&"OPENROUTER_API_KEY"), "the first key account");
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::PickProvider));
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::BrainUrl && i.value.starts_with("ws://"))
+        );
+        assert!(
+            s.inputs
+                .iter()
+                .any(|i| i.id == FieldId::Model && i.value == "gpt-6-luna")
+        );
+        assert!(s.inputs.iter().any(|i| i.id == FieldId::Key && i.secret));
+        assert!(!s.hits.iter().any(|(_, h)| *h == Hit::SaveKey), "nothing typed yet");
+        // The OpenAI key is saved: Replace instead of a field.
+        v.key_account = brain::key_accounts()
+            .iter()
+            .position(|a| *a == "OPENAI_API_KEY")
+            .unwrap();
+        let s = layout(&Settings::default(), &m, &facts(), &v, &Palette::light(), &Estimate);
+        assert!(s.texts().contains(&"Saved in Credential Manager"));
+        assert!(s.inputs.iter().all(|i| i.id != FieldId::Key));
+        for (r, _) in s.hits.iter().filter(|(_, h)| !matches!(h, Hit::Tab(_))) {
+            assert!(r.right() <= WIDTH + 4.0 && r.x >= SIDEBAR, "{r:?}");
+        }
     }
 }

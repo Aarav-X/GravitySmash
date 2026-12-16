@@ -7,13 +7,25 @@ use std::path::{Path, PathBuf};
 use freefall_client_core::protocol::Mode;
 use serde::{Deserialize, Serialize};
 
+use super::disclosure::Consent;
 use super::model::{HISTORY_LIMIT, Record};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// The user agreed to what is shared (the first-run card).
+    /// The plain flag an earlier version kept for its first-run card; read
+    /// once into `disclosure` and never written again.
+    #[serde(skip_serializing)]
     pub consent: bool,
+    /// The companies named in the disclosure the user accepted.
+    pub disclosure: Consent,
+    /// The first-run window was finished.
+    pub onboarded: bool,
+    /// Where an unfinished first run left off (`onboarding::Step::key`).
+    pub onboarding_step: Option<String>,
+    /// The planner, as `brain::PROVIDERS` names it, and its model id.
+    pub provider: String,
+    pub model: String,
     pub mode: Mode,
     /// Show the Drop beside the pointer.
     pub show_companion: bool,
@@ -28,6 +40,11 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             consent: false,
+            disclosure: Consent::default(),
+            onboarded: false,
+            onboarding_step: None,
+            provider: "OpenAI".into(),
+            model: "gpt-6-luna".into(),
             mode: Mode::DryRun,
             show_companion: true,
             follow_pointer: true,
@@ -42,6 +59,19 @@ impl Settings {
         // Drive needs a consent flow the app does not have yet.
         if self.mode == Mode::Drive {
             self.mode = Mode::DryRun;
+        }
+        if self.consent && self.disclosure.accepted.is_none() {
+            // That card named no company: it covers a setup that sends nothing.
+            self.disclosure = Consent::from_legacy(true, &[]);
+        }
+        self.consent = false;
+        // A provider this version does not offer (or a typo) falls back to the default.
+        let p = super::brain::provider(&self.provider);
+        if !p.name.eq_ignore_ascii_case(&self.provider) {
+            self.provider = Settings::default().provider;
+            self.model = Settings::default().model;
+        } else {
+            self.provider = p.name.to_string();
         }
         self
     }
@@ -104,11 +134,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("freefall-store-{}", std::process::id()));
         let store = Store::new(&dir);
         assert_eq!(store.settings(), Settings::default());
-        let s = Settings {
-            consent: true,
+        let mut s = Settings {
             mode: Mode::Guide,
+            provider: "Anthropic".into(),
+            model: "claude-haiku-5-5".into(),
+            onboarded: true,
             ..Settings::default()
         };
+        s.disclosure.accept(&["Anthropic".to_string()]);
         store.save_settings(&s);
         assert_eq!(store.settings(), s);
         let r = Record {
@@ -128,6 +161,21 @@ mod tests {
             ..Settings::default()
         });
         assert_eq!(store.settings().mode, Mode::DryRun, "drive is never restored");
+        // An earlier version's plain consent flag, and a provider no longer offered.
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"consent": true, "provider": "ChatGPT plan"}"#,
+        )
+        .unwrap();
+        let old = store.settings();
+        assert!(old.disclosure.covers(&[]) && !old.disclosure.covers(&["OpenAI".to_string()]));
+        assert_eq!(old.provider, "OpenAI");
+        store.save_settings(&old);
+        assert!(
+            !std::fs::read_to_string(dir.join("settings.json"))
+                .unwrap()
+                .contains("\"consent\"")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

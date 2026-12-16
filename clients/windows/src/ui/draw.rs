@@ -50,6 +50,8 @@ pub enum Paint {
     Solid(Rgba),
     /// Top to bottom.
     Vertical(Rgba, Rgba),
+    /// Top to bottom through four evenly spaced colours (the first-run sky).
+    Stops([Rgba; 4]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,13 @@ pub enum Glyph {
     Pause,
     Exclaim,
     Keyboard,
+    /// A right-pointing triangle.
+    Play,
+    ChevronLeft,
+    /// Up and down chevrons: a popup menu.
+    Updown,
+    /// A raised hand: asking first.
+    Hand,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +131,8 @@ pub enum Op {
         /// 0..1: the thinking shimmer's position.
         shimmer: Option<f32>,
     },
+    /// Clip what follows to a rectangle (Some) until the matching None.
+    Clip(Option<Rect>),
     /// A soft shadow under a rounded rectangle.
     Shadow {
         rect: Rect,
@@ -155,9 +166,52 @@ pub enum Hit {
     // Settings window
     Tab(usize),
     Toggle(Setting),
-    ResetConsent,
     OpenData,
     ClearHistory,
+    // The model offer in the popover
+    UseOffer,
+    OtherModels,
+    // Settings > Models
+    PickProvider,
+    PickKeyAccount,
+    SaveKey,
+    ReplaceKey,
+    RunOnboarding,
+    /// A text field's frame (its native edit control sits on top).
+    Input(FieldId),
+    // The first-run window
+    Provider(usize),
+    UseDemo,
+    CheckKey,
+    SaveUnchecked,
+    Back,
+    Skip,
+    Primary,
+    ShowMe,
+    TryDryRun,
+}
+
+/// The text fields in Settings and the first-run window. Each is a native
+/// edit control placed on its frame in the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldId {
+    BrainUrl,
+    Model,
+    Key,
+}
+
+/// Where a native text field goes, and what it starts with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Input {
+    pub id: FieldId,
+    /// The field's frame; the edit control sits inside it.
+    pub rect: Rect,
+    /// Shown as dots (an API key).
+    pub secret: bool,
+    pub mono: bool,
+    pub placeholder: String,
+    /// The text it holds when it is made, or when the app changed it.
+    pub value: String,
 }
 
 /// A switch in Settings.
@@ -203,6 +257,8 @@ pub struct Scene {
     pub height: f32,
     /// Where the native ask field goes, if there is one.
     pub field: Option<Rect>,
+    /// The other native text fields (Settings, the first-run window).
+    pub inputs: Vec<Input>,
 }
 
 impl Scene {

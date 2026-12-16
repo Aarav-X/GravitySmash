@@ -28,7 +28,9 @@ pub fn layout(m: &Model, p: &Palette, ms: &dyn Measure, now: f64, unix: i64) -> 
         y = sending(&mut s, m, p, ms, y) + 10.0;
     }
     if !m.consent {
-        y = consent(&mut s, p, ms, y) + 10.0;
+        y = consent(&mut s, m, p, ms, y) + 10.0;
+    } else if let Some(offer) = &m.offer {
+        y = model_offer(&mut s, m, p, ms, offer, y) + 10.0;
     }
     y = ask_field(&mut s, m, p, y);
     y = talk_hint(&mut s, m, p, ms, y + 6.0);
@@ -140,22 +142,61 @@ fn sending(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f
     y + th
 }
 
-/// First run: what is shared and with whom, before anything is.
-fn consent(s: &mut Scene, p: &Palette, ms: &dyn Measure, y: f32) -> f32 {
-    let text = "Each time you ask, Freefall sends a picture of your screen and the text of the app you're in \
-                to the brain running on this PC, which may send them to the model you chose. Nothing is shared \
-                until you ask. Press Esc twice to stop at any time.";
+/// What is sent and to whom, before anything is: the disclosure the
+/// first-run window shows, again here when the model changed to a company
+/// not agreed to yet.
+fn consent(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, y: f32) -> f32 {
+    let mut text = m.disclosure.clone();
+    if let Some(new) = &m.disclosure_new {
+        text = format!("{new} {text}");
+    }
+    text += " Press Esc twice to stop at any time.";
     let tw = INNER - 20.0 - 19.0;
-    let th = ms.height(text, Font::CALLOUT, tw).ceil();
+    let th = ms.height(&text, Font::CALLOUT, tw).ceil();
     let card = Rect::new(PAD, y, INNER, 10.0 + th + 8.0 + 28.0 + 10.0);
     s.fill(card, radius::CARD, p.surface_sunken);
     s.stroke(card, radius::CARD, p.hold.opacity(0.6), 1.0);
     s.glyph(Glyph::Warning, PAD + 16.0, y + 18.0, 11.0, p.hold);
     s.wrapped(Rect::new(PAD + 29.0, y + 10.0, tw, th), text, Font::CALLOUT, p.ink);
-    let bw = ms.width("Allow and continue", Font::ui(12.5, 600)).ceil() + 24.0;
-    let b = Rect::new(PAD + 10.0, y + 10.0 + th + 8.0, bw, 28.0);
-    primary_button(s, p, b, "Allow and continue");
+    let bw = ms.width("I understand", Font::ui(12.5, 600)).ceil() + 24.0;
+    let b = Rect::new(PAD + 29.0, y + 10.0 + th + 8.0, bw, 28.0);
+    primary_button(s, p, b, "I understand");
     s.hit_area(b, Hit::Allow);
+    let _ = m;
+    card.bottom()
+}
+
+/// The selected model cannot do real work (the Demo model, or no key):
+/// say so plainly and offer one click to a model that can.
+fn model_offer(s: &mut Scene, m: &Model, p: &Palette, ms: &dyn Measure, offer: &super::choice::Offer, y: f32) -> f32 {
+    let tw = INNER - 20.0 - 19.0;
+    let th = ms.height(&offer.note, Font::CALLOUT, tw).ceil();
+    let card = Rect::new(PAD, y, INNER, 10.0 + th + 8.0 + 28.0 + 10.0);
+    s.fill(card, radius::CARD, p.surface_sunken);
+    s.stroke(card, radius::CARD, p.hold.opacity(0.6), 1.0);
+    s.glyph(Glyph::Warning, PAD + 16.0, y + 18.0, 11.0, p.hold);
+    s.wrapped(
+        Rect::new(PAD + 29.0, y + 10.0, tw, th),
+        offer.note.clone(),
+        Font::CALLOUT,
+        p.ink,
+    );
+    let bw = ms.width(&offer.title, Font::ui(12.5, 600)).ceil() + 24.0;
+    let b = Rect::new(PAD + 29.0, y + 10.0 + th + 8.0, bw, 28.0);
+    primary_button(s, p, b, &offer.title);
+    s.hit_area(b, Hit::UseOffer);
+    if offer.provider.is_some() {
+        let w = ms.width("Other models", Font::CALLOUT).ceil() + 2.0;
+        let r = Rect::new(b.right() + 12.0, b.y, w, b.h);
+        s.text(
+            r,
+            "Other models",
+            Font::CALLOUT,
+            link_color(m, p, Hit::OtherModels),
+            Align::Leading,
+        );
+        s.hit_area(r.inset(-4.0, 0.0), Hit::OtherModels);
+    }
     card.bottom()
 }
 
@@ -615,6 +656,20 @@ mod tests {
         let m = Model::new("Ctrl+Space", false, Vec::new());
         let s = layout(&m, &Palette::light(), &Estimate, 0.0, 0);
         assert!(s.hits.iter().any(|(_, h)| *h == Hit::Allow));
-        assert!(s.texts().contains(&"Allow and continue"));
+        assert!(s.texts().contains(&"I understand"));
+        assert!(
+            !s.hits.iter().any(|(_, h)| *h == Hit::UseOffer),
+            "the offer waits for the consent"
+        );
+    }
+
+    #[test]
+    fn a_model_that_cannot_work_is_offered_a_way_out() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.offer = super::super::choice::offer("Demo", &|a| a == "GEMINI_API_KEY");
+        let s = layout(&m, &Palette::light(), &Estimate, 0.0, 0);
+        assert!(s.texts().contains(&"Use Gemini"));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::UseOffer));
+        assert!(s.hits.iter().any(|(_, h)| *h == Hit::OtherModels));
     }
 }

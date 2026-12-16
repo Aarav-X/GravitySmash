@@ -103,19 +103,29 @@ pub fn copy(owner: HWND, text: &str) -> bool {
 
 /// How to start the brain on this PC, if the app can: the Python bundled
 /// with the installer (`brain\python\python.exe` beside the app), else a
-/// development checkout's `.venv` in a folder above the app.
-pub fn brain_command(exe: &Path) -> Option<(PathBuf, Vec<&'static str>)> {
+/// development checkout's `.venv` in a folder above the app. Returns the
+/// interpreter, its flags (the `serve` arguments go after them) and whether
+/// it is the bundled one.
+pub fn brain_command(exe: &Path) -> Option<(PathBuf, Vec<&'static str>, bool)> {
     let dir = exe.parent()?;
     let bundled = dir.join("brain").join("python").join("python.exe");
     if bundled.is_file() {
-        // -I: isolated, so user site-packages and PYTHONPATH cannot load code into the brain.
-        return Some((bundled, vec!["-I", "-B", "-m", "freefall.cli", "serve"]));
+        // -I: isolated, so user site-packages and PYTHONPATH cannot load code
+        // into the brain; -u keeps its log unbuffered (-I ignores PYTHONUNBUFFERED).
+        return Some((bundled, vec!["-I", "-B", "-u"], true));
     }
     dir.ancestors()
         .take(5)
         .map(|d| d.join(".venv").join("Scripts").join("python.exe"))
         .find(|p| p.is_file())
-        .map(|p| (p, vec!["-B", "-m", "freefall.cli", "serve"]))
+        .map(|p| (p, vec!["-B", "-u"], false))
+}
+
+/// The brain's own config file (`~/.config/freefall/config.toml`), where a
+/// custom base URL for a model can be set.
+pub fn brain_config_text() -> Option<String> {
+    let home = std::env::var_os("USERPROFILE")?;
+    std::fs::read_to_string(PathBuf::from(home).join(".config").join("freefall").join("config.toml")).ok()
 }
 
 /// `%APPDATA%\Freefall`.

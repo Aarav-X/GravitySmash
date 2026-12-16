@@ -44,8 +44,20 @@ drawn to look the same (the Mac design tokens in `src/ui/theme.rs`):
   Ctrl+Space, the app takes Ctrl+Alt+Space and says so.
 - the companion: the Drop beside the pointer, with its label pill and stop
   button while a task runs. Tray menu > Show the companion turns it off.
-- a first-run card that says what is shared and with whom; nothing is
-  shared before Allow.
+- the first-run window (the Mac app's onboarding): pick the agent (a
+  provider and its key, Ollama on this PC, or the Demo model), see what is
+  sent and to whom, then an optional practice run. Skip never passes the
+  disclosure, and nothing is sent before "I understand" covers every
+  company that would receive data. Switching to a model whose company was
+  not agreed to asks again in the popover.
+- Settings > Models: brain URL, provider and model id (any model the brain
+  takes), and API keys. Keys live in Windows Credential Manager
+  (`Freefall/<ACCOUNT>`, for example `Freefall/ANTHROPIC_API_KEY`); the
+  first-run page checks a key with the company (one free models request,
+  the same routes as the Mac app, or the custom base URL from
+  `FREEFALL_<VENDOR>_BASE_URL` or `~/.config/freefall/config.toml`) before
+  saving it. The popover offers a working model while the Demo model or a
+  provider without a key is selected.
 - History (tasks by day, each step with its command line and time, Replay
   in Dry-run, Copy log) and Settings (General, Models, Safety, Shortcuts,
   Privacy, About), in the Mac app's sidebar-and-cards layout.
@@ -55,13 +67,19 @@ Each task runs the same session as the command line, with the same rules
 reads as Esc twice. Background mode binds the task to the app that was in
 front when the popover opened (Private mode for that app). Drive stays off
 until its consent flow exists. Freefall's own windows are left out of
-every frame (`WDA_EXCLUDEFROMCAPTURE`). If no brain answers on
-`ws://127.0.0.1:8765`, the app starts the bundled one
-(`brain\python\python.exe` beside it) or a checkout's `.venv` above it.
-Settings and history are in `%APPDATA%\Freefall`.
+every frame (`WDA_EXCLUDEFROMCAPTURE`). If no brain answers at a local
+brain URL, the app starts the bundled one (`brain\python\python.exe`
+beside it) or a checkout's `.venv` above it, as `serve --provider
+<vendor>:<model>`, with the selected model's key and the OpenAI key (the
+safety check) in that process's environment only, and
+`FREEFALL_EXIT_WITH_APP=1` so it quits with the app. A changed model or key
+restarts it; a brain started outside the app keeps its own environment, and
+Settings says so. The Demo model always runs as a dry run (or Guide). Its
+log is `brain.log`; settings and history are in `%APPDATA%\Freefall`.
 
-Not yet on Windows: voice (hold to talk, Live), the onboarding flow, picking
-a model and saving keys in Settings, confirmation pills, drawings.
+Not yet on Windows: voice (hold to talk, Live), the ChatGPT plan and
+"signed in on this PC" accounts (the brain cannot vet the Codex CLI on
+Windows), confirmation pills, drawings.
 
 Layout, state and the session worker are OS-neutral (`src/ui/`), tested on
 any OS; `src/win/gui/` draws them with Direct2D and DirectWrite.
