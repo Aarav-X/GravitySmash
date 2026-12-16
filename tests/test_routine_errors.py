@@ -11,7 +11,6 @@ from __future__ import annotations
 import pytest
 
 from freefall.server.routines import catalog, match
-from freefall.tasks.routines import RoutineError
 
 PLAN = {"request": "search for Jev", "target": "FixtureApp", "steps": [{"action": "plan"}]}
 
@@ -21,7 +20,7 @@ def routine(name: str, plan: dict | None = None) -> dict:
 
 
 def refusal(data: dict) -> str:
-    with pytest.raises(RoutineError) as caught:
+    with pytest.raises(ValueError) as caught:
         catalog(data)
     return str(caught.value)
 
