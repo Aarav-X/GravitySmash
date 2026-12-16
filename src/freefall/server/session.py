@@ -24,7 +24,7 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import is_spec_allowed, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
@@ -937,11 +937,25 @@ class Session:
             )
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
-        self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
             raise DryRunOnly()
+        if provider is not None:
+            if not isinstance(provider, str) or not provider.strip():
+                raise ValueError("invalid provider")
+            if not is_spec_allowed(provider, self.cfg.provider, self.cfg.allowed_providers):
+                msg = f"provider {provider!r} is not in allowed_providers"
+                log(f"rejected run_task: {msg}")
+                raise ValueError(msg)
+        if decider is not None:
+            if not isinstance(decider, str) or not decider.strip():
+                raise ValueError("invalid decider")
+            if not is_spec_allowed(decider, self.cfg.decider, self.cfg.allowed_deciders):
+                msg = f"decider {decider!r} is not in allowed_deciders"
+                log(f"rejected run_task: {msg}")
+                raise ValueError(msg)
+        self.require_key(provider or self.cfg.provider)
         previous = self.mode
         self.mode = mode or self.mode
         try:
@@ -1158,8 +1172,14 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        if provider is not None and not isinstance(provider, str):
-            raise ValueError("invalid live provider")
+        if provider is not None:
+            if not isinstance(provider, str) or not provider.strip():
+                raise ValueError("invalid live provider")
+            if not is_spec_allowed(provider, cfg.live_provider, cfg.allowed_providers):
+                msg = f"live provider {provider!r} is not in allowed_providers"
+                log(f"rejected live.start: {msg}")
+                await self.emit("live.state", on=False, provider=provider, error=msg)
+                raise LiveStartError(msg)
         spec = provider or cfg.live_provider
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
             # Live streams the microphone to its model; "voice stays on this

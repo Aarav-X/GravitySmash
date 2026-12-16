@@ -78,6 +78,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "keys",
         "key_envs",
         "decider",
+        "allowed_providers",
+        "allowed_deciders",
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
@@ -196,6 +198,10 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # Brain-side allowlists for runtime overrides (MCP run_task, live.start).
+    # Empty means only the launcher-configured spec is allowed.
+    allowed_providers: list[str] = field(default_factory=list)
+    allowed_deciders: list[str] = field(default_factory=list)
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -446,6 +452,20 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
             value = trusted + [b for b in more if b not in trusted]
         out[key] = value
     return out
+
+
+def is_spec_allowed(spec: str, default_spec: str, allowlist: list[str]) -> bool:
+    """Return True when ``spec`` is permitted by the operator allowlist.
+
+    An empty allowlist permits only ``default_spec`` (the launcher-configured
+    backend). Otherwise ``allowlist`` is treated as spec prefixes (or ``"*"``).
+    """
+    if spec == default_spec:
+        return True
+    cleaned = [p.strip() for p in allowlist if isinstance(p, str) and p.strip()]
+    if not cleaned:
+        return False
+    return "*" in cleaned or any(spec.startswith(prefix) for prefix in cleaned)
 
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:

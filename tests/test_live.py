@@ -1244,6 +1244,7 @@ def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys)
 
     async def run():
         s, _ = local_session()
+        s.cfg.allowed_providers = ["gemini-live:"]
         s.emit = AsyncMock()
         try:
             spec = "gemini-live:gemini-4-live"
