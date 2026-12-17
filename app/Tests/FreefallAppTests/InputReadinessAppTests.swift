@@ -43,6 +43,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.draft = "open the Downloads folder"
     s.ask("open the Downloads folder")
     #expect(s.pendingText.isEmpty)
+    #expect(s.promptHistory.older(from: s.draft) == nil)
     #expect(s.answerIsProblem)
     #expect(s.answer?.contains("Screen Recording is off for Freefall") == true)
     #expect(s.draft == "open the Downloads folder", "the request can be sent again once it is fixed")
@@ -106,4 +107,20 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.quietSessions = true
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
+}
+
+@MainActor @Test func promptRecallExcludesReplays() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .allowed))
+    s.ask("scroll down")
+    s.ask("model title", replay: true)
+    s.draft = "草稿"
+    #expect(!s.recallPrompt(key: 126, modifiers: [], composing: true))
+    #expect(!s.recallPrompt(key: 126, modifiers: .shift, composing: false))
+    #expect(!s.recallPrompt(key: 36, modifiers: [], composing: false))
+    #expect(s.draft == "草稿")
+    #expect(s.recallPrompt(key: 126, modifiers: [.function, .numericPad], composing: false))
+    #expect(s.draft == "scroll down")
+    #expect(s.recallPrompt(key: 125, modifiers: [], composing: false))
+    #expect(s.draft == "草稿")
+    #expect(!s.recallPrompt(key: 125, modifiers: [], composing: false))
 }
