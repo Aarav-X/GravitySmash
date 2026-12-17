@@ -27,12 +27,14 @@ def load_module(name: str, path: Path):
 
 bench_report = load_module("bench_report", ROOT / "scripts" / "bench_report.py")
 prediction = load_module(
-    "bench_failure_prediction",
+    "bench_failure_prediction_grid_test",
     ROOT / "scripts" / "bench_failure_prediction.py",
 )
 
 
-def test_default_archive_matches_the_expected_trial_grid_and_detects_missing_run(tmp_path):
+def test_default_archive_matches_expected_grid_and_detects_missing_run(
+    tmp_path,
+):
     archive = ROOT / "benchmarks" / "models" / "partial.json"
     rows = json.loads(archive.read_text(encoding="utf-8"))
 
