@@ -278,6 +278,8 @@ struct SettingsView: View {
                 permissionRow("Accessibility", AXIsProcessTrusted()) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
+                Text(PermissionsModel.appControlHint)
+                    .font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 permissionRow("Microphone", mic.status == .authorized,
                               button: mic.status == .notDetermined ? "Allow" : "Open") {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }

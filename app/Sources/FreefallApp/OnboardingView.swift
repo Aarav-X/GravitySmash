@@ -386,7 +386,7 @@ struct OnboardingView: View {
 
     static let permissionInfo = [
         PermissionInfo(icon: "hand.tap.fill", name: "Accessibility",
-                       why: "Press buttons and type for you. Stops the moment you touch the mouse.", pane: "Privacy_Accessibility"),
+                       why: "Press buttons and type for you. Move the mouse to stop. \(PermissionsModel.appControlHint)", pane: "Privacy_Accessibility"),
         PermissionInfo(icon: "rectangle.dashed.badge.record", name: "Screen Recording",
                        why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
@@ -428,6 +428,9 @@ struct OnboardingView: View {
 
     func permissionRow(_ i: Int, current: Bool) -> some View {
         let p = Self.permissionInfo[i]
+        let settingsHint = p.pane == "Privacy_Accessibility"
+            ? PermissionsModel.appControlHint
+            : "Opens Privacy & Security > \(p.name). Turn on Freefall there."
         let isMic = i == 2
         let button = isMic && mic.status == .notDetermined ? "Allow" : "Open Settings"
         return HStack(spacing: 14) {
@@ -455,7 +458,7 @@ struct OnboardingView: View {
             .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
             .disabled(isMic && mic.requesting)
             .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
-                       hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on Freefall there.")
+                       hint: button == "Allow" ? "macOS asks you once" : settingsHint)
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(current ? OB.cardOn : OB.card))

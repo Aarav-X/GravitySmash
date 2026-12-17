@@ -1320,6 +1320,19 @@ final class PermissionsModel: ObservableObject {
         AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
+    // The Accessibility API keeps its name even when Privacy & Security changes the pane.
+    static let appControlHint = controlGuidance(for: ProcessInfo.processInfo.operatingSystemVersion)
+
+    static func controlGuidance(for version: OperatingSystemVersion) -> String {
+        if (version.majorVersion, version.minorVersion) >= (27, 3) {
+            return "macOS may open System & App Protection Override. Choose specific apps if offered."
+        }
+        if version.majorVersion == 27 {
+            return "Opens Device Control and Data Access."
+        }
+        return "Opens Privacy & Security > Accessibility."
+    }
+
     static func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.
         switch pane {
