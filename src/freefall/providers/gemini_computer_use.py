@@ -19,7 +19,7 @@ from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
-from .gemini import _drop_thinking_for_retry, default_thinking
+from .gemini import _drop_thinking_for_retry, default_thinking, gemini_frame_b64
 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -356,6 +356,7 @@ def build_payload(
     excluded_predefined_functions: Sequence[str] = (),
     enable_prompt_injection_detection: bool | None = None,
     thinking_level: str | None = None,
+    model: str = "",
 ) -> dict[str, Any]:
     """Build a `streamGenerateContent` request body with the `computerUse` tool."""
     system_parts = [m.content for m in messages if m.role == "system" and m.content]
@@ -369,7 +370,7 @@ def build_payload(
     if images:
         if not contents or contents[-1]["role"] != "user":
             contents.append({"role": "user", "parts": []})
-        image_parts = [{"inlineData": {"mimeType": f.mime, "data": f.b64()}} for f in images]
+        image_parts = [{"inlineData": {"mimeType": f.mime, "data": gemini_frame_b64(f, model)}} for f in images]
         contents[-1]["parts"] = image_parts + contents[-1]["parts"]
 
     if not contents:
@@ -471,6 +472,7 @@ class GeminiComputerUseProvider:
             excluded_predefined_functions=self.excluded_predefined_functions,
             enable_prompt_injection_detection=self.enable_prompt_injection_detection,
             thinking_level=self.thinking_level,
+            model=self.model,
         )
         retried = False
         while True:
