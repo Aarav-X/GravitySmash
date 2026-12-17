@@ -438,3 +438,70 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def _synthetic_frame(width: int, height: int) -> Frame:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), (32, 64, 96)).save(buf, "JPEG", quality=70)
+    return Frame(jpeg=buf.getvalue(), width=width, height=height, t=1.0, seq=1)
+
+
+def _decoded_size(b64_data: str) -> tuple[int, int]:
+    import base64
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(base64.b64decode(b64_data))) as im:
+        return im.size
+
+
+@pytest.mark.parametrize(
+    ("model", "size", "expected"),
+    [
+        # Notched MacBook full-display sizes fall in Gemini 3.5/3.6's 41x26 cliff.
+        ("gemini-3.6-flash", (1280, 832), (1280, 840)),
+        ("gemini-3.5-flash", (1280, 831), (1280, 840)),
+        ("gemini-3.5-flash-lite", (1280, 827), (1280, 840)),
+        ("gemini-flash-lite-latest", (1280, 832), (1280, 840)),
+        # Standard 16:10, 16:9, small crops, and unaffected models pass through untouched.
+        ("gemini-3.6-flash", (1280, 800), (1280, 800)),
+        ("gemini-3.6-flash", (1280, 720), (1280, 720)),
+        ("gemini-3.6-flash", (320, 208), (320, 208)),
+        ("gemini-3.1-flash-lite", (1280, 832), (1280, 832)),
+        ("gemini-3.8-flash", (1280, 832), (1280, 832)),
+        ("gemini-4-neon", (1280, 832), (1280, 832)),
+    ],
+)
+def test_gemini_patch_cliff_frame_encoding(model, size, expected):
+    from freefall.providers.gemini import gemini_frame_b64
+
+    frame = _synthetic_frame(*size)
+    encoded = gemini_frame_b64(frame, model)
+    if expected == size:
+        assert encoded == frame.b64()
+    else:
+        assert _decoded_size(encoded) == expected
+
+
+def test_gemini_patch_cliff_applies_across_gemini_adapters():
+    from freefall.providers.gemini import build_payload as gemini_payload
+    from freefall.providers.gemini_computer_use import build_payload as cu_payload
+
+    frame = _synthetic_frame(1280, 832)
+    msgs = [Message("user", "click")]
+
+    p_gem = gemini_payload(msgs, [frame], 200, None, model="gemini-3.6-flash")
+    assert _decoded_size(p_gem["contents"][0]["parts"][0]["inline_data"]["data"]) == (1280, 840)
+
+    p_cu = cu_payload(msgs, [frame], model="gemini-3.5-flash-lite")
+    assert _decoded_size(p_cu["contents"][0]["parts"][0]["inlineData"]["data"]) == (1280, 840)
+
+    # Invalid/synthetic placeholder bytes fall back without raising.
+    bad = Frame(jpeg=b"\xff\xd8\xff\xd9", width=1280, height=832, t=1.0, seq=1)
+    p_bad = gemini_payload(msgs, [bad], 200, None, model="gemini-3.6-flash")
+    assert p_bad["contents"][0]["parts"][0]["inline_data"]["data"] == bad.b64()

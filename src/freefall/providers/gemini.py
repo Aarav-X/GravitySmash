@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import re
+from io import BytesIO
 from typing import AsyncIterator, Sequence
 
 from ..redact import redact_provider_text
@@ -34,7 +36,58 @@ def default_thinking(model: str) -> dict | None:
     return {"thinkingLevel": "minimal"}
 
 
-def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:
+# Gemini 3.5 and 3.6 models quantize frames with aspect ratios in ~1.536..1.575
+# (all notched MacBooks at max_edge=1280: 1280x827..1280x832) into a 41x26 patch
+# grid instead of 41x27, shifting norm1000 Y coordinates upward by ~26/27 (-3.7%).
+# Nudging height into the center of the 41x27 bucket (~1.524, e.g. 1280x832 ->
+# 1280x840, +0.96%) leaves 0-1000 coordinates invariant and removes the shift.
+_PATCH_CLIFF_MIN_RATIO = 1.535
+_PATCH_CLIFF_MAX_RATIO = 1.575
+_PATCH_CLIFF_MIN_WIDTH = 640
+_SAFE_ASPECT_RATIO = 1280 / 840
+_PATCH_CLIFF_MODEL = re.compile(r"^gemini-(?:3\.[56](?:$|-)|flash-lite-latest$)")
+
+
+def _has_patch_cliff(model: str) -> bool:
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return bool(_PATCH_CLIFF_MODEL.match(name))
+
+
+def gemini_frame_b64(frame: Frame, model: str = "") -> str:
+    """Base64 JPEG for a Gemini request, nudging affected 3.5/3.6 frames out of
+    the 41x26 patch-grid cliff while keeping 0-1000 coordinates unchanged."""
+    if not model or not _has_patch_cliff(model):
+        return frame.b64()
+    w, h = frame.width, frame.height
+    if w < _PATCH_CLIFF_MIN_WIDTH or h <= 0:
+        return frame.b64()
+    ratio = w / h
+    if not (_PATCH_CLIFF_MIN_RATIO <= ratio <= _PATCH_CLIFF_MAX_RATIO):
+        return frame.b64()
+    target_h = max(int(w / 1.530) + 1, round(w / _SAFE_ASPECT_RATIO / 8) * 8)
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(frame.jpeg)) as im:
+            if im.size != (w, h):
+                return frame.b64()
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            buf = BytesIO()
+            im.resize((w, target_h), Image.BILINEAR).save(buf, "JPEG", quality=80)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return frame.b64()
+
+
+def build_payload(
+    messages: list[Message],
+    images: Sequence[Frame],
+    max_tokens: int,
+    thinking: dict | None,
+    *,
+    model: str = "",
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     contents: list[dict] = []
     for m in messages:
@@ -45,7 +98,7 @@ def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: 
     if images:
         if not contents or contents[-1]["role"] != "user":
             contents.append({"role": "user", "parts": []})
-        parts = [{"inline_data": {"mime_type": f.mime, "data": f.b64()}} for f in images]
+        parts = [{"inline_data": {"mime_type": f.mime, "data": gemini_frame_b64(f, model)}} for f in images]
         contents[-1]["parts"] = parts + contents[-1]["parts"]
     gen: dict = {"maxOutputTokens": max_tokens, "temperature": 0.2}
     if thinking:
@@ -94,7 +147,7 @@ class GeminiProvider:
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
         self.timing = StreamTiming()
-        payload = build_payload(messages, images, max_tokens, self.thinking)
+        payload = build_payload(messages, images, max_tokens, self.thinking, model=self.model)
         retried = False
         while True:
             yielded = False
