@@ -1009,6 +1009,7 @@ async def _run_async(args, cfg: Config) -> int:
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,
             app_response_timeout_s=cfg.app_response_timeout_s,
+            early_done_threshold=BrainConfig.early_done_threshold if cfg.early_done else None,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
             dry_run=not live,
