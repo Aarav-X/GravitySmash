@@ -2,7 +2,7 @@
 # Linux end-to-end test of the real backends: Xvfb, a private session bus,
 # at-spi2-core and two GTK fixture windows (the target, and another app
 # stacked over it). Runs on Linux only (CI: ubuntu-latest). Nothing on a
-# real screen is captured or touched: each run starts its own display.
+# real screen is captured or touched: each run starts its own disply.
 #
 # Ubuntu packages:
 #   sudo apt-get install -y xvfb at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0
