@@ -1042,7 +1042,7 @@ impl WinCapture {
 }
 
 fn encode(jpeg: &Jpeg, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
-    let img = frame::downscale(img, frame::MAX_WIDTH);
+    let img = frame::fit(img, frame::MAX_EDGE);
     Ok(Frame {
         jpeg: jpeg.encode(&img)?,
         width: img.width,

@@ -33,6 +33,10 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// The keyboard layout the keys still held went down with. They go up
+    /// with it too: by then another window, with another layout, may be in
+    /// front, where a punctuation key maps to another key or to none.
+    held_layout: Option<HKL>,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -264,7 +268,8 @@ impl WinInput {
                 top_owned_by(front, target, &start_time),
             )?;
         }
-        let (screen, layout) = screen_and_layout();
+        let (screen, front_layout) = screen_and_layout();
+        let layout = self.held_layout.unwrap_or(front_layout);
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
@@ -278,7 +283,7 @@ impl WinInput {
         // target may exit and its pid be reused partway through a line.
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t, &probe::start_time));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
-        keys::drive(
+        let driven = keys::drive(
             events,
             screen,
             &layout_fn(layout),
@@ -289,7 +294,9 @@ impl WinInput {
                 std::thread::sleep(Duration::from_millis(ms));
                 watch.check(held)
             },
-        )?;
+        );
+        self.held_layout = (!self.held.is_empty()).then_some(layout);
+        driven?;
         Ok("hid-events")
     }
 }
@@ -344,7 +351,8 @@ impl WinInput {
             return Ok(Vec::new());
         }
         let names = self.held.names();
-        let (screen, layout) = screen_and_layout();
+        let (screen, front_layout) = screen_and_layout();
+        let layout = self.held_layout.take().unwrap_or(front_layout);
         let records = records_for(&self.held, screen, &layout_fn(layout));
         // Forget them either way: retrying a blocked release would only repeat.
         self.held.clear();
