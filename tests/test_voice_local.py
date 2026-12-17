@@ -265,6 +265,12 @@ def test_run_with_a_remote_local_stt_url_exits_with_a_plain_message(tmp_path, mo
         )
 
 
+def test_stt_local_model_names_the_model_when_the_spec_has_none():
+    cfg = Config(stt="whisper-local", stt_local_model="local/Qwen3-Omni-30B-A3B-Instruct:IQ3_XS")
+    assert make_stt(cfg.stt, cfg).model == "local/Qwen3-Omni-30B-A3B-Instruct:IQ3_XS"
+    assert make_stt("whisper-local:other", cfg).model == "other"  # a named model wins
+
+
 def test_whisper_local_is_the_default_loopback_spec():
     cfg = Config(stt="whisper-local", stt_language="es")
     stt = make_stt(cfg.stt, cfg)

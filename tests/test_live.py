@@ -1657,19 +1657,39 @@ def test_local_omni_barge_in_cancels_the_reply_and_answers_open_calls(monkeypatc
     asyncio.run(run())
 
 
-def test_local_omni_keeps_few_spoken_turns_as_audio(monkeypatch):
+def test_local_omni_history_only_grows_so_the_server_cache_stays_valid(monkeypatch):
+    from freefall.live import local_omni
+
+    def strip(messages):  # the screen rides on the newest user message only
+        return [
+            {**m, "content": [p for p in m["content"] if p["type"] != "image_url"]}
+            if isinstance(m.get("content"), list)
+            else m
+            for m in messages
+        ]
+
     async def run():
-        b, chat = _omni(monkeypatch, *[[_delta(content="ok")] for _ in range(5)])
-        for _ in range(5):
+        b, chat = _omni(monkeypatch, *[[_delta(content="ok")] for _ in range(4)])
+        for i in range(4):
+            assert await b.send_frame(Frame(jpeg(320, 160), 320, 160, i))
             await _speak(b)
             await b._reply
-        audio = [p for m in b._history for p in (m["content"] if isinstance(m["content"], list) else [])]
-        return sum(p["type"] == "input_audio" for p in audio), sum(
-            p.get("text") == "[an earlier spoken turn]" for p in audio
-        )
+        for before, after in zip(chat.payloads, chat.payloads[1:]):
+            old = strip(before["messages"])
+            assert strip(after["messages"])[: len(old)] == old  # a prefix: nothing sent earlier changed
+        last = chat.payloads[-1]["messages"]
+        images = [
+            i
+            for i, m in enumerate(last)
+            for p in (m["content"] if isinstance(m["content"], list) else [])
+            if p["type"] == "image_url"
+        ]
+        assert images == [len(last) - 1]
+        b._history = [{"role": "user", "content": "x"}] * local_omni.MAX_MESSAGES
+        b._add({"role": "assistant", "content": "y"})
+        assert len(b._history) == local_omni.KEEP_MESSAGES and b._history[0]["role"] == "user"
 
-    kept, dropped = asyncio.run(run())
-    assert (kept, dropped) == (3, 2)
+    asyncio.run(run())
 
 
 def test_local_omni_short_noise_is_not_a_turn(monkeypatch):

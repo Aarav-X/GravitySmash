@@ -253,6 +253,10 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # Model name sent to the whisper-local server when `stt` names none
+    # ("whisper-local" alone): "" sends "whisper-1". Set it for a server that
+    # routes by name, such as llama.cpp in router mode serving Qwen3-Omni.
+    stt_local_model: str = ""
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner

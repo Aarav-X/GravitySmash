@@ -19,8 +19,13 @@ How a turn works:
   has its result, the model is asked again with the screen after the action.
   A server that leaves `<tool_call>{...}</tool_call>` in the text (no tool
   parser) is understood too.
-- **The context stays small.** Only the newest screen and the last few spoken
-  turns stay in the history as media; older ones become a short placeholder.
+- **The server's cache keeps working.** The history only grows: nothing sent
+  earlier is changed, so a server with prompt caching (llama.cpp) reads only
+  the new turn. The screen goes with the newest message only and is not kept
+  in the history. When the history gets long, the oldest turns are dropped in
+  one go, so the cache is rebuilt rarely.
+- **One line per reply in the brain log** (seconds, tokens read, tool names and
+  how each call ended), never what was said or typed.
 - **Text out.** The reply is a transcript (shown in the overlay; the app may
   read it aloud). llama.cpp does not run Qwen3-Omni's speech head.
 - **No key needed.** If `LOCAL_OMNI_API_KEY` is set it is sent as a bearer token.
@@ -33,6 +38,7 @@ import base64
 import io
 import json
 import re
+import sys
 import time
 import uuid
 import wave
@@ -50,10 +56,17 @@ RATE = 16_000  # Qwen3-Omni's audio encoder; servers resample other rates anyway
 MIN_SPEECH_MS = 200  # ignore blips shorter than this
 LEAD_IN_MS = 300  # audio kept from just before speech was detected
 MAX_TURN_S = 30  # a turn this long is sent even without a pause
-KEEP_AUDIO_TURNS = 3  # spoken turns kept as audio in the history
-MAX_MESSAGES = 40
+MAX_MESSAGES = 48  # past this, the history is cut back to KEEP_MESSAGES
+KEEP_MESSAGES = 24
 LOAD_TIMEOUT_S = 300.0  # a large model loads on the first request
 TOOL_TAG = "<tool_call>"
+# Small local models often announce an action and end the reply there; on
+# this backend a reply without a tool call ends the turn, so say it plainly.
+ACT_NOW = (
+    "\n\nThis connection is turn based: a reply without a tool call ends your turn and nothing happens "
+    "until the user speaks again. When you say you will do something, call the tool for it in the same reply. "
+    "Keep spoken text to one short sentence."
+)
 _TOOL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 
 
@@ -111,6 +124,8 @@ class LocalOmniBackend:
         self._speech_ms = 0.0
         self._quiet_ms = 0.0
         self._pending: Frame | None = None
+        self._screen: dict | None = None
+        self._screen_msg: dict | None = None
         self._notes: list[str] = []
         self._awaiting: set[str] = set()
         self._reply: asyncio.Task | None = None
@@ -129,7 +144,7 @@ class LocalOmniBackend:
 
     # ------------------------------------------------------------ lifecycle
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
-        self._system = system
+        self._system = system + ACT_NOW
         self._tools = [
             {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
             for t in tools
@@ -138,6 +153,7 @@ class LocalOmniBackend:
         self._awaiting.clear()
         self._notes.clear()
         self._pending = None
+        self._screen = self._screen_msg = None
         self._reset_turn()
         self._closed = False
         # Load the model now (a router such as llama-server loads on demand),
@@ -234,6 +250,7 @@ class LocalOmniBackend:
         if call_id not in self._awaiting:
             return  # answered already (the user spoke again first)
         self._awaiting.discard(call_id)
+        _log(f"{name} -> {_outcome(result)}")
         self._add({"role": "tool", "tool_call_id": call_id, "content": json.dumps(result)})
         if not self._awaiting and not self._speaking:
             content = self._content(text="The screen after the action.")
@@ -255,8 +272,9 @@ class LocalOmniBackend:
             data = base64.b64encode(wav16(audio)).decode()
             parts.append({"type": "input_audio", "input_audio": {"data": data, "format": "wav"}})
         frame, self._pending = self._pending, None
-        if frame is not None:
-            parts.append({"type": "image_url", "image_url": {"url": frame.data_url()}})
+        # The screen rides on the newest message only (see _messages), so the
+        # history never changes and the server's prompt cache stays valid.
+        self._screen = {"type": "image_url", "image_url": {"url": frame.data_url()}} if frame is not None else None
         return parts
 
     async def _user_turn(self, audio: bytes) -> None:
@@ -271,18 +289,23 @@ class LocalOmniBackend:
         self._start_reply()
 
     def _add(self, msg: dict) -> None:
-        if any(p.get("type") == "image_url" for p in _parts(msg)):
-            for old in self._history:
-                _replace(old, "image_url", "[an earlier screen]")
+        if msg["role"] == "user":
+            self._screen_msg = msg if self._screen is not None else None
         self._history.append(msg)
-        spoken = [m for m in self._history if any(p.get("type") == "input_audio" for p in _parts(m))]
-        for old in spoken[:-KEEP_AUDIO_TURNS]:
-            _replace(old, "input_audio", "[an earlier spoken turn]")
-        while len(self._history) > MAX_MESSAGES:
-            self._history.pop(0)
+        if len(self._history) > MAX_MESSAGES:
+            del self._history[: len(self._history) - KEEP_MESSAGES]
             # Never start with tool results whose call was dropped.
             while self._history and self._history[0]["role"] != "user":
                 self._history.pop(0)
+
+    def _messages(self) -> list[dict]:
+        """System prompt, history, and the screen on the newest user message."""
+        out: list[dict] = [{"role": "system", "content": self._system}]
+        for m in self._history:
+            if m is self._screen_msg and self._screen is not None:
+                m = {**m, "content": [*_parts(m), self._screen]}
+            out.append(m)
+        return out
 
     def _start_reply(self) -> None:
         if self._closed:
@@ -301,7 +324,7 @@ class LocalOmniBackend:
     async def _run_reply(self) -> None:
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [{"role": "system", "content": self._system}, *self._history],
+            "messages": self._messages(),
             "stream": True,
             "max_tokens": self.max_tokens,
             "temperature": 0.3,
@@ -314,7 +337,7 @@ class LocalOmniBackend:
         shown = 0
         calls: dict[int, dict] = {}
         usage: Usage | None = None
-        self._last_send = time.monotonic()
+        self._last_send = started = time.monotonic()
         try:
             async for chunk in sse_json(
                 self.base_url + "/chat/completions", headers=self.headers(), payload=payload, base_url=self.base_url
@@ -387,20 +410,29 @@ class LocalOmniBackend:
             except ValueError:
                 args = {"_raw": c["arguments"]}
             await self._q.put(LiveEvent("tool_call", call_id=c["id"], name=c["name"], args=args))
+        _log(
+            f"reply in {time.monotonic() - started:.1f} s, {usage.in_text if usage else '?'} tokens in, "
+            + (f"calls {', '.join(c['name'] for c in found)}" if found else f"text only ({len(spoken.strip())} chars)")
+        )
         if usage is not None:
             await self._q.put(LiveEvent("usage", usage=usage))
         await self._q.put(LiveEvent("turn_complete"))
 
 
+def _outcome(result: dict) -> str:
+    """ok / not found / failed, without the error text (it can quote typed text)."""
+    if not isinstance(result, dict) or result.get("ok") is False:
+        return "failed"
+    return "not found" if result.get("found") is False else "ok"
+
+
+def _log(line: str) -> None:
+    print(f"live {VENDOR}: {line}", file=sys.stderr, flush=True)
+
+
 def _parts(msg: dict) -> list[dict]:
     content = msg.get("content")
     return content if isinstance(content, list) else []
-
-
-def _replace(msg: dict, kind: str, placeholder: str) -> None:
-    parts = _parts(msg)
-    if any(p.get("type") == kind for p in parts):
-        msg["content"] = [{"type": "text", "text": placeholder} if p.get("type") == kind else p for p in parts]
 
 
 def create(model: str, config, **kw) -> LocalOmniBackend:
