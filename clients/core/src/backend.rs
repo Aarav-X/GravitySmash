@@ -1,6 +1,7 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use crate::draw::PlacedDraw;
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -83,10 +84,26 @@ pub trait Input {
     }
 }
 
+pub trait Overlay {
+    fn show_draw(&mut self, item: &PlacedDraw) -> Result<(), String>;
+    fn show_point(&mut self, x: f64, y: f64, label: Option<&str>, rect: Option<[f64; 4]>) -> Result<(), String>;
+    fn erase(&mut self, ids: &[String]) -> Result<(), String>;
+    fn clear(&mut self) -> Result<(), String>;
+    fn visible_to_capture(&self) -> bool {
+        true
+    }
+}
+
+pub trait Launcher {
+    fn open(&mut self, target: &str) -> Result<&'static str, String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub overlay: Option<Box<dyn Overlay>>,
+    pub launcher: Box<dyn Launcher>,
 }

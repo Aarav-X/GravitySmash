@@ -63,10 +63,12 @@ install -m 0755 "$CARGO_TARGET_DIR/release/freefall-linux" "$APPDIR/usr/bin/free
 install -m 0755 "$ROOT/clients/linux/packaging/AppRun" "$APPDIR/AppRun"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.desktop" "$APPDIR/freefall.desktop"
 install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.svg"
+install -d "$APPDIR/usr/share/freefall"
+install -m 0755 "$ROOT/clients/linux/overlay/freefall_overlay.py" "$APPDIR/usr/share/freefall/freefall_overlay.py"
+install -m 0644 "$ROOT/clients/linux/overlay/ff_overlay_shim.c" "$APPDIR/usr/share/freefall/ff_overlay_shim.c"
 if [ -n "$FEATURES" ]; then
   # AppRun checks for the host's libpipewire before it starts the client
   # and prints the install command when it is missing.
-  mkdir -p "$APPDIR/usr/share/freefall"
   : >"$APPDIR/usr/share/freefall/needs-libpipewire"
 fi
 

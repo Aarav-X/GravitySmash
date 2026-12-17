@@ -33,6 +33,7 @@ pub mod display;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
+pub mod open;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
@@ -41,6 +42,10 @@ pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod atspi_dbus;
+#[cfg(target_os = "linux")]
+pub mod hypr_input;
+#[cfg(target_os = "linux")]
+pub mod overlay;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
@@ -228,6 +233,11 @@ mod linux {
     use crate::proc::ProcProbe;
     use crate::target::{self, Candidate};
 
+    fn overlay_backend() -> Option<Box<dyn freefall_client_core::backend::Overlay>> {
+        crate::overlay::LinuxOverlay::locate()
+            .map(|p| Box::new(crate::overlay::LinuxOverlay::new(p)) as Box<dyn freefall_client_core::backend::Overlay>)
+    }
+
     /// How long `--private NAME` waits for the app to register on the AT-SPI
     /// bus after `DbusSource::connect` turned accessibility on, and how often
     /// it looks (see [`target::resolve_waiting`]).
@@ -290,6 +300,8 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        overlay: overlay_backend(),
+                        launcher: Box::new(open::LinuxLauncher),
                     },
                     target,
                     monitor,
@@ -303,12 +315,18 @@ mod linux {
                     })?),
                     _ => None,
                 };
-                let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
+                let use_hypr = mode == Mode::Drive && crate::hypr_input::available();
+                let mut session =
+                    portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive && !use_hypr)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
+                    if use_hypr {
+                        Box::new(crate::hypr_input::HyprInput::new()?)
+                    } else {
+                        Box::new(portal_dbus::RemoteInput::new(session))
+                    }
                 } else {
                     Box::new(input::ElementsOnly)
                 };
@@ -323,6 +341,8 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        overlay: overlay_backend(),
+                        launcher: Box::new(open::LinuxLauncher),
                     },
                     target,
                     monitor,

@@ -35,6 +35,16 @@ def test_pc_prompts_use_ctrl_shortcuts(platform):
     assert "their Mac" not in guide and "computer" in guide
 
 
+def test_linux_app_client_prompt_lists_open():
+    linux = system_prompt(platform="linux", app_client=True)
+    assert 'open "Name"' in linux and 'open "Downloads"' in linux
+    assert "Spotlight" not in linux and "cmd+space" not in linux
+    assert "copy X Y W H" not in linux
+    mac = system_prompt(platform="macos", app_client=True)
+    assert 'open "Name"' in mac and 'open "Downloads"' in mac
+    assert "copy X Y W H" in mac
+
+
 def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     mac = system_prompt(platform="macos")
     assert "operates a macOS computer" in mac and "cmd+l" in mac
@@ -46,7 +56,7 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
-    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
+    assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"), system_prompt(platform="linux"))
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
 
@@ -96,9 +106,8 @@ def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
     assert not win.needs_risk_check(parse_line("press ctrl+l"))
     assert win.needs_risk_check(parse_line("press cmd+l")), "Win+L is not a navigation shortcut"
 
-    # This brain's own OS reads as macOS; the Linux client's gate follows Linux.
     as_brain_host(monkeypatch, "linux")
-    assert platforms.local_platform() == "macos"
+    assert platforms.local_platform() == "linux"
     linux = SafetyGate(platform="linux")
     assert linux.platform == "linux"
     assert linux.rule_check(parse_line("press shift+del")).action == "confirm"

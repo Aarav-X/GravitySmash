@@ -82,7 +82,7 @@ pub fn bound_trigger(shortcuts: &[(String, String)]) -> Result<String, String> {
 /// host app with "An app id is required". The portal accepts an id only when
 /// a `.desktop` file of that basename is installed, so FREEFALL_APP_ID names
 /// another one (for example the id a package manager gave the AppImage).
-pub const DEFAULT_APP_ID: &str = "ai.freefall.app";
+pub const DEFAULT_APP_ID: &str = "ai.freefall.Freefall";
 
 pub fn app_id(env: Option<String>) -> String {
     env.map(|s| s.trim().to_string())

@@ -55,6 +55,7 @@ pub struct Stream {
     pub position: Option<[i32; 2]>,
     pub size: Option<[i32; 2]>,
     pub source_type: Option<u32>,
+    pub mapping_id: Option<String>,
     /// `pipewire-serial` (ScreenCast v6). Unlike `node`, which can name
     /// another node in the client's own PipeWire connection, a serial is
     /// never reused. Older portals send none.
@@ -348,6 +349,7 @@ mod tests {
                 position: None,
                 size,
                 source_type: Some(SOURCE_WINDOW),
+                mapping_id: None,
                 serial: None,
             };
             let latest = std::sync::Arc::new(Mutex::new(None::<[u32; 2]>));
@@ -387,6 +389,7 @@ mod tests {
             position: Some([1920, 0]),
             size: Some([2560, 1440]),
             source_type: Some(SOURCE_MONITOR),
+            mapping_id: None,
             serial: None,
         };
         assert_eq!(monitor.bounds(None), Some([1920.0, 0.0, 2560.0, 1440.0]));
@@ -400,6 +403,7 @@ mod tests {
             position: None,
             size: None,
             source_type: Some(SOURCE_WINDOW),
+            mapping_id: None,
             serial: None,
         };
         assert_eq!(window.bounds(None), None);

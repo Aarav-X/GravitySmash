@@ -818,11 +818,11 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
+    assert!(h.opened.borrow().is_empty());
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
-    );
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[0]["observed"], json!({"via": "system-open"}));
+    assert_eq!(h.opened.borrow().as_slice(), ["fixtureapp.exe"]);
     assert!(h.posted.borrow().is_empty());
 }
 
@@ -899,6 +899,92 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
+}
+
+struct TestOverlay {
+    calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl freefall_client_core::backend::Overlay for TestOverlay {
+    fn show_draw(&mut self, item: &freefall_client_core::draw::PlacedDraw) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("draw:{}:{}", item.spec.shape.as_str(), item.id));
+        Ok(())
+    }
+    fn show_point(&mut self, x: f64, y: f64, label: Option<&str>, rect: Option<[f64; 4]>) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("point:{x:.0}:{y:.0}:{}:{rect:?}", label.unwrap_or("")));
+        Ok(())
+    }
+    fn erase(&mut self, ids: &[String]) -> Result<(), String> {
+        self.calls.borrow_mut().push(format!("erase:{}", ids.join(",")));
+        Ok(())
+    }
+    fn clear(&mut self) -> Result<(), String> {
+        self.calls.borrow_mut().push("clear".into());
+        Ok(())
+    }
+}
+
+#[test]
+fn overlay_capabilities_points_drawings_answer_erase_and_clear() {
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    backends.overlay = Some(Box::new(TestOverlay { calls: calls.clone() }));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Guide;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    let caps = create["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("draw")) && caps.contains(&json!("draw.visible")));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "point 640 360 \"Here\"", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c2", "line": "box 100 100 200 100 \"Save\" @s keep", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c3", "line": "answer \"## Steps\\n1. Open\"", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c4", "line": "arrow 100 100 300 200 \"Go\"", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c5", "line": "erase @s", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c6", "line": "clear", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c7", "line": "label 10 10 \"Enter your password\"", "frame_seq": 1, "mode": "guide"},
+        ]),
+    );
+    for result in &r[..6] {
+        assert_eq!(result["ok"], json!(true), "{result}");
+        assert_eq!(result["observed"]["via"], json!("overlay"));
+    }
+    assert!(r[6]["error"].as_str().unwrap().contains("password"), "{:?}", r[6]);
+    let calls = calls.borrow();
+    assert_eq!(calls[0], "point:640:360:Here:None");
+    assert_eq!(calls[1], "draw:box:d1");
+    assert_eq!(calls[2], "draw:answer:d2");
+    assert_eq!(calls[3], "draw:arrow:d3");
+    assert_eq!(calls[4], "erase:d1");
+    assert_eq!(calls[5], "clear");
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn legacy_ink_lines_without_an_overlay_are_acknowledged() {
+    let (mut c, mut brain, _h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "circle 40 18 12", "frame_seq": 1, "mode": "guide"}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[0]["observed"]["via"], json!("overlay"));
 }
 
 /// Accept a move between refusals. Leave input classification to the session.

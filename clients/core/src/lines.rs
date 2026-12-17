@@ -15,11 +15,7 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+use crate::draw::{self, DrawSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,7 +82,18 @@ pub enum Line {
     Open {
         target: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    Point {
+        x: i64,
+        y: i64,
+        label: Option<String>,
+    },
+    PointElement {
+        n: u32,
+        label: Option<String>,
+    },
+    Draw(DrawSpec),
+    ClearInk,
+    /// say, done, note, task, inspect: nothing is posted.
     NoInput {
         verb: String,
     },
@@ -114,7 +121,15 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(
+            self,
+            Line::NoInput { .. }
+                | Line::Wait { .. }
+                | Line::Point { .. }
+                | Line::PointElement { .. }
+                | Line::Draw(_)
+                | Line::ClearInk
+        )
     }
 }
 
@@ -165,7 +180,7 @@ fn is_quoted(s: &str) -> bool {
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
+pub(crate) fn unquote(s: &str) -> Result<String, String> {
     let s = s.trim();
     let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
         return Ok(s.into());
@@ -239,6 +254,58 @@ fn canonical(verb: &str) -> &str {
     }
 }
 
+fn number_like(token: &str) -> bool {
+    token.parse::<f64>().is_ok()
+}
+
+fn point_line(rest: &str) -> Result<Line, String> {
+    let rest = rest.trim();
+    if let Some(after) = rest.strip_prefix('#') {
+        let end = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+        let digits = &after[..end];
+        let n = digits.parse::<u32>().map_err(|_| "bad element id".to_string())?;
+        if !(1..=100_000).contains(&n) {
+            return Err("bad element id".into());
+        }
+        let tail = after[end..].trim();
+        let label = if tail.is_empty() {
+            None
+        } else if is_quoted(tail) {
+            Some(unquote(tail)?)
+        } else {
+            return Err("point #N takes an optional quoted label".into());
+        };
+        return Ok(Line::PointElement { n, label });
+    }
+    let toks = draw::tokens(rest).map_err(|e| e.to_string())?;
+    if toks.len() >= 2
+        && let (Ok(x), Ok(y)) = (toks[0].parse::<f64>(), toks[1].parse::<f64>())
+    {
+        if !(i32::MIN as f64..=i32::MAX as f64).contains(&x) || !(i32::MIN as f64..=i32::MAX as f64).contains(&y) {
+            return Err("point outside screenshot".into());
+        }
+        let label = if toks.len() == 2 {
+            None
+        } else if toks.len() == 3 && is_quoted(&toks[2]) {
+            Some(unquote(&toks[2])?)
+        } else {
+            return Err("point X Y takes an optional quoted label".into());
+        };
+        return Ok(Line::Point {
+            x: x.round_ties_even() as i64,
+            y: y.round_ties_even() as i64,
+            label,
+        });
+    }
+    if toks.is_empty() {
+        return Err("point needs X Y or #N".into());
+    }
+    if toks.len() <= 2 && toks.iter().all(|t| number_like(t)) {
+        return Err("point needs X Y or #N".into());
+    }
+    Ok(Line::NoInput { verb: "point".into() })
+}
+
 pub fn parse(line: &str) -> Result<Line, String> {
     let line = line.trim();
     let end = line
@@ -255,6 +322,15 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let right = matches!(word.as_str(), "rightclick" | "right_click");
     let verb = canonical(&word);
     let rest = rest.trim();
+    if verb == "point" {
+        return point_line(rest);
+    }
+    if verb == "clear" && rest.is_empty() {
+        return Ok(Line::ClearInk);
+    }
+    if let Some(parsed) = draw::parse(&word, rest) {
+        return parsed.map(Line::Draw);
+    }
     if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
         return element(verb, right, rest);
     }
@@ -335,7 +411,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "inspect" | "say" | "done" | "note" | "task" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })

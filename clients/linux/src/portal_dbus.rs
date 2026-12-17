@@ -7,6 +7,7 @@
 //! `pipewire` feature.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -41,6 +42,57 @@ pub struct Portal {
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a Response may take: the user may be looking at a picker.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub const APP_ID: &str = "ai.freefall.Freefall";
+
+fn token_file(private: bool) -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(state.join("freefall").join(if private {
+        "screencast-window.token"
+    } else {
+        "screencast-monitor.token"
+    }))
+}
+
+fn load_token(private: bool) -> Option<String> {
+    let p = token_file(private)?;
+    std::fs::read_to_string(p)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn save_token(private: bool, token: &str) {
+    let Some(p) = token_file(private) else { return };
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if std::fs::write(&p, format!("{token}\n")).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+fn clear_token(private: bool) {
+    if let Some(p) = token_file(private) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn register_app(conn: &Connection) -> Result<(), String> {
+    conn.call_method(
+        Some(DESTINATION),
+        OBJECT,
+        Some("org.freedesktop.host.portal.Registry"),
+        "Register",
+        &(APP_ID, Options::new()),
+    )
+    .map(|_| ())
+    .map_err(e)
+}
 
 impl Portal {
     pub fn connect() -> Result<Portal, String> {
@@ -138,6 +190,7 @@ impl Portal {
     pub fn start(mut self, private: bool, remote: bool) -> Result<PortalSession, String> {
         const SC: &str = "org.freedesktop.portal.ScreenCast";
         const RD: &str = "org.freedesktop.portal.RemoteDesktop";
+        let _ = register_app(&self.conn);
         let session = self.create_session(if remote { RD } else { SC })?;
         let handle = ObjectPath::from(&session);
         if remote {
@@ -147,12 +200,19 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
+        let restore = load_token(private);
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
+        if !remote {
+            o.insert("persist_mode", Value::from(2u32));
+            if let Some(t) = restore.as_deref() {
+                o.insert("restore_token", Value::from(t));
+            }
+        }
         if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
@@ -160,12 +220,27 @@ impl Portal {
             o.insert("handle_token", Value::from(token.as_str()));
             o.insert("types", Value::from(portal::source_type(private)));
             o.insert("multiple", Value::from(false));
+            if !remote {
+                o.insert("persist_mode", Value::from(2u32));
+                if let Some(t) = restore.as_deref() {
+                    o.insert("restore_token", Value::from(t));
+                }
+            }
             self.request(SC, "SelectSources", &token, &(&handle, o))?;
         }
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
+        if !remote {
+            match results.get("restore_token").map(|v| match &**v {
+                Value::Str(s) => s.to_string(),
+                _ => String::new(),
+            }) {
+                Some(t) if !t.is_empty() => save_token(private, &t),
+                _ => clear_token(private),
+            }
+        }
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
@@ -220,6 +295,7 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
                 (Value::Str(k), v) if k.as_str() == "position" => stream.position = pair(v),
                 (Value::Str(k), v) if k.as_str() == "size" => stream.size = pair(v),
                 (Value::Str(k), Value::U32(t)) if k.as_str() == "source_type" => stream.source_type = Some(*t),
+                (Value::Str(k), Value::Str(s)) if k.as_str() == "mapping_id" => stream.mapping_id = Some(s.to_string()),
                 (Value::Str(k), Value::U64(n)) if k.as_str() == "pipewire-serial" => stream.serial = Some(*n),
                 _ => {}
             }
@@ -311,19 +387,42 @@ pub trait FrameSource {
 }
 
 /// Capture over a portal stream.
+fn hypr_logical_bounds(stream: &Stream, monitors: &[crate::hypr_input::Monitor]) -> Option<[f64; 4]> {
+    if stream.source_type == Some(portal::SOURCE_WINDOW) {
+        return None;
+    }
+    let monitor = stream
+        .mapping_id
+        .as_deref()
+        .and_then(|id| monitors.iter().find(|m| m.name == id))
+        .or_else(|| {
+            let [x, y] = stream.position?;
+            monitors.iter().find(|m| m.x == x as f64 && m.y == y as f64)
+        })
+        .or_else(|| {
+            let [w, h] = stream.size?;
+            monitors.iter().find(|m| m.width == w as f64 && m.height == h as f64)
+        })?;
+    Some(monitor.logical_bounds())
+}
+
 pub struct PortalCapture {
     session: Rc<PortalSession>,
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    logical_bounds: Option<[f64; 4]>,
 }
 
 impl PortalCapture {
     pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
+        let logical_bounds =
+            crate::hypr_input::monitors().and_then(|monitors| hypr_logical_bounds(&session.stream, &monitors));
         PortalCapture {
             session,
             frames,
             target,
+            logical_bounds,
         }
     }
 
@@ -332,6 +431,9 @@ impl PortalCapture {
     }
 
     fn bounds(&self) -> Option<[f64; 4]> {
+        if let Some(bounds) = self.logical_bounds {
+            return Some(bounds);
+        }
         let b = self.session.stream.bounds(self.frame_size())?;
         // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
@@ -509,7 +611,13 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
-    monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
+    if let Err(err) = monitor::bound_trigger(&bound) {
+        let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+        let bound_id = bound.iter().any(|(id, _)| id == monitor::STOP_SHORTCUT_ID);
+        if !(hyprland && bound_id) {
+            return Err(monitor::bind_error(err, &app_id, &registered));
+        }
+    }
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?
@@ -549,6 +657,49 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn monitor(name: &str, x: f64, width: f64, scale: f64) -> crate::hypr_input::Monitor {
+        crate::hypr_input::Monitor {
+            name: name.into(),
+            x,
+            y: 0.0,
+            width,
+            height: width * 9.0 / 16.0,
+            scale,
+        }
+    }
+
+    #[test]
+    fn hyprland_stream_bounds_use_logical_monitor_size() {
+        let monitors = vec![
+            monitor("eDP-1", 0.0, 1920.0, 1.5),
+            monitor("HDMI-A-1", 1280.0, 2560.0, 2.0),
+        ];
+        let stream = Stream {
+            node: 1,
+            position: Some([0, 0]),
+            size: Some([1920, 1080]),
+            source_type: Some(portal::SOURCE_MONITOR),
+            mapping_id: Some("eDP-1".into()),
+            serial: None,
+        };
+        assert_eq!(hypr_logical_bounds(&stream, &monitors), Some([0.0, 0.0, 1280.0, 720.0]));
+        let second = Stream {
+            position: Some([1280, 0]),
+            size: Some([2560, 1440]),
+            mapping_id: Some("HDMI-A-1".into()),
+            ..stream.clone()
+        };
+        assert_eq!(
+            hypr_logical_bounds(&second, &monitors),
+            Some([1280.0, 0.0, 1280.0, 720.0])
+        );
+        let window = Stream {
+            source_type: Some(portal::SOURCE_WINDOW),
+            ..stream
+        };
+        assert_eq!(hypr_logical_bounds(&window, &monitors), None);
+    }
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))

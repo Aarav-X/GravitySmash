@@ -238,6 +238,10 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         | Line::TypeElement { .. }
         | Line::FocusElement { .. }
         | Line::Open { .. }
+        | Line::Point { .. }
+        | Line::PointElement { .. }
+        | Line::Draw(_)
+        | Line::ClearInk
         | Line::NoInput { .. } => vec![],
     })
 }

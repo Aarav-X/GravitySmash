@@ -115,6 +115,7 @@ def no_extra(monkeypatch):
     packages at runtime fails the test: the extra ships with the brain."""
     monkeypatch.setattr(local_speech, "python_supported", lambda: True)
     monkeypatch.setattr(local_speech, "runtime_available", lambda: False)
+    monkeypatch.setattr(local_speech, "_model", None)
     for module, name in (
         (subprocess, "run"),
         (subprocess, "Popen"),
