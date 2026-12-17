@@ -292,6 +292,43 @@ def test_element_command_cannot_bypass_confirmation(approved):
     asyncio.run(run())
 
 
+def test_direct_pixel_click_on_send_asks_with_the_local_decider():
+    # A direct command has no task words for the offline decider to score:
+    # the element under the point is what the name floor reads. The client
+    # default in this file is the local decider.
+    confirm = dict(
+        n=5,
+        role="AXButton",
+        title="Confirm",
+        id="confirm-send",
+        x=44,
+        y=60,
+        w=40,
+        h=16,
+        dialog="Send this message?",
+        layer="dialog",
+    )
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, confirm))
+            await asyncio.sleep(0.05)
+            for line in ("click 19 68", "click 64 68"):  # Send, then Confirm in its dialog
+                work = asyncio.create_task(s.call("act", lines=[line]))
+                q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
+                assert line in q["summary"]
+                await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+                assert "denied" in (await work)[-1]
+            # A harmless target still runs without asking.
+            work = asyncio.create_task(s.call("act", lines=["click 105 18"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 105 18"
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
 def test_denied_element_text_never_reaches_the_client():
     async def run():
         async with client() as (ws, s):
