@@ -216,6 +216,7 @@ class DryRunOnly(ValueError):
 # How the apps name each keyed vendor (Settings > Models).
 VENDOR_NAMES = {
     "openrouter": "OpenRouter",
+    "nous": "Nous Portal",
     "openai": "OpenAI",
     "anthropic": "Anthropic",
     "gemini": "Gemini",

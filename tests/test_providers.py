@@ -4,6 +4,7 @@ import json
 import httpx
 import pytest
 
+from freefall.commands import NORM1000
 from freefall.config import Config, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
@@ -142,6 +143,48 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(ProviderError, match="DEEPSEEK_API_KEY"):
         collect(get_provider("deepseek:deepseek-flash", Config()))
+    assert seen == []
+
+
+def test_nous_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 3}},
+            ]
+        )
+    )
+    p = get_provider("nous:google/gemini-3.1-flash-lite", cfg_with(monkeypatch, NOUS_API_KEY="n"))
+    assert p.name == "nous:google/gemini-3.1-flash-lite"
+    assert p.coordinate_space == NORM1000
+    assert collect(p) == ["click 1 2\n"]
+    assert str(seen[0].url) == "https://inference-api.nousresearch.com/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer n"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "google/gemini-3.1-flash-lite" and body["stream"] is True
+    assert body["reasoning"] == {"enabled": False}
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (9, 3)
+
+
+def test_nous_explicit_reasoning_effort(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))
+    cfg = cfg_with(monkeypatch, NOUS_API_KEY="n")
+    cfg.reasoning_effort = "low"
+    p = get_provider("nous:google/gemini-3.8-flash", cfg)
+    assert collect(p) == ["wait 1\n"]
+    body = json.loads(seen[0].content)
+    assert body["reasoning_effort"] == "low"
+    assert "reasoning" not in body
+
+
+def test_nous_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("NOUS_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="NOUS_API_KEY"):
+        collect(get_provider("nous:google/gemini-3.1-flash-lite", Config()))
     assert seen == []
 
 
