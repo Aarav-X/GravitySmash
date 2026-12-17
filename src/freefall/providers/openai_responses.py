@@ -8,7 +8,7 @@ from dataclasses import asdict
 import httpx
 
 from ._http import _safe_error_text
-from .base import Frame, Message, ProviderError, StreamTiming, retryable_status
+from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after, retryable_status
 
 
 def image_part(frame: Frame):
@@ -66,6 +66,8 @@ class OpenAIResponses:
                     reason = _safe_error_text(await response.aread(), limit=200)
                     raise ProviderError(
                         f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
+                        status=response.status_code,
+                        retry_after=parse_retry_after(response.headers.get("retry-after")),
                         retryable=retryable_status(response.status_code),
                     )
                 saw_event = False
