@@ -63,7 +63,11 @@ public enum Disclosure {
                                   localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
+        if provider == CompatibleEndpoint.name {
+            add(compatibleRecipient(localBaseURL))
+        } else {
+            add(plannerName(provider: provider, model: model))
+        }
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
@@ -148,8 +152,13 @@ public enum Disclosure {
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
+    private static func compatibleRecipient(_ base: String?) -> String {
+        CompatibleEndpoint(base ?? "")?.recipient ?? "an unconfigured compatible server"
+    }
+
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if provider == CompatibleEndpoint.name { return compatibleRecipient(localBaseURL) }
         return plannerName(provider: provider, model: model)
     }
 
