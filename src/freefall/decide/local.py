@@ -46,7 +46,12 @@ BACKS_OUT = re.compile(
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"
-    r"can you|could you|please|help me|let'?s|freefall)\b",
+    r"can you|could you|please|help me|let'?s|freefall|"
+    # Navigation: phrases with a UI noun, so talk ("go back home") stays talk.
+    r"(?:next|previous|new) (?:tab|window)|close (?:the |this )?tab|zoom (?:in|out)|page (?:up|down)|"
+    r"go back(?=\s*(?:$|[.!]|a page|one page|to the (?:previous|last) page))|go forward|"
+    r"press (?:enter|return|escape|esc|tab|space|backspace|delete)|refresh|reload|switch to|"
+    r"maximi[sz]e|minimi[sz]e|select all|undo|redo)\b",
     re.I,
 )
 
@@ -96,16 +101,45 @@ _IMPERATIVE_WORDS = (
     "ouvre|ouvrir|cherche|écris|montre|va sur|ferme|trouve|s'il te plaît|s'il vous plaît|"  # fr
     "öffne|öffnen|suche|klick|klicke|tippe|schreib|schreibe|zeig|zeige|geh zu|schließe|finde|bitte|"  # de
     "abra|pesquise|busque|digite|escreva|mostre|vá para|feche|encontre|"  # pt
-    "открой|найди|нажми|напиши|введи|покажи|перейди|закрой|пожалуйста"  # ru
+    "открой|найди|нажми|напиши|введи|покажи|перейди|закрой|пожалуйста|"  # ru
+    # Navigation (scroll, next/previous tab, back, zoom, reload, switch).
+    # Words that also mean something in talk stay out: "acerca"/"cerca"
+    # (about, near), "назад" alone (два года назад: two years ago).
+    "desplaza|desplázate|siguiente pestaña|pestaña siguiente|pestaña anterior|nueva pestaña|vuelve atrás|"
+    "ve atrás|retrocede|haz zoom|amplía|recarga|cambia a|"  # es
+    "défile|fais défiler|onglet suivant|onglet précédent|nouvel onglet|reviens en arrière|retourne en arrière|"
+    "zoome|agrandis|rétrécis|actualise|recharge|passe à|appuie sur|"  # fr
+    "scrolle|scrollen|blättere|nächster tab|nächsten tab|vorheriger tab|vorherigen tab|neuer tab|neuen tab|"
+    "geh zurück|gehe zurück|vergrößere|verkleinere|zoome|lade neu|aktualisiere|wechsle zu|drücke|"  # de
+    "role para|rola para|role a página|próxima aba|aba anterior|nova aba|volte|amplie|aumente o zoom|"
+    "diminua o zoom|recarregue|atualize|mude para|pressione|aperte|"  # pt
+    "прокрути|пролистай|листай|следующая вкладка|следующую вкладку|предыдущая вкладка|предыдущую вкладку|"
+    "новая вкладка|новую вкладку|вернись|увеличь|уменьши|обнови|переключись|"  # ru
+    "apri|clicca|scrivi|mostra|chiudi|trova|scorri|per favore|vai su|torna indietro|scheda successiva|"
+    "scheda precedente|nuova scheda|ingrandisci|aggiorna|"  # it
+    # Hinglish: Hindi said in Latin letters, as speech-to-text often writes it.
+    "kholo|kholiye|khol do|likho|likhiye|dikhao|dikhaiye|dhundho|dhoondho|dhundo|dhoondo|chalao|chalaiye|"
+    "band karo|band kar do|niche jao|neeche jao|upar jao|oopar jao|scroll karo|agla tab|agle tab|pichla tab|"
+    "pichle tab|wapas jao|vapas jao|peeche jao|piche jao|click karo|type karo|dabao|zoom karo|kripya"
 )
 IMPERATIVE_I18N = re.compile(rf"\b({_IMPERATIVE_WORDS})\b", re.I)
 IMPERATIVE_I18N_PLAIN = re.compile(
-    "افتح|ابحث|اضغط|انقر|اكتب|اعرض|اذهب|أغلق|من فضلك|"  # ar
-    "खोलो|खोलें|खोजो|खोजें|क्लिक|लिखो|लिखें|दिखाओ|दिखाएं|कृपया|"  # hi
-    "打开|搜索|查找|点击|输入|显示|关闭|"  # zh
-    "開いて|検索|探して|クリック|入力|表示|閉じて|ください|"  # ja
-    "열어|검색|찾아|클릭|입력|보여|닫아|주세요"  # ko
+    "افتح|ابحث|اضغط|انقر|اكتب|اعرض|اذهب|أغلق|من فضلك|"
+    "مرر لأسفل|مرر للأسفل|مرر لأعلى|مرر للأعلى|قم بالتمرير|التبويب التالي|التبويب السابق|علامة التبويب التالية|"
+    "ارجع|عد للخلف|تكبير|تصغير|حدث الصفحة|"  # ar
+    "खोलो|खोलें|खोजो|खोजें|क्लिक|लिखो|लिखें|दिखाओ|दिखाएं|कृपया|"
+    "स्क्रॉल|अगला टैब|अगले टैब|पिछला टैब|पिछले टैब|नया टैब|नीचे जाओ|नीचे जाएं|ऊपर जाओ|ऊपर जाएं|"
+    "वापस जाओ|वापस जाएं|ज़ूम|जूम|चलाओ|चलाएं|बंद करो|बंद करें|दबाओ|दबाएं|ढूंढो|ढूंढें|ढूँढो|टाइप करो|टाइप करें|"  # hi
+    "打开|搜索|查找|点击|输入|显示|关闭|"
+    "滚动|向下滚|向上滚|下一个标签|上一个标签|下一页|上一页|返回|后退|放大|缩小|刷新|切换到|"  # zh
+    "開いて|検索|探して|クリック|入力|表示|閉じて|ください|"
+    "スクロール|次のタブ|前のタブ|戻って|拡大|縮小|更新して|切り替えて|押して|"  # ja
+    "열어|검색|찾아|클릭|입력|보여|닫아|주세요|"
+    "스크롤|다음 탭|이전 탭|뒤로 가|뒤로가|확대해|축소해|새로고침|전환해|눌러"  # ko
 )
+# Matched after `normalize`, like the text: Devanagari nukta letters (ज़)
+# are decomposed by NFKC, so the list is read the same way.
+IMPERATIVE_I18N_PLAIN = re.compile(unicodedata.normalize("NFKC", IMPERATIVE_I18N_PLAIN.pattern))
 
 
 # Invisible characters an app (or a page) can put inside a word: zero-width
@@ -211,7 +245,12 @@ def risky(text: str) -> bool:
 
 
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    # As written and normalized: NFKC decomposes nukta letters (ज़) the way
+    # the plain list is read, while casefolding would turn schließe into
+    # schliesse, which only the written form still matches.
+    return any(
+        r.search(t) for t in (text, normalize(text)) for r in (IMPERATIVE, IMPERATIVE_I18N, IMPERATIVE_I18N_PLAIN)
+    )
 
 
 def risk_level(text: str, levels: int = 5) -> float:

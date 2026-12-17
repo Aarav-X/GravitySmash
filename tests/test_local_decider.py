@@ -105,3 +105,56 @@ def test_one_answer_per_question_in_order():
     answers = decide(*qs, text="hello")
     assert [a.name for a in answers] == ["risk", "target", "step_done"]
     assert all(a.latency_ms >= 0 for a in answers)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "next tab",
+        "go back",
+        "zoom in",
+        "press enter",
+        "switch to chrome",
+        "siguiente pestaña",
+        "onglet suivant",
+        "wechsle zum nächsten Tab",
+        "próxima aba",
+        "прокрути вниз",
+        "следующая вкладка",
+        "apri il blocco note",
+        "مرر لأسفل",
+        "नीचे स्क्रॉल करो",
+        "अगला टैब",
+        "ज़ूम करो",
+        "notepad kholo",
+        "niche scroll karo",
+        "agla tab",
+        "wapas jao",
+        "向下滚动",
+        "次のタブ",
+        "다음 탭",
+        "schließe das Fenster",
+    ],
+)
+def test_navigation_requests_are_addressed_in_every_language(text):
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    assert decide(q, text=text)[0].probability == 0.85, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I will go back home tomorrow",
+        "the next page of the book",
+        "my role in the team",
+        "два года назад",
+        "está cerca de aquí",
+        "hablamos acerca de nada",
+        "kal main ghar gaya tha",
+        "मैं कल बाजार गया था",
+        "بعد الظهر",
+    ],
+)
+def test_talk_that_shares_words_with_navigation_is_not_addressed(text):
+    q = Question("addressed_to_agent", "predicate", "Is this for the agent?")
+    assert decide(q, text=text)[0].probability == 0.3, text

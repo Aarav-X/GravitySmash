@@ -446,3 +446,47 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+@pytest.mark.parametrize(
+    "platform, says, not_says",
+    [
+        ("windows", "ctrl+l, ctrl+s, alt+tab, win", "Spotlight"),
+        ("linux", "Only the element commands work", "Spotlight"),
+        ("macos", "Spotlight", "are refused"),
+    ],
+)
+def test_background_hint_matches_what_the_client_refuses(monkeypatch, platform, says, not_says):
+    # Windows and Linux background clients refuse shortcuts the prompt
+    # otherwise suggests; the model is told so on every turn.
+    as_brain_host(monkeypatch, platform)
+    seen = []
+    planner(monkeypatch, [['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform=platform) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="open Safari and search for kites")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    _, context = seen[0]
+    assert "Mode: background." in context
+    assert says in context and not_says not in context
+
+
+def test_no_background_hint_outside_background_mode(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['done "ok"']], seen)
+
+    async def run():
+        async with client("dry-run", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="open Safari and search for kites")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert "Mode: background." not in seen[0][1]

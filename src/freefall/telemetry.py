@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+from .redact import redact
 
 
 class Telemetry:
@@ -39,7 +40,9 @@ class Telemetry:
         if not self._fh:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
-        self._fh.write(json.dumps(rec, default=str) + "\n")
+        # The run log outlives the session and gets shared in bug reports:
+        # no record keeps a key, whatever field it came in.
+        self._fh.write(redact(json.dumps(rec, default=str)) + "\n")
         self._fh.flush()
 
     def close(self) -> None:
