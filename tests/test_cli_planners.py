@@ -6,7 +6,7 @@ from test_chatgpt_provider import FRAME, MSGS, codex, collect  # noqa: F401
 from freefall import config
 from freefall.cli import _key_vendor, doctor_fixes
 from freefall.config import Config
-from freefall.providers import ProviderError, get_provider, pi
+from freefall.providers import ProviderError, chatgpt, get_provider, pi
 from freefall.safety import egress
 
 
@@ -31,6 +31,10 @@ def test_trae_app_server(codex):  # noqa: F811
     cfg = Config(traecli_bin=codex.exe, codex_bin="/missing", data_dir=str(codex.home))
     provider = get_provider("traecli:vision/test", cfg)
     assert provider.name == "traecli:vision/test"
+    codex.mode("signed-out")
+    with pytest.raises(ProviderError, match="traecli login"):
+        collect(provider)
+    codex.mode("lines")
     assert collect(provider).startswith("press cmd+t\n")
     calls = {e["in"].get("method"): e["in"].get("params") for e in codex.entries() if "in" in e}
     assert calls["thread/start"]["model"] == "vision/test"
@@ -39,6 +43,11 @@ def test_trae_app_server(codex):  # noqa: F811
     codex.mode("shell")
     with pytest.raises(ProviderError, match="Trae started a commandExecution"):
         collect(provider)
+
+
+def test_trae_model_error_points_to_trae():
+    error = chatgpt.codex_error("Trae error", {"message": "model_not_found"}, "missing", "Trae")
+    assert "traecli models" in error and "ChatGPT" not in error
 
 
 @pytest.fixture
