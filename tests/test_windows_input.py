@@ -134,7 +134,7 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
 
     b, sent = backend
     b.post(OSEvent("unicode", text="a\U0001f600"))
-    inputs = sent[-1]
+    inputs = [i for call in sent for i in call]  # one call per character (see below)
     assert len(inputs) == 6
     assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]
     assert [i.ki.dwFlags for i in inputs] == [
@@ -191,3 +191,260 @@ def test_unicode_newlines_and_tabs_use_virtual_keys(monkeypatch):
     assert dispatched[7].ki.wVk == W.VK_NAMES["tab"] and dispatched[7].ki.dwFlags == W.KEYEVENTF_KEYUP
     assert dispatched[8].ki.wScan == ord("c") and dispatched[8].ki.dwFlags == W.KEYEVENTF_UNICODE
     assert [d.ki.wScan for d in dispatched[10:]] == [0xD83D, 0xD83D, 0xDE00, 0xDE00]
+
+
+# ---- one character per SendInput call, paced (public #939, #1260) ------------
+#
+# Windows 11 Notepad dropped and repeated characters when a whole chunk went in
+# one SendInput call. Like clients/windows/src/keys.rs, the backend sends one
+# character per call and the executor spaces the characters.
+#
+# These tests use fake dispatchers (the executor tests a real, short pause). They
+# pin the call pattern, the pacing and the stop behaviour. They do NOT prove that Windows delivers the
+# text; that needs the native check (native_type_experiment.py, run by hand on Windows 11).
+
+
+def _recording_backend(monkeypatch):
+    """Backend whose _dispatch and time.sleep record the order of calls."""
+    from freefall.act import windows as W
+
+    log: list = []
+    b = W.WindowsBackend.__new__(W.WindowsBackend)
+    b._user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, mode: 0x1C if vk == W.VK_NAMES["return"] else 0x0F)
+    b._dispatch = lambda inputs: log.append(("send", list(inputs)))
+    monkeypatch.setattr(W, "time", SimpleNamespace(sleep=lambda s: log.append(("sleep", s))))
+    return b, log
+
+
+def test_backend_sends_one_character_per_call_with_a_pause_between_them(monkeypatch):
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    b, log = _recording_backend(monkeypatch)
+    b.post(OSEvent("unicode", text="hello from Freefall"))  # 19 characters: one TYPE_CHUNK, as in #1260
+
+    sends = [entry[1] for entry in log if entry[0] == "send"]
+    assert len(sends) == 19 and all(len(call) == 2 for call in sends)  # one down/up pair each
+    assert "".join(chr(call[0].ki.wScan) for call in sends) == "hello from Freefall"
+    assert [entry[0] for entry in log] == ["send", "sleep"] * 18 + ["send"]  # between characters, none after the last
+    assert all(entry[1] == W.TYPE_GAP_S for entry in log if entry[0] == "sleep")
+    assert W.WindowsBackend.type_gap_s == W.TYPE_GAP_S >= 0.015  # the measured pause in keys.rs TYPE_GAP_MS
+
+
+def test_backend_keeps_a_surrogate_pair_in_one_call_and_crlf_is_one_return(monkeypatch):
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    b, log = _recording_backend(monkeypatch)
+    b.post(OSEvent("unicode", text="\U0001f600\r\nb\tc"))
+
+    sends = [entry[1] for entry in log if entry[0] == "send"]
+    assert len(sends) == 5  # emoji, Return, b, Tab, c
+    assert [i.ki.wScan for i in sends[0]] == [0xD83D, 0xD83D, 0xDE00, 0xDE00]
+    assert [i.ki.wVk for i in sends[1]] == [W.VK_NAMES["return"]] * 2
+    assert [i.ki.wVk for i in sends[3]] == [W.VK_NAMES["tab"]] * 2
+
+
+def test_every_unicode_record_obeys_the_keybdinput_contract(monkeypatch):
+    """Microsoft: with KEYEVENTF_UNICODE wVk must be 0 and the flag combines only
+    with KEYEVENTF_KEYUP; each down is followed by its own up."""
+    from freefall.act import windows as W
+    from freefall.act.events import OSEvent
+
+    b, log = _recording_backend(monkeypatch)
+    b.post(OSEvent("unicode", text="ab"))
+    for call in (entry[1] for entry in log if entry[0] == "send"):
+        down, up = call
+        assert down.ki.wVk == up.ki.wVk == 0 and down.ki.wScan == up.ki.wScan
+        assert down.ki.dwFlags == W.KEYEVENTF_UNICODE
+        assert up.ki.dwFlags == W.KEYEVENTF_UNICODE | W.KEYEVENTF_KEYUP
+
+
+def test_press_win_and_enter_log_macos_codes_but_dispatch_windows_vks(monkeypatch):
+    """#1260 items 1-2: the log shows the shared macOS table (cmd=0x37,
+    return=0x24); the Windows backend never reads e.keycode, it maps e.key.
+    Passes with and without the typing fix: it documents the logging only."""
+    from freefall.act.events import HeldState, plan_events
+    from freefall.commands import parse_line
+
+    b, log = _recording_backend(monkeypatch)
+    for line, logged, vk in (("press win", "cmd=0x37", 0x5B), ("press enter", "return=0x24", 0x0D)):
+        events = plan_events(parse_line(line, width=80, height=60), None, HeldState())
+        assert logged in events[0].describe()  # cosmetic: the macOS code is what gets printed
+        log.clear()
+        for ev in events:
+            b.post(ev)
+        sent = [entry[1][0].ki.wVk for entry in log if entry[0] == "send"]
+        assert sent[0] == vk and 0x37 not in sent and 0x24 not in sent
+
+
+# ---- the executor paces and stays stoppable ----------------------------------
+
+
+def _paced_executor(**kw):
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.clock import SessionClock
+    from freefall.safety.killswitch import KillSwitch
+
+    class PacedDryRun(DryRunBackend):
+        type_gap_s = 0.004  # what WindowsBackend asks for, shortened for the test
+
+    backend = PacedDryRun()
+    ks = KillSwitch()
+    return backend, ks, Executor(backend, SessionClock(), ks, **kw)
+
+
+def test_executor_posts_paced_text_one_character_at_a_time_across_chunks():
+    import asyncio
+    import time
+
+    from freefall.commands import parse_line
+
+    backend, ks, ex = _paced_executor(live=True)
+    stamps: list[float] = []
+    post = backend.post
+    backend.post = lambda ev: (stamps.append(time.perf_counter()), post(ev))[1]
+    res = asyncio.run(ex.execute(parse_line('type "' + "x" * 45 + '"'), None))  # 20 + 20 + 5
+
+    assert res.error is None and res.injected
+    assert [e.text for e in backend.posted] == ["x"] * 45
+    assert [len(e.text) for e in res.events] == [20, 20, 5]  # the report still shows the planned chunks
+    # the pause holds at the chunk boundaries too (characters 20 and 40)
+    assert min(b - a for a, b in zip(stamps, stamps[1:])) >= backend.type_gap_s * 0.5
+
+
+LINE = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHI"  # 45 distinct characters: chunks of 20, 20, 5
+STOPS = {"kill switch": "stopped by kill switch", "takeover": "typing interrupted by user input"}
+
+
+def _type_line_and_interrupt(source, after):
+    """Type LINE live with shift held, and raise `source` from another thread
+    (the way the input hook does) right after `after` characters went out.
+    after=0 raises it before the first character. Returns (backend, executor, result)."""
+    import asyncio
+    import threading
+
+    from freefall.commands import parse_line
+
+    backend, ks, ex = _paced_executor(live=True)
+    takeovers = {"n": 0}
+    ex.user_event_count = lambda: takeovers["n"]
+    if source == "takeover" and after == 0:
+        # A takeover that is already counted when the first character is due. (One raised
+        # on the hook thread during that very first yield reaches the loop a callback later,
+        # so a takeover can let one more character out; the kill switch is a flag, with no lag.)
+        reads = iter([0])
+        ex.user_event_count = lambda: next(reads, 1)
+    post = backend.post
+
+    def raise_signal(loop):
+        if source == "kill switch":
+            work = threading.Thread(target=ks.trigger, args=("Esc pressed twice",))
+        else:  # reaches the loop the way brain.interrupt does
+            work = threading.Thread(target=loop.call_soon_threadsafe, args=(lambda: takeovers.update(n=1),))
+        work.start()
+        work.join()
+
+    def counting_post(ev):
+        post(ev)
+        if ev.kind == "unicode" and sum(len(e.text) for e in backend.posted if e.kind == "unicode") == after:
+            raise_signal(asyncio.get_running_loop())
+
+    backend.post = counting_post
+
+    async def go():
+        await ex.execute(parse_line("hold shift"), None)
+        if after == 0 and source == "kill switch":  # runs when the typing first yields, before any character
+            loop = asyncio.get_running_loop()
+            loop.call_soon(raise_signal, loop)
+        return await ex.execute(parse_line(f'type "{LINE}"'), None)
+
+    return backend, ex, asyncio.run(go())
+
+
+@pytest.mark.parametrize("source", list(STOPS))
+@pytest.mark.parametrize("after", [0, 1, 19, 20, 23, 44, 45])
+def test_an_interruption_at_any_point_reports_exactly_what_was_typed(source, after):
+    """Before the first character (0), early (1), either side of a chunk end
+    (19, 20, 23), just before the end (44) and right after the final character
+    (45): the CLI's report matches what went out, nothing more is typed, the line
+    is not `injected`, and held keys are let go."""
+    backend, ex, res = _type_line_and_interrupt(source, after)
+
+    typed = "".join(e.text for e in backend.posted if e.kind == "unicode")
+    assert typed == LINE[:after]  # at most the character already past the check goes out
+    assert [e.text for e in res.events] == [LINE[i : min(i + 20, after)] for i in range(0, after, 20)]
+    assert res.error == STOPS[source] and not res.injected
+    assert backend.posted[0].key == "shift" and backend.posted[-1].kind == "key_up" and backend.posted[-1].key == "shift"
+    assert not ex.held.keys  # release_all ran after the stop
+
+
+def test_a_stop_while_waiting_between_characters_is_seen_after_at_most_one_pause():
+    import asyncio
+    import time
+
+    from freefall.commands import parse_line
+
+    backend, ks, ex = _paced_executor(live=True)
+    backend.type_gap_s = 0.05
+
+    async def go():
+        asyncio.get_running_loop().call_later(0.02, ks.trigger, "stop")  # mid-pause after the first character
+        started = time.monotonic()
+        res = await ex.execute(parse_line('type "' + "z" * 45 + '"'), None)
+        return res, time.monotonic() - started
+
+    res, took = asyncio.run(go())
+    assert res.error == "stopped by kill switch" and len(backend.posted) == 1
+    assert took < 0.05 + 0.1  # one pause plus slack, not the 20 x 50 ms of the chunk
+
+
+def test_executor_with_the_real_backend_paces_once_not_twice(monkeypatch):
+    """The executor posts one character at a time, so WindowsBackend.post never
+    sees a second character and never sleeps. The only pause is the executor's."""
+    import asyncio
+    import time as real_time
+
+    from freefall.act.executor import Executor
+    from freefall.clock import SessionClock
+    from freefall.commands import parse_line
+    from freefall.safety.killswitch import KillSwitch
+
+    b, log = _recording_backend(monkeypatch)  # W.time.sleep is recorded; the executor's asyncio pause is not
+    b.type_gap_s = 0.004
+    stamps: list[float] = []
+    send = b._dispatch
+    b._dispatch = lambda inputs: (stamps.append(real_time.perf_counter()), send(inputs))[1]
+    res = asyncio.run(Executor(b, SessionClock(), KillSwitch(), live=True).execute(parse_line('type "hello from Freefall"'), None))
+
+    assert res.error is None and res.injected
+    assert [entry[0] for entry in log] == ["send"] * 19  # one call per character and no backend sleep at all
+    assert min(y - x for x, y in zip(stamps, stamps[1:])) >= b.type_gap_s * 0.5  # spaced by the executor
+
+
+def test_executor_normalises_crlf_and_keeps_an_emoji_whole():
+    import asyncio
+
+    from freefall.commands import Command
+
+    backend, ks, ex = _paced_executor(live=True)
+    asyncio.run(ex.execute(Command("type", {"text": "a\r\nb\U0001f600"}, "", 0), None))
+    assert [e.text for e in backend.posted] == ["a", "\n", "b", "\U0001f600"]  # CRLF is one Return; the emoji is one post
+
+
+def test_executor_only_paces_live_typing_for_backends_that_ask():
+    import asyncio
+
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.clock import SessionClock
+    from freefall.commands import parse_line
+
+    backend, ks, ex = _paced_executor(live=False)  # dry run: whole chunks, as before
+    asyncio.run(ex.execute(parse_line('type "' + "x" * 45 + '"'), None))
+    assert [len(e.text) for e in backend.posted] == [20, 20, 5]
+
+    plain = DryRunBackend()  # live, but the backend sets no type_gap_s (macOS): unchanged
+    asyncio.run(Executor(plain, SessionClock(), live=True).execute(parse_line('type "' + "x" * 45 + '"'), None))
+    assert [len(e.text) for e in plain.posted] == [20, 20, 5]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Callable
@@ -42,6 +43,8 @@ class Executor:
         # button went down: release_all lets go there.
         self.pointer: tuple[float, float] | None = None
         self.pressed_at: tuple[float, float] | None = None
+        # time.monotonic of the last character posted one at a time (_type_paced).
+        self._last_char_t: float | None = None
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)
@@ -93,6 +96,19 @@ class Executor:
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
+            gap = getattr(self.backend, "type_gap_s", 0.0) if self.live and ev.kind == "unicode" else 0.0
+            if gap:
+                # The backend needs a pause between characters (Windows: a burst
+                # of KEYEVENTF_UNICODE records corrupts text in Notepad). Post
+                # them one at a time from here, so a stop or a takeover lands
+                # within one pause instead of at the end of the chunk.
+                typed = await self._type_paced(res, index, ev, gap, count, before)
+                if typed:
+                    posted = index
+                if res.error:
+                    break
+                prev = ev
+                continue
             self.backend.post(ev)
             posted = index
             if self.live and ev.kind == "unicode":
@@ -122,6 +138,35 @@ class Executor:
         if self.live and res.error:
             # The CLI reports these events as posted. Omit the unsent tail.
             del res.events[posted:]
+
+    async def _type_paced(self, res: ExecResult, index: int, ev: OSEvent, gap: float, count, before: int) -> int:
+        """Post one unicode event a character at a time, at least `gap` seconds
+        after the previous character (also across chunks and lines). A character
+        is a code point, so a surrogate pair stays in one post. The kill switch
+        and the user-input count are checked before every character, after the
+        pause: the pause is an await, so a takeover queued from the input hook
+        thread runs before the check. Returns how many characters were posted;
+        on a stop it sets res.error and cuts res.events[index - 1] to the typed
+        part, so the CLI reports only what went out."""
+        text = (ev.text or "").replace("\r\n", "\n")
+        typed = 0
+        while True:
+            wait = 0.0
+            if self._last_char_t is not None:
+                wait = gap - (time.monotonic() - self._last_char_t)
+            await asyncio.sleep(max(wait, 0.0))
+            if self.killswitch.stopped:
+                res.error = "stopped by kill switch"
+            elif count is not None and count() != before:
+                res.error = "typing interrupted by user input"
+            if res.error or typed == len(text):
+                break
+            self.backend.post(OSEvent("unicode", text=text[typed], flags=ev.flags))
+            self._last_char_t = time.monotonic()
+            typed += 1
+        if res.error and typed < len(text) and typed:
+            res.events[index - 1] = OSEvent("unicode", text=text[:typed], flags=ev.flags)
+        return typed
 
     def release_all(self) -> list[OSEvent]:
         """Let go of every held key and button: Esc twice, a stop, a failed
