@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import time
@@ -136,7 +137,16 @@ class MSSBackend:
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
-        shot = self._capture().grab(region)
+        sct = self._capture()
+        try:
+            shot = sct.grab(region)
+        except Exception:
+            # A failed grab can leave the instance unusable (its DC or X
+            # connection gone after a display change): the next grab builds a
+            # fresh one, as when every grab had its own.
+            with contextlib.suppress(Exception):
+                self.close()
+            raise
         # ScreenShot.bgra copies the whole buffer. Pillow can read raw directly
         # and still give us an independent RGB image.
         pixels = getattr(shot, "raw", None)

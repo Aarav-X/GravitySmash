@@ -86,6 +86,36 @@ def test_mss_reuses_one_instance_per_thread_and_closes_it(monkeypatch):
     assert len(created) == 3, "a closed instance is not reused"
 
 
+def test_a_failed_grab_drops_the_instance_so_the_next_grab_starts_fresh(monkeypatch):
+    shot = ScreenShot.from_size(_raw(), 3, 2)
+    created = []
+    closed = []
+
+    class FakeMSS:
+        def __init__(self):
+            created.append(self)
+            self.broken = len(created) == 1
+
+        def grab(self, region):
+            if self.broken:
+                raise mss.exception.ScreenShotError("display gone")
+            return shot
+
+        def close(self):
+            closed.append(self)
+            raise RuntimeError("a broken instance can fail to close too")
+
+    monkeypatch.setattr(mss, "MSS", FakeMSS)
+    backend = MSSBackend()
+    display = DisplayGeometry(1, 0, 0, 3, 2, scale=1)
+
+    with pytest.raises(mss.exception.ScreenShotError, match="display gone"):
+        backend.grab(display, 3)
+    assert closed == [created[0]], "the broken instance is closed"
+    assert backend.grab(display, 3).size == (3, 2)
+    assert len(created) == 2, "the next grab builds a new instance"
+
+
 def test_capturer_closes_the_backend_on_the_capture_thread():
     from freefall.capture.capturer import Capturer
 
