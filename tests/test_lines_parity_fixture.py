@@ -218,9 +218,16 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
-def test_event_plans_and_mappings_are_the_same():
+def test_event_plans_and_mappings_are_the_same(monkeypatch):
     from freefall.act import events
     from freefall.act.mapping import Mapping
+
+    # The fixture records what this Python parser did on the machine that made
+    # it (macOS): `describe()` prints the Quartz key code there, but the
+    # Windows virtual-key code on a Windows runner, so the same case would
+    # differ on that host alone (public #1703). Pin the host the fixture was
+    # made on; the parser and the plan themselves are OS-neutral.
+    as_brain_host(monkeypatch, "macos")
 
     act = fixture()["act"]
     assert len(act["plans"]) >= 40
