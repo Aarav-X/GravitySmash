@@ -182,7 +182,7 @@ class GeminiTranscription:
         return not self._key
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if self.key_missing:
+        if not self._key:
             raise MissingSTTKey(self.name)
         audio_b64 = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
         payload = {
