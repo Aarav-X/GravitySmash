@@ -38,6 +38,17 @@ headless binaries refuse it).
 
 ## Linux client
 
+Run `python3 clients/linux/scripts/pipewire_e2e.py` on Linux to check live frame
+delivery without a desktop. It builds the Rust test offline, starts a private
+PipeWire server and connects a moving GStreamer test pattern to the client.
+It checks that each capture keeps a consistent frame and the next capture
+can see changes. It also checks that capture stops returning the old image
+when the source or server closes. It skips the portal picker and never opens a camera or
+desktop stream. Requires the PipeWire build dependencies, cached Cargo
+dependencies, `pipewire`, `pw-link`, `pw-dump`, and `gst-launch-1.0` with
+`videotestsrc` and `pipewiresink`.
+
+
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
 ```
