@@ -1008,3 +1008,39 @@ fn send_text_resumes_input_like_the_macos_client() {
     assert!(!c.stopped());
     assert_eq!(brain.expect("input.text.append")["text"], json!("next task"));
 }
+
+#[test]
+fn password_fields_are_blacked_out_of_the_frame_by_the_backend() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    *h.secure.borrow_mut() = vec![[40.0, 60.0, 200.0, 24.0]];
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    assert_eq!(*h.masks.borrow(), vec![vec![[40.0, 60.0, 200.0, 24.0]]]);
+    assert_eq!(*h.secure_targets.borrow(), vec![None]);
+}
+
+#[test]
+fn private_mode_passes_the_bound_target_to_secure_fields() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    *h.secure.borrow_mut() = vec![[120.0, 140.0, 160.0, 22.0]];
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    assert_eq!(*h.masks.borrow(), vec![vec![[120.0, 140.0, 160.0, 22.0]]]);
+    assert_eq!(*h.secure_targets.borrow(), vec![Some(APP)]);
+}
+
+#[test]
+fn no_frame_is_sent_while_the_focused_field_cannot_be_checked() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    while !brain.idle() {}
+    *h.secure_fail.borrow_mut() = Some("the focused element could not be checked".into());
+    assert!(!c.capture_once().unwrap());
+    assert!(!c.capture_once().unwrap());
+    assert!(brain.idle(), "nothing sent");
+    assert_eq!(*h.grabs.borrow(), 0, "nothing captured");
+    let held: Vec<_> = c.log.iter().filter(|l| l.starts_with("frame held: ")).collect();
+    assert_eq!(held.len(), 1, "said once, not every tick");
+    // It can be checked again: frames resume.
+    *h.secure_fail.borrow_mut() = None;
+    assert!(c.capture_once().unwrap());
+}

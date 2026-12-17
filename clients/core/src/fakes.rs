@@ -21,6 +21,8 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// `plan.mask` of every grab.
+    pub masks: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
 }
 
 impl FakeCapture {
@@ -36,6 +38,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            masks: Rc::default(),
         }
     }
 }
@@ -63,6 +66,7 @@ impl Capture for FakeCapture {
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
+        self.masks.borrow_mut().push(plan.mask.clone());
         // The fixture stands in for whatever the plan allows; Private-mode
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
@@ -80,6 +84,11 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// What `secure_fields` answers: these rects, or `secure_fail` as its error.
+    pub secure: Rc<RefCell<Vec<[f64; 4]>>>,
+    pub secure_fail: Rc<RefCell<Option<String>>>,
+    /// `target` argument passed to every `secure_fields` call.
+    pub secure_targets: Rc<RefCell<Vec<Option<TargetBinding>>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -95,6 +104,13 @@ impl Accessibility for FakeAccessibility {
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
         })
+    }
+    fn secure_fields(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        self.secure_targets.borrow_mut().push(target);
+        match self.secure_fail.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(self.secure.borrow().clone()),
+        }
     }
 }
 
@@ -177,6 +193,10 @@ impl ProcessProbe for FakeProbe {
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
+    pub masks: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    pub secure: Rc<RefCell<Vec<[f64; 4]>>>,
+    pub secure_fail: Rc<RefCell<Option<String>>>,
+    pub secure_targets: Rc<RefCell<Vec<Option<TargetBinding>>>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -205,6 +225,10 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        masks: capture.masks.clone(),
+        secure: ax.secure.clone(),
+        secure_fail: ax.secure_fail.clone(),
+        secure_targets: ax.secure_targets.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),

@@ -129,18 +129,22 @@ pub fn composite(region: [f64; 4], layers: &[Layer]) -> Bgra {
     out
 }
 
-/// Password fields are drawn black this far past their bounds, so a caret,
-/// a focus ring or a "show password" glyph at the edge stays hidden too.
+/// Password fields are blacked out this far past their bounds so a focus ring,
+/// caret, DPI rounding edge, or Windows "show password" icon stays hidden too.
 pub const SECRET_PAD: f64 = 4.0;
 
-/// Paint `secrets` (global pixels) black in `img`, whose top-left pixel is at
-/// global `origin`. Done before the frame is encoded, so a password field
-/// never leaves the PC (as the Mac app's SecureFieldMask).
-pub fn black_out(img: &mut Bgra, origin: [f64; 2], secrets: &[[f64; 4]]) {
-    for r in secrets {
+/// Black out `rects` (global pixels) in `img`, whose top-left pixel is the
+/// top-left of `region`: password fields, before the frame is encoded. Each
+/// valid rect grows by [`SECRET_PAD`] to whole pixels; empty, non-finite, or
+/// out-of-frame rects are ignored.
+pub fn mask(img: &mut Bgra, region: [f64; 4], rects: &[[f64; 4]]) {
+    for r in rects {
+        if !r.iter().all(|v| v.is_finite()) || r[2] <= 0.0 || r[3] <= 0.0 {
+            continue;
+        }
         let local = [
-            r[0] - origin[0] - SECRET_PAD,
-            r[1] - origin[1] - SECRET_PAD,
+            r[0] - region[0] - SECRET_PAD,
+            r[1] - region[1] - SECRET_PAD,
             r[2] + 2.0 * SECRET_PAD,
             r[3] + 2.0 * SECRET_PAD,
         ];
@@ -150,7 +154,7 @@ pub fn black_out(img: &mut Bgra, origin: [f64; 2], secrets: &[[f64; 4]]) {
         for row in y..y + h {
             let start = (row as usize * img.width as usize + x as usize) * 4;
             for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
-                px[..3].fill(0);
+                px.copy_from_slice(&[0, 0, 0, 255]);
             }
         }
     }
@@ -681,21 +685,28 @@ mod tests {
             height: 20,
             data: vec![255; 40 * 20 * 4],
         };
-        // A field at global (110, 105), 10x4; the image starts at (100, 100).
-        black_out(&mut img, [100.0, 100.0], &[[110.0, 105.0, 10.0, 4.0]]);
-        let px = |img: &Bgra, x: u32, y: u32| img.data[((y * 40 + x) * 4) as usize];
-        assert_eq!(px(&img, 10, 5), 0); // inside
-        assert_eq!(px(&img, 6, 1), 0); // inside the margin
-        assert_eq!(px(&img, 5, 1), 255); // outside it
-        assert_eq!(px(&img, 24, 13), 255);
-        assert_eq!(px(&img, 23, 12), 0);
-        // Off the image: nothing breaks, nothing changes.
-        black_out(
+        // A field at global (110, 105), 10x4; the region starts at (100, 100).
+        mask(&mut img, [100.0, 100.0, 40.0, 20.0], &[[110.0, 105.0, 10.0, 4.0]]);
+        let black = |img: &Bgra, x: u32, y: u32| {
+            let i = ((y * 40 + x) * 4) as usize;
+            img.data[i..i + 4] == [0, 0, 0, 255]
+        };
+        assert!(black(&img, 10, 5)); // inside
+        assert!(black(&img, 6, 1)); // inside the margin
+        assert!(!black(&img, 5, 1)); // outside it
+        assert!(!black(&img, 24, 13));
+        assert!(black(&img, 23, 12));
+        // Off the image, empty, and NaN rects: nothing breaks, nothing painted.
+        mask(
             &mut img,
-            [100.0, 100.0],
-            &[[500.0, 500.0, 10.0, 10.0], [f64::NAN, 0.0, 1.0, 1.0]],
+            [100.0, 100.0, 40.0, 20.0],
+            &[
+                [500.0, 500.0, 10.0, 10.0],
+                [130.0, 102.0, 0.0, 0.0],
+                [f64::NAN, 0.0, 1.0, 1.0],
+            ],
         );
-        assert_eq!(px(&img, 30, 2), 255);
+        assert!(!black(&img, 30, 2));
     }
 
     #[test]

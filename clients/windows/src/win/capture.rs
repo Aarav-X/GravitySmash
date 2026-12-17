@@ -47,12 +47,11 @@ use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, MONITORINFOF_PRIMARY};
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::core::{BOOL, Interface, w};
 
 use super::jpeg::Jpeg;
 use super::probe;
-use super::secure::SecureFields;
 use crate::frame::{self, Bgra, CaptureBackend, CaptureMode, Layer};
 use crate::winlist;
 
@@ -695,8 +694,6 @@ pub struct WinCapture {
     monitors: Vec<Monitor>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
-    /// Password fields, blacked out of every frame before it is encoded.
-    secure: SecureFields,
 }
 
 impl WinCapture {
@@ -763,7 +760,6 @@ impl WinCapture {
             jpeg: Jpeg::new()?,
             monitors,
             target,
-            secure: SecureFields::new().map_err(|e| format!("capture: cannot find password fields to hide: {e}"))?,
         })
     }
 
@@ -1002,16 +998,7 @@ impl Capture for WinCapture {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
             let mut img = self.grab_monitor(display, plan.region)?;
-            // The window in front: its password fields never leave the PC.
-            // SAFETY: plain query of the foreground window.
-            let front = unsafe { GetForegroundWindow() }.0 as isize;
-            let shown: Vec<(isize, [f64; 4])> = probe::windows()
-                .into_iter()
-                .filter(|(h, w)| *h == front && w.on_screen)
-                .map(|(h, w)| (h, w.rect))
-                .collect();
-            let secrets = self.secure.rects(&shown);
-            frame::black_out(&mut img, [plan.region[0], plan.region[1]], &secrets);
+            frame::mask(&mut img, plan.region, &plan.mask);
             return self.encode(img, None);
         };
         // Private mode: only the bound instance's own windows, each from its
@@ -1070,12 +1057,7 @@ impl Capture for WinCapture {
             })
             .collect();
         let mut img = frame::composite(plan.region, &layers);
-        let shown: Vec<(isize, [f64; 4])> = live
-            .iter()
-            .filter_map(|h| windows.iter().find(|(w, _)| w == h).map(|(w, info)| (*w, info.rect)))
-            .collect();
-        let secrets = self.secure.rects(&shown);
-        frame::black_out(&mut img, [plan.region[0], plan.region[1]], &secrets);
+        frame::mask(&mut img, plan.region, &plan.mask);
         self.encode(img, Some(target))
     }
 }

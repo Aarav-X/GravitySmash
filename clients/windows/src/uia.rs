@@ -312,10 +312,132 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     })
 }
 
+/// Why a frame is held (not sent): see `focused_secure`.
+pub const HOLD_UNKNOWN: &str = "the focused element may be a password field and could not be checked";
+pub const HOLD_NO_BOUNDS: &str = "the focused password field has no bounds";
+/// Password fields blacked out per scan, and how long a successful scan is reused.
+pub const SECURE_SCAN_LIMIT: usize = 32;
+pub const SECURE_SCAN_TTL_MS: u64 = 1000;
+
+/// What the backend read of the focused element. Never a value.
+#[derive(Debug, Clone, Default)]
+pub struct FocusedRead {
+    /// IsPassword; None when the read failed.
+    pub is_password: Option<bool>,
+    /// Its bounds in screen pixels; None when the read failed.
+    pub rect: Option<[f64; 4]>,
+}
+
+/// A rect that can be blacked out: finite, with an area.
+pub fn maskable(r: [f64; 4]) -> bool {
+    r.iter().all(|v| v.is_finite()) && r[2] > 0.0 && r[3] > 0.0
+}
+
+/// The focused element fails closed, as on macOS (SecureFieldMask): Ok(Some)
+/// is a password field to black out, Ok(None) is not a password field, and
+/// Err holds the frame. `read` is None when UI Automation gave no focused
+/// element at all.
+pub fn focused_secure(read: Option<&FocusedRead>) -> Result<Option<[f64; 4]>, &'static str> {
+    match read.ok_or(HOLD_UNKNOWN)?.is_password.ok_or(HOLD_UNKNOWN)? {
+        false => Ok(None),
+        true => read
+            .and_then(|r| r.rect)
+            .filter(|r| maskable(*r))
+            .map(Some)
+            .ok_or(HOLD_NO_BOUNDS),
+    }
+}
+
+/// Per-window result of scanning on-screen password fields.
+#[derive(Debug, Clone)]
+pub struct WindowSecureScan {
+    /// Window bounds in screen pixels, used to fail closed if `fields` is `Err`.
+    pub window_rect: Option<[f64; 4]>,
+    /// Maskable password field bounds found in this window, or `Err(())` if UIA failed.
+    pub fields: Result<Vec<[f64; 4]>, ()>,
+}
+
+/// Merge per-window UIA password-field scan results up to `SECURE_SCAN_LIMIT`.
+/// Returns `(rects, cacheable)`: an unreadable/timed-out window fails closed
+/// by blacking out its whole maskable rect for this frame (even if earlier
+/// windows already hit `SECURE_SCAN_LIMIT`) and marks the scan non-cacheable
+/// so the next frame retries UIA.
+pub fn collect_secure_rects(scans: &[WindowSecureScan]) -> (Vec<[f64; 4]>, bool) {
+    let mut rects = Vec::new();
+    let mut cacheable = true;
+    for scan in scans {
+        match &scan.fields {
+            Ok(found) => {
+                for &r in found {
+                    if rects.len() >= SECURE_SCAN_LIMIT {
+                        break;
+                    }
+                    if maskable(r) {
+                        rects.push(r);
+                    }
+                }
+            }
+            Err(()) => {
+                cacheable = false;
+                if let Some(wr) = scan.window_rect.filter(|r| maskable(*r)) {
+                    rects.push(wr);
+                }
+            }
+        }
+    }
+    (rects, cacheable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn the_focused_password_field_is_masked_or_the_frame_is_held() {
+        let read = |is_password, rect| FocusedRead { is_password, rect };
+        let r = [10.0, 20.0, 200.0, 24.0];
+        assert_eq!(focused_secure(Some(&read(Some(true), Some(r)))), Ok(Some(r)));
+        assert_eq!(focused_secure(Some(&read(Some(false), None))), Ok(None));
+        // No focused element, or it cannot say whether it is a password field.
+        assert_eq!(focused_secure(None), Err(HOLD_UNKNOWN));
+        assert_eq!(focused_secure(Some(&read(None, Some(r)))), Err(HOLD_UNKNOWN));
+        // A password field that cannot be placed.
+        for bad in [None, Some([0.0, 0.0, 0.0, 24.0]), Some([f64::NAN, 0.0, 5.0, 5.0])] {
+            assert_eq!(focused_secure(Some(&read(Some(true), bad))), Err(HOLD_NO_BOUNDS));
+        }
+    }
+
+    #[test]
+    fn collect_secure_rects_caps_fields_and_fails_closed_on_unreadable_windows() {
+        let ok_field = [10.0, 20.0, 120.0, 24.0];
+        let invalid_field = [0.0, 0.0, 0.0, 10.0];
+        let win_rect = [100.0, 100.0, 800.0, 600.0];
+        let scan = |window_rect, fields| WindowSecureScan { window_rect, fields };
+
+        // Normal scan filters non-maskable rects and is cacheable.
+        let (rects, cacheable) = collect_secure_rects(&[scan(Some(win_rect), Ok(vec![ok_field, invalid_field]))]);
+        assert_eq!(rects, vec![ok_field]);
+        assert!(cacheable);
+
+        // Unreadable window fails closed with its whole rect and disables caching,
+        // even after earlier windows already reached SECURE_SCAN_LIMIT.
+        let many: Vec<[f64; 4]> = (0..SECURE_SCAN_LIMIT + 5)
+            .map(|i| [i as f64, 0.0, 10.0, 10.0])
+            .collect();
+        let (rects, cacheable) = collect_secure_rects(&[
+            scan(Some([0.0, 0.0, 50.0, 50.0]), Ok(many)),
+            scan(Some(win_rect), Err(())),
+        ]);
+        assert_eq!(rects.len(), SECURE_SCAN_LIMIT + 1);
+        assert_eq!(rects.last().copied(), Some(win_rect));
+        assert!(!cacheable);
+
+        // Unreadable window without a usable rect still marks non-cacheable.
+        let (rects, cacheable) = collect_secure_rects(&[scan(None, Err(()))]);
+        assert!(rects.is_empty());
+        assert!(!cacheable);
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

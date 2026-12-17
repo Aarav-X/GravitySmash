@@ -13,20 +13,26 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
+use std::time::{Duration, Instant};
+
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
+    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
     UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
-use windows::core::BSTR;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -58,6 +64,9 @@ fn native_multiline(hwnd: isize) -> bool {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+/// UIA timeout so an unresponsive app fails closed promptly instead of
+/// stalling the capture loop for Windows' default 20 s timeout.
+const UIA_TIMEOUT_MS: u32 = 800;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -68,11 +77,15 @@ pub struct WinAx {
     background: bool,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    secure_cache: IUIAutomationCacheRequest,
+    secure_cond: IUIAutomationCondition,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
     /// DPI of the window being read (for `uia::looks_multiline`).
     dpi: u32,
+    /// Last successful password-field scan: when, of which root handles, their rects.
+    secure_scan: Option<(Instant, Vec<isize>, Vec<[f64; 4]>)>,
 }
 
 impl WinAx {
@@ -81,6 +94,10 @@ impl WinAx {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+                let _ = uia2.SetTransactionTimeout(UIA_TIMEOUT_MS);
+                let _ = uia2.SetConnectionTimeout(UIA_TIMEOUT_MS);
+            }
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -89,13 +106,29 @@ impl WinAx {
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
                 .map_err(err("tree filter"))?;
+            let secure_cache = uia.CreateCacheRequest().map_err(err("secure cache request"))?;
+            secure_cache
+                .AddProperty(UIA_BoundingRectanglePropertyId)
+                .map_err(err("secure cache property"))?;
+            let is_password = uia
+                .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
+                .map_err(err("password condition"))?;
+            let on_screen = uia
+                .CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))
+                .map_err(err("on-screen condition"))?;
+            let secure_cond = uia
+                .CreateAndCondition(&is_password, &on_screen)
+                .map_err(err("secure condition"))?;
             Ok(WinAx {
                 background,
                 uia,
                 cache,
+                secure_cache,
+                secure_cond,
                 store: Vec::new(),
                 last: Vec::new(),
                 dpi: 96,
+                secure_scan: None,
             })
         }
     }
@@ -232,6 +265,10 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
+    fn secure_fields(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        self.secure(target)
+    }
+
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
@@ -285,5 +322,112 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+fn rect_to_array(r: RECT) -> [f64; 4] {
+    [
+        r.left as f64,
+        r.top as f64,
+        (r.right - r.left) as f64,
+        (r.bottom - r.top) as f64,
+    ]
+}
+
+fn screen_rect(e: &IUIAutomationElement) -> Option<[f64; 4]> {
+    // SAFETY: live read of an element's bounds only (never a value).
+    unsafe { e.CurrentBoundingRectangle() }.ok().map(rect_to_array)
+}
+
+impl WinAx {
+    /// On-screen password field bounds under one root window handle in a single
+    /// cached UIA round-trip. Any UIA error returns `Err(())` so the caller can
+    /// fail closed for that window.
+    fn read_window_secure(&self, root: isize) -> Result<Vec<[f64; 4]>, ()> {
+        // SAFETY: UIA queries on this thread's client; only IsPassword,
+        // IsOffscreen, and BoundingRectangle are read.
+        unsafe {
+            let element = self.uia.ElementFromHandle(probe::hwnd(root)).map_err(|_| ())?;
+            let found = element
+                .FindAllBuildCache(TreeScope_Subtree, &self.secure_cond, &self.secure_cache)
+                .map_err(|_| ())?;
+            let n = found.Length().map_err(|_| ())?.max(0) as usize;
+            let mut out = Vec::with_capacity(n.min(uia::SECURE_SCAN_LIMIT));
+            for i in 0..n {
+                if out.len() >= uia::SECURE_SCAN_LIMIT {
+                    break;
+                }
+                let r = found
+                    .GetElement(i as i32)
+                    .and_then(|e| e.CachedBoundingRectangle())
+                    .map(rect_to_array)
+                    .map_err(|_| ())?;
+                if uia::maskable(r) {
+                    out.push(r);
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    /// Password fields under `targets` (`(root_hwnd, fallback_window_rect)`):
+    /// bounds only, at most `SECURE_SCAN_LIMIT`, reused for `SECURE_SCAN_TTL_MS`
+    /// when every window scanned cleanly. An unreadable or timed-out window
+    /// blacks out its whole rect for this frame and skips caching.
+    fn scan_secure(&mut self, targets: Vec<(isize, Option<[f64; 4]>)>) -> Vec<[f64; 4]> {
+        let roots: Vec<isize> = targets.iter().map(|(root, _)| *root).collect();
+        if let Some((at, of, rects)) = &self.secure_scan
+            && *of == roots
+            && at.elapsed() < Duration::from_millis(uia::SECURE_SCAN_TTL_MS)
+        {
+            return rects.clone();
+        }
+        let scans: Vec<uia::WindowSecureScan> = targets
+            .into_iter()
+            .map(|(root, window_rect)| uia::WindowSecureScan {
+                window_rect,
+                fields: self.read_window_secure(root),
+            })
+            .collect();
+        let (rects, cacheable) = uia::collect_secure_rects(&scans);
+        self.secure_scan = cacheable.then(|| (Instant::now(), roots, rects.clone()));
+        rects
+    }
+
+    /// See `Accessibility::secure_fields`.
+    fn secure(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        // The focused element, whatever process it is in: fails closed.
+        // SAFETY: live reads of IsPassword and the bounds, never a value.
+        let focused = unsafe { self.uia.GetFocusedElement() }.ok().map(|e| uia::FocusedRead {
+            is_password: unsafe { e.CurrentIsPassword() }.ok().map(|b| b.as_bool()),
+            rect: screen_rect(&e),
+        });
+        let mut rects: Vec<[f64; 4]> = uia::focused_secure(focused.as_ref())?.into_iter().collect();
+        // Other password fields: of the target's windows in Private mode, or
+        // of the window in front on the full screen (resolving Store apps to
+        // their CoreWindow in both modes).
+        let targets: Vec<(isize, Option<[f64; 4]>)> = match target {
+            Some(t) => winlist::paint_order(&probe::windows(), t)
+                .into_iter()
+                .filter_map(|(hwnd, rect)| {
+                    let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+                    (pid == t.pid && probe::start_time(pid) == Some(t.start_time)).then_some((root, Some(rect)))
+                })
+                .collect(),
+            None => {
+                // SAFETY: plain window queries; null handle means no window in front.
+                let front = unsafe { GetForegroundWindow() };
+                if front.0.is_null() {
+                    Vec::new()
+                } else {
+                    let (_, root) = probe::owner_of(front);
+                    let mut r = RECT::default();
+                    let window_rect = unsafe { GetWindowRect(front, &mut r) }.ok().map(|()| rect_to_array(r));
+                    vec![(root, window_rect)]
+                }
+            }
+        };
+        rects.extend(self.scan_secure(targets));
+        Ok(rects)
     }
 }
