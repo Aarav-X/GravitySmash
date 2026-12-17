@@ -76,8 +76,9 @@ pub fn consent_allows(capability: &str) -> bool {
             .ok()
             .ok()?;
         }
-        let n = (len as usize / 2).saturating_sub(1).min(buf.len());
-        Some(String::from_utf16_lossy(&buf[..n]))
+        let n = (len as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..n]);
+        Some(text.trim_end_matches('\0').to_string())
     };
     let denied = |v: Option<String>| v.is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
     !(denied(read(HKEY_LOCAL_MACHINE, &base))

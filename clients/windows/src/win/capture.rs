@@ -60,10 +60,15 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
 }
 
+type StagingKey = (u32, u32, i32, u32, u32, u32, u32);
+
 struct D3d {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     winrt: Option<IDirect3DDevice>,
+    /// Reusable CPU-readable staging texture, avoiding a fresh 8–33 MB GPU
+    /// allocation on every captured frame while resolution/format stays steady.
+    staging: Option<(StagingKey, ID3D11Texture2D)>,
 }
 
 impl D3d {
@@ -131,7 +136,12 @@ impl D3d {
         } else {
             None
         };
-        Ok(D3d { device, context, winrt })
+        Ok(D3d {
+            device,
+            context,
+            winrt,
+            staging: None,
+        })
     }
 
     fn new() -> Result<D3d, String> {
@@ -144,25 +154,43 @@ impl D3d {
             .ok_or_else(|| "capture: missing WinRT device".into())
     }
 
-    fn read(&self, texture: &ID3D11Texture2D, size: SizeInt32) -> Result<Bgra, String> {
+    fn read(&mut self, texture: &ID3D11Texture2D, size: SizeInt32) -> Result<Bgra, String> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: valid out pointer; the staging texture is created, copied,
-        // mapped and unmapped on this thread, and read only while mapped.
+        // SAFETY: valid out pointer; the staging texture is reused when its
+        // geometry/format matches, copied, mapped and unmapped on this thread,
+        // and read only while mapped.
         unsafe {
             texture.GetDesc(&mut desc);
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            desc.MiscFlags = 0;
-            let mut staging: Option<ID3D11Texture2D> = None;
-            self.device
-                .CreateTexture2D(&desc, None, Some(&mut staging))
-                .map_err(err("staging texture"))?;
-            let staging = staging.ok_or("capture: no staging texture")?;
-            self.context.CopyResource(&staging, texture);
+            if desc.Width == 0 || desc.Height == 0 {
+                return Err("capture: empty texture".into());
+            }
+            let key: StagingKey = (
+                desc.Width,
+                desc.Height,
+                desc.Format.0,
+                desc.MipLevels,
+                desc.ArraySize,
+                desc.SampleDesc.Count,
+                desc.SampleDesc.Quality,
+            );
+            let need_new = self.staging.as_ref().is_none_or(|(k, _)| *k != key);
+            if need_new {
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                desc.MiscFlags = 0;
+                let mut created: Option<ID3D11Texture2D> = None;
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut created))
+                    .map_err(err("staging texture"))?;
+                let created = created.ok_or("capture: no staging texture")?;
+                self.staging = Some((key, created));
+            }
+            let staging = &self.staging.as_ref().unwrap().1;
+            self.context.CopyResource(staging, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(err("map"))?;
             let w = (size.Width.max(1) as u32).min(desc.Width);
             let h = (size.Height.max(1) as u32).min(desc.Height);
@@ -182,7 +210,7 @@ impl D3d {
                     Bgra::from_rows(w, h, pitch, bytes)
                 }
             };
-            self.context.Unmap(&staging, 0);
+            self.context.Unmap(staging, 0);
             img
         }
     }
@@ -215,7 +243,7 @@ impl Stream {
     /// The newest frame: drain what Windows queued, keep the last, read it
     /// back. Waits for the first frame; later, an unchanged screen reuses the
     /// previous one.
-    fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
+    fn latest(&mut self, d3d: &mut D3d) -> Result<&Bgra, String> {
         let deadline = Instant::now()
             + if self.last.is_none() {
                 FIRST_FRAME_WAIT
@@ -375,13 +403,17 @@ impl DuplStream {
         Err("capture: DXGI could not find an output matching the selected monitor".into())
     }
 
-    fn latest(&mut self) -> Result<&Bgra, DuplError> {
-        let deadline = Instant::now()
+    fn latest(&mut self, expected_size: [u32; 2]) -> Result<&Bgra, DuplError> {
+        let now = Instant::now();
+        let deadline = now
             + if self.last.is_none() {
                 FIRST_FRAME_WAIT
             } else {
                 Duration::ZERO
             };
+        // Give DWM briefly (500 ms) on the first frame to deliver a real
+        // present instead of a pointer-only packet, without stalling a static screen.
+        let first_present_wait = now + Duration::from_millis(500);
         loop {
             let timeout_ms = if self.last.is_none() { 100 } else { 0 };
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -397,6 +429,16 @@ impl DuplStream {
                         }
                     }
                     let _guard = ReleaseGuard(&self.dupl);
+                    let no_desktop_update = info.LastPresentTime == 0 && info.AccumulatedFrames == 0;
+                    if no_desktop_update {
+                        if self.last.is_some() {
+                            // Pointer-only update: keep the previous desktop image without GPU readback.
+                            break;
+                        }
+                        if Instant::now() < first_present_wait {
+                            continue;
+                        }
+                    }
                     let resource =
                         resource.ok_or_else(|| DuplError::Fatal("capture: DXGI returned no resource".into()))?;
                     let texture: ID3D11Texture2D =
@@ -414,15 +456,9 @@ impl DuplStream {
                             },
                         )
                         .map_err(DuplError::Fatal)?;
-                    let upright = frame::unrotate_bgra(&raw, self.rotation_cw_deg);
-                    // On first acquisition before any present, retry briefly if the
-                    // frame is completely empty so we do not return an initial black frame.
-                    let looks_empty =
-                        self.last.is_none() && info.LastPresentTime == 0 && upright.data.iter().all(|&b| b == 0);
-                    if !looks_empty || Instant::now() >= deadline {
-                        self.last = Some(upright);
-                        break;
-                    }
+                    let upright = frame::orient_dxgi_frame(&raw, self.rotation_cw_deg, expected_size);
+                    self.last = Some(upright);
+                    break;
                 }
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     if self.last.is_some() || Instant::now() >= deadline {
@@ -528,6 +564,8 @@ fn gdi_capture(rect: [i32; 4]) -> Result<Bgra, String> {
         )
     }
     .map_err(err("GDI BitBlt"))?;
+    // Per Win32 GetDIBits contract, `bmp` must not be selected into a DC during GetDIBits.
+    drop(_selected);
 
     let mut bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -543,7 +581,7 @@ fn gdi_capture(rect: [i32; 4]) -> Result<Bgra, String> {
         ..Default::default()
     };
     let mut data = vec![0u8; byte_len];
-    // SAFETY: `data` holds exactly `w * h * 4` bytes matching `bmi`.
+    // SAFETY: `data` holds exactly `w * h * 4` bytes matching `bmi`, and `bmp` is deselected.
     let rows = unsafe {
         GetDIBits(
             mem.0,
@@ -555,8 +593,8 @@ fn gdi_capture(rect: [i32; 4]) -> Result<Bgra, String> {
             DIB_RGB_COLORS,
         )
     };
-    if rows == 0 {
-        return Err("capture: GDI GetDIBits failed".into());
+    if rows <= 0 || rows as u32 != h {
+        return Err(format!("capture: GDI GetDIBits copied {rows} of {h} rows"));
     }
     Ok(Bgra {
         width: w,
@@ -570,6 +608,9 @@ enum Grabber {
         d3d: D3d,
         /// Open streams: monitors keyed by -(display id), windows by HWND.
         streams: HashMap<isize, Stream>,
+        /// True only for full-screen `--capture=fallback`: allows transitioning
+        /// to DXGI -> GDI if WGC fails at runtime despite `IsSupported() == true`.
+        allow_fallback: bool,
     },
     Dxgi {
         /// Open duplication streams keyed by -(display id).
@@ -602,17 +643,37 @@ impl WinCapture {
             .ok()
             .map(|_| session);
         let consent_allowed = super::consent_allows("graphicsCaptureProgrammatic");
-        let supported =
-            GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0));
-        let backend = frame::select_capture_backend(mode, session, consent_allowed, supported, target.is_some())?;
+        let private = target.is_some();
+        // Skip touching WinRT entirely when the user explicitly requests full-screen DXGI or GDI.
+        let supported = if !private && matches!(mode, CaptureMode::Dxgi | CaptureMode::Gdi) {
+            Ok(false)
+        } else {
+            GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0))
+        };
+        let backend = frame::select_capture_backend(mode, session, consent_allowed, supported, private)?;
         let monitors = monitors();
         if monitors.is_empty() {
             return Err("capture: no monitor".into());
         }
+        let allow_fallback = mode == CaptureMode::Fallback && !private;
         let grabber = match backend {
-            CaptureBackend::Wgc => Grabber::Wgc {
-                d3d: D3d::new()?,
-                streams: HashMap::new(),
+            CaptureBackend::Wgc => match D3d::new() {
+                Ok(d3d) => Grabber::Wgc {
+                    d3d,
+                    streams: HashMap::new(),
+                    allow_fallback,
+                },
+                Err(why) if allow_fallback => {
+                    eprintln!(
+                        "capture: WGC D3D11 init failed ({why}); switching to DXGI Desktop Duplication fallback \
+                         (full screen only; no Windows yellow border)"
+                    );
+                    Grabber::Dxgi {
+                        streams: HashMap::new(),
+                        allow_gdi_fallback: true,
+                    }
+                }
+                Err(why) => return Err(why),
             },
             CaptureBackend::Dxgi => {
                 let allow_gdi_fallback = mode == CaptureMode::Fallback;
@@ -679,84 +740,123 @@ impl WinCapture {
             .ok_or("capture: unknown display")?;
         let key = -(display as isize);
         let origin = [m.rect[0] as f64, m.rect[1] as f64];
-        let switch_to_gdi = match &mut self.grabber {
-            Grabber::Wgc { d3d, streams } => {
-                if let Entry::Vacant(e) = streams.entry(key) {
-                    // SAFETY: a monitor handle from EnumDisplayMonitors.
-                    let item: GraphicsCaptureItem =
-                        unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
-                    e.insert(Stream::open(d3d, item)?);
-                }
-                if let Err(e) = streams.get_mut(&key).unwrap().latest(d3d) {
-                    streams.remove(&key);
-                    return Err(e);
-                }
-                let img = streams
-                    .get(&key)
-                    .and_then(|s| s.last.as_ref())
-                    .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
-                return frame::crop(img, origin, region);
+        let expected_size = [
+            (m.rect[2] - m.rect[0]).max(0) as u32,
+            (m.rect[3] - m.rect[1]).max(0) as u32,
+        ];
+        loop {
+            enum Transition {
+                ToDxgi(String),
+                ToGdi(String),
             }
-            Grabber::Dxgi {
-                streams,
-                allow_gdi_fallback,
-            } => {
-                let can_gdi = *allow_gdi_fallback;
-                let mut open_err: Option<String> = None;
-                for attempt in 0..2 {
-                    if let Entry::Vacant(entry) = streams.entry(key) {
-                        match DuplStream::open(m.handle) {
-                            Ok(s) => {
-                                entry.insert(s);
+            let transition = match &mut self.grabber {
+                Grabber::Wgc {
+                    d3d,
+                    streams,
+                    allow_fallback,
+                } => {
+                    let can_fallback = *allow_fallback;
+                    let wgc_res: Result<(), String> = (|| {
+                        if let Entry::Vacant(e) = streams.entry(key) {
+                            // SAFETY: a monitor handle from EnumDisplayMonitors.
+                            let item: GraphicsCaptureItem =
+                                unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
+                            e.insert(Stream::open(d3d, item)?);
+                        }
+                        if let Err(e) = streams.get_mut(&key).unwrap().latest(d3d) {
+                            streams.remove(&key);
+                            return Err(e);
+                        }
+                        Ok(())
+                    })();
+                    match wgc_res {
+                        Ok(()) => {
+                            let img = streams
+                                .get(&key)
+                                .and_then(|s| s.last.as_ref())
+                                .ok_or_else(|| "capture: Windows.Graphics.Capture sent no frame".to_string())?;
+                            return frame::crop(img, origin, region);
+                        }
+                        Err(why) if can_fallback => Transition::ToDxgi(why),
+                        Err(why) => return Err(why),
+                    }
+                }
+                Grabber::Dxgi {
+                    streams,
+                    allow_gdi_fallback,
+                } => {
+                    let can_gdi = *allow_gdi_fallback;
+                    let mut open_err: Option<String> = None;
+                    for attempt in 0..2 {
+                        if let Entry::Vacant(entry) = streams.entry(key) {
+                            match DuplStream::open(m.handle) {
+                                Ok(s) => {
+                                    entry.insert(s);
+                                }
+                                Err(e) => {
+                                    open_err = Some(e);
+                                    break;
+                                }
                             }
-                            Err(e) => {
+                        }
+                        match streams.get_mut(&key).unwrap().latest(expected_size) {
+                            Ok(_) => {
+                                let img = streams
+                                    .get(&key)
+                                    .and_then(|s| s.last.as_ref())
+                                    .ok_or_else(|| "capture: DXGI Desktop Duplication sent no frame".to_string())?;
+                                return frame::crop(img, origin, region);
+                            }
+                            Err(DuplError::AccessLost) if attempt == 0 => {
+                                streams.remove(&key);
+                                continue;
+                            }
+                            Err(DuplError::AccessLost) => {
+                                streams.remove(&key);
+                                open_err = Some("capture: DXGI access lost".into());
+                                break;
+                            }
+                            Err(DuplError::Fatal(e)) => {
+                                streams.remove(&key);
                                 open_err = Some(e);
                                 break;
                             }
                         }
                     }
-                    match streams.get_mut(&key).unwrap().latest() {
-                        Ok(_) => {
-                            let img = streams
-                                .get(&key)
-                                .and_then(|s| s.last.as_ref())
-                                .ok_or_else(|| "capture: DXGI Desktop Duplication sent no frame".to_string())?;
-                            return frame::crop(img, origin, region);
-                        }
-                        Err(DuplError::AccessLost) if attempt == 0 => {
-                            streams.remove(&key);
-                            continue;
-                        }
-                        Err(DuplError::AccessLost) => {
-                            streams.remove(&key);
-                            open_err = Some("capture: DXGI access lost".into());
-                            break;
-                        }
-                        Err(DuplError::Fatal(e)) => {
-                            streams.remove(&key);
-                            open_err = Some(e);
-                            break;
-                        }
+                    let why = open_err.unwrap_or_else(|| "capture: DXGI Desktop Duplication failed".into());
+                    if !can_gdi {
+                        return Err(why);
                     }
+                    Transition::ToGdi(why)
                 }
-                let why = open_err.unwrap_or_else(|| "capture: DXGI Desktop Duplication failed".into());
-                if !can_gdi {
-                    return Err(why);
+                Grabber::Gdi => {
+                    let img = gdi_capture(m.rect)?;
+                    return frame::crop(&img, origin, region);
                 }
-                Some(why)
+            };
+            match transition {
+                Transition::ToDxgi(why) => {
+                    eprintln!(
+                        "capture: WGC runtime failure ({why}); switching to DXGI Desktop Duplication fallback \
+                         (full screen only; no Windows yellow border)"
+                    );
+                    self.grabber = Grabber::Dxgi {
+                        streams: HashMap::new(),
+                        allow_gdi_fallback: true,
+                    };
+                }
+                Transition::ToGdi(why) => {
+                    eprintln!(
+                        "capture: DXGI fallback failed ({why}); switching to GDI BitBlt (no Windows yellow border)"
+                    );
+                    self.grabber = Grabber::Gdi;
+                }
             }
-            Grabber::Gdi => None,
-        };
-        if let Some(why) = switch_to_gdi {
-            eprintln!("capture: DXGI fallback failed ({why}); switching to GDI BitBlt (no Windows yellow border)");
-            self.grabber = Grabber::Gdi;
         }
-        let img = gdi_capture(m.rect)?;
-        frame::crop(&img, origin, region)
     }
 
     fn window_image(&mut self, hwnd: isize) -> Result<&Bgra, String> {
-        let Grabber::Wgc { d3d, streams } = &mut self.grabber else {
+        let Grabber::Wgc { d3d, streams, .. } = &mut self.grabber else {
             return Err("capture: Private mode requires Windows.Graphics.Capture".into());
         };
         if let Entry::Vacant(e) = streams.entry(hwnd) {

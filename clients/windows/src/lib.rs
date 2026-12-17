@@ -42,34 +42,38 @@ pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 /// `--capture VALUE`, falling back to `FREEFALL_CAPTURE`), then pass the rest
 /// to the shared runner parser.
 pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<(Args, CaptureMode), String> {
-    let mut mode = match env_capture {
-        Some(raw) if !raw.trim().is_empty() => CaptureMode::parse(raw)
-            .ok_or_else(|| format!("invalid FREEFALL_CAPTURE value '{raw}' (expected wgc, fallback, dxgi, or gdi)"))?,
-        _ => CaptureMode::Wgc,
-    };
+    let mut cli_mode: Option<CaptureMode> = None;
     let mut forwarded = Vec::with_capacity(args.len());
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         if let Some(val) = arg.strip_prefix("--capture=") {
-            mode = CaptureMode::parse(val)
-                .ok_or_else(|| format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)"))?;
+            cli_mode =
+                Some(CaptureMode::parse(val).ok_or_else(|| {
+                    format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)")
+                })?);
         } else if arg == "--capture" {
             let val = it
                 .next()
                 .ok_or_else(|| "--capture needs a value (wgc, fallback, dxgi, or gdi)".to_string())?;
-            mode = CaptureMode::parse(val)
-                .ok_or_else(|| format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)"))?;
+            cli_mode =
+                Some(CaptureMode::parse(val).ok_or_else(|| {
+                    format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)")
+                })?);
         } else {
             forwarded.push(arg.clone());
         }
     }
-    let parsed = runner::parse_args(&forwarded).map_err(|e| {
-        if e == runner::USAGE {
-            format!("{e} [--capture wgc|fallback|dxgi|gdi]")
-        } else {
-            e
-        }
-    })?;
+    let mode = match cli_mode {
+        Some(m) => m,
+        None => match env_capture {
+            Some(raw) if !raw.trim().is_empty() => CaptureMode::parse(raw).ok_or_else(|| {
+                format!("invalid FREEFALL_CAPTURE value '{raw}' (expected wgc, fallback, dxgi, or gdi)")
+            })?,
+            _ => CaptureMode::Wgc,
+        },
+    };
+    let usage = format!("{} [--capture wgc|fallback|dxgi|gdi]", runner::USAGE);
+    let parsed = runner::parse_args(&forwarded).map_err(|e| e.replace(runner::USAGE, &usage))?;
     Ok((parsed, mode))
 }
 
@@ -181,8 +185,22 @@ mod tests {
         assert_eq!(m, CaptureMode::Gdi);
         let (_, m) = parse_windows_args(&["--capture".into(), "dxgi".into(), "--fake".into()], None).unwrap();
         assert_eq!(m, CaptureMode::Dxgi);
+        // Explicit CLI flag overrides an invalid FREEFALL_CAPTURE env var.
+        let (_, m) = parse_windows_args(&["--capture=wgc".into(), "--fake".into()], Some("bogus")).unwrap();
+        assert_eq!(m, CaptureMode::Wgc);
         assert!(parse_windows_args(&["--capture=bogus".into()], None).is_err());
+        assert!(parse_windows_args(&["--capture".into()], None).is_err());
         assert!(parse_windows_args(&[], Some("bogus")).is_err());
+        assert!(
+            parse_windows_args(&["--help".into()], None)
+                .unwrap_err()
+                .contains("--capture")
+        );
+        assert!(
+            parse_windows_args(&["--nope".into()], None)
+                .unwrap_err()
+                .contains("--capture")
+        );
     }
 
     #[test]

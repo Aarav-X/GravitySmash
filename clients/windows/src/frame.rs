@@ -347,13 +347,16 @@ pub fn select_capture_backend(
 /// degrees clockwise). Pure BGRA helper tested on any OS.
 pub fn unrotate_bgra(src: &Bgra, rotation_cw_deg: u16) -> Bgra {
     let (sw, sh) = (src.width as usize, src.height as usize);
-    if sw == 0 || sh == 0 || src.data.len() < sw * sh * 4 {
+    let Some(byte_len) = sw.checked_mul(sh).and_then(|px| px.checked_mul(4)) else {
+        return src.clone();
+    };
+    if sw == 0 || sh == 0 || src.data.len() < byte_len {
         return src.clone();
     }
     match rotation_cw_deg {
         90 => {
             let (dw, dh) = (sh, sw);
-            let mut data = vec![0u8; dw * dh * 4];
+            let mut data = vec![0u8; byte_len];
             for dy in 0..dh {
                 for dx in 0..dw {
                     let sx = dy;
@@ -370,7 +373,7 @@ pub fn unrotate_bgra(src: &Bgra, rotation_cw_deg: u16) -> Bgra {
             }
         }
         180 => {
-            let mut data = vec![0u8; sw * sh * 4];
+            let mut data = vec![0u8; byte_len];
             for dy in 0..sh {
                 for dx in 0..sw {
                     let sx = sw - 1 - dx;
@@ -388,7 +391,7 @@ pub fn unrotate_bgra(src: &Bgra, rotation_cw_deg: u16) -> Bgra {
         }
         270 => {
             let (dw, dh) = (sh, sw);
-            let mut data = vec![0u8; dw * dh * 4];
+            let mut data = vec![0u8; byte_len];
             for dy in 0..dh {
                 for dx in 0..dw {
                     let sx = sw - 1 - dy;
@@ -405,6 +408,27 @@ pub fn unrotate_bgra(src: &Bgra, rotation_cw_deg: u16) -> Bgra {
             }
         }
         _ => src.clone(),
+    }
+}
+
+/// Orient a raw DXGI Desktop Duplication texture to upright desktop pixels.
+///
+/// Most display drivers deliver the unrotated panel buffer (e.g. `1920x1080`
+/// for a `1080x1920` portrait monitor with `ROTATE90`), which needs
+/// [`unrotate_bgra`]. Some WDDM drivers pre-rotate the duplicated texture so
+/// its dimensions already match the monitor's upright `expected_size`: for
+/// 90°/270° non-square monitors, avoid double-rotating when `src` already has
+/// `expected_size`.
+pub fn orient_dxgi_frame(src: &Bgra, rotation_cw_deg: u16, expected_size: [u32; 2]) -> Bgra {
+    match rotation_cw_deg {
+        90 | 270
+            if expected_size[0] != expected_size[1]
+                && src.width == expected_size[0]
+                && src.height == expected_size[1] =>
+        {
+            src.clone()
+        }
+        _ => unrotate_bgra(src, rotation_cw_deg),
     }
 }
 
@@ -797,5 +821,20 @@ mod tests {
         assert_eq!((r270.width, r270.height), (2, 3));
         assert_eq!(unrotate_bgra(&r90, 270), src);
         assert_eq!(unrotate_bgra(&r270, 90), src);
+
+        // orient_dxgi_frame rotates unrotated 3x2 panel buffers for a 2x3 portrait monitor,
+        // but leaves already pre-rotated 2x3 WDDM buffers upright without double-rotating.
+        assert_eq!(orient_dxgi_frame(&src, 90, [2, 3]), r90);
+        assert_eq!(orient_dxgi_frame(&r90, 90, [2, 3]), r90);
+        assert_eq!(orient_dxgi_frame(&r270, 270, [2, 3]), r270);
+        assert_eq!(orient_dxgi_frame(&src, 180, [3, 2]), r180);
+
+        // Malformed/overflow dimensions never panic.
+        let malformed = Bgra {
+            width: u32::MAX,
+            height: 2,
+            data: Vec::new(),
+        };
+        assert_eq!(unrotate_bgra(&malformed, 90), malformed);
     }
 }
