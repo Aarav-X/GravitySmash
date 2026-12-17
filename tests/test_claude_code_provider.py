@@ -41,7 +41,10 @@ def _fake_cli(tmp_path, events: list[dict], exit_code: int = 0, record: bool = T
 
 
 def _delta(text):
-    return {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}}
+    return {
+        "type": "stream_event",
+        "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}},
+    }
 
 
 INIT = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}
