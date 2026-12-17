@@ -16,6 +16,7 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::safety::MONITOR_LOST;
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -62,6 +63,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // All are built and tested with fakes; none has run on Windows yet.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    }
+    // Background acts only on a bound app, and only --private binds one: a full
+    // screen session would answer every acting line with no_target_app (#1155).
+    if a.mode == Mode::Background && a.private.is_none() {
+        return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -239,13 +245,22 @@ pub fn run_with_output(
     for line in log_lines("log", c.log.drain(..)) {
         output(line);
     }
-    outcome
+    outcome.and_then(|()| lost_monitor(&c))
 }
 
 /// The exit line for a run that Esc twice or a lost input monitor stopped.
 fn stopped_line<T: Transport>(c: &Client<T>) -> Option<String> {
     c.stopped()
         .then(|| format!("stopped: {}", c.stop_reason().unwrap_or("Esc pressed twice")))
+}
+
+/// A run that a lost input monitor stopped failed: exit 1, with the reason
+/// on stderr. The user's own Esc twice did not.
+fn lost_monitor<T: Transport>(c: &Client<T>) -> Result<(), String> {
+    match c.stop_reason() {
+        Some(reason) if c.stopped() && reason == MONITOR_LOST => Err(reason.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose
@@ -391,27 +406,33 @@ mod tests {
             tag,
             t,
         };
-        let line = |events: &[UserEvent]| {
+        // The exit line and the run's result.
+        let end = |events: &[UserEvent]| {
             let (transport, _brain) = mem_pair();
             let (backends, _) = fakes::backends(None);
             let mut c = Client::new(ClientConfig::new("test"), transport, backends);
-            assert_eq!(stopped_line(&c), None);
+            assert_eq!((stopped_line(&c), lost_monitor(&c)), (None, Ok(())));
             for e in events {
                 c.on_user_event(*e).unwrap();
             }
-            stopped_line(&c)
+            (stopped_line(&c), lost_monitor(&c))
         };
         let lost = [esc(MONITOR_LOST_TAG, 5.0), esc(MONITOR_LOST_TAG, 5.01)];
         assert_eq!(
-            line(&lost).as_deref(),
-            Some("stopped: the input monitor stopped, so Esc twice could no longer be heard")
+            end(&lost),
+            (Some(format!("stopped: {MONITOR_LOST}")), Err(MONITOR_LOST.to_string()))
         );
+        assert_eq!(
+            MONITOR_LOST,
+            "the input monitor stopped, so Esc twice could no longer be heard"
+        );
+        // The user's own stop is not a failure.
         let real = [esc(0, 1.0), esc(0, 1.2)];
-        assert_eq!(line(&real).as_deref(), Some("stopped: Esc pressed twice"));
+        assert_eq!(end(&real), (Some("stopped: Esc pressed twice".into()), Ok(())));
         // A loss after a real Esc twice keeps the first reason.
         assert_eq!(
-            line(&[real[0], real[1], lost[0], lost[1]]).as_deref(),
-            Some("stopped: Esc pressed twice")
+            end(&[real[0], real[1], lost[0], lost[1]]),
+            (Some("stopped: Esc pressed twice".into()), Ok(()))
         );
     }
 
@@ -424,6 +445,15 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(
+            parse_args(&s(&["--mode", "background"]))
+                .unwrap_err()
+                .contains("--private"),
+            "full screen binds no app, so background could never act"
+        );
+        for mode in ["dry-run", "guide"] {
+            assert!(parse_args(&s(&["--mode", mode])).is_ok(), "{mode} needs no --private");
+        }
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(
