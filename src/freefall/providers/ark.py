@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import AsyncIterator, Sequence
 
 import httpx
@@ -155,8 +154,8 @@ class ArkProvider:
                     break
         except ProviderError as exc:
             # Even a short error from an upstream gateway can echo part of the input.
-            code = re.match(r"HTTP (\d{3})\b", str(exc))
-            raise ProviderError(f"Ark HTTP {code[1]}" if code else "Ark request failed") from None
+            message = f"Ark HTTP {exc.status}" if exc.status is not None else "Ark request failed"
+            raise ProviderError(message, status=exc.status, retry_after=exc.retry_after) from None
         except httpx.HTTPError:
             raise ProviderError("Ark transport failed") from None
         finally:

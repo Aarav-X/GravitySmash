@@ -555,11 +555,19 @@ def test_ark_never_falls_back_to_openai_key(mock, monkeypatch):
     assert seen == []
 
 
-def test_ark_errors_hide_echoed_data(mock, monkeypatch):
-    mock(lambda r: httpx.Response(401, json={"error": {"message": "private transcript or credentials"}}))
-    with pytest.raises(ProviderError, match="Ark HTTP 401") as exc:
+@pytest.mark.parametrize(
+    ("status", "retry_after", "delay"), [(401, None, None), (404, None, None), (429, 0, 0), (429, 3, 3), (503, 12, 5)]
+)
+def test_ark_preserves_retry_metadata_without_echoing_the_response(mock, monkeypatch, status, retry_after, delay):
+    from freefall.providers.base import blip_delay
+
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+    seen = mock(lambda r: httpx.Response(status, headers=headers, json={"error": {"message": "private transcript"}}))
+    with pytest.raises(ProviderError, match=f"^Ark HTTP {status}$") as exc:
         collect(get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")))
-    assert "private" not in str(exc.value)
+    assert (exc.value.status, exc.value.retry_after) == (status, retry_after)
+    assert blip_delay(exc.value) == delay
+    assert len(seen) == 1  # retry policy belongs to the planner
 
 
 def test_ark_transport_errors_hide_echoed_data(mock, monkeypatch):
