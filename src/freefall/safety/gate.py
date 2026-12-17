@@ -74,6 +74,7 @@ from ..commands import (
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..injection import QUIET_VERBS
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -890,6 +891,10 @@ class SafetyGate:
         fast_path: bool = True,
     ):
         self.fast_path = fast_path
+        # Set once per turn by the loop (injection.tripwire): the reason the
+        # screen's text looks like it talks to the assistant, or None. See the
+        # floor in assess().
+        self.screen_tripwire: str | None = None
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -1201,7 +1206,9 @@ class SafetyGate:
         if v is not None and v.action == "deny":
             return v
         if v is None and self.needs_risk_check(cmd, held):
-            why = self.fast_allow(cmd, held) if allow_fast else None
+            # No fast path while the screen is tainted: its text may be the
+            # source of the text a `type` line carries.
+            why = self.fast_allow(cmd, held) if allow_fast and not self.screen_tripwire else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
@@ -1225,6 +1232,15 @@ class SafetyGate:
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
                 floor = "the focused element is unknown"
+            if self.screen_tripwire and cmd.verb not in QUIET_VERBS:
+                # The screen's text looked like it talks to the assistant
+                # (injection.py, set once per turn by the loop). A decider can
+                # be talked into a low score by the same text, so the score is
+                # not trusted: every command that is not just waiting or
+                # answering asks. It asks, it never denies: a false positive
+                # costs one confirmation, a false negative a send or payment.
+                # It replaces an earlier floor so the user sees why.
+                floor = f"the screen text looks like a prompt injection ({self.screen_tripwire})"
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".
