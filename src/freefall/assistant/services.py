@@ -39,6 +39,16 @@ def listening(port):
         return False
 
 
+def vocabulary():
+    from . import load
+
+    try:
+        r = load(ROOT)
+        return ", ".join(dict.fromkeys(["Yo Chat", *r.websites, *r.folders, *r.names.values(), *r.phrases]))[:340]
+    except (ValueError, KeyError, TypeError, OSError):
+        return "Yo Chat, Blackboard, Gmail, Firefox, DaVinci Resolve, ChatGPT, Claude, Kitty, Calendar."
+
+
 def commands():
     return {
         SPEECH_PORT: [
@@ -54,7 +64,7 @@ def commands():
             "--language",
             "en",
             "--prompt",
-            "Yo Chat, Blackboard, Gmail, Firefox, DaVinci Resolve, ChatGPT, Claude, Kitty, Calendar.",
+            vocabulary(),
             "--threads",
             "6",
         ],
@@ -108,12 +118,18 @@ class Supervisor:
     def __init__(self):
         self.children = {}
         self.retry = {}
+        self.missing = {}
 
     def tick(self):
         for port, argv in commands().items():
             proc = self.children.get(port)
             if proc is not None:
                 if proc.poll() is None:
+                    if listening(port):
+                        self.missing.pop(port, None)
+                    elif time.monotonic() - self.missing.setdefault(port, time.monotonic()) > 30:
+                        proc.terminate()
+                        self.missing.pop(port, None)
                     continue
                 del self.children[port]
                 print(f"Port {port}: child exited ({proc.returncode}), retrying", flush=True)

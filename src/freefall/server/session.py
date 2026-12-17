@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import re
 import struct
 import sys
@@ -291,6 +292,7 @@ class Session:
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
         self.owner = False
+        self.health = self.health_task = None
         # (reason, brain time it was reported) while the client holds screen
         # frames because it cannot hide a password field or has no
         # Accessibility access (client.state frames_held). Turns and Live
@@ -471,6 +473,11 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        if self.owner and os.getenv("FREEFALL_ASSISTANT_SPARK") == "1" and not self.health_task:
+            from ..assistant.health import Health
+
+            self.health = Health(self.cfg)
+            self.health_task = asyncio.create_task(self.health.watch(self))
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
 
@@ -576,6 +583,8 @@ class Session:
             self.early = None
 
     def feed_early(self, payload):
+        if self.health and not self.health.ready("speech"):
+            return
         if self.early is None:
             try:
                 if not early_enabled(self.cfg):
@@ -594,6 +603,14 @@ class Session:
             router = assistant.current(self.cfg, self.platform)
             if router and not self.turn_busy():
                 await self.assistant_progress("Transcribing…")
+            if self.health and not self.health.ready("speech"):
+                if not self.turn_busy():
+                    await self.assistant_progress("Checking Mac speech…")
+                if not await self.health.wait("speech", 7):
+                    await self.emit(
+                        "error", code="audio", message="Whisper " + self.health.state["speech"] + " · type a command"
+                    )
+                    return
             if early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
@@ -1059,7 +1076,9 @@ class Session:
                     table = self.elements.for_frame(frame.width, frame.height)
                     if table and table.frame_seq != frame.seq:
                         table = None
-                intent, route, text = await router.route(text, table=table, **context)
+                intent, route, text = await router.route(
+                    text, table=table, local_ready=not self.health or self.health.ready("local"), **context
+                )
                 self.idle()
                 if self.guard_tripped():
                     raise ValueError("capture stopped")
@@ -1076,6 +1095,11 @@ class Session:
                     await self.assistant_progress(detail)
                     self.idle()
                 return self.start_instant(text, intent, mode, decider, user=user, table=table, route=route)
+        if user and not routine and not provider and self.health and not await self.health.wait("spark", 1):
+            await self.emit(
+                "error", code="spark", message=f"Spark {self.health.state['spark']} · Mac shortcuts available"
+            )
+            return
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1627,6 +1651,9 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        if self.health_task:
+            self.health_task.cancel()
+            await asyncio.gather(self.health_task, return_exceptions=True)
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)

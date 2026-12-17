@@ -153,7 +153,7 @@ class Router:
             pass
         return None
 
-    async def route(self, text, *, table=None, **context):
+    async def route(self, text, *, table=None, local_ready=True, **context):
         started = time.monotonic()
         request = self.expand(text)
         intent = instant.match(request, **context)
@@ -196,7 +196,7 @@ class Router:
         route = "Native"
         if not intent:
             inference_start = time.monotonic()
-            intent = await self.classify(request)
+            intent = await self.classify(request) if local_ready else None
             if intent:
                 self.record("Local", inference_ms=round((time.monotonic() - inference_start) * 1000, 2))
             route = "Local" if intent else "Spark"
@@ -270,10 +270,11 @@ def load(root):
 
 _cache = None
 _version = None
+config_error = False
 
 
 def current(cfg, platform=None):
-    global _cache, _version
+    global _cache, _version, config_error
     if resolve_platform(platform) != "macos" or not cfg.provider.startswith("openai-compatible:"):
         return None
     if not (ROOT / "config").is_dir() or (ROOT / "disabled").exists():
@@ -283,7 +284,9 @@ def current(cfg, platform=None):
         if version != _version:
             _cache = load(ROOT)
             _version = version
+        config_error = False
     except (ValueError, KeyError, OSError, TypeError) as exc:
+        config_error = True
         logging.warning("Freefall shortcuts unchanged. Check local/config: %s", exc)
     return _cache if _cache and _cache.settings["enabled"] else None
 

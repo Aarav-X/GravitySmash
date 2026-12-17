@@ -359,6 +359,7 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
+    @Published var services: [String: String] = [:]
     var session: ClientSession?
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
@@ -789,6 +790,10 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.assistant = { [weak self, weak s] event, data in
+            guard let self, let s, self.session === s, self.usesSpark else { return }
+            if event == "assistant.services" { self.services = data }
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -818,6 +823,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.services = [:]
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }

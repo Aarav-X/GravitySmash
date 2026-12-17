@@ -87,6 +87,7 @@ public struct GuideMark: Equatable, Sendable {
 
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
+    public var assistant: (String, [String: String]) -> Void = { _, _ in }
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -809,6 +810,8 @@ public final class ClientSession {
         // command, AX query or confirmation from it runs.
         guard mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
+        case "assistant.services", "assistant.offer", "assistant.state":
+            if let data = try? env.payload([String: String].self) { events.assistant(env.type, data) }
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {

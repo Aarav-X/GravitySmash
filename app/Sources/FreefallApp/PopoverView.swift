@@ -248,7 +248,12 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            if state.usesSpark {
+                let info = state.services
+                Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
+                Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")
+                if let warning = info["config"], !warning.isEmpty { Text(warning).foregroundStyle(.orange) }
+            } else { liveToggle.padding(.bottom, 3) }
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

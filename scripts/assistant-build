@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 mkdir -p local/cache/tmp local/logs
 export CLANG_MODULE_CACHE_PATH="$PWD/local/cache/clang" TMPDIR="$PWD/local/cache/tmp"
 swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product FreefallApp
-dest=local/Freefall.app
+stage=$(mktemp -d "$TMPDIR/build.XXXXXXXX")
+dest="$stage/Freefall.app"
 mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
 cp app/.build/release/FreefallApp "$dest/Contents/MacOS/Freefall"
 cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
@@ -13,6 +14,23 @@ cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
 plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
 codesign --force --options runtime --entitlements app/Resources/Freefall.entitlements --sign - "$dest"
 codesign --verify --strict "$dest"
+# Atomically swap complete bundles. Never truncate a running executable.
+.venv/bin/python - "$dest" <<'SWAP'
+import ctypes, os, pathlib, shutil, sys
+src = pathlib.Path(sys.argv[1])
+dst = pathlib.Path("local/Freefall.app")
+if dst.is_symlink():
+    raise SystemExit("Refusing a symlinked app")
+if dst.exists():
+    if not (dst/"Contents/MacOS/Freefall").is_file():
+        raise SystemExit("Unexpected app contents")
+    if ctypes.CDLL(None, use_errno=True).renamex_np(os.fsencode(src), os.fsencode(dst), 2):
+        raise OSError(ctypes.get_errno(), "Cannot swap app bundles")
+    shutil.rmtree(src)
+else:
+    src.rename(dst)
+src.parent.rmdir()
+SWAP
 mkdir -p app/build
 if [ ! -e app/build/Freefall.app ] && [ ! -L app/build/Freefall.app ]; then
     ln -s ../../local/Freefall.app app/build/Freefall.app
