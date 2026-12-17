@@ -1420,11 +1420,11 @@ class Session:
         if agent is None:
             return
         try:
+            if self.on_demand and not self.frame_users:
+                self.discard_capture()
             await agent.close()
         finally:
             # A replacement may have started while the old backend was closing.
-            if self.on_demand and not self.frame_users and self.live is None:
-                self.discard_capture()
             if notify and self.live is None:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)

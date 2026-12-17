@@ -377,10 +377,10 @@
       "type": "object", "required": ["session", "brain"], "additionalProperties": false,
       "properties": {
         "session": {"type": "string"},
+        "capture_on_demand": {"type": "boolean", "description": "This brain requests frames with capture.demand."},
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
-        "capture_on_demand": {"type": "boolean", "description": "This brain requests frames with capture.demand."},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"freefall owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."}

@@ -475,21 +475,17 @@ public final class ClientSession {
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
     func newCapturer() -> ScreenCapturer {
-        let epoch = captureEpoch
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async {
-                guard let self, self.captureEpoch == epoch else { return }
-                self.sendFrame(f)
-            }
+            DispatchQueue.main.async { self?.sendFrame(f) }
         }
         c.seq = max(c.seq, lastFrameSeq)
         return c
     }
 
     func startCapture() {
-        captureEpoch = UUID()
-        let epoch = captureEpoch
         let c = newCapturer()
+        captureEpoch = c.streamID
+        let epoch = captureEpoch
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
             DispatchQueue.main.async {
@@ -611,8 +607,8 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
-        finishTalkCapture()
         let p = Displays.pointer
+        finishTalkCapture()
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
 
@@ -723,6 +719,8 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
+        // A callback dispatched to the main queue can outlive its stream.
+        if let streamID = f.streamID, streamID != captureEpoch { return }
         guard connection.isOpen, mayTalk else { return }
         lastCaptureFailure = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
