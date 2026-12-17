@@ -2341,6 +2341,8 @@ class Brain:
                     )
                     turn -= 1  # the same turn again
                     continue
+                # A failed turn can already have handed commands to the dispatcher.
+                result.commands += self._turn_commands
                 result.status, result.error = "error", error_text(exc)
                 if unreadable and reread:
                     result.error = (
