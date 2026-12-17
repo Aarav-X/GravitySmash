@@ -38,8 +38,14 @@ if [ -z "$SIGN_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
   OLD_KCS="$(keychains)"
   trap 'printf "%s\n" "$OLD_KCS" | set_keychains' EXIT
   SIGN_ID="$(scripts/local-identity.sh)"
+  [ -n "$SIGN_ID" ] || { echo "error: FREEFALL_LOCAL_SIGN=1 but no signing identity was returned; refusing to fall back to ad-hoc (that silently drops macOS permission grants)" >&2; exit 1; }
   TIMESTAMP="--timestamp=none"
-  SIGN_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
+  # Canonical home (see local-identity.sh): never $HOME, which a sandbox
+  # or IDE may override — that splits the signing identity in two and
+  # orphans the user's Accessibility/Screen Recording grants.
+  REAL_HOME="$(python3 -c 'import pwd,os; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null || echo "$HOME")"
+  [ -n "${FREEFALL_SIGN_HOME:-}" ] && REAL_HOME="$FREEFALL_SIGN_HOME"
+  SIGN_KC="$REAL_HOME/Library/Keychains/freefall-signing.keychain-db"
   # codesign only finds identities on the user's keychain search list, so add
   # the signing keychain while this script runs; the trap puts the list back.
   printf '%s\n%s\n' "$OLD_KCS" "$SIGN_KC" | set_keychains

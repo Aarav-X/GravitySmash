@@ -64,7 +64,8 @@ public enum Disclosure {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        if vendor == "ollama" || vendor == "openai-compatible" { add(localServer(baseURL: localBaseURL, vendor: vendor)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -82,11 +83,15 @@ public enum Disclosure {
     }
 
     /// The Local model's server when it is not on this Mac ("the Ollama
-    /// server at gpu-box.lan"); nil for the default or a loopback address.
-    public static func localServer(baseURL: String?) -> String? {
+    /// server at gpu-box.lan", or "your local server at gpu-box.lan" for a
+    /// custom OpenAI-compatible server); nil for the default or a loopback
+    /// address, so a loopback oMLX/LM Studio/vLLM setup stays on this Mac
+    /// in the disclosure and needs no remote-company consent.
+    public static func localServer(baseURL: String?, vendor: String = "ollama") -> String? {
+        let label = vendor == "openai-compatible" ? "your local server" : "the Ollama server"
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the Ollama server at \(raw)" }
-        return isLoopback(host: host) ? nil : "the Ollama server at \(host)"
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "\(label) at \(raw)" }
+        return isLoopback(host: host) ? nil : "\(label) at \(host)"
     }
 
     /// The Ollama base URL the brain the app starts will use: the
@@ -120,6 +125,31 @@ public enum Disclosure {
         return nil
     }
 
+    /// A top-level `key = "value"` from config text (section-less keys only,
+    /// e.g. `provider`/`model`); nil when absent. Same parsing as `baseURL`.
+    public static func configValue(_ key: String, configText: String?) -> String? {
+        guard let text = configText else { return nil }
+        var section = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") { section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")); continue }
+            guard section.isEmpty, let eq = t.firstIndex(of: "=") else { continue }
+            let k = t[..<eq].trimmingCharacters(in: .whitespaces)
+            guard k == key else { continue }
+            let v = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            return v.isEmpty ? nil : v
+        }
+        return nil
+    }
+
+    /// The brain spec (`vendor:model`) from config text, e.g.
+    /// `provider = "openai-compatible:qwen4-35b-a3b-oq4e-mtp"`. nil when absent.
+    public static func configProviderSpec(configText: String?) -> String? {
+        configValue("provider", configText: configText)
+    }
+
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
         switch names.count {
@@ -149,7 +179,8 @@ public enum Disclosure {
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        if vendor == "ollama" || vendor == "openai-compatible" { return localServer(baseURL: localBaseURL, vendor: vendor) }
         return plannerName(provider: provider, model: model)
     }
 
