@@ -115,14 +115,16 @@ pub struct Opened {
 }
 
 /// Reads operations on its own thread, so Stop is never behind a slow read.
-pub fn read_ops(mut input: impl BufRead, tx: Sender<Result<Op, String>>) {
+/// `leave` is called at once for whatever ends the session, also while the
+/// session waits for a program that hangs.
+pub fn read_ops(mut input: impl BufRead, tx: Sender<Result<Op, String>>, leave: impl Fn()) {
     loop {
         let mut line = String::new();
         match (&mut input).take(MAX_LINE).read_line(&mut line) {
-            Ok(0) | Err(_) => return, // the app is gone: the host sees the channel close
+            Ok(0) | Err(_) => return leave(), // the app is gone: the host sees the channel close
             Ok(n) if n as u64 == MAX_LINE => {
                 let _ = tx.send(Err("operation too long".into()));
-                return;
+                return leave();
             }
             Ok(_) => {}
         }
@@ -131,6 +133,9 @@ pub fn read_ops(mut input: impl BufRead, tx: Sender<Result<Op, String>>) {
         }
         // The text of a bad operation is never repeated: it may hold a proof.
         let op = serde_json::from_str::<Op>(&line).map_err(|e| format!("bad operation ({:?})", e.classify()));
+        if matches!(op, Ok(Op::Stop {} | Op::Disconnect {} | Op::Connect(_) | Op::Quit {})) {
+            leave();
+        }
         if tx.send(op).is_err() {
             return;
         }
@@ -288,7 +293,8 @@ fn flush<T: Transport>(l: &mut Live<T>, out: &mut dyn FnMut(Value)) {
     l.c.said.clear();
     l.c.labels.clear();
     l.c.results.clear();
-    let sharing = l.every().is_some() && !l.c.stopped() && l.capture_error.is_none();
+    let sharing =
+        l.every().is_some() && !l.c.stopped() && (l.capture_error.as_ref()).is_none_or(|e| e.starts_with("uia")); // the picture went out, only its controls are missing
     if sharing != l.sharing {
         l.sharing = sharing;
         out(json!({"ev": "sharing", "on": sharing}));
@@ -512,7 +518,7 @@ impl Os for FakeOs {
 pub fn main(name: &str, os: &mut dyn Os) -> i32 {
     use std::io::Write;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || read_ops(std::io::stdin().lock(), tx));
+    std::thread::spawn(move || read_ops(std::io::stdin().lock(), tx, crate::safety::leave));
     let mut stdout = std::io::stdout().lock();
     run(
         name,
@@ -673,7 +679,9 @@ mod tests {
         drop(r.ops.take());
         r.host.take().unwrap().join().unwrap();
         let (tx, rx) = channel();
-        read_ops(&b"{\"op\":\"stop\"}\n\nnot json\n"[..], tx);
+        let left = std::cell::Cell::new(0);
+        read_ops(&b"{\"op\":\"stop\"}\n\nnot json\n"[..], tx, || left.set(left.get() + 1));
+        assert_eq!(left.get(), 2, "the stop, and the end of the pipe");
         assert!(matches!(rx.recv().unwrap(), Ok(Op::Stop {})));
         assert!(rx.recv().unwrap().is_err() && rx.recv().is_err());
     }

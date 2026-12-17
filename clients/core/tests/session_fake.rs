@@ -692,8 +692,9 @@ fn a_stop_mid_drag_lets_go_where_the_button_went_down() {
 #[test]
 fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
     let (mut c, mut brain, h) = drive_session();
-    // Nothing before c1; the user clicks before c2.
-    c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
+    // Nothing before c1 (looked at twice: before and after reading what is
+    // there); the user clicks before c2.
+    c.set_user_monitor(monitor(vec![vec![], vec![], vec![CLICK]]));
     brain.say(
         "computer.commands",
         json!({"cmds": [cmd("c1", "hold shift"), cmd("c2", "press a"), cmd("c3", "press b")]}),
@@ -726,7 +727,7 @@ fn escape_twice_mid_batch_stops_before_the_next_command_in_any_mode() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     c.capture_once().unwrap();
     while !brain.idle() {}
-    c.set_user_monitor(monitor(vec![vec![], vec![esc(1.0), esc(1.2)]]));
+    c.set_user_monitor(monitor(vec![vec![], vec![], vec![esc(1.0), esc(1.2)]]));
     let bg = |id: &str, n: u32| json!({"cmd_id": id, "line": format!("click {n} {n}"), "frame_seq": 1, "mode": "background"});
     brain.say(
         "computer.commands",

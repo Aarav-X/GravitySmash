@@ -122,4 +122,4 @@ Sandboxed windows without Node, a strict content policy, and no network access. 
 - **A chat box whose name does not say so.** Enter in a box called "Ask anything" may send without a question.
 - **A program that takes the brain's port first.** It learns the size of the displays and the name of the chosen app, then the connection ends. It gets no picture and no key.
 - **A hacked settings page.** It could change the address of an OpenAI-compatible server, and the saved key would then go there. The page runs in a sandbox without network access.
-- **A program that does not answer Windows.** Reading its controls has no time limit, so a stop can be late while that program hangs.
+- **An action already handed to a program that hangs.** A stop works at once, but the program may still carry out that one action when it wakes up. Tiller says so.

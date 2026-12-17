@@ -557,7 +557,7 @@
    "id": "WIN-UIA-006",
    "area": "Reading controls",
    "name": "App that hangs",
-   "auto": null,
+   "auto": "e2e:real_hanging_app_does_not_delay_a_stop",
    "steps": [
     "Share only a program that does not respond"
    ],

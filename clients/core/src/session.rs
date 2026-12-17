@@ -17,6 +17,7 @@ use crate::backend::{AxAction, Backends, Seen, Spot};
 use crate::floor::{self, Check};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::offthread::INTERRUPTED;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
@@ -147,6 +148,8 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// [`safety::leaving`] when this session began.
+    leaving: u64,
     rules: Rules,
     asking: Option<Asking>,
     asked: u64,
@@ -213,6 +216,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            leaving: safety::leaving(),
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -404,7 +408,15 @@ impl<T: Transport> Client<T> {
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+        self.watch();
+        let tree = match self.b.ax.tree(target, region, size) {
+            Ok(t) => t,
+            Err(e) if e == INTERRUPTED => {
+                self.log.push(e); // the stop or takeover itself comes next
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -509,12 +521,16 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
                 // Show what is there now, not only what the model calls it.
+                self.watch();
                 let seen = match (&self.checking, &r.cmd_id) {
                     (Some((id, Some(spot))), Some(cmd)) if id == cmd => {
                         self.b.ax.seen(*spot, self.cfg.scope.binding()).into_iter().collect()
                     }
                     _ => Vec::new(),
                 };
+                if self.halted()? {
+                    return Ok(());
+                }
                 self.tell(json!({
                     "ev": "confirm", "id": r.confirm_id, "summary": r.summary,
                     "target": seen.first().filter(|s| !s.names.is_empty() || s.app.is_some()).map(floor::describe), "seconds": r.countdown_s, "by": "brain",
@@ -537,7 +553,11 @@ impl<T: Transport> Client<T> {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                        self.watch();
+                        let tree = self.b.ax.tree(target, m.region, m.frame).unwrap_or_else(|e| {
+                            self.log.push(e); // an app that hangs does not end the session
+                            Vec::new()
+                        });
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
                     }
                     _ => (Vec::new(), None),
@@ -567,7 +587,8 @@ impl<T: Transport> Client<T> {
         while let Some(c) = self.queue.front().cloned() {
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
-            if self.poll_user()? != Decision::Ignore {
+            self.watch();
+            if self.halted()? {
                 break;
             }
             if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
@@ -579,7 +600,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
-            let result = match self.floor(&c) {
+            let result = match self.floor(&c)? {
                 Gate::Hold => break,
                 Gate::Go => self.execute(&c),
                 Gate::Refuse(e) => self.failed(&c.cmd_id, e),
@@ -590,8 +611,12 @@ impl<T: Transport> Client<T> {
                 "ev": "result", "cmd_id": result.cmd_id, "line": c.line, "ok": result.ok,
                 "error": result.error, "observed": result.observed,
             }));
+            let cut = result.error.as_deref() == Some(INTERRUPTED);
             self.finished.push(result);
             self.queue.pop_front();
+            if cut && !self.halted()? {
+                self.interrupt(NackScope::UserInput)?;
+            }
         }
         self.send_results()
     }
@@ -646,29 +671,29 @@ impl<T: Transport> Client<T> {
 
     /// The client's own check of the command at the front of the queue, when
     /// it would really act (see [`crate::floor`]).
-    fn floor(&mut self, c: &WireCommand) -> Gate {
+    fn floor(&mut self, c: &WireCommand) -> Result<Gate, String> {
         if self.stopped || self.cfg.mode.posts_nothing() {
-            return Gate::Go; // run() posts nothing
+            return Ok(Gate::Go); // run() posts nothing
         }
         if let Some(a) = self.asking.as_ref().filter(|a| a.cmd_id == c.cmd_id) {
             if Instant::now() < a.until {
-                return Gate::Hold;
+                return Ok(Gate::Hold);
             }
             let id = a.id.clone();
             self.asking = None;
             self.tell(json!({"ev": "confirm_closed", "id": id}));
-            return Gate::Refuse("bad_command: not confirmed in time".into());
+            return Ok(Gate::Refuse("bad_command: not confirmed in time".into()));
         }
         let Ok(line) = lines::parse(&c.line) else {
-            return Gate::Go; // run() reports it
+            return Ok(Gate::Go); // run() reports it
         };
         if !line.posts_input() {
-            return Gate::Go;
+            return Ok(Gate::Go);
         }
         let lets_go = matches!(line, Line::Release { .. });
         // Nothing moves under a question: a click or key could answer it.
         if !self.confirms.is_empty() && !lets_go {
-            return Gate::Hold;
+            return Ok(Gate::Hold);
         }
         let holding = || self.b.input.held().iter().any(|k| k.starts_with("mouse"));
         if self.pointer.is_none()
@@ -679,11 +704,13 @@ impl<T: Transport> Client<T> {
             }
         {
             self.release_input();
-            return Gate::Refuse("bad_command: the pointer is not where the agent left it; move it first".into());
+            return Ok(Gate::Refuse(
+                "bad_command: the pointer is not where the agent left it; move it first".into(),
+            ));
         }
         let map = c.frame_seq.or(c.seq).and_then(|s| self.mapping(s));
         let Ok(spots) = floor::spots(&line, map.as_ref(), self.pointer) else {
-            return Gate::Go; // run() refuses it: no frame, or outside it
+            return Ok(Gate::Go); // run() refuses it: no frame, or outside it
         };
         let mut seen = Vec::new();
         let mut unread = None;
@@ -729,6 +756,14 @@ impl<T: Transport> Client<T> {
             }
             seen.push(s);
         }
+        // Reading can take long: a stop or takeover since then comes first.
+        if self.halted()? {
+            return Ok(Gate::Hold);
+        }
+        if unread.as_deref() == Some(INTERRUPTED) {
+            self.interrupt(NackScope::UserInput)?;
+            return Ok(Gate::Hold);
+        }
         let check = match (floor::check(&c.line, &line, &seen, &self.rules), unread) {
             (Check::Pass, Some(e)) => Check::Ask(format!("Could not check what is there ({e})")),
             (check, _) => check,
@@ -743,12 +778,12 @@ impl<T: Transport> Client<T> {
                 let now = seen.last().map(floor::describe).unwrap_or_default();
                 format!("Something else is there since you answered. Now: {now}")
             }
-            Check::Pass => return Gate::Go,
+            Check::Pass => return Ok(Gate::Go),
             Check::Refuse(e) => {
                 if lets_go {
                     self.release_input(); // nothing stays held, and nothing is dropped there
                 }
-                return Gate::Refuse(e);
+                return Ok(Gate::Refuse(e));
             }
             Check::Ask(why) => why,
         };
@@ -770,9 +805,9 @@ impl<T: Transport> Client<T> {
             .get(&c.cmd_id)
             .is_some_and(|(ok, summary)| (*ok == seen && (summary.is_empty() || !ok.is_empty())) || named(summary))
         {
-            return Gate::Go;
+            return Ok(Gate::Go);
         }
-        match self.cfg.confirm {
+        Ok(match self.cfg.confirm {
             ConfirmPolicy::Approve => Gate::Go,
             ConfirmPolicy::Deny => Gate::Refuse(format!("bad_command: needs the user's confirmation: {why}")),
             ConfirmPolicy::Ask => {
@@ -791,7 +826,7 @@ impl<T: Transport> Client<T> {
                 });
                 Gate::Hold
             }
-        }
+        })
     }
 
     /// The user's reply to a question (`confirm` event). Returns whether it
@@ -1011,6 +1046,26 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// Whether the user's mouse and keyboard interrupt the agent now.
+    fn can_take_over(&self) -> bool {
+        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+        // While a question is open the user is answering it, and nothing runs.
+        let asking = self.asking.is_some() || !self.confirms.is_empty();
+        interrupts && !asking && (!self.queue.is_empty() || !self.b.input.held().is_empty())
+    }
+
+    /// Before a round of reads: what the user does from now on cuts it short.
+    fn watch(&mut self) {
+        let takeover = self.can_take_over();
+        self.b.ax.watch(takeover);
+    }
+
+    /// The user stopped or took over, or the app ends this session: nothing
+    /// more may run now.
+    fn halted(&mut self) -> Result<bool, String> {
+        Ok(self.poll_user()? != Decision::Ignore || safety::leaving() != self.leaving)
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -1127,7 +1182,6 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         if e.tag != safety::EVENT_TAG
             && matches!(
                 e.kind,
@@ -1136,9 +1190,7 @@ impl<T: Transport> Client<T> {
         {
             self.pointer = None;
         }
-        // While a question is open the user is answering it, and nothing runs.
-        let asking = self.asking.is_some() || !self.confirms.is_empty();
-        let busy = interrupts && !asking && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let busy = self.can_take_over();
         let d = self.arbiter.observe(e, busy);
         match d {
             Decision::Ignore => {}

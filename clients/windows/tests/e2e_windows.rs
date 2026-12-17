@@ -513,6 +513,20 @@ fn bound(fx: &Fixture) -> TargetBinding {
     }
 }
 
+/// Above whatever else is open on this computer. A terminal lay over it on one
+/// build server, and the click was refused, rightly.
+fn raise(target: TargetBinding) {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+    let own = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == target)
+        .expect("the fixture's window")
+        .0;
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: the window of the fixture this test started.
+    unsafe { SetWindowPos(win::probe::hwnd(own), Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.unwrap();
+}
+
 /// Middle of the fixture's button (or its Name field), in desktop pixels.
 fn middle(b: &mut freefall_client_core::backend::Backends, target: TargetBinding, role: &str) -> (f64, f64) {
     middle_of(b, target, role, "")
@@ -591,6 +605,7 @@ fn real_drive_clicks_and_types_into_the_chosen_app() {
     let fx = fixture();
     let target = bound(&fx);
     let mut b = win::backends(Some(target), false, Vec::new()).unwrap();
+    raise(target);
     let (x, y) = middle(&mut b, target, "field");
     b.input.post(&click_at(x, y), Mode::Drive, Some(target)).unwrap();
     std::thread::sleep(Duration::from_millis(300));
@@ -909,30 +924,10 @@ fn real_delete_is_prevented_without_a_yes_and_done_with_one() {
     use freefall_client_core::safety::ConfirmPolicy;
     use freefall_client_core::session::Event;
     use freefall_client_core::transport::{Transport, mem_pair};
-    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
     win::init().unwrap();
     let fx = fixture();
     let target = bound(&fx);
-    // Above whatever else is open on this computer. A terminal lay over it on
-    // one build server, and the click was refused, rightly.
-    let own = win::probe::windows()
-        .into_iter()
-        .find(|(_, w)| w.owner == target)
-        .expect("the fixture's window")
-        .0;
-    // SAFETY: the window of the fixture this test started.
-    unsafe {
-        SetWindowPos(
-            win::probe::hwnd(own),
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-    }
-    .unwrap();
+    raise(target);
     let mut b = win::backends(Some(target), false, Vec::new()).unwrap();
     let bounds = b.capture.display_bounds(1).unwrap();
     let (x, y) = middle_of(&mut b, target, "button", "Delete");
@@ -989,4 +984,123 @@ fn real_delete_is_prevented_without_a_yes_and_done_with_one() {
         let heard = fx.out.recv_timeout(Duration::from_secs(2)).ok();
         assert_eq!(heard.as_deref(), yes.then_some("deleted"));
     }
+}
+
+/// A program that really stops responding while the agent reads it and holds
+/// shift. Esc twice must still stop and let go within a second.
+#[test]
+fn real_hanging_app_does_not_delay_a_stop() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::offthread::NOT_ANSWERING;
+    use freefall_client_core::plan::PlannedEvent;
+    use freefall_client_core::safety::ConfirmPolicy;
+    use freefall_client_core::transport::{Transport, mem_pair};
+    use std::io::Write;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VK_ESCAPE,
+    };
+    win::init().unwrap();
+    let mut fx = fixture();
+    let target = bound(&fx);
+    raise(target);
+    let mut b = win::backends(Some(target), false, Vec::new()).unwrap();
+    // SAFETY: reads key state only.
+    let shift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
+    let monitor = win::monitor::Monitor::start().unwrap();
+    let (end, mut brain) = mem_pair();
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.confirm = ConfirmPolicy::Ask;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture.exe".into(),
+    };
+    let hold = [PlannedEvent::KeyDown { key: "shift".into() }];
+    b.input.post(&hold, Mode::Drive, None).unwrap();
+    assert!(shift_down());
+    let hello = serde_json::json!({"type": "session.created", "session": "s_1", "ts": 1.0,
+        "data": {"session": "s_1", "brain": "freefall/0.2"}});
+    brain.send_text(hello.to_string()).unwrap();
+    let mut c = Client::new(cfg, end, b);
+    c.set_user_monitor(Box::new(move || monitor.drain()));
+    c.start(Duration::from_secs(5)).unwrap();
+    assert!(c.capture_once().unwrap());
+
+    writeln!(fx._proc.0.stdin.as_mut().unwrap(), "hang").unwrap();
+    assert_eq!(fx.out.recv_timeout(Duration::from_secs(5)).unwrap(), "hanging");
+    let hung = Instant::now();
+    // Its "Delete everything" button: never pressed without a yes.
+    let cmd = serde_json::json!({"type": "computer.commands", "session": "s_1", "ts": 1.0, "data": {"cmds":
+        [{"cmd_id": "c1", "line": "click 325 127", "frame_seq": 1, "mode": "drive"}]}});
+    brain.send_text(cmd.to_string()).unwrap();
+    let user = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(1500));
+        for flags in [
+            KEYBD_EVENT_FLAGS(0),
+            KEYEVENTF_KEYUP,
+            KEYBD_EVENT_FLAGS(0),
+            KEYEVENTF_KEYUP,
+        ] {
+            let key = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_ESCAPE,
+                        wScan: 0,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0, // the user's, not the agent's
+                    },
+                },
+            };
+            // SAFETY: one initialized keyboard record.
+            unsafe { SendInput(&[key], size_of::<INPUT>() as i32) };
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Instant::now()
+    });
+    // What the app's own loop does: the user's input, messages, then a picture
+    // and the controls.
+    let mut longest = Duration::ZERO;
+    while !c.stopped() {
+        assert!(hung.elapsed() < Duration::from_secs(12), "no stop");
+        let step = Instant::now();
+        c.poll_user().unwrap();
+        c.pump(Duration::from_millis(15)).unwrap();
+        let _ = c.capture_once();
+        longest = longest.max(step.elapsed());
+    }
+    let late = Instant::now().saturating_duration_since(user.join().unwrap());
+    eprintln!("HANG longest wait {longest:?}, stopped {late:?} after Esc twice");
+    assert!(late < Duration::from_secs(1), "{late:?}");
+    assert!(!shift_down(), "shift is still down");
+
+    // Windows itself calls it "not responding" after five seconds.
+    std::thread::sleep(Duration::from_secs(7).saturating_sub(hung.elapsed()));
+    let mut b = win::backends(Some(target), false, Vec::new()).unwrap();
+    let asked = Instant::now();
+    let tree = b.ax.tree(target, [0.0, 0.0, 440.0, 200.0], [440, 200]);
+    eprintln!("HANG tree {tree:?} in {:?}", asked.elapsed());
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    match tree {
+        Err(e) => assert_eq!(e, NOT_ANSWERING),
+        // Windows may put a pale copy in its place and hide the real window.
+        // Then the app says that the shared app has no visible window.
+        Ok(t) => {
+            let shown = win::probe::windows()
+                .iter()
+                .any(|(_, w)| w.owner == target && w.on_screen);
+            assert!(t.is_empty() && !shown, "a window that hangs was read as if it did not");
+        }
+    }
+
+    // When it wakes up, nothing that was given up arrives.
+    assert_eq!(fx.out.recv_timeout(Duration::from_secs(20)).unwrap(), "awake");
+    assert!(fx.out.recv_timeout(Duration::from_secs(2)).is_err(), "it was touched");
+    drop(c);
 }

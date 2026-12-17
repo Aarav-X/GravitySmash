@@ -11,7 +11,9 @@ pub mod open;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::offthread::{LIMIT, OffThread};
 use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::safety;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
@@ -50,9 +52,19 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 /// bound instance in Private mode; None for full screen.
 /// `excluded`: programs never shown and never acted on.
 pub fn backends(target: Option<TargetBinding>, background: bool, excluded: Vec<String>) -> Result<Backends, String> {
+    let capture = capture::WinCapture::new(target, excluded.clone())?;
+    let signals = || {
+        let (stops, takeovers) = monitor::signals();
+        (stops.wrapping_add(safety::leaving()), takeovers)
+    };
+    // Only this part waits for other programs, so it gets its own thread.
+    let ax = OffThread::start(LIMIT, Box::new(signals), move |permit| {
+        init()?;
+        ax::WinAx::new(background, excluded, permit)
+    })?;
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target, excluded.clone())?),
-        ax: Box::new(ax::WinAx::new(background, excluded)?),
+        capture: Box::new(capture),
+        ax: Box::new(ax),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })

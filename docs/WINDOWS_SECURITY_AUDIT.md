@@ -46,12 +46,13 @@ On Windows Server, a real window with a real "Delete everything" button was also
 | 9 | Low | Windows can drop the Esc listener without notice | It is put in again every two seconds | WIN-STOP-001, passed on Windows Server |
 | 10 | Low | The portable version started with Windows from a temporary path | Uses its real path | None |
 | 11 | Low | A model name could be read as an option of the speech installer | Separated from the options | None |
+| 12 | Medium | A program that hangs could delay a stop, because its controls were read without a time limit | They are read on a separate thread. A stop ends the wait, and so do five seconds | `hanging_app.rs`. WIN-UIA-006, passed on Windows Server |
+| 13 | Medium | An action could still run if the user stopped while its control was being read | The session checks for a stop again after reading. An action that was given up cannot start later | `hanging_app.rs` |
 
 ## Open
 
 | Severity | Problem | Why it is open |
 | --- | --- | --- |
-| Medium | A hanging program can delay a stop, because reading its controls has no time limit | Needs a test on Windows to set a sensible limit. See WIN-UIA-006 |
 | Low | The list of programs that run commands is not complete, for example code editors | Names cannot cover everything. Other programs can be hidden under Privacy |
 | Low | Enter in a chat box with an unusual name may send without a question | The word list is short |
 | Low | With MCP on, the brain uses a fixed port that another program can take first | It gets the display sizes and the app name, but no picture or key |

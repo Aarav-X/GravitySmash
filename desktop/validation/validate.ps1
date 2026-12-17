@@ -159,7 +159,7 @@ elseif ($todo) {
       $ok = ($LASTEXITCODE -eq 0) -and (Select-String -Path $log -Pattern "test result: ok\. 1 passed" -Quiet)
       $why = ""
       if (-not $ok) { $why = (@(Select-String -Path $log -Pattern "panicked at|error: |exit code: 0x|^CHECKED" -Context 0, 3 | Select-Object -First 3 | ForEach-Object { $_.Line; $_.Context.PostContext }) -join " / ") }
-      $ran[$test] = @{ ok = $ok; why = $why; log = (Relative $log); said = (@(Select-String -Path $log -Pattern "(DISPLAYS|CONSOLE) .*" | ForEach-Object { $_.Matches[0].Value }) -join "; ") }
+      $ran[$test] = @{ ok = $ok; why = $why; log = (Relative $log); said = (@(Select-String -Path $log -Pattern "(DISPLAYS|CONSOLE|HANG) .*" | ForEach-Object { $_.Matches[0].Value }) -join "; ") }
     }
     $r = $ran[$test]
     if ($r.ok) { Result $c "PASS" "test $test passed. $($r.said)" @{ log = @($r.log) } }

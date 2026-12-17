@@ -68,6 +68,10 @@ pub struct Seen {
 }
 
 pub trait Accessibility {
+    /// From now on give up waiting for another program as soon as the user
+    /// stops everything or, with `takeover`, uses the mouse or keyboard. The
+    /// session says this before a round of calls. See [`crate::offthread`].
+    fn watch(&mut self, _takeover: bool) {}
     /// What `spot` would act on now. The default knows nothing, so only the
     /// key and text rules apply. An error makes the client ask the user.
     fn seen(&mut self, _spot: Spot, _target: Option<TargetBinding>) -> Result<Seen, String> {

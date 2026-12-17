@@ -6,9 +6,9 @@ For whoever decides whether Tiller 0.1.0 can be given to Windows users. Date: 17
 
 **Release decision: NOT READY.** The automated part passes on Windows Server, in GitHub's workflow. Nothing has been tried on Windows 10 or 11, so all 117 cases are still blocked there.
 
-- **Automated cases:** 31 of 32 pass on Windows Server 2022 and on Windows Server 2025. The last one is blocked because the installers are not signed.
+- **Automated cases:** 32 of 33 pass on Windows Server 2022 and on Windows Server 2025. The last one is blocked because the installers are not signed.
 - **On the same machines:** all Python, Rust, app and hostile-model tests pass. Both installers build, install, start, upgrade and uninstall.
-- **Cases by hand:** none of the 85 was done. They cover voice, real AI providers, several displays, display scaling, attacks with real models, and long use.
+- **Cases by hand:** none of the 84 was done. They cover voice, real AI providers, several displays, display scaling, attacks with real models, and long use.
 - **The runs found real defects**, among them a crash in screen capture. They are fixed (section 6).
 
 Windows Server is not Windows 10 or 11. It shares much of their code, but a pass there does not count for them here.
@@ -37,7 +37,7 @@ Windows Server is not Windows 10 or 11. It shares much of their code, but a pass
 
 | Suite | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
-| Rust, all parts | 234 | 0 | 1, by the original project |
+| Rust, all parts | 240 | 0 | 1, by the original project |
 | Python | 3668 | 0 | 36: 21 need Windows or PowerShell, 15 other files or tools |
 | Desktop: units, engine, hostile models, cases | 35 | 0 | 0 |
 | Desktop: the real app | 11 | 0 | 0 |
@@ -48,13 +48,13 @@ These use a practice desktop and stand-in AI models. The tests for the Windows p
 
 | | Passed | Failed | Blocked |
 | --- | --- | --- | --- |
-| Windows Server 2022, 32 automated cases | 31 | 0 | 1 (signature) |
-| Windows Server 2025, 32 automated cases | 31 | 0 | 1 (signature) |
+| Windows Server 2022, 33 automated cases | 32 | 0 | 1 (signature) |
+| Windows Server 2025, 33 automated cases | 32 | 0 | 1 (signature) |
 
 ### On Windows 10 and 11
 
 <!-- results:start -->
-117 cases, of which 32 are automated.
+117 cases, of which 33 are automated.
 
 |  | PASS | FAIL | BLOCKED | NOT TESTED |
 | --- | --- | --- | --- | --- |
@@ -120,7 +120,7 @@ These use a practice desktop and stand-in AI models. The tests for the Windows p
 | WIN-UIA-003 | Windows apps | by hand | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
 | WIN-UIA-004 | Browser pages | by hand | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
 | WIN-UIA-005 | Apps that describe little | by hand | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
-| WIN-UIA-006 | App that hangs | by hand | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
+| WIN-UIA-006 | App that hangs | automated | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
 | WIN-UIA-007 | App closes during a request | by hand | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
 | WIN-INPUT-001 | Click and type into the chosen app | automated | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
 | WIN-INPUT-002 | Held keys, and never outside the app | automated | BLOCKED — REQUIRES WINDOWS | BLOCKED — REQUIRES WINDOWS |
@@ -206,7 +206,7 @@ On Windows Server 2022 and 2025, not on Windows 10 or 11:
 - **Installation:** checksums, silent installation, start without developer tools, crash clean-up, upgrade, uninstall, and the portable version
 - **Screen:** the whole display, one app only, stop when that app closes, a hidden app stays black
 - **Control:** names and fields, the password flag, clicks, typing and held keys in the chosen app only
-- **Safety:** Delete waits for a yes, terminals are refused, Esc twice, and the user's mouse takes over
+- **Safety:** Delete waits for a yes, terminals are refused, Esc twice, also while the chosen app hangs, and the user's mouse takes over
 - **Modes:** Dry run and Guide touch nothing, Background stays in the chosen app
 - **Speed:** ten starts in a row, and memory and CPU while idle
 
@@ -221,9 +221,9 @@ Nothing fails at the moment. These failures were found in the first runs and fix
 | Screen capture sometimes crashed the program | Windows ended COM while capture still used it | COM is held until the program ends. The crash came and went, so more runs are needed to be sure |
 | The provider check waited forever for a key | Windows calls an empty input a terminal | It asks only in a real terminal |
 | The installer could not be built | Git's `tar` was used instead of the one in Windows | The right one is named |
-| Five mistakes in the tests and scripts | A locked file, two PowerShell versions, a name used twice, a terminal that closed too early, and a test window that was covered | Corrected, without weaker checks |
+| Six mistakes in the tests and scripts | A locked file, two PowerShell versions, a name used twice, a terminal that closed too early, a test window that was covered (twice), and a test that did not look for the second Esc | Corrected, without weaker checks |
 
-In the last one, a terminal of the build server lay over the button to click. Tiller refused to click into the terminal, as it should.
+When the window was covered the first time, a terminal of the build server lay over the button to click. Tiller refused to click into the terminal, as it should.
 
 ## 7. Blocked
 

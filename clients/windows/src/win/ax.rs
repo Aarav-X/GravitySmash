@@ -14,21 +14,24 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction, Seen, Spot};
+use freefall_client_core::offthread::{LIMIT, NOT_ANSWERING, Permit};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, IUIAutomationWindowPattern, TreeScope_Descendants,
-    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowPatternId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    IUIAutomationWindowPattern, TreeScope_Descendants, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowPatternId,
 };
-use windows::core::BSTR;
+use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
+use windows::core::{BSTR, Interface};
 
 use super::{input, probe};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -61,6 +64,7 @@ pub struct WinAx {
     /// The desktop app that started this process: its windows (Stop, the
     /// question, settings) are never acted on.
     own_app: Option<u32>,
+    permit: Permit,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
@@ -69,11 +73,16 @@ pub struct WinAx {
 }
 
 impl WinAx {
-    pub fn new(background: bool, excluded: Vec<String>) -> Result<WinAx, String> {
+    pub fn new(background: bool, excluded: Vec<String>, permit: Permit) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let uia: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation8"))?;
+            // One question to a program that hangs. The default is 20 s, and
+            // until then this thread is of no use to the next session step.
+            uia.SetTransactionTimeout(LIMIT.as_millis() as u32)
+                .map_err(err("time limit"))?;
+            let uia: IUIAutomation = uia.cast().map_err(err("IUIAutomation"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -86,6 +95,7 @@ impl WinAx {
                 background,
                 excluded,
                 own_app: probe::parent_pid(),
+                permit,
                 uia,
                 cache,
                 store: Vec::new(),
@@ -96,6 +106,7 @@ impl WinAx {
 
     /// One cached element to the pure struct; its value read only when allowed.
     fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+        self.permit.wanted()?;
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -181,6 +192,7 @@ impl WinAx {
             let mut inside = true; // still inside the control a click activates
             for _ in 0..24 {
                 let Some(n) = at else { break };
+                self.permit.wanted()?;
                 let role = uia::role(n.CurrentControlType().map(|c| c.0).unwrap_or(0));
                 if inside {
                     let texts = [n.CurrentName(), n.CurrentHelpText(), n.CurrentAutomationId()];
@@ -330,9 +342,15 @@ impl Accessibility for WinAx {
             if pid != target.pid {
                 continue; // changed owner between the list and the read
             }
+            // Windows already calls it "not responding": do not wait for it.
+            // SAFETY: a plain query on a window handle.
+            if unsafe { IsHungAppWindow(probe::hwnd(root)) }.as_bool() {
+                return Err(NOT_ANSWERING.into());
+            }
             // SAFETY: a window of the target, checked just above.
             let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
                 Ok(r) => r,
+                Err(e) if e.code().0 as u32 == UIA_E_TIMEOUT => return Err(NOT_ANSWERING.into()),
                 Err(_) => continue, // closed between the list and the read
             };
             let mut e = self.read(&root, false, 0)?;
@@ -377,6 +395,8 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // The user may have stopped while the reads above waited for the app.
+        self.permit.take()?;
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {

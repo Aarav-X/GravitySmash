@@ -365,7 +365,7 @@ Afterwards, a developer puts the results in the report: `node validation/report.
 1. Share only a program that does not respond
 
 - **Expected:** Stop still works at once, and an error is shown
-- **By hand.** Evidence for a pass: video
+- **Automated:** e2e:real_hanging_app_does_not_delay_a_stop
 
 ### WIN-UIA-007: App closes during a request
 

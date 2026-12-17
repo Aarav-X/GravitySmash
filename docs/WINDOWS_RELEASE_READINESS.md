@@ -11,7 +11,7 @@ Tiller controls the mouse and keyboard of its users, and it has only run on Wind
 | Decision | Needs | Now |
 | --- | --- | --- |
 | CONDITIONALLY READY | The workflow is green. All automated cases pass on Windows 11 | Partly met: they pass on Windows Server, but have not run on Windows 11 |
-| READY FOR LIMITED BETA | All cases for stop, modes, attacks, installation and input pass on Windows 10 and 11, with evidence. One AI provider passes with a real key. No open high or medium security problem | Not met: one medium problem is open |
+| READY FOR LIMITED BETA | All cases for stop, modes, attacks, installation and input pass on Windows 10 and 11, with evidence. One AI provider passes with a real key. No open high or medium security problem | Not met: nothing was tested on Windows 10 or 11, and no AI provider with a real key |
 | READY FOR PUBLIC RELEASE | Every case passes or is accepted in writing. Signed installer. Review by security professionals | Not met |
 
 ## Checklist

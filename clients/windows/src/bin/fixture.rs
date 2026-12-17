@@ -3,7 +3,8 @@
 //! a Name field, a Password field holding a known secret, and a button.
 //! It prints `ready pid=N` once shown, `pressed name=TEXT` on every press of
 //! the button, `deleted` when its "Delete everything" button is pressed (it
-//! deletes nothing), and exits by itself after two minutes.
+//! deletes nothing). The line `hang` on its input makes it stop responding for
+//! 15 seconds; it prints `hanging`, then `awake`. It exits by itself after two minutes.
 
 #[cfg(not(windows))]
 fn main() {
@@ -21,16 +22,17 @@ fn main() {
 
 #[cfg(windows)]
 mod app {
-    use std::io::Write;
+    use std::io::{BufRead, Write};
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
-        GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
-        RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostMessageW,
+        PostQuitMessage, RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP,
+        WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -67,6 +69,14 @@ mod app {
                 if (wparam.0 & 0xFFFF) as i32 == DELETE_ID && ((wparam.0 >> 16) & 0xFFFF) as u32 == BN_CLICKED =>
             {
                 println!("deleted");
+                let _ = std::io::stdout().flush();
+                LRESULT(0)
+            }
+            WM_APP => {
+                println!("hanging");
+                let _ = std::io::stdout().flush();
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                println!("awake");
                 let _ = std::io::stdout().flush();
                 LRESULT(0)
             }
@@ -180,6 +190,15 @@ mod app {
             )?;
             let _ = ShowWindow(hwnd, SW_SHOW);
             SetTimer(Some(hwnd), 1, LIFETIME_MS, None);
+            let window = hwnd.0 as isize;
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    if line.trim() == "hang" {
+                        // A message to our own window.
+                        let _ = PostMessageW(Some(HWND(window as *mut _)), WM_APP, WPARAM(0), LPARAM(0));
+                    }
+                }
+            });
             println!("ready pid={}", std::process::id());
             let _ = std::io::stdout().flush();
             let mut msg = MSG::default();

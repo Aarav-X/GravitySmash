@@ -108,7 +108,7 @@ jobs:
             const auto = new Set(JSON.parse(require("fs").readFileSync("desktop/validation/cases.json", "utf8")).cases.filter((c) => c.auto).map((c) => c.id))
             const mine = run.results.filter((r) => auto.has(r.id))
             const count = (s) => mine.filter((r) => r.status === s).length
-            const perf = mine.filter((r) => r.id.startsWith("WIN-PERF") || r.id === "WIN-SCREEN-002").map((r) => `${r.id}: ${r.actual}`)
+            const perf = mine.filter((r) => r.id.startsWith("WIN-PERF") || ["WIN-SCREEN-002", "WIN-UIA-006"].includes(r.id)).map((r) => `${r.id}: ${r.actual}`)
             console.log(`::notice title=Automated Windows cases::${run.metadata.windows}, ${run.metadata.cores} cores, ${run.metadata.ramGB} GB. ${["PASS", "FAIL", "BLOCKED", "NOT TESTED"].map((s) => `${s} ${count(s)}`).join(", ")}. ${perf.join(" | ").replace(/%/g, "%25").replace(/[\r\n]+/g, " ")}`)
           '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
