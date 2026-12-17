@@ -25,6 +25,16 @@ def test_the_windows_msi_python_is_named(tmp_path):
     assert _line(py).endswith(", bundled in the Freefall MSI)")
 
 
+def test_an_msi_build_with_a_manifest_is_still_the_msi(tmp_path):
+    """Found by @hyy829119 on Windows 11: a manifest.json next to an MSI brain
+    must not make it read as Freefall.app."""
+    py = tmp_path / "Freefall" / "brain" / "python"
+    py.mkdir(parents=True)
+    (py.parent / "manifest.json").write_text("{}")
+    (tmp_path / "Freefall" / "freefall-brain.cmd").write_text("@echo off\n")
+    assert _line(py).endswith(", bundled in the Freefall MSI)")
+
+
 def test_a_brain_python_folder_without_the_msi_launcher_is_not_called_bundled(tmp_path):
     py = tmp_path / "somewhere" / "brain" / "python"
     py.mkdir(parents=True)
