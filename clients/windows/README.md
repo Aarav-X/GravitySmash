@@ -22,6 +22,23 @@ The window renders with wgpu (DirectX 12, Vulkan) and falls back to glow
 without a usable OpenGL 2.0, and a glow-only build exits at startup with
 `egui_glow requires opengl 2.0+`.
 
+### Speech
+
+Three ways to talk, from Settings > Voice:
+
+- **Hold to talk** (`Ctrl+Space`): the microphone opens while held, the audio
+  goes to the brain as 24 kHz mono and the configured speech model
+  transcribes it — `groq:whisper-large-v3-turbo` (fast, free key from
+  console.groq.com), `openai:...`, or `whisper-local:...` which runs on this
+  PC with no key and sends nothing anywhere (the local-stt extra, in the MSI
+  brain and a dev `.venv`; the model downloads once).
+- **Google speech** (the 🌐 button): opens a small browser window (Edge/Chrome)
+  whose Web Speech API listens; every finished sentence arrives in Freefall
+  as a task. The audio goes to the browser's speech service (Google in
+  Chrome), never to Freefall; the local page is loopback-only and
+  token-gated.
+- **Typing**, as always.
+
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]

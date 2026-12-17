@@ -12,6 +12,8 @@ mod app;
 #[cfg(windows)]
 mod platform;
 #[cfg(windows)]
+mod speech;
+#[cfg(windows)]
 mod theme;
 #[cfg(windows)]
 mod views;

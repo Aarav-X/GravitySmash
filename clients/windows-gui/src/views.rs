@@ -250,6 +250,26 @@ fn popover_body(ui: &mut Ui, app: &mut App, pal: &Pal) {
                 {
                     app.toggle_recording();
                 }
+                // Google speech: a browser window listens and each sentence
+                // arrives here as a task (the audio goes to the browser's
+                // speech service, not to Freefall).
+                let speech_open = app.speech.is_some();
+                let gbtn = egui::Button::new(
+                    RichText::new("\u{1F310}").size(13.0).color(if speech_open { pal.canopy } else { pal.ink2 }),
+                )
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+                if ui
+                    .add(gbtn)
+                    .on_hover_text(if speech_open {
+                        "Google speech is open (click to close it)"
+                    } else {
+                        "Speak with Google speech: opens a browser window; its audio goes to the speech service, each sentence becomes a task"
+                    })
+                    .clicked()
+                {
+                    app.toggle_google_speech();
+                }
                 let width = (ui.available_width() - 4.0).max(80.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut app.draft)
@@ -1061,10 +1081,9 @@ fn settings_models(ui: &mut Ui, app: &mut App, pal: &Pal) {
 
     ui.add_space(10.0);
     theme::section_header(ui, pal, "API keys");
-    let key_vendors: Vec<(&str, &str, &str)> = PROVIDERS
+    let key_vendors: Vec<(&str, &str, &str)> = config::KEY_VENDORS
         .iter()
-        .filter(|p| p.needs_key)
-        .map(|p| (p.vendor, p.label, config::key_env(p.vendor).unwrap_or("API key")))
+        .map(|(v, l)| (*v, *l, config::key_env(v).unwrap_or("API key")))
         .collect();
     let selected_label = key_vendors
         .iter()

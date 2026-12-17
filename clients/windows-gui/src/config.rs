@@ -113,6 +113,18 @@ pub const PROVIDERS: &[ProviderOption] = &[
     ProviderOption { label: "LM Studio (on this PC)", vendor: "lmstudio", default_model: "qwen3-vl-8b", needs_key: false },
 ];
 
+/// Every vendor whose key the Models pane can save: the model providers
+/// above, plus speech-only vendors like Groq.
+pub const KEY_VENDORS: &[(&str, &str)] = &[
+    ("openrouter", "OpenRouter"),
+    ("nvidia", "NVIDIA NIM"),
+    ("openai", "OpenAI"),
+    ("anthropic", "Anthropic"),
+    ("gemini", "Google Gemini"),
+    ("deepseek", "DeepSeek"),
+    ("groq", "Groq (speech)"),
+];
+
 /// Split a `vendor:model` string.
 pub fn split_provider(provider: &str) -> (&str, &str) {
     match provider.split_once(':') {

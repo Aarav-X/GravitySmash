@@ -14,6 +14,7 @@ use freefall_client_core::protocol::{ConfirmRequest, InkDraw, Mode, SafetyEvent}
 use crate::config::{Config, Secrets};
 use crate::history::{self, History};
 use crate::platform::{Platform, PlatformEvent};
+use crate::speech::GoogleSpeech;
 use crate::theme::{Pal, StepStatus};
 use crate::voice::Recording;
 use crate::worker::{self, ConnState, SessionParams, ToWorker, UiEvent};
@@ -166,6 +167,10 @@ pub struct App {
 
     pub recording: Option<Recording>,
     pub talk_held: bool,
+    /// The Google-speech browser page, when open; transcripts arrive on
+    /// `speech_rx` and each becomes a task.
+    pub speech: Option<GoogleSpeech>,
+    pub speech_rx: Option<Receiver<String>>,
 
     pub onboarding_step: usize,
     pub onboarding_consent: bool,
@@ -245,6 +250,8 @@ impl App {
             history_selected: None,
             recording: None,
             talk_held: false,
+            speech: None,
+            speech_rx: None,
             onboarding_step: 0,
             onboarding_consent: false,
             onboarding_key: String::new(),
@@ -365,6 +372,8 @@ impl App {
         }
         self.quitting = true;
         self.recording = None;
+        self.speech = None;
+        self.speech_rx = None;
         let _ = self.to_worker.send(ToWorker::Shutdown);
         self.platform = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -436,6 +445,35 @@ impl App {
     }
 
     // ----------------------------------------------------------- recording
+
+    /// Open (or close) the Google-speech browser page.
+    pub fn toggle_google_speech(&mut self) {
+        if self.speech.is_some() {
+            self.speech = None;
+            self.speech_rx = None;
+            return;
+        }
+        match GoogleSpeech::start() {
+            Ok((speech, rx)) => {
+                let url = speech.url.clone();
+                if let Err(e) = crate::speech::open_in_browser(&url) {
+                    self.answer = Some(e);
+                    self.answer_problem = true;
+                } else {
+                    self.answer = Some(
+                        "The speech window opened in your browser. Press Start listening there, allow the microphone, and speak — every sentence becomes a task here. The audio goes to the browser's speech service (Google in Chrome).".into(),
+                    );
+                    self.answer_problem = false;
+                }
+                self.speech = Some(speech);
+                self.speech_rx = Some(rx);
+            }
+            Err(e) => {
+                self.answer = Some(e);
+                self.answer_problem = true;
+            }
+        }
+    }
 
     pub fn toggle_recording(&mut self) {
         if self.recording.is_some() {
@@ -766,6 +804,19 @@ impl App {
                     self.push_log(format!("tray: {text}"));
                     self.note.get_or_insert(text);
                 }
+            }
+        }
+        // Google-speech transcripts become tasks.
+        let mut transcripts = Vec::new();
+        if let Some(rx) = &self.speech_rx {
+            while let Ok(text) = rx.try_recv() {
+                transcripts.push(text);
+            }
+        }
+        for text in transcripts {
+            let text = text.trim().to_string();
+            if !text.is_empty() {
+                self.ask(&text, false);
             }
         }
         // Session worker.
