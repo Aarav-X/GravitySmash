@@ -398,15 +398,16 @@ def test_handsfree_wire(router, monkeypatch):
     monkeypatch.setattr(assistant, "current", lambda *a: router)
     monkeypatch.setattr(wake, "current", lambda *a: router)
     monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
-    monkeypatch.setattr(wake, "Detector", lambda: SimpleNamespace(reset=lambda: None, hit=lambda pcm: any(pcm)))
+    monkeypatch.setattr(wake, "Detector", lambda phrase: SimpleNamespace(reset=lambda: None, hit=lambda pcm: any(pcm)))
     transcribe = AsyncMock(side_effect=["Yo Chat, open Blackboard.", "open Gmail.", "That's enough."])
     monkeypatch.setattr(LocalWhisper, "transcribe", transcribe)
 
     async def go():
         async with client("drive", stt="whisper-local") as (ws, s):
             s.health = SimpleNamespace(ready=lambda key: key == "speech")
-            await send(ws, "assistant.handsfree", enabled="yes", token="test")
+            await send(ws, "assistant.handsfree", enabled="yes", token="test", seconds="30")
             await until(ws, "assistant.state", state="waiting")
+            assert s.handsfree.window.seconds == 30
             silence = HEADER.pack(4, 1, 1) + bytes(1920)
             speech = HEADER.pack(4, 1, 2) + b"\x00\x08" * 960
             for _ in range(10):
@@ -497,3 +498,33 @@ def test_exact_button_only(router):
 def test_page_references_use_vision(router):
     assert asyncio.run(router.route("Open the second module"))[:2] == (None, "Spark")
     assert asyncio.run(router.route("Open Blackboard"))[1] == "Native"
+
+
+def test_wake_options_and_clock():
+    from freefall.assistant import wake
+
+    async def go():
+        session = SimpleNamespace(emit=AsyncMock())
+        h = wake.HandsFree(session)
+        for seconds, phrase in (("90", "Yo Chat"), ("15", "other")):
+            with pytest.raises(ValueError):
+                await h.enable("token", seconds, phrase)
+        h.window = wake.Window(SimpleNamespace(reset=lambda: None, hit=lambda _: False), seconds=5)
+        h.token = "a"
+        h.window.extend(wake.time.monotonic())
+        await h.report()
+        assert session.emit.await_args.kwargs["seconds"] == "5"
+        h.window.until = wake.time.monotonic() - 1
+        await h.report()
+        assert session.emit.await_args.kwargs["state"] == "waiting"
+        assert not h.window.until
+        await h.disable()
+
+    asyncio.run(go())
+
+
+def test_new_keyword_prefix(router):
+    from freefall.assistant.wake import interpret
+
+    assert interpret(router, "Hey Chat, open Gmail", True) == "command"
+    assert interpret(router, "Hey, Chat.", True) == "awake"

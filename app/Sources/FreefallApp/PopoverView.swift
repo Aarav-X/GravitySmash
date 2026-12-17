@@ -136,7 +136,7 @@ struct PopoverView: View {
     var sending: some View {
         HStack(spacing: 6) {
             Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.usesSpark ? "Voice on Mac · Spark receives screen for planning" : state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -248,10 +248,12 @@ struct PopoverView: View {
 
     var wakeHint: String {
         switch state.wakeState {
-        case "active": return "Mic on · Say a command within 15s or “that’s enough”"
-        case "waiting": return "Mic on · Waiting locally for “Yo Chat”"
+        case "active":
+            if state.wakeSpeaking { return "Mic on · Hearing you…" }
+            return "Mic on · \(state.wakeSeconds)s to follow up or say “that’s enough”"
+        case "waiting": return "Mic on · Waiting locally for “\(state.assistantPrefs.phrase)”"
         case "starting": return "Preparing local wake detector…"
-        default: return "Keeps the mic on locally. Follow up for 15 seconds."
+        default: return "Keeps the mic on locally. Follow up for \(state.assistantPrefs.seconds) seconds."
         }
     }
 
@@ -268,10 +270,14 @@ struct PopoverView: View {
                         Button("Cancel") { state.session?.chooseAssistant("Cancel", id: id) }
                     }
                 }
-                Toggle("Yo Chat · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
+                Toggle("\(state.assistantPrefs.phrase) · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
                     .toggleStyle(.switch).controlSize(.small)
                     .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
                 Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
+                if state.preferenceError { Text("Check local/config/voice.json").foregroundStyle(.orange) }
+                if state.label == .working && !state.assistantDetail.isEmpty {
+                    Text(state.assistantDetail).font(T.label)
+                }
                 let info = state.services
                 Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
                 Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")

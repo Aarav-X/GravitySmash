@@ -728,7 +728,7 @@ class Session:
         match event["type"]:
             case "assistant.handsfree":
                 if d.get("enabled") == "yes":
-                    await self.handsfree.enable(d.get("token"))
+                    await self.handsfree.enable(d.get("token"), d.get("seconds", "15"), d.get("phrase", "Yo Chat"))
                 elif self.handsfree.token == d.get("token"):
                     await self.handsfree.disable()
                     await self.choices.stop()

@@ -1,6 +1,7 @@
 """Local keyword spotter and finite, voice-activated command window."""
 
 import asyncio
+import math
 from collections import deque
 import re
 import sys
@@ -36,7 +37,7 @@ def interpret(router, text, first):
 
 
 class Detector:
-    def __init__(self):
+    def __init__(self, phrase="Yo Chat"):
         path = str(ROOT / "modules/wake")
         if path not in sys.path:
             sys.path.append(path)
@@ -44,32 +45,39 @@ class Detector:
         import sherpa_onnx
 
         self.np = numpy
+        self.keyword = "HEY_CHAT" if phrase == "Hey Chat" else "YO_CHAT"
         d = ROOT / "models/wake"
         self.model = sherpa_onnx.KeywordSpotter(
             tokens=str(d / "tokens.txt"),
-            keywords_file=str(ROOT / "config/wake.txt"),
+            keywords_file=str(
+                ROOT / "config/wake.txt"
+                if phrase == "Yo Chat"
+                else ROOT.parent / "scripts/assistant-defaults/hey-chat.txt"
+            ),
             keywords_score=2.0,
             keywords_threshold=0.2,
             num_threads=1,
             **{part: str(next(d.glob(part + "*.int8.onnx"))) for part in ("encoder", "decoder", "joiner")},
         )
-        self.reset()
 
     def reset(self):
         self.stream = self.model.create_stream()
+        # Supply leading context even if speech begins in the very first chunk.
+        self.hit(bytes(24000))
 
     def hit(self, pcm):
         k, s = self.model, self.stream
         s.accept_waveform(24000, self.np.frombuffer(pcm, dtype="<i2").astype(self.np.float32) / 32768)
         while k.is_ready(s):
             k.decode_stream(s)
-            if k.get_result(s) == "YO_CHAT":
+            if k.get_result(s) == self.keyword:
                 return True
         return False
 
 
 class Window:
-    def __init__(self, detector):
+    def __init__(self, detector, seconds=WINDOW):
+        self.seconds = seconds
         self.detector = detector
         self.pre = deque(maxlen=50)  # 2 seconds at 40 ms per chunk
         self.reset()
@@ -83,7 +91,7 @@ class Window:
         self.vad = EnergyVAD(rate=24000)
 
     def extend(self, now):
-        self.until = now + WINDOW
+        self.until = now + self.seconds
 
     def feed(self, pcm, now):
         if self.until and now >= self.until and not self.speaking:
@@ -131,7 +139,9 @@ class HandsFree:
             and s.frames_held is None
         )
 
-    async def enable(self, token):
+    async def enable(self, token, seconds="15", phrase="Yo Chat"):
+        if seconds not in ("5", "15", "30") or phrase not in ("Yo Chat", "Hey Chat"):
+            raise ValueError("Invalid wake settings")
         if self.token or not isinstance(token, str) or not 1 <= len(token) <= 64:
             raise ValueError
         if not self.allowed() or not current(self.s.cfg, self.s.platform):
@@ -139,10 +149,10 @@ class HandsFree:
             return
         self.token = token
         try:
-            detector = await asyncio.to_thread(Detector)
+            detector = await asyncio.to_thread(Detector, phrase)
             if self.token != token:
                 return
-            self.window = Window(detector)
+            self.window = Window(detector, int(seconds))
             self.s.drop_audio()
             await self.report()
         except Exception:
@@ -169,9 +179,15 @@ class HandsFree:
             self.window.reset()
         if self.window.until:
             self.timer = asyncio.get_running_loop().call_later(
-                max(0.25, remaining), lambda: asyncio.create_task(self.report())
+                max(0.25, min(1, remaining)), lambda: asyncio.create_task(self.report())
             )
-        await self.s.emit("assistant.state", token=self.token, state="active" if self.window.until else "waiting")
+        await self.s.emit(
+            "assistant.state",
+            token=self.token,
+            state="active" if self.window.until else "waiting",
+            seconds=str(max(0, math.ceil(remaining))),
+            speaking="yes" if self.window.speaking else "no",
+        )
 
     def feed(self, pcm):
         if not self.window:
@@ -181,13 +197,13 @@ class HandsFree:
             return
         if self.s.transcription and not self.s.transcription.done():
             return
-        before = bool(self.window.until)
+        before = bool(self.window.until), self.window.speaking
         try:
             segment = self.window.feed(pcm, time.monotonic())
         except Exception:
             asyncio.create_task(self.disable("Wake detector unavailable"))
             return
-        if before != bool(self.window.until):
+        if before != (bool(self.window.until), self.window.speaking):
             asyncio.create_task(self.report())
         if segment:
             data, first = segment
@@ -208,12 +224,14 @@ class HandsFree:
             if first:
                 self.window.reset()
                 await self.report()
+                if not self.s.turn_busy():
+                    await self.s.assistant_notice("Missed that · repeat the wake phrase and command")
             return False
         self.window.first = False
         self.window.extend(time.monotonic())
         await self.report()
         if action == "awake":
-            await self.s.assistant_notice("Listening for 15 seconds")
+            await self.s.assistant_notice(f"Listening for {self.window.seconds} seconds")
         return action == "command"
 
     def completed(self, job):

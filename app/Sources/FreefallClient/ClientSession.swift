@@ -509,8 +509,9 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    public func handsFree(_ enabled: Bool, token: String) {
-        send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token])
+    public func handsFree(_ enabled: Bool, token: String, seconds: Int = 15, phrase: String = "Yo Chat") {
+        send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token,
+                                     "seconds": String(seconds), "phrase": phrase])
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32, wake: Bool = false) {

@@ -360,3 +360,20 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.session = nil
     #expect(mic.stops == 1 && state.wakeToken == nil && !state.wakeMic)
 }
+
+@Test func handsFreePreferencesStayLocalAndValidate() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    var prefs = try AssistantPreferences.load(from: file)
+    #expect(prefs.seconds == 15 && prefs.edge == 1280 && prefs.phrase == "Yo Chat")
+    prefs.seconds = 5
+    prefs.excluded = ["Passwords"]
+    prefs.edge = 1024
+    try prefs.save(to: file)
+    let loaded = try AssistantPreferences.load(from: file)
+    #expect(loaded == prefs)
+    #expect(loaded.excludes("passwords") && !loaded.excludes("Pass"))
+    prefs.seconds = 3600
+    try prefs.save(to: file)
+    #expect(throws: (any Error).self) { try AssistantPreferences.load(from: file) }
+}

@@ -207,6 +207,18 @@ struct SettingsView: View {
 
     var models: some View {
         Form {
+            if state.usesSpark {
+                Section(header: FormHeader("Spark vision")) {
+                    LabeledContent("Planner", value: state.model)
+                    Picker("Screen detail", selection: $state.assistantPrefs.edge) {
+                        Text("Standard · 1280 px").tag(1280)
+                        Text("Compact · 1024 px").tag(1024)
+                    }
+                    .disabled(state.current != nil || state.wakeToken != nil || state.listening)
+                    Text("Compact sends fewer pixels. Use Standard for small text. Changing detail reconnects Freefall.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
+            }
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
@@ -252,7 +264,9 @@ struct SettingsView: View {
                     }
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
-                Text(state.captureMode == .screen
+                Text(state.usesSpark
+                     ? "Whisper processes voice on this Mac. Spark receives the request and captured content for visual planning. Native shortcuts stay on the Mac."
+                     : state.captureMode == .screen
                      ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -356,14 +370,37 @@ struct SettingsView: View {
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text(state.usesSpark
-                     ? "Hold the talk keys or enable Yo Chat in the menu bar. Hands-free keeps the mic on until you turn it off, lock the Mac or disconnect."
+                     ? "Hold the talk keys or enable hands-free in the menu bar. Hands-free keeps the mic on until you turn it off, lock the Mac or disconnect."
                      : "The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             if state.usesSpark {
+                Section(header: FormHeader("Hands-free")) {
+                    Picker("Wake phrase", selection: $state.assistantPrefs.phrase) {
+                        Text("Yo Chat").tag("Yo Chat")
+                        Text("Hey Chat").tag("Hey Chat")
+                    }
+                    Picker("Follow-up time", selection: $state.assistantPrefs.seconds) {
+                        ForEach([5, 15, 30], id: \.self) { Text("\($0) seconds").tag($0) }
+                    }
+                    Menu("Turn off hands-free when using…") {
+                        ForEach(AppState.shareableApps(), id: \.self) { name in
+                            Button(name) { state.assistantPrefs.excluded.append(name) }
+                                .disabled(state.assistantPrefs.excludes(name))
+                        }
+                    }
+                    ForEach(state.assistantPrefs.excluded, id: \.self) { name in
+                        LabeledContent(name) {
+                            Button("Remove") { state.assistantPrefs.excluded.removeAll { $0 == name } }
+                        }
+                    }
+                    Text("Changing these settings turns off hands-free. Re-enable it from the menu bar. Exclusions apply to the microphone only.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                    if state.preferenceError { Text("Check local/config/voice.json before enabling hands-free.").foregroundStyle(.orange) }
+                }
                 Section(header: FormHeader("Speech to text")) {
                     LabeledContent("Whisper on this Mac") { Text(state.services["speech"] ?? "Connecting…") }
-                    Text("Freefall starts Whisper automatically. While waiting, only the local wake detector listens. After Yo Chat, Whisper transcribes requests and follow-ups on this Mac. Complex requests can send text and screen content to Spark.")
+                    Text("Freefall starts Whisper automatically. While waiting, only the local wake detector listens. After the wake phrase, Whisper transcribes requests and follow-ups on this Mac. Complex requests can send text and screen content to Spark.")
                         .font(T.callout).foregroundStyle(P.ink2)
                     if state.wakeToken != nil {
                         Button("Turn off hands-free") { state.setHandsFree(false) }
