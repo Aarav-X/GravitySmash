@@ -1796,9 +1796,11 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        rejected = False
+        skipped_after_rejected: list[str] = []
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, rejected
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1807,10 +1809,17 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
+                if rejected:
+                    # Later lines depend on the rejected command having run.
+                    self.print(f"ignored after rejected command: {p.raw}")
+                    self._log("after_rejected", turn=turn, raw=p.raw)
+                    skipped_after_rejected.append(p.raw)
+                    continue
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    rejected = True
                     continue
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
@@ -1901,6 +1910,12 @@ class Brain:
                     await aclose()
                 except Exception:
                     pass
+        if skipped_after_rejected:
+            self.feedback.append(
+                "The lines after the rejected command did not run: "
+                + "; ".join(repr(line) for line in skipped_after_rejected)
+                + ". Look at the new screenshot and plan again."
+            )
         pt = getattr(self.provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:
