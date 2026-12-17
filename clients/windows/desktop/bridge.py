@@ -17,14 +17,24 @@ ROOT = Path(sys.executable).parents[2]
 LOCAL = Path(os.environ["LOCALAPPDATA"]) / "FreefallDesk"
 
 
-def windows_codex() -> None:
-    """Bind the provider to the signed npm CLI only inside this short-lived worker."""
-    path = (
+def codex_path() -> Path:
+    """Prefer the latest desktop runtime. Its version determines the model catalog."""
+    root = Path(os.environ["LOCALAPPDATA"]) / "OpenAI" / "Codex" / "bin"
+    desktop = [p for p in root.glob("*/codex.exe") if p.is_file()]
+    if desktop:
+        return max(desktop, key=lambda p: p.stat().st_mtime_ns)
+    npm = (
         Path(os.environ["APPDATA"])
         / r"npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe"
     )
-    if not path.is_file():
-        raise RuntimeError("Windows x64 Codex CLI not found under npm")
+    if not npm.is_file():
+        raise RuntimeError("No Windows x64 Codex CLI found in Codex Desktop or npm")
+    return npm
+
+
+def windows_codex() -> None:
+    """Bind this worker to the chosen CLI only after verifying its publisher."""
+    path = codex_path()
     system = Path(os.environ["SystemRoot"]) / "System32"
     env = {
         k: os.environ[k]

@@ -34,9 +34,11 @@ runtime to test changes in src/freefall. The v0.2.0 x64 layout was tested.
    This uses the native client's fake backend without any screen capture.
 2. For **ChatGPT · Codex**, first sign in with `codex login`. Selecting
    this profile checks the account and lists models via the local CLI.
-   Test refreshes the list. The worker accepts the signed OpenAI Windows x64
-   binary in the default global npm installation under %APPDATA%. Custom npm
-   prefixes, Store installations and unsigned binaries are unsupported.
+   Test refreshes the list. The worker prefers the most recently modified
+   CLI under %LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe so that an older
+   npm installation does not limit the model list. If no desktop CLI exists,
+   it tries the default global npm installation under %APPDATA%. Both paths
+   require a valid OpenAI signature. A failed signature check stops the task.
    It uses Freefall's restricted Codex app-server session. It never reads
    the CLI's credential files.
 3. For other profiles, enter a vision model ID and a trusted Base URL.

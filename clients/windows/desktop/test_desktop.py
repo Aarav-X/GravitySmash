@@ -6,6 +6,7 @@ import os
 import runpy
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -28,6 +29,21 @@ def worker(**data):
     "requires extracted Windows runtime",
 )
 class DesktopTests(unittest.TestCase):
+    def test_desktop_precedes_npm_and_follows_updates(self):
+        bridge = runpy.run_path(str(Path(__file__).with_name("bridge.py")))
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder, APPDATA=folder):
+            with self.assertRaisesRegex(RuntimeError, "No Windows"):
+                bridge["codex_path"]()
+            with patch.object(Path, "is_file", return_value=True):
+                self.assertIn("npm", bridge["codex_path"]().parts)
+            root = Path(folder) / "OpenAI" / "Codex" / "bin"
+            for timestamp, version in enumerate(("older", "newer"), start=1):
+                exe = root / version / "codex.exe"
+                exe.parent.mkdir(parents=True)
+                exe.touch()
+                os.utime(exe, (timestamp, timestamp))
+                self.assertEqual(bridge["codex_path"](), exe)
+
     def test_codex_rejects_invalid_signature(self):
         bridge = runpy.run_path(str(Path(__file__).with_name("bridge.py")))
         with (
