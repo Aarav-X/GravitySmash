@@ -289,8 +289,14 @@ extension OnboardingView {
                 Label("Could not save to Keychain. Try again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(OB.ink)
             }
-            Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
-                .font(.callout).foregroundStyle(OB.ink2)
+            if let url = chosen.keyURL,
+               let linked = try? AttributedString(markdown: "Get one at [\(chosen.keyHint)](\(url.absoluteString)). Kept as \(account) in your login Keychain.") {
+                Text(linked)
+                    .font(.callout).foregroundStyle(OB.ink2)
+            } else {
+                Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
+                    .font(.callout).foregroundStyle(OB.ink2)
+            }
         }
     }
 
