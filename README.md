@@ -22,7 +22,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 ## Install
 
-macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
+macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases). The Windows install has two Start menu entries: **Freefall** (the terminal client) and **Freefall App** (the window: ask, watch, stop, with onboarding, Settings, History, hold-to-talk and the ink overlay).
 
 <p>
   <a href="https://github.com/walidboulanouar/freefall/releases/latest/download/Freefall-macOS.dmg"><img src="https://img.shields.io/badge/Download-Freefall%20for%20macOS-black?style=for-the-badge&logo=apple" alt="Download Freefall for macOS (DMG)"></a>

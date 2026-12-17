@@ -42,7 +42,7 @@
       <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
     </Component>
 
-    <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
+    <!-- The Start menu entries, for all users (ProgramMenuFolder is the common
          Start menu in a per-machine install). cmd.exe runs the launcher, so
          no new program ships for it. A shortcut's component needs a registry
          key path under HKCU (ICE43), as in WiX's own Start menu example. -->
@@ -55,12 +55,21 @@
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <Component Id="StartMenuAppEntry" Guid="7A1E4C92-5B3D-4F68-9A77-2C0D8E51F3B4">
+        <Shortcut Id="FreefallAppStart"
+                  Name="Freefall App"
+                  Description="The Freefall window: ask, watch, stop"
+                  Target="[INSTALLFOLDER]bin\freefall-windows-gui.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuAppEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuEntry" />
+      <ComponentRef Id="StartMenuAppEntry" />
     </Feature>
 
     <!-- License, progress and a last page. The last page names the folder,
@@ -68,7 +77,7 @@
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall."
+                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall (in a terminal) or Freefall App (the window)."
                  After="CostFinalize"
                  Sequence="ui" />
   </Package>

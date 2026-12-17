@@ -18,6 +18,7 @@ clients/
   brain/gate/              Rust brain, phase 1: the safety gate's deny and key-combination rules
   brain/lines/             Rust brain, phase 2a: the command line grammar, key names and draw lines
   windows/                 Rust: Windows backends and the freefall-windows binary
+  windows-gui/             Rust: the freefall-windows-gui tray app (egui) on the same core and backends
   linux/                   Rust: Linux backends and the freefall-linux binary
   scripts/fake_brain.py    the real brain with the scripted fake model, for client tests
   Cargo.toml, Cargo.lock   Rust workspace, every dependency pinned

@@ -4,6 +4,19 @@ The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
+There is a second binary, `freefall-windows-gui`: a tray app with a window
+(egui) that mirrors the macOS app — the ask popover, first-run onboarding,
+Settings, History, a push-to-talk microphone and a click-through overlay that
+draws the brain's ink shapes on screen. It reuses the same core, the same
+backends and the same session worker; the `windows` crate stays the
+OS-facing library, the way `app/` is the macOS app around its core.
+
+```
+freefall-windows-gui                     # the tray app; closing hides to the tray
+freefall-windows-gui --fake              # fake backends: nothing captured or touched
+freefall-windows-gui --brain ws://127.0.0.1:8765/v1/session
+```
+
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]

@@ -190,9 +190,18 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// false: the brain never asks for confirmation (deny rules still apply).
+    /// Only the app that started the brain may turn confirmations off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<bool>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// Fresh nonce + proof from the app that started the brain (never the token).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -404,6 +413,36 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
+/// Drawing on the user's screen (Guide and the written answer card).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InkDraw {
+    pub shape: String,
+    pub params: Value,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+/// A safety-gate step for a command: started (the agent may fly there) or
+/// finished with an outcome (allow, confirm or block).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyEvent {
+    pub cmd_id: String,
+    #[serde(default)]
+    pub started: bool,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub frame_seq: Option<u32>,
+    #[serde(default)]
+    pub withdrawn: Option<bool>,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -415,6 +454,8 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    Ink(InkDraw),
+    Safety(SafetyEvent),
     Other(String),
 }
 
@@ -443,6 +484,12 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::INK_DRAW => BrainEvent::Ink(data(&env)?),
+            ev::SAFETY_STARTED | ev::SAFETY_FINISHED => {
+                let mut s: SafetyEvent = data(&env)?;
+                s.started = env.kind == ev::SAFETY_STARTED;
+                BrainEvent::Safety(s)
+            }
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

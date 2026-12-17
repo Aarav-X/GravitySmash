@@ -28,6 +28,11 @@ pub struct ClientConfig {
     pub scope: CaptureScope,
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
+    /// Sent as `session.create.confirmations` when set (false = never ask).
+    pub confirmations: Option<bool>,
+    /// The owner token of the brain this app started, when it did: proves
+    /// this session is the app's (Drive consent, confirmations off).
+    pub owner_token: Option<String>,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
@@ -41,6 +46,8 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
+            confirmations: None,
+            owner_token: None,
             platform: platform_of(client_name).map(str::to_string),
         }
     }
@@ -115,6 +122,10 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// `confirm.request` waiting for the UI to answer (`ConfirmPolicy::Ask`).
+    pending_confirm: Option<ConfirmRequest>,
+    /// Sequence for outgoing push-to-talk audio frames.
+    audio_seq: u32,
 }
 
 impl<T: Transport> Client<T> {
@@ -144,6 +155,8 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            pending_confirm: None,
+            audio_seq: 0,
         }
     }
 
@@ -187,6 +200,14 @@ impl<T: Transport> Client<T> {
         {
             displays[..=index].rotate_right(1);
         }
+        let (owner_nonce, owner_proof) = match &self.cfg.owner_token {
+            Some(token) => {
+                let nonce = crate::owner::new_nonce();
+                let proof = crate::owner::owner_proof(token, &nonce);
+                (Some(nonce), Some(proof))
+            }
+            None => (None, None),
+        };
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays,
@@ -200,7 +221,10 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            confirmations: self.cfg.confirmations,
             platform: self.cfg.platform.clone(),
+            owner_nonce,
+            owner_proof,
         };
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
@@ -214,6 +238,18 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// A History replay: the brain starts the task with origin "model", so
+    /// model-written titles are never remembered as user tasks.
+    pub fn send_replay(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true }))
+    }
+
+    /// Type the written answer into the focused field: the brain sends a
+    /// `type` command back through the safety gate and the current mode.
+    pub fn send_answer_insert(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::ANSWER_INSERT, &json!({ "text": text }))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -354,15 +390,20 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped {
+                    self.log.push(format!("confirm asked: {}", r.summary));
+                    self.pending_confirm = Some(r.clone());
+                } else {
+                    let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                    self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                    self.send(
+                        ev::CONFIRM_REPLY,
+                        &ConfirmReply {
+                            confirm_id: r.confirm_id.clone(),
+                            approved,
+                        },
+                    )?;
+                }
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -387,6 +428,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
+            BrainEvent::Ink(_) | BrainEvent::Safety(_) => {}
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
@@ -662,8 +704,33 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.interrupt(scope)?;
+        Ok(d)
+    }
+
+    /// Stop everything now, as Esc twice does: release held input, NACK what
+    /// is in flight and deny a pending confirmation.
+    pub fn stop_all(&mut self, why: &str) -> Result<(), String> {
+        self.arbiter.kill.trigger(why);
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        self.interrupt(NackScope::Escape)
+    }
+
+    fn interrupt(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
+        if let Some(r) = self.pending_confirm.take() {
+            self.send(
+                ev::CONFIRM_REPLY,
+                &ConfirmReply {
+                    confirm_id: r.confirm_id,
+                    approved: false,
+                },
+            )?;
+        }
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
@@ -679,8 +746,39 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
+    }
+
+    /// The confirmation the UI must answer (`ConfirmPolicy::Ask`).
+    pub fn pending_confirm(&self) -> Option<&ConfirmRequest> {
+        self.pending_confirm.as_ref()
+    }
+
+    /// Answer the pending `confirm.request`. A no-op when none is pending.
+    pub fn reply_confirm(&mut self, approved: bool) -> Result<(), String> {
+        let Some(r) = self.pending_confirm.take() else {
+            return Ok(());
+        };
+        self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: r.confirm_id,
+                approved,
+            },
+        )
+    }
+
+    /// One push-to-talk microphone chunk: PCM16, 24 kHz, mono.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.audio_seq += 1;
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// The user let go of push to talk: transcribe what was sent.
+    pub fn send_audio_end(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &serde_json::json!({}))
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
