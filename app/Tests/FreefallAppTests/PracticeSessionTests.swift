@@ -38,6 +38,24 @@ struct PracticeSessionTests {
         #expect(state.pendingText == [PendingText(text: AppState.instantDemoText)])
     }
 
+    @Test func stoppingDuringStartupClearsTheNoteUntilRetry() throws {
+        let state = onboardingState()
+        state.autoStartBrain = true
+        var completion: ((BrainProcess.Outcome) -> Void)?
+        state.ensureBrain = { _, done in completion = done }
+        state.runInstantDemo()
+        let finish = try #require(completion)
+        let startingNote = try #require(state.brainNote)
+
+        state.stop()
+        #expect(state.brainNote == nil)
+        finish(.failed("old failure"))
+        #expect(state.status == .off && state.brainNote == nil)
+
+        state.runInstantDemo()
+        #expect(state.status == .connecting && state.brainNote == startingNote)
+    }
+
     @Test func changingModeKeepsThePracticeSessionUntilItFinishes() throws {
         let state = waitingForPractice()
         let s = session(state)

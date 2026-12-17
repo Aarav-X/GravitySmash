@@ -928,6 +928,7 @@ final class AppState: ObservableObject {
             connectionAttempt = UUID()
             session?.close()
             session = nil
+            brainNote = nil
             status = .off
         } else {
             pendingText.removeAll()
