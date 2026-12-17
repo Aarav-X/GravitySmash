@@ -1406,3 +1406,134 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_act_keeps_going_after_typing_a_status_word():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        out = await s.live.tool_act(['type "busy error skipped denied"', "press enter"])
+        await s.live_stop()
+        return out
+
+    out = asyncio.run(run())
+    assert out["ok"], out
+    assert len(out["done"]) == 2 and out["done"][1].startswith("press enter")
+
+
+def test_openai_live_defers_response_create_while_response_active():
+    from websockets.exceptions import ConnectionClosedOK
+
+    sent = []
+
+    class FakeWS:
+        def __init__(self, frames):
+            self._frames = iter(frames)
+
+        async def send(self, payload):
+            sent.append(json.loads(payload))
+
+        async def recv(self):
+            try:
+                return json.dumps(next(self._frames))
+            except StopIteration:
+                raise ConnectionClosedOK(None, None)
+
+    async def run():
+        live = OpenAIRealtimeBackend(api_key="sk-test")
+        live._ws = FakeWS([{"type": "response.created"}, {"type": "response.done"}])
+
+        gen = live.events()
+        live._response_active = True
+        await live.send_tool_result("c1", "act", {"ok": True})
+        await live.send_text("hello")
+        # Neither should have sent response.create while active.
+        assert [m["type"] for m in sent] == ["conversation.item.create", "conversation.item.create"]
+
+        events = [ev async for ev in gen]
+        assert any(ev.kind == "turn_complete" for ev in events)
+        # Exactly one coalesced response.create should have been sent after response.done.
+        assert [m["type"] for m in sent] == [
+            "conversation.item.create",
+            "conversation.item.create",
+            "response.create",
+        ]
+
+    asyncio.run(run())
+
+
+def test_live_stop_during_start_closes_agent_and_never_publishes_live_state(monkeypatch):
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+    orig_connect = FakeLiveBackend.connect
+    orig_close = FakeLiveBackend.close
+    closed = 0
+
+    async def slow_connect(self, system_prompt, tools):
+        connecting.set()
+        await release.wait()
+        await orig_connect(self, system_prompt, tools)
+
+    async def tracked_close(self):
+        nonlocal closed
+        closed += 1
+        await orig_close(self)
+
+    monkeypatch.setattr(FakeLiveBackend, "connect", slow_connect)
+    monkeypatch.setattr(FakeLiveBackend, "close", tracked_close)
+
+    async def run():
+        s, _ = local_session()
+        emitted = []
+
+        async def emit(kind, **data):
+            emitted.append((kind, data))
+
+        s.emit = emit
+        try:
+            starter = asyncio.create_task(s.live_start())
+            await asyncio.wait_for(connecting.wait(), 1)
+            await s.live_stop()
+            release.set()
+            await asyncio.wait_for(starter, 1)
+            assert s.live is None
+            assert closed == 1
+            assert not any(k == "live.state" and d.get("on") is True for k, d in emitted), emitted
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_concurrent_live_start_only_starts_one_backend(monkeypatch):
+    connecting = asyncio.Event()
+    release = asyncio.Event()
+    orig_connect = FakeLiveBackend.connect
+    connects = 0
+
+    async def slow_connect(self, system_prompt, tools):
+        nonlocal connects
+        connects += 1
+        connecting.set()
+        await release.wait()
+        await orig_connect(self, system_prompt, tools)
+
+    monkeypatch.setattr(FakeLiveBackend, "connect", slow_connect)
+
+    async def run():
+        s, _ = local_session()
+        try:
+            first = asyncio.create_task(s.live_start())
+            await asyncio.wait_for(connecting.wait(), 1)
+            second = asyncio.create_task(s.live_start())
+            await asyncio.wait_for(second, 1)
+            release.set()
+            await asyncio.wait_for(first, 1)
+            assert connects == 1
+            assert s.live is not None
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(run())

@@ -81,6 +81,8 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._turns = SpokenTurns() if speak and self.vendor == "openai" else None
+        self._response_active = False
+        self._pending_response_create = False
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -192,11 +194,17 @@ class OpenAIRealtimeBackend:
         return True
 
     async def _respond(self) -> None:
+        if self._turns is None:
+            if self._response_active:
+                self._pending_response_create = True
+                return
+            self._pending_response_create = False
+            await self._send({"type": "response.create"})
+            return
         request = {"type": "response.create"}
-        if self._turns is not None:
-            self._turns.begin()
-            self._seq += 1
-            request["event_id"] = f"freefall_voice_turn_{self._seq}"
+        self._turns.begin()
+        self._seq += 1
+        request["event_id"] = f"freefall_voice_turn_{self._seq}"
         await self._send(request)
 
     async def send_text(self, text: str) -> None:
@@ -242,10 +250,12 @@ class OpenAIRealtimeBackend:
                     yield LiveEvent("error", text="OpenAI did not enable manual voice turns")
                     yield LiveEvent("closed")
                     return
-            elif turns is not None and kind == "response.created" and not turns.responding:
-                yield LiveEvent("error", text="Unexpected automatic voice response")
-                yield LiveEvent("closed")
-                return
+            elif kind == "response.created":
+                if turns is not None and not turns.responding:
+                    yield LiveEvent("error", text="Unexpected automatic voice response")
+                    yield LiveEvent("closed")
+                    return
+                self._response_active = True
             elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
@@ -280,17 +290,31 @@ class OpenAIRealtimeBackend:
                     turns.tool_started(ev.get("call_id", ""))
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
-                resp = ev.get("response") or {}
+                self._response_active = False
+                resp = ev.get("response")
+                if not isinstance(resp, dict):
+                    resp = {}
+                status = resp.get("status")
                 if turns is not None:
-                    turns.done(resp.get("status", ""), time.monotonic())
+                    turns.done(status if isinstance(status, str) else "", time.monotonic())
                     if turns.needs_continuation():
                         await self._respond()
-                if resp.get("status") == "cancelled":
+                if not isinstance(status, str) or not status:
+                    yield LiveEvent("error", text="Realtime response missing status")
+                elif status == "cancelled":
                     yield LiveEvent("interrupted")
+                elif status in ("failed", "incomplete"):
+                    # The session stays open. Report the outcome without the
+                    # provider's free-form details, then finish this turn.
+                    yield LiveEvent("error", text=f"Realtime response: {status}")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
                 yield LiveEvent("turn_complete")
+                if turns is None and self._pending_response_create:
+                    self._pending_response_create = False
+                    await self._send({"type": "response.create"})
             elif kind == "error":
+                self._response_active = False
                 err = ev.get("error") or {}
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
                 if turns is not None and str(err.get("event_id", "")).startswith("freefall_voice_"):
@@ -298,6 +322,8 @@ class OpenAIRealtimeBackend:
                     return
 
     async def close(self) -> None:
+        self._response_active = False
+        self._pending_response_create = False
         if self._turns is not None:
             self._turns = SpokenTurns()
         cm, self._cm, self._ws = self._cm, None, None
