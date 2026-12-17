@@ -170,7 +170,7 @@ impl Source for DbusSource {
     fn do_action(&mut self, o: &ObjRef, preferred: &[&str]) -> Result<(), String> {
         let actions: Vec<(String, String, String)> = self.call(&o.bus, &o.path, ACTION, "GetActions", &())?;
         if actions.is_empty() {
-            return Err("bad_command: the element has no action".into());
+            return Err("element_no_action: the element has no action".into());
         }
         let names: HashMap<String, i32> = actions
             .iter()
@@ -179,10 +179,9 @@ impl Source for DbusSource {
             .collect();
         // Only a known press-like action: the first action of an unknown
         // element could do anything (delete, expand, open a menu).
-        let index = preferred
-            .iter()
-            .find_map(|p| names.get(*p).copied())
-            .ok_or("bad_command: the element has no press action (click, press, activate, toggle, jump or open)")?;
+        let index = preferred.iter().find_map(|p| names.get(*p).copied()).ok_or(
+            "element_no_action: the element has no press action (click, press, activate, toggle, jump or open)",
+        )?;
         let ok: bool = self.call(&o.bus, &o.path, ACTION, "DoAction", &(index,))?;
         if ok {
             Ok(())
@@ -213,6 +212,26 @@ impl Source for DbusSource {
             Ok(())
         } else {
             Err("bad_command: the field refused the text".into())
+        }
+    }
+
+    fn set_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
+        let read = |s: &mut Self| -> Option<String> { s.call(&o.bus, &o.path, TEXT, "GetText", &(0i32, -1i32)).ok() };
+        // SetTextContents where the toolkit has it; otherwise delete it all
+        // and insert. Either way the read-back decides.
+        let set: bool = self
+            .call(&o.bus, &o.path, EDITABLE, "SetTextContents", &(text,))
+            .unwrap_or(false);
+        if !(set && read(self).as_deref() == Some(text)) {
+            let count: i32 = self.prop(&o.bus, &o.path, TEXT, "CharacterCount")?;
+            let _: bool = self.call(&o.bus, &o.path, EDITABLE, "DeleteText", &(0i32, count))?;
+            let length = text.chars().count() as i32;
+            let _: bool = self.call(&o.bus, &o.path, EDITABLE, "InsertText", &(0i32, text, length))?;
+        }
+        if read(self).as_deref() == Some(text) {
+            Ok(())
+        } else {
+            Err("bad_command: the field did not take the new text".into())
         }
     }
 }

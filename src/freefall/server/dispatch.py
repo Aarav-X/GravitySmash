@@ -364,6 +364,18 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    # Linux Background mode acts through accessibility only (no pointer, no keys).
+    "elements_only": "on this computer Background mode acts only on the listed elements: use press #N to press, "
+    'type #N "text" to type into a field, press ctrl+a then type #N "the whole new text" to replace its text. '
+    "Clicks, scrolls, other key presses and type without #N are refused. If no "
+    "listed element does what you need, say so with say and ask the user to switch to Drive mode.",
+    "element_no_action": "that element cannot be pressed from Background mode (it offers no press action). Use "
+    "another listed element that leads to the same place, or say so with say and ask the user for Drive mode.",
+    # Windows Background mode posts messages, which carry no modifier state.
+    "background_modifiers": "shortcuts with ctrl, alt, shift or win cannot be sent in Background mode on "
+    'Windows. To replace a field\'s text, press ctrl+a then type #N "the whole new text". Otherwise use single '
+    "keys (arrows to move, backspace or delete to remove, then type) or the listed elements; if only a shortcut "
+    "will do, say so with say and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
