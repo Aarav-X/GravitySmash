@@ -37,6 +37,67 @@ def test_missing_single_turn_status_is_a_provider_error(monkeypatch, response):
         asyncio.run(anext(provider.stream([])))
 
 
+def single_turn(monkeypatch, *frames):
+    socket = AsyncMock()
+    socket.recv.side_effect = frames
+    connection = AsyncMock()
+    connection.__aenter__.return_value = socket
+    monkeypatch.setattr(openai_realtime, "connect", Mock(return_value=connection))
+    provider = openai_realtime.OpenAIRealtime(api_key="dummy")
+
+    async def read():
+        return [text async for text in provider.stream([])]
+
+    return asyncio.run(read())
+
+
+@pytest.mark.parametrize(
+    "frame,reason",
+    [
+        ("private detail", "a frame that is not JSON"),
+        (b"\xff", "a frame that is not JSON"),
+        ("[]", "a list instead of an event"),
+        ("null", "a NoneType instead of an event"),
+    ],
+)
+def test_bad_single_turn_frame_names_the_problem_without_the_contents(monkeypatch, frame, reason):
+    with pytest.raises(ProviderError) as caught:
+        single_turn(monkeypatch, frame)
+    assert str(caught.value) == f"the realtime server sent {reason}"
+
+
+@pytest.mark.parametrize(
+    "event,code",
+    [
+        ({}, "unknown"),
+        ({"error": "private detail"}, "unknown"),
+        ({"error": {"message": "private detail"}}, "unknown"),
+        ({"error": {"code": {"message": "private detail"}}}, "unknown"),
+        ({"error": {"code": True}}, "unknown"),
+        ({"error": {"code": False}}, "unknown"),
+        ({"error": {"code": 429}}, "429"),
+        ({"error": {"code": "quota", "message": "private detail"}}, "quota"),
+    ],
+)
+def test_single_turn_error_reports_only_the_code(monkeypatch, event, code):
+    with pytest.raises(ProviderError) as caught:
+        single_turn(monkeypatch, json.dumps({"type": "error", **event}))
+    assert str(caught.value) == f"Realtime error: {code}"
+
+
+@pytest.mark.parametrize(
+    "event", [{}, {"type": "response.output_text.delta"}, {"type": "response.output_text.delta", "delta": 1}]
+)
+def test_single_turn_skips_unusable_events_and_keeps_reading(monkeypatch, event):
+    frames = [
+        {"type": "response.output_text.delta", "delta": "first"},
+        event,
+        {"type": "response.output_text.delta", "delta": " second"},
+        {"type": "response.done", "response": {"status": "completed"}},
+    ]
+    assert single_turn(monkeypatch, *map(json.dumps, frames)) == ["first", " second"]
+
+
 @pytest.mark.parametrize(
     "status,errors",
     [
