@@ -347,6 +347,7 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::safety::{UserEvent, UserEventKind};
 
     #[test]
     fn log_lines_prefix_each_line_and_count_repeats() {
@@ -415,18 +416,24 @@ mod tests {
         check(&["active", "done"], 2, Ok(()), 2);
     }
 
+    fn frame_times(mode: Mode, batches: &[(u64, &[&str])], done: u64) -> Vec<u128> {
+        frame_times_with(mode, batches, done, &[])
+    }
+
     // A transport on the runner's clock. A read advances to the next event
     // or its timeout, so a second of idle time needs no wall-clock sleep.
-    fn frame_times(mode: Mode, batches: &[(u64, &[&str])], done: u64) -> Vec<u128> {
+    // The user monitor reports each scripted input once the clock reaches it.
+    fn frame_times_with(mode: Mode, batches: &[(u64, &[&str])], done: u64, user: &[(u64, UserEventKind)]) -> Vec<u128> {
         use crate::privacy::AxNode;
         use crate::protocol::{encode, ev};
         use crate::transport::Incoming;
         use serde_json::json;
         use std::cell::Cell;
         use std::collections::VecDeque;
+        use std::rc::Rc;
 
         struct Script<'a> {
-            now: &'a Cell<Duration>,
+            now: Rc<Cell<Duration>>,
             events: VecDeque<(Duration, String)>,
             frames: &'a mut Vec<u128>,
         }
@@ -450,7 +457,7 @@ mod tests {
             }
         }
 
-        let now = Cell::new(Duration::ZERO);
+        let now = Rc::new(Cell::new(Duration::ZERO));
         let mut frames = Vec::new();
         let mut events = VecDeque::new();
         let mut queue = |ms, kind, data| {
@@ -494,11 +501,24 @@ mod tests {
             name: "Fixture".into(),
         };
         let t = Script {
-            now: &now,
+            now: now.clone(),
             events,
             frames: &mut frames,
         };
         let mut c = Client::new(cfg, t, backends);
+        let (clock, mut inputs) = (now.clone(), user.to_vec());
+        c.set_user_monitor(Box::new(move || {
+            let reached = inputs
+                .iter()
+                .take_while(|(ms, _)| clock.get() >= Duration::from_millis(*ms))
+                .count();
+            let event = |(ms, kind): (u64, UserEventKind)| UserEvent {
+                kind,
+                tag: 0,
+                t: ms as f64 / 1000.0,
+            };
+            inputs.drain(..reached).map(event).collect()
+        }));
         c.start(Duration::from_secs(1)).unwrap();
         c.capture_once().unwrap();
         wait_for_task(&mut c, Duration::from_secs(2), || now.get()).unwrap();
@@ -518,6 +538,35 @@ mod tests {
         // still gets a chance to repaint if that check fires a millisecond later.
         let burst: &[(u64, &[&str])] = &[(990, &["press x"]), (1190, &["press y"]), (1249, &["press z"])];
         assert_eq!(frame_times(Mode::Background, burst, 1800), [0, 1250, 1749]);
+    }
+
+    #[test]
+    fn esc_twice_before_the_early_frame_stops_without_capturing_it() {
+        // The click at 50 ms asks for a frame at 300 ms. The last poll before
+        // that read is at 250 ms, so only the check before the capture sees
+        // Esc twice at 260 and 270 ms.
+        let click: &[(u64, &[&str])] = &[(50, &["click 44 44"])];
+        let esc = UserEventKind::KeyDown { escape: true };
+        assert_eq!(
+            frame_times_with(Mode::Background, click, 1150, &[(260, esc), (270, esc)]),
+            [0]
+        );
+        // Background never hands control to the user, so a click of theirs in
+        // the same window keeps the frame. Without input the run is unchanged.
+        let own = [(260, UserEventKind::MouseDown), (270, UserEventKind::MouseUp)];
+        assert_eq!(frame_times_with(Mode::Background, click, 1150, &own), [0, 300, 1000]);
+        assert_eq!(frame_times(Mode::Background, click, 1150), [0, 300, 1000]);
+    }
+
+    #[test]
+    fn an_action_after_a_late_regular_check_still_waits_one_repaint() {
+        // Actions 100 ms apart ask for a frame at 1400 ms, past the regular
+        // check's last chance at 1250 ms. That check runs first, and the next
+        // frame keeps one repaint after it.
+        let pair: &[(u64, &[&str])] = &[(800, &["press x"]), (900, &["press y"])];
+        let frames = frame_times(Mode::Background, pair, 1600);
+        assert_eq!(frames, [0, 1250, 1500]);
+        assert!(frames.windows(2).all(|w| w[1] - w[0] >= 250), "{frames:?}");
     }
 
     #[test]
