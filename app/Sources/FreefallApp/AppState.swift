@@ -354,8 +354,8 @@ final class AppState: ObservableObject {
               BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             return "Only a local brain started by Freefall can use this setting."
         }
-        let busy = status == .connected && ![BuddyState.idle, .done, .error].contains(label)
-        if status == .connecting || busy || current != nil || listening || live || !pendingText.isEmpty || demo == .running {
+        let busy = menuBarActivity.isActive || (status == .connected && label == .paused)
+        if status == .connecting || busy || current != nil || !pendingText.isEmpty || demo == .running {
             return "Wait for the connection or task to finish and stop listening before applying."
         }
         if status == .connected && !brain.running {

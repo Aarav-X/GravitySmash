@@ -551,24 +551,25 @@ struct SettingsView: View {
     }
 }
 
-private struct LocalProxyRow: View {
+struct LocalProxyRow: View {
     @ObservedObject var state: AppState
     @ViewState private var draft = ""
 
     private var saved: String { state.localProxyPort.map { String($0) } ?? "" }
-    private var input: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var port: UInt16? {
+    static func parsePort(_ draft: String) -> UInt16? {
+        let input = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard input.utf8.allSatisfy({ (48...57).contains($0) }),
               let value = UInt16(input), value > 0 else { return nil }
         return value
     }
-    private var valid: Bool { input.isEmpty || port != nil }
+    private var port: UInt16? { Self.parsePort(draft) }
+    private var valid: Bool { draft.isEmpty || port != nil }
 
     var body: some View {
         Section(header: FormHeader("Local HTTP proxy")) {
             LabeledContent("Port on 127.0.0.1") {
                 HStack {
-                    TextField("Port", text: $draft)
+                    TextField("Port", text: $draft).labelsHidden()
                         .textFieldStyle(.roundedBorder).frame(width: 90)
                         .accessibilityLabel("Local HTTP proxy port")
                     Button("Apply") {
