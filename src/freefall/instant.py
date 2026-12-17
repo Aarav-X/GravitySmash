@@ -196,7 +196,8 @@ _PT_TASKY = re.compile(
     re.I,
 )
 _PT_ARTICLE = re.compile(
-    r"^(?:os?|as?|uma?|uns|umas|meus?|minhas?|est[ea]|ess[ea]|aquel[ea]|isto|isso|aquilo|el[ea]s?|nov[oa])\b", re.I
+    r"^(?:os?|as?|uma?|uns|umas|meus?|minhas?|est[ea]|ess[ea]|aquel[ea]|isto|isso|aquilo|el[ea]s?|nov[oa]|algu(?:m|ns|mas?))\b",
+    re.I,
 )
 _PT_NOT_A_NAME = {"aba", "janela"}  # as "tab" and "window" in English
 _PT_OPEN = re.compile(r"^(?:abr(?:a|e|ir))\s+(.+)$", re.I | re.S)
@@ -209,7 +210,8 @@ _PT_OPEN_PREFIX = re.compile(
 )
 _PT_TYPE = re.compile(r"^(?:digit(?:e|a|ar)|(escrev(?:a|e|er)))\s+(.+)$", re.I | re.S)
 _PT_PRESS = re.compile(
-    r"^(?:pression(?:e|a|ar)|apert(?:e|a|ar)|tecl(?:e|a|ar))\s+(?:(?:a|as)\s+)?(?:teclas?\s+)?(.+)$", re.I | re.S
+    r"^(?:pression(?:e|a|ar)|apert(?:e|a|ar)|tecl(?:e|a|ar))\s+(?:(?:as?|os?)\s+(?!\+))?(?:teclas?\s+)?(.+)$",
+    re.I | re.S,
 )
 _PT_KEYS = (
     (re.compile(r"\bseta\s+(?:para\s+|pra\s+)?cima\b", re.I), "up"),

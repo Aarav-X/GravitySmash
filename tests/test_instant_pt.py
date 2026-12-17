@@ -38,6 +38,10 @@ from freefall.instant import Intent
         ("clique com o botão direito", "right click"),
         ("aperte ctrl+t", "press ctrl+t"),
         ("pressione a tecla enter", "press enter"),
+        ("aperte o enter", "press enter"),
+        ("pressione o esc", "press esc"),
+        ("aperte a", "press a"),
+        ("aperte o", "press o"),
         ("tecle seta para baixo", "press down"),
         ("aperte espaço", "press space"),
         ('digite "oi, tudo bem?"', 'type "oi, tudo bem?"'),
@@ -123,6 +127,7 @@ def test_shortcuts_in_a_browser_only_like_english(text, english):
         "digite obrigado à Ana",
         "escreva código python",  # compose, not type
         "abra isso",
+        "abra algum site",
         "abra a aba",
         "abra janela",
     ],
