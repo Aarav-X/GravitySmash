@@ -16,7 +16,11 @@ def test_busy_request_cannot_redirect_a_pending_click(monkeypatch, first):
         async with client(displays=[dict(id=7, width_pt=128, height_pt=96, origin=[0, 0])]) as (ws, s):
             # Hold the first click until the second request has been rejected.
             ready = asyncio.Event()
-            monkeypatch.setattr(s, "fresh", ready.wait)
+
+            async def fresh(*, allow_held=False):
+                await ready.wait()
+
+            monkeypatch.setattr(s, "fresh", fresh)
             await send(ws, "input.text.append", text="click", **first)
             await send(ws, "input.text.append", text="click", pointer=dict(x=90, y=80))
             await until(ws, "error", code="bad_event")
