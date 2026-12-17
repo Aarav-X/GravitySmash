@@ -1,0 +1,18 @@
+# Consistent line endings across macOS, Linux and Windows checkouts.
+# Ruff enforces LF in pyproject.toml; shell scripts break under CRLF;
+# Windows batch files need CRLF so cmd.exe never misses goto labels.
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.icns binary
+*.ico binary
+*.wav binary
+*.msi binary
+*.dmg binary
