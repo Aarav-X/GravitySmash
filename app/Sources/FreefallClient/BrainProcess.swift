@@ -156,6 +156,24 @@ public final class BrainProcess {
 
     func start(host: String, port: Int, providerSpec: String, arguments: [String] = [],
                keys: [String: String], baseURLs: [String: String] = [:]) -> Outcome {
+        // Never spawn a rival brain: if our own child is already starting
+        // (or running) on this port, adopt it instead of binding again.
+        // The listening() check in ensure() misses this window — the child
+        // has not bound yet — which is how two brains raced one port and
+        // the loser died "already in use" while the winner kept serving.
+        if running, let mine = process, mine.isRunning {
+            if spec == providerSpec, args == arguments,
+               keysPrint == BrainLaunch.fingerprint(keys), baseURLsPrint == baseURLs {
+                return .started
+            }
+            stopNow()
+        }
+        // Wait for the port to actually free (a just-stopped child can hold
+        // it briefly), so start() never binds against a dying predecessor.
+        let freeDeadline = Date().addingTimeInterval(3)
+        while Self.listening(host: host, port: port), Date() < freeDeadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
