@@ -80,6 +80,10 @@ text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
 
+To check image input before sharing your screen, run
+`freefall doctor --ping-image --ping-spec openai-compatible:YOUR_MODEL_ID` with your endpoint configured.
+It sends a generated JPEG and checks the model's answer about the picture. This request can incur charges.
+
 ## How it works
 
 <p align="center">
