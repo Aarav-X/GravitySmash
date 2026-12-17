@@ -1796,9 +1796,11 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        rejected_seen = False
+        skipped_after_rejected: list[str] = []
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, rejected_seen
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1807,7 +1809,13 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
+                if rejected_seen:
+                    skipped_after_rejected.append(p.raw)
+                    self.print(f"ignored after rejected: {p.raw}")
+                    self._log("after_rejected", turn=turn, raw=p.raw)
+                    continue
                 if isinstance(p, Rejected):
+                    rejected_seen = True
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
@@ -1922,6 +1930,8 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+        if skipped_after_rejected:
+            self.feedback.append("Skipped after a rejected line: " + "; ".join(skipped_after_rejected))
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
