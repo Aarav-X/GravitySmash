@@ -35,6 +35,7 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
             ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
+    function python { $global:LASTEXITCODE = 0 }
     try {
         $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
         & $script -PythonUrl offline -PythonSha256 ('0' * 64)

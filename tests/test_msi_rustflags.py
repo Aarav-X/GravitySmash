@@ -39,6 +39,7 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
             ConvertTo-Json -Compress
     }
     function Invoke-WebRequest { throw 'stopped before download' }
+    function python { $global:LASTEXITCODE = 0 }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
         & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
