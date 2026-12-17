@@ -38,6 +38,7 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
 def _config_from_args(args) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
+        "gateway_port": getattr(args, "gateway_port", None),
         "decider": getattr(args, "decider", None),
         "max_turns": getattr(args, "max_turns", None),
         "fps": getattr(args, "fps", None),
@@ -73,6 +74,8 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "magpie",
+        "cc-switch",
         "whisper-local",
         "chatgpt",
         "codex",
@@ -181,22 +184,6 @@ def _ping_specs(cfg: Config) -> list[str]:
     ]
 
 
-def _image_ping_frame() -> tuple[Frame, list[str]]:
-    """An image with an answer that is absent from the prompt."""
-    from io import BytesIO
-    from random import sample
-
-    from PIL import Image
-
-    colors = sample(("red", "green", "blue", "yellow", "black", "white"), k=4)
-    image = Image.new("RGB", (256, 256))
-    for i, color in enumerate(colors):
-        image.paste(color, (i * 64, 0, (i + 1) * 64, 256))
-    buffer = BytesIO()
-    image.save(buffer, format="JPEG")
-    return Frame(buffer.getvalue(), *image.size, t=0), colors
-
-
 async def _ping(spec: str, cfg: Config, *, image: bool = False) -> tuple[bool, str]:
     from .providers import get_provider
     from .providers.base import Message
@@ -208,14 +195,13 @@ async def _ping(spec: str, cfg: Config, *, image: bool = False) -> tuple[bool, s
         prompt = "Reply with the single word: ok"
         max_tokens = 20
         if image:
+            from .providers import vision_probe
+
             if not p.supports_images:
                 return False, "FAIL this provider adapter does not support images"
-            frame, expected = _image_ping_frame()
+            frame, expected = vision_probe.challenge()
             images = (frame,)
-            prompt = (
-                "Name the four vertical stripes in this image from left to right. "
-                "Use only red, green, blue, yellow, black or white. Reply with four color names separated by spaces."
-            )
+            prompt = vision_probe.PROMPT
             max_tokens = 128
         t0 = time.perf_counter()
         first = None
@@ -227,11 +213,19 @@ async def _ping(spec: str, cfg: Config, *, image: bool = False) -> tuple[bool, s
         total = (time.perf_counter() - t0) * 1000
         if not text.strip():
             return False, f"FAIL no text returned within the {max_tokens}-token ping limit"
-        if expected is not None and text.strip().lower().rstrip(".").replace(",", " ").split() != expected:
+        if expected is not None and not vision_probe.matches(text, expected):
             return False, "FAIL reply did not identify the colors in the synthetic image"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
         return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+
+
+def cmd_gateway_check(args) -> int:
+    from .providers import gateway
+
+    result = asyncio.run(gateway.check(args.provider, args.gateway_port))
+    print(json.dumps({"result": result}))
+    return 0 if result == "ready" else 1
 
 
 def _is_loopback(url: str) -> bool:
@@ -1359,6 +1353,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
 
+    gateway = sub.add_parser("gateway-check", help="check a local gateway planner with a synthetic JPEG")
+    gateway.add_argument("--provider", required=True, help="magpie:<model> or cc-switch:<model>")
+    gateway.add_argument("--gateway-port", type=int, default=0, help="override the gateway's loopback port")
+    gateway.set_defaults(func=cmd_gateway_check)
+
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")
     m.add_argument("--provider", dest="catalog_vendor", required=True, choices=["openrouter", "vercel"])
@@ -1405,6 +1404,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
+    serve.add_argument("--gateway-port", type=int, help="override the local planner gateway's port")
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")

@@ -112,7 +112,10 @@ async def sse_json(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            raise ProviderError(
+                f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}",
+                status_code=resp.status_code,
+            )
         pending: list[str] = []
         async for data in _sse_data(resp):
             if data is None:
