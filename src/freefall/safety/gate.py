@@ -209,9 +209,10 @@ DENY_TEXT = re.compile(
 # (`$x = iex (irm x)`), and a script block made from text runs it
 # (`& ([scriptblock]::Create((irm x)))`).
 _WIN_COMMANDS = (
-    r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|ri|rm|clear-disk|"
+    r"(?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher|remove-item|remove-itemproperty|rp|ri|rm|clear-disk|"
     r"initialize-disk|format-volume|remove-partition|remove-volume|stop-computer|restart-computer|stop-process|"
-    r"invoke-expression|iex|format|sc|reg|vssadmin|wmic)(?:\.exe|\.com)?\b"
+    r"stop-service|restart-service|spsv|invoke-expression|iex|format|sc|reg|vssadmin|wmic|takeown|"
+    r"clear-content|clear-item|clc|cli|set-content)(?:\.exe|\.com)?\b"
 )
 # PowerShell reads a switch after -, / or a dash look-alike (en dash, em
 # dash, horizontal bar). Some of its switches take a value
@@ -231,8 +232,22 @@ _WIN_SHELL = (
     rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
     rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
 )
+# cmd.exe's start takes an optional title and switches before the program:
+# `start "" /b format c: /q`, `start /wait format c: /q`.
+_START_SWITCH = (
+    r"/(?:b|i|min|max|separate|shared|low|normal|high|realtime|abovenormal|belownormal|wait)\b\s++"
+    r"""|/(?:d|node|affinity)\s++(?:"[^"\r\n]*"|[^\s'"]++)\s++"""
+)
 # Start-Process (also saps and start) starts the program named after it.
-_WIN_START = r"""\b(?:start-process|saps|start)(?:\s++-f\w*+)?\s++['"]?"""
+_WIN_START = (
+    r"""\b(?:start-process|saps)(?:\s++-f\w*+)?\s++['"]?"""
+    rf"""|\bstart\b\s++(?:(?:{_START_SWITCH}|""\s++|"[^"\r\n]*"\s++|'[^'\r\n]*'\s++))*+['"]?"""
+)
+# PowerShell runs a command on the right side of an assignment:
+# `$x = Remove-Item x` deletes x. Accept the assignment as a command start.
+_PS_ASSIGN = r"\$(?:\{[^\r\n{}]+\}|[\w:]+)\s*+=\s*+"
+# cmd.exe's `call` runs the command after it (`call del x`, `cmd /c call del x`).
+_WIN_CALL = r"\bcall\s++"
 # PowerShell with an encoded command, which nobody can read before it runs:
 # -EncodedCommand in any shortened form (-e, -ec, -en ... -EncodedC), after
 # other switches and what Start-Process passes on.
@@ -249,21 +264,26 @@ _DEFENDER_OFF = (
     r"(?:d\w*+|exclusion\w*+)"
 )
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START})\s*+"""
+    rf"""(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_WIN_START}|{_PS_ASSIGN}|{_WIN_CALL})\s*+"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
-               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
-               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               remove-item|remove-itemproperty|rp|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|stop-service|restart-service|spsv|
+               invoke-expression|iex|takeown|clear-content|clear-item|clc|cli|set-content)
                (?:\.exe)?(?=[\s/;"']|$)
           | (?:invoke-expression|iex)\s*+\(
           | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
-          | sc(?:\.exe)?\s+delete\b
+          | sc(?:\.exe)?\s+(?:\\\\[^\s]+\s+)?(?:delete|stop)\b
+          | net1?(?:\.exe)?\s+stop\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
+          | wmic(?:\.exe)?\s++[^;&|\r\n]*?\bcall\s++(?:stopservice|terminate|uninstall)\b
+          | robocopy(?:\.exe)?\s++[^;&|\r\n]*?\s++/(?:mir|purge)\b
+          | icacls(?:\.exe)?\s++[^;&|\r\n]*?\s++/(?:deny|remove|reset|setowner|grant|restore|setintegritylevel|inheritance:r)\b
           | """
     + _PS_RUNS_ENCODED
     + r"""
@@ -284,12 +304,54 @@ _CARET = re.compile(r"(?<![\"'/])\^")
 _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 
+# cmd.exe variable expansion: `set x=del` then `%x% file`, or with delayed
+# expansion (`cmd /v:on`) `!x! file`, runs del on file. Expand simple `set`
+# assignments seen in the same text before the deny check.
+_CMD_SET = re.compile(r'(?i)\bset\s++(?:"([^"\r\n]++)"|([^&\r\n|<>]++))')
+_CMD_VAR = re.compile(r"%([^%&\r\n|<>]++)%|!([^!&\r\n|<>]++)!")
+_CMD_NAME = re.compile(r"[\w.$-]+")
+
+
+def _cmd_variable_text(text: str) -> str:
+    if "set" not in text.lower():
+        return text
+    values: dict[str, str] = {}
+    for m in _CMD_SET.finditer(text):
+        body = m.group(1) if m.group(1) is not None else m.group(2)
+        if "=" not in body:
+            continue
+        name, value = body.split("=", 1)
+        name = name.strip()
+        if name and _CMD_NAME.fullmatch(name):
+            values[name.casefold()] = value.strip()
+    if not values:
+        return text
+
+    def repl(m: re.Match) -> str:
+        name = (m.group(1) or m.group(2) or "").strip().casefold()
+        return values.get(name, m.group(0))
+
+    out = text
+    for _ in range(2):
+        new = _CMD_VAR.sub(repl, out)
+        if new == out:
+            break
+        out = new
+    return out
+
+
 def windows_deny(text: str) -> bool:
-    """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
-    escapes, as the Unix check drops a backslash before a letter."""
-    if WINDOWS_DENY_TEXT.search(text):
-        return True
-    return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+    """WINDOWS_DENY_TEXT on the raw text, expanded cmd.exe variables, and
+    again without cmd.exe's ^ escapes, as the Unix check drops a backslash
+    before a letter."""
+    expanded = _cmd_variable_text(text)
+    candidates = [text] + ([expanded] if expanded != text else [])
+    for t in candidates:
+        if WINDOWS_DENY_TEXT.search(t):
+            return True
+        if "^" in t and WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t))):
+            return True
+    return False
 
 
 # Characters that type as Return: line feed and carriage return, Enter
