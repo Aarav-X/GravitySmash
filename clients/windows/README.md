@@ -12,9 +12,14 @@ freefall-windows --fake ...      # fake backends, any OS: nothing captured or to
 
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
-running instance of that app (pid plus process creation time). The client
-prints what it shares before the first frame, and Windows draws its yellow
-capture border around it while the run lasts. Esc twice stops everything.
+running instance of that app (pid plus process creation time). Background
+mode needs `--private APP`: it only acts on the bound app, and a full-screen
+session binds none. The client prints what it shares before the first
+frame, and Windows draws its yellow capture border around it while the run
+lasts. `--private WindowsTerminal` is refused: its tabs can hold other
+programs, so the agent could see or type into the wrong one. Start a shell in
+a console window of its own (`conhost.exe powershell`) and name the shell.
+Esc twice stops everything.
 
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
@@ -92,16 +97,15 @@ appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
 twice into a stop while ignoring the agent's own tagged Esc.
 
-## What has never run on real Windows
+## Windows CI coverage
 
-Everything under `src/win/`, the fixture app and `tests/e2e_windows.rs` have
-only been type-checked (`make check-windows`); there was no Windows machine
-and the `windows-latest` CI job is waiting on GitHub Actions billing. The
-first run there is the real test of: capture (monitor and per-window, the
-first-frame wait, resize handling), the WIC JPEG settings, the UIA cache
-request and pattern calls, posted background messages, SendInput, the hooks,
-the fixture's element numbering, and the MSI. The OS-neutral modules listed
-above are fully tested on macOS.
+The [CI workflow](../../.github/workflows/ci.yml) runs Clippy and the Rust
+client tests on a Windows runner, then the desktop end-to-end tests against
+the fixture app: capture, UI Automation and the hooks. The separate `msi` job
+builds the installer, then installs, checks and removes it.
+
+Try the release on your own setup and report differences, especially for
+particular apps, Windows versions and display configurations.
 
 ## Packaging
 
@@ -113,6 +117,19 @@ to start it on loopback, and `freefall.cmd`, the Start menu entry. Only
 `bin\` goes on PATH, so `bin\freefall-brain.cmd` runs the brain launcher one
 folder up: `freefall-brain.cmd` (arguments pass through, e.g. `--port 8799`)
 and `freefall-windows` both work by name in a new terminal (public #1105).
+
+- **Started by hand.** `freefall-windows` run from a terminal, without
+  `--fake`, starts the bundled brain itself when nothing listens at `--brain`
+  (public #1213: it used to stop at "connection refused"). It finds the brain
+  one folder above its own `bin\` (`brain\python\python.exe`), runs it the
+  way `freefall-brain.cmd` does on the `--brain` port, waits up to a minute
+  for it to listen, prints its notes (a missing model key, for one), and
+  stops it when the run ends; the brain also exits when the client's pipe to
+  it closes. If the brain exits before it listens, never listens, or dies
+  during the run, the error ends with the brain's own output, one `brain:`
+  line each. A brain that already listens is used as is. `--fake` never
+  starts one (it is the Start menu entry's check), and a client outside an
+  install adds how to start a brain to "cannot reach the brain".
 
 - **What a user sees.** The installer shows the license, its progress and a
   last page that says where Freefall was installed and that it is in the
