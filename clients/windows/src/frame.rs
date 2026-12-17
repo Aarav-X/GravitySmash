@@ -208,6 +208,57 @@ pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
     (stride as u32, out)
 }
 
+/// Capture backend policy selected by `--capture` or `FREEFALL_CAPTURE`.
+///
+/// The default is `Wgc` (`Windows.Graphics.Capture`), which draws Windows'
+/// yellow capture border around the shared surface and supports Private mode.
+/// Non-WGC modes (`Fallback`, `Dxgi`, `Gdi`) are opt-in and **full-screen only**:
+/// Windows draws no yellow border for them, and Private mode always fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptureMode {
+    #[default]
+    Wgc,
+    /// Prefer WGC (yellow border); if unavailable on a desktop session, fall
+    /// back to DXGI Desktop Duplication and then GDI BitBlt (full screen only).
+    Fallback,
+    /// Explicitly use DXGI Desktop Duplication (full screen only).
+    Dxgi,
+    /// Explicitly use GDI BitBlt (full screen only).
+    Gdi,
+}
+
+impl CaptureMode {
+    pub fn parse(value: &str) -> Option<CaptureMode> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "wgc" | "default" => Some(CaptureMode::Wgc),
+            "fallback" | "auto" => Some(CaptureMode::Fallback),
+            "dxgi" => Some(CaptureMode::Dxgi),
+            "gdi" => Some(CaptureMode::Gdi),
+            _ => None,
+        }
+    }
+
+    pub fn from_env() -> CaptureMode {
+        std::env::var("FREEFALL_CAPTURE")
+            .ok()
+            .and_then(|v| Self::parse(&v))
+            .unwrap_or(CaptureMode::Wgc)
+    }
+
+    /// True when this mode may capture without Windows' yellow capture border.
+    pub fn may_omit_yellow_border(self) -> bool {
+        !matches!(self, CaptureMode::Wgc)
+    }
+}
+
+/// Concrete Windows capture backend selected by [`select_capture_backend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureBackend {
+    Wgc,
+    Dxgi,
+    Gdi,
+}
+
 /// Why Windows.Graphics.Capture cannot start, or None when it can.
 /// `session` is this process's Windows session id; `supported` is what
 /// `GraphicsCaptureSession::IsSupported` returned. Session 0 (an SSH or
@@ -223,8 +274,137 @@ pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>
     }
     match supported {
         Ok(true) => None,
-        Ok(false) => Some("capture: Windows.Graphics.Capture is not supported here (Windows 10 1903 or later)".into()),
-        Err(e) => Some(format!("capture: Windows.Graphics.Capture is unavailable: {e}")),
+        Ok(false) => Some(
+            "capture: Windows.Graphics.Capture is not supported on this display or session \
+             (requires Windows 10 1903+ with a WDDM display driver/DWM compositor); \
+             for full-screen capture without the Windows yellow border, pass --capture=fallback"
+                .into(),
+        ),
+        Err(e) => Some(format!(
+            "capture: Windows.Graphics.Capture is unavailable: {e}; \
+             for full-screen capture without the Windows yellow border, pass --capture=fallback"
+        )),
+    }
+}
+
+/// Choose the Windows capture backend from OS-neutral inputs so every guard is
+/// unit-tested on any OS.
+///
+/// Security invariants:
+/// - Session 0 (SSH/service) always fails closed, even with `--capture=fallback`.
+/// - Explicit OS privacy denial (`graphicsCaptureProgrammatic == Deny`) always
+///   fails closed so fallback capture never bypasses Windows Privacy settings.
+/// - Private mode (`private == true`) requires WGC and NEVER falls back to
+///   full-screen capture.
+pub fn select_capture_backend(
+    mode: CaptureMode,
+    session: Option<u32>,
+    consent_allowed: bool,
+    supported: Result<bool, String>,
+    private: bool,
+) -> Result<CaptureBackend, String> {
+    if session == Some(0) {
+        return Err(capture_unavailable(session, Ok(false)).unwrap());
+    }
+    if !consent_allowed {
+        return Err(
+            "capture: Windows screen capture permission is turned off in Settings > Privacy & security \
+             (graphicsCaptureProgrammatic is denied); enable it before running Freefall"
+                .into(),
+        );
+    }
+    if private {
+        if let Some(why) = capture_unavailable(session, supported) {
+            return Err(format!(
+                "capture: Private mode requires Windows.Graphics.Capture and never falls back to full-screen \
+                 capture ({why})"
+            ));
+        }
+        return match mode {
+            CaptureMode::Wgc | CaptureMode::Fallback => Ok(CaptureBackend::Wgc),
+            CaptureMode::Dxgi | CaptureMode::Gdi => Err(
+                "capture: Private mode requires Windows.Graphics.Capture (--capture=dxgi/gdi is full screen only)"
+                    .into(),
+            ),
+        };
+    }
+    match mode {
+        CaptureMode::Wgc => match capture_unavailable(session, supported) {
+            None => Ok(CaptureBackend::Wgc),
+            Some(why) => Err(why),
+        },
+        CaptureMode::Fallback => match supported {
+            Ok(true) => Ok(CaptureBackend::Wgc),
+            Ok(false) | Err(_) => Ok(CaptureBackend::Dxgi),
+        },
+        CaptureMode::Dxgi => Ok(CaptureBackend::Dxgi),
+        CaptureMode::Gdi => Ok(CaptureBackend::Gdi),
+    }
+}
+
+/// Rotate a raw DXGI Desktop Duplication surface back to upright desktop
+/// coordinates according to `DXGI_MODE_ROTATION` (`0`, `90`, `180`, `270`
+/// degrees clockwise). Pure BGRA helper tested on any OS.
+pub fn unrotate_bgra(src: &Bgra, rotation_cw_deg: u16) -> Bgra {
+    let (sw, sh) = (src.width as usize, src.height as usize);
+    if sw == 0 || sh == 0 || src.data.len() < sw * sh * 4 {
+        return src.clone();
+    }
+    match rotation_cw_deg {
+        90 => {
+            let (dw, dh) = (sh, sw);
+            let mut data = vec![0u8; dw * dh * 4];
+            for dy in 0..dh {
+                for dx in 0..dw {
+                    let sx = dy;
+                    let sy = sh - 1 - dx;
+                    let s = (sy * sw + sx) * 4;
+                    let d = (dy * dw + dx) * 4;
+                    data[d..d + 4].copy_from_slice(&src.data[s..s + 4]);
+                }
+            }
+            Bgra {
+                width: dw as u32,
+                height: dh as u32,
+                data,
+            }
+        }
+        180 => {
+            let mut data = vec![0u8; sw * sh * 4];
+            for dy in 0..sh {
+                for dx in 0..sw {
+                    let sx = sw - 1 - dx;
+                    let sy = sh - 1 - dy;
+                    let s = (sy * sw + sx) * 4;
+                    let d = (dy * sw + dx) * 4;
+                    data[d..d + 4].copy_from_slice(&src.data[s..s + 4]);
+                }
+            }
+            Bgra {
+                width: src.width,
+                height: src.height,
+                data,
+            }
+        }
+        270 => {
+            let (dw, dh) = (sh, sw);
+            let mut data = vec![0u8; dw * dh * 4];
+            for dy in 0..dh {
+                for dx in 0..dw {
+                    let sx = sw - 1 - dy;
+                    let sy = dx;
+                    let s = (sy * sw + sx) * 4;
+                    let d = (dy * dw + dx) * 4;
+                    data[d..d + 4].copy_from_slice(&src.data[s..s + 4]);
+                }
+            }
+            Bgra {
+                width: dw as u32,
+                height: dh as u32,
+                data,
+            }
+        }
+        _ => src.clone(),
     }
 }
 
@@ -492,5 +672,130 @@ mod tests {
             &[[500.0, 500.0, 10.0, 10.0], [f64::NAN, 0.0, 1.0, 1.0]],
         );
         assert_eq!(px(&img, 30, 2), 255);
+    }
+
+    #[test]
+    fn select_capture_backend_enforces_privacy_consent_session_and_private_mode() {
+        // Default WGC mode: succeeds when WGC works, fails with diagnostic + fallback hint otherwise.
+        assert_eq!(
+            select_capture_backend(CaptureMode::Wgc, Some(1), true, Ok(true), false),
+            Ok(CaptureBackend::Wgc)
+        );
+        let err_unsupported = select_capture_backend(CaptureMode::Wgc, Some(1), true, Ok(false), false).unwrap_err();
+        assert!(err_unsupported.contains("--capture=fallback"), "{err_unsupported}");
+        let err_hr =
+            select_capture_backend(CaptureMode::Wgc, Some(1), true, Err("0x80040154".into()), false).unwrap_err();
+        assert!(
+            err_hr.contains("0x80040154") && err_hr.contains("--capture=fallback"),
+            "{err_hr}"
+        );
+
+        // Opt-in fallback mode: uses WGC when available, DXGI when WGC is unsupported/errored in full screen.
+        assert_eq!(
+            select_capture_backend(CaptureMode::Fallback, Some(1), true, Ok(true), false),
+            Ok(CaptureBackend::Wgc)
+        );
+        assert_eq!(
+            select_capture_backend(CaptureMode::Fallback, Some(1), true, Ok(false), false),
+            Ok(CaptureBackend::Dxgi)
+        );
+        assert_eq!(
+            select_capture_backend(CaptureMode::Fallback, Some(1), true, Err("0x80040154".into()), false),
+            Ok(CaptureBackend::Dxgi)
+        );
+        assert_eq!(
+            select_capture_backend(CaptureMode::Dxgi, Some(1), true, Ok(true), false),
+            Ok(CaptureBackend::Dxgi)
+        );
+        assert_eq!(
+            select_capture_backend(CaptureMode::Gdi, Some(1), true, Ok(false), false),
+            Ok(CaptureBackend::Gdi)
+        );
+
+        // Session 0 always fails closed, even when fallback/gdi is requested.
+        for mode in [
+            CaptureMode::Wgc,
+            CaptureMode::Fallback,
+            CaptureMode::Dxgi,
+            CaptureMode::Gdi,
+        ] {
+            let e = select_capture_backend(mode, Some(0), true, Ok(false), false).unwrap_err();
+            assert!(e.contains("session 0"), "{mode:?}: {e}");
+        }
+
+        // Windows privacy denial always fails closed (never bypassed by fallback).
+        for mode in [
+            CaptureMode::Wgc,
+            CaptureMode::Fallback,
+            CaptureMode::Dxgi,
+            CaptureMode::Gdi,
+        ] {
+            let e = select_capture_backend(mode, Some(1), false, Ok(true), false).unwrap_err();
+            assert!(e.contains("graphicsCaptureProgrammatic"), "{mode:?}: {e}");
+        }
+
+        // Private mode NEVER falls back to full-screen capture.
+        assert_eq!(
+            select_capture_backend(CaptureMode::Fallback, Some(1), true, Ok(true), true),
+            Ok(CaptureBackend::Wgc)
+        );
+        for mode in [
+            CaptureMode::Wgc,
+            CaptureMode::Fallback,
+            CaptureMode::Dxgi,
+            CaptureMode::Gdi,
+        ] {
+            let e = select_capture_backend(mode, Some(1), true, Ok(false), true).unwrap_err();
+            assert!(e.contains("Private mode"), "{mode:?}: {e}");
+        }
+        assert!(
+            select_capture_backend(CaptureMode::Dxgi, Some(1), true, Ok(true), true)
+                .unwrap_err()
+                .contains("Private mode")
+        );
+        assert!(
+            select_capture_backend(CaptureMode::Gdi, Some(1), true, Ok(true), true)
+                .unwrap_err()
+                .contains("Private mode")
+        );
+    }
+
+    #[test]
+    fn unrotate_bgra_handles_all_dxgi_orientations() {
+        // 3x2 raw image with distinct pixels:
+        // (0,0)=1  (1,0)=2  (2,0)=3
+        // (0,1)=4  (1,1)=5  (2,1)=6
+        let mut data = Vec::new();
+        for v in 1u8..=6 {
+            data.extend_from_slice(&[v, v * 10, 0, 255]);
+        }
+        let src = Bgra {
+            width: 3,
+            height: 2,
+            data,
+        };
+        let px = |img: &Bgra, x: u32, y: u32| img.data[((y * img.width + x) * 4) as usize];
+
+        assert_eq!(unrotate_bgra(&src, 0), src);
+
+        // 90° CW -> 2x3:
+        // (0,0)=4 (1,0)=1
+        // (0,1)=5 (1,1)=2
+        // (0,2)=6 (1,2)=3
+        let r90 = unrotate_bgra(&src, 90);
+        assert_eq!((r90.width, r90.height), (2, 3));
+        assert_eq!((px(&r90, 0, 0), px(&r90, 1, 0)), (4, 1));
+        assert_eq!((px(&r90, 0, 1), px(&r90, 1, 1)), (5, 2));
+        assert_eq!((px(&r90, 0, 2), px(&r90, 1, 2)), (6, 3));
+
+        // 180° == two 90° rotations.
+        let r180 = unrotate_bgra(&src, 180);
+        assert_eq!(r180, unrotate_bgra(&r90, 90));
+
+        // 270° CW is the inverse of 90° CW.
+        let r270 = unrotate_bgra(&src, 270);
+        assert_eq!((r270.width, r270.height), (2, 3));
+        assert_eq!(unrotate_bgra(&r90, 270), src);
+        assert_eq!(unrotate_bgra(&r270, 90), src);
     }
 }

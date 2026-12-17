@@ -34,17 +34,65 @@ pub mod win;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
+use crate::frame::CaptureMode;
+
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
+
+/// Parse Windows-specific flags (`--capture=wgc|fallback|dxgi|gdi` or
+/// `--capture VALUE`, falling back to `FREEFALL_CAPTURE`), then pass the rest
+/// to the shared runner parser.
+pub fn parse_windows_args(args: &[String], env_capture: Option<&str>) -> Result<(Args, CaptureMode), String> {
+    let mut mode = match env_capture {
+        Some(raw) if !raw.trim().is_empty() => CaptureMode::parse(raw)
+            .ok_or_else(|| format!("invalid FREEFALL_CAPTURE value '{raw}' (expected wgc, fallback, dxgi, or gdi)"))?,
+        _ => CaptureMode::Wgc,
+    };
+    let mut forwarded = Vec::with_capacity(args.len());
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if let Some(val) = arg.strip_prefix("--capture=") {
+            mode = CaptureMode::parse(val)
+                .ok_or_else(|| format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)"))?;
+        } else if arg == "--capture" {
+            let val = it
+                .next()
+                .ok_or_else(|| "--capture needs a value (wgc, fallback, dxgi, or gdi)".to_string())?;
+            mode = CaptureMode::parse(val)
+                .ok_or_else(|| format!("invalid --capture value '{val}' (expected wgc, fallback, dxgi, or gdi)"))?;
+        } else {
+            forwarded.push(arg.clone());
+        }
+    }
+    let parsed = runner::parse_args(&forwarded).map_err(|e| {
+        if e == runner::USAGE {
+            format!("{e} [--capture wgc|fallback|dxgi|gdi]")
+        } else {
+            e
+        }
+    })?;
+    Ok((parsed, mode))
+}
 
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
+    disclosure_for(a, CaptureMode::Wgc)
+}
+
+/// Same as [`disclosure`], noting when fallback capture may omit Windows'
+/// yellow capture border.
+pub fn disclosure_for(a: &Args, mode: CaptureMode) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let border = if mode.may_omit_yellow_border() && a.private.is_none() {
+        "Fallback capture is enabled: Windows may not draw its yellow capture border around what is shared."
+    } else {
+        "Windows draws a yellow border around what is shared."
+    };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
-         Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
+         {border} Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
         a.brain
@@ -55,8 +103,9 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
-        Ok(a) => a,
+    let env_capture = std::env::var("FREEFALL_CAPTURE").ok();
+    let (a, mode) = match parse_windows_args(&args, env_capture.as_deref()) {
+        Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("{e}");
             return 2;
@@ -67,17 +116,18 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
-        eprintln!("{}", disclosure(&a));
-        real(&a, print)
+        eprintln!("{}", disclosure_for(&a, mode));
+        real(&a, mode, print)
     };
     runner::exit_code(result)
 }
 
 #[cfg(windows)]
-fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, mode: CaptureMode, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends =
+        win::backends_with_capture(target, a.mode == freefall_client_core::protocol::Mode::Background, mode)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -89,7 +139,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
+fn real(_: &Args, _: CaptureMode, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
@@ -106,19 +156,40 @@ mod tests {
         let full = runner::parse_args(&["--fake".to_string()]).unwrap();
         assert!(disclosure(&full).contains("full screen"));
         assert!(disclosure(&full).contains("Esc twice"));
+        assert!(disclosure(&full).contains("Windows draws a yellow border"));
         assert!(
             disclosure(&full).contains("running as administrator has focus"),
             "the hooks' known gap is said"
         );
+        let fallback_line = disclosure_for(&full, CaptureMode::Fallback);
+        assert!(
+            fallback_line.contains("may not draw its yellow capture border"),
+            "{fallback_line}"
+        );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+        assert!(disclosure_for(&private, CaptureMode::Fallback).contains("Windows draws a yellow border"));
+    }
+
+    #[test]
+    fn parses_windows_capture_mode_flag_and_env() {
+        let (_, m) = parse_windows_args(&["--fake".into()], None).unwrap();
+        assert_eq!(m, CaptureMode::Wgc);
+        let (_, m) = parse_windows_args(&["--fake".into()], Some("fallback")).unwrap();
+        assert_eq!(m, CaptureMode::Fallback);
+        let (_, m) = parse_windows_args(&["--capture=gdi".into(), "--fake".into()], Some("dxgi")).unwrap();
+        assert_eq!(m, CaptureMode::Gdi);
+        let (_, m) = parse_windows_args(&["--capture".into(), "dxgi".into(), "--fake".into()], None).unwrap();
+        assert_eq!(m, CaptureMode::Dxgi);
+        assert!(parse_windows_args(&["--capture=bogus".into()], None).is_err());
+        assert!(parse_windows_args(&[], Some("bogus")).is_err());
     }
 
     #[test]
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), |_| {})
+            real(&runner::parse_args(&[]).unwrap(), CaptureMode::Wgc, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );
