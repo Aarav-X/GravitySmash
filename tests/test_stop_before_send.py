@@ -488,6 +488,9 @@ class LabelSession:
     def note_action(self, cmd, via=None):
         pass
 
+    def frame_hold(self, frame=None):
+        return None
+
     async def label(self, value):
         if self.on_label is not None:
             self.on_label(self.brain_ref["brain"])
