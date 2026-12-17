@@ -15,10 +15,18 @@ extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        (CustomEndpoint.providerName, "Custom"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
-    var hasKey: Bool { chosen.keyAccount.map { state.keyIsSaved($0) } ?? true }
+    /// Ready to work: its key is saved, or it needs none (Ollama; Custom once its server is set).
+    var hasKey: Bool {
+        if chosen.name == CustomEndpoint.providerName {
+            return CustomEndpoint.ready(baseURL: state.customBaseURL, allowCleartext: state.customAllowCleartext)
+                && !state.model.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        return chosen.keyAccount.map { state.keyIsSaved($0) } ?? true
+    }
 
     var checkingAccounts: Bool { state.agentAccounts.isEmpty || state.agentAccounts.values.contains(.checking) }
     var signedInCLIs: [AgentCLI] { AgentAccounts.signedIn(state.agentAccounts) }
@@ -37,7 +45,7 @@ extension OnboardingView {
         let model = provider == state.provider ? state.model : ModelChoice.preselectedModel(provider: provider)
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.serverBaseURL(for: provider), voiceLocal: state.voiceStaysLocal)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -217,21 +225,25 @@ extension OnboardingView {
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(OBTextButton())
-            .obControl("Configure manually", hint: "An API key, kept in the Keychain, or a model running on this Mac",
+            .obControl("Configure manually", hint: "An API key, kept in the Keychain, a model running on this Mac, or your own OpenAI-compatible server",
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
                     OBSegments(label: "Provider", options: Self.manualProviders,
                                selection: Binding(get: { state.provider }, set: { pick($0) }))
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
-                        if state.provider == "Local" {
-                            Text(BrainLaunch.localPullHint(model: state.model))
-                                .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                        if state.provider == CustomEndpoint.providerName {
+                            CustomEndpointForm(state: state, list: state.customModels, onboarding: true)
                         } else {
-                            keyRow
+                            if state.provider == "Local" {
+                                Text(BrainLaunch.localPullHint(model: state.model))
+                                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                keyRow
+                            }
+                            modelRow
+                            ModelPicksNote(provider: state.provider, model: state.model)
                         }
-                        modelRow
-                        ModelPicksNote(provider: state.provider, model: state.model)
                         Text(dataLine(state.provider)).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink)
                     }
                     if !state.chatgptSignIn.usable, state.chatgptSignIn != .unchecked, state.chatgptSignIn != .missing {

@@ -93,8 +93,9 @@ public enum Disclosure {
     /// model's company when a router forwards it), the Live model's (pass it
     /// only while Live is on), and OpenAI when its key is saved
     /// (push-to-talk speech-to-text and the safety check).
-    /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
-    /// address keeps frames on this Mac; any other host is named.
+    /// `localBaseURL`: where the Local (Ollama) or Custom model's server
+    /// runs. Only a loopback address keeps frames on this Mac; any other
+    /// host is named.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
     /// goes to the Live model's company and it is not named. OpenAI stays
@@ -112,7 +113,7 @@ public enum Disclosure {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        add(ownServer(provider: provider, baseURL: localBaseURL))
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -194,6 +195,26 @@ public enum Disclosure {
         remoteServer(baseURL: baseURL, label: "Ollama")
     }
 
+    /// The Custom provider's server when it is not on this Mac ("the server
+    /// at gpu-box.lan"); nil when unset or a loopback address.
+    public static func customServer(baseURL: String?) -> String? {
+        let raw = CustomEndpoint.normalize(baseURL ?? "")
+        guard !raw.isEmpty else { return nil }
+        // Never the raw text: it may hold a credential typed by mistake.
+        guard let host = URLComponents(string: raw)?.host, !host.isEmpty else { return "the server you entered" }
+        return isLoopback(host: host) ? nil : "the server at \(host)"
+    }
+
+    /// A model server the user runs (Ollama or Custom), named when it is
+    /// not on this Mac; nil for every other provider.
+    public static func ownServer(provider: String, baseURL: String?) -> String? {
+        switch BrainLaunch.provider(named: provider).vendor {
+        case "ollama": return localServer(baseURL: baseURL)
+        case CustomEndpoint.vendor: return customServer(baseURL: baseURL)
+        default: return nil
+        }
+    }
+
     /// The Ollama base URL the brain the app starts will use: the
     /// FREEFALL_OLLAMA_BASE_URL variable, else `ollama` under
     /// `[base_urls]` (or `base_urls.ollama`) in the brain's config file.
@@ -245,7 +266,9 @@ public enum Disclosure {
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if ["ollama", CustomEndpoint.vendor].contains(BrainLaunch.provider(named: provider).vendor) {
+            return ownServer(provider: provider, baseURL: localBaseURL)
+        }
         return plannerName(provider: provider, model: model)
     }
 

@@ -120,6 +120,7 @@
       <tr><th>OpenRouter</th><td>Planner (default route), decision model</td><td>Yes</td><td>No</td><td>Yes, as planner</td></tr>
       <tr><th>TypeSafe (Jev)</th><td>Decision model, only if you pick it</td><td>Yes, the current frame</td><td>No</td><td>No</td></tr>
       <tr><th>Local: Ollama, LM Studio, vLLM</th><td>Planner</td><td colspan="3">Stays on your machine</td></tr>
+      <tr><th>Custom (your OpenAI-compatible server)</th><td>Planner</td><td colspan="3">Goes to the server at the address you enter, and stays on your Mac when that address is this Mac. The app names that server when it says where your data goes. The app itself also asks that server for its list of models, with the key you saved for it.</td></tr>
     </tbody>
   </table>
   </div>
@@ -127,7 +128,7 @@
   <h2>What never leaves</h2>
   <ul>
     <li><b>Telemetry.</b> There is none. Timing logs are written locally under <code>runs/</code>.</li>
-    <li><b>Your API keys,</b> except to the provider they belong to. The app stores them in your login Keychain and hands them only to the local brain process it starts. They are never written to files or logs, and provider errors that echo a key back are scrubbed.</li>
+    <li><b>Your API keys,</b> except to the provider they belong to. The app stores them in your login Keychain and hands them only to the local brain process it starts. A key for a Custom server goes only to the server it was saved for, also when the app asks that server for its models. They are never written to files or logs, and provider errors that echo a key back are scrubbed.</li>
     <li><b>Password field values.</b> They are never read from the accessibility tree.</li>
   </ul>
 

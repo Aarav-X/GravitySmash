@@ -62,6 +62,13 @@ enum OnboardingRender {
             s.provider = "Anthropic"
             s.model = BrainLaunch.provider(named: "Anthropic").defaultModel
         },
+        Shot(name: "1-agent-custom", step: .agent) { s in
+            s.agentAccounts = accounts([])
+            s.provider = CustomEndpoint.providerName
+            s.customBaseURL = "http://192.168.1.20:8000/v1"
+            s.customAllowCleartext = true
+            s.model = "qwen2.5-vl-7b-instruct"
+        },
         Shot(name: "1-agent-checking", step: .agent) { s in
             s.agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
         },
@@ -88,6 +95,10 @@ enum OnboardingRender {
         s.keyIsSaved = { _ in false }  // a first launch: no key saved, no Keychain read
         s.provider = "OpenAI"
         s.model = "gpt-6-luna"
+        s.customBaseURL = ""
+        s.customAllowCleartext = false
+        s.customKeyOrigin = nil
+        s.customThinking = .off
         s.chatgptSignIn = .missing
         s.agentAccounts = accounts([])
         s.speechModel = ""
