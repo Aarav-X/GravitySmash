@@ -344,9 +344,9 @@ public final class Executor {
                         releaseAll()  // keys an earlier `hold` line left down
                         return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
                     }
-                    // A click just before may still be bringing it forward: wait
-                    // for the first key only, never once anything was typed.
-                    guard waitFrontmost(target.pid), targetAlive(target) else {
+                    // Brought forward for the first key only, never once
+                    // anything was typed.
+                    guard comesToFront(target) else {
                         releaseAll()
                         return ExecOutcome(ok: false, error: Self.keysOffTarget, via: "none", planned: planned, cursor: cursor)
                     }
@@ -1005,15 +1005,22 @@ public final class Executor {
     /// (`stale_target`: the brain looks again and retries).
     func frontBeforePress(_ press: OSEvent) -> String? {
         guard let target = keyTarget(), frontmostPID() != target.pid else { return nil }
-        guard targetAlive(target) else { return Self.pressOffTarget }
         let pointer = pointerLocation()
         let at = CGPoint(x: press.x ?? pointer.x, y: press.y ?? pointer.y)
         let window = windowUnder(target.pid, at)
-        bringForward(target.pid)
-        guard waitFrontmost(target.pid), targetAlive(target) else { return Self.pressOffTarget }
+        guard comesToFront(target) else { return Self.pressOffTarget }
         guard windowUnder(target.pid, at) == window, let stack = windowStack(),
               CaptureSource.offTarget([press], stack: stack, pointer: pointer) == nil else { return "stale_target" }
         return nil
+    }
+
+    /// True once the bound process is the frontmost app, asking macOS to
+    /// bring it there if it is not.
+    func comesToFront(_ target: ProcessIdentity) -> Bool {
+        guard targetAlive(target) else { return false }
+        if frontmostPID() == target.pid { return true }
+        bringForward(target.pid)
+        return waitFrontmost(target.pid) && targetAlive(target)
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

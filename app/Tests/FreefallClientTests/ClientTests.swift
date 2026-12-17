@@ -105,7 +105,23 @@ import Testing
         e.frontmostWait = 0
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = alive
+        e.bringForward = { _ in }
         return (e, poster)
+    }
+
+    /// Keys, like a press, first bring the shared app to the front.
+    @Test func privateDriveBringsTheSharedAppForwardBeforeKeys() {
+        for cmd in [Command.press(keys: ["cmd", "shift", "r"]), .type(text: "hi")] {
+            var front: pid_t = 999
+            let (e, poster) = privateDrive(front: { front })
+            e.bringForward = { pid in
+                #expect(pid == 42 && poster.log.isEmpty)
+                front = pid
+            }
+            let out = e.execute(cmd, mapping: nil)
+            #expect(out.ok && out.via == "pid-events" && !poster.log.isEmpty)
+            #expect(poster.log.allSatisfy { $0.1 == .process(42) })
+        }
     }
 
     @Test func privateDriveTypesNothingWhenTheSharedAppIsNotInFront() {
