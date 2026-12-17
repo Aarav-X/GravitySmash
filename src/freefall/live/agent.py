@@ -21,7 +21,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
-from typing import Any
+from typing import Any, Sequence
 
 from PIL import Image, ImageChops
 
@@ -545,7 +545,7 @@ class LiveAgent:
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
         resolved = line
-        if verb in REF_VERBS and REF.search(resolved):
+        if m_verb and verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
             pos = 0
             target_at = len(line) - len(line[m_verb.end() :].lstrip())
@@ -587,7 +587,7 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def tool_act(self, lines: Sequence[str] | str = ()) -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
@@ -627,7 +627,7 @@ class LiveAgent:
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
-    async def tool_draw(self, lines: list[str] | str = ()) -> dict:
+    async def tool_draw(self, lines: Sequence[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
         draw limits, the client's checks. @"target" becomes its centre."""
         if isinstance(lines, str):

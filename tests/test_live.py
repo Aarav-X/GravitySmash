@@ -77,6 +77,20 @@ def test_resolver_can_choose_or_decline_after_no_direct_match():
     assert asyncio.run(resolver.find("send", wait_s=0)) is None
 
 
+@pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
+def test_unconnected_live_backend_reports_provider_error(backend):
+    from freefall.providers.base import ProviderError
+
+    async def run():
+        live = backend(api_key="k")
+        with pytest.raises(ProviderError, match="not connected"):
+            await live.send_text("hello")
+        with pytest.raises(ProviderError, match="not connected"):
+            await anext(live.events())
+
+    asyncio.run(run())
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
