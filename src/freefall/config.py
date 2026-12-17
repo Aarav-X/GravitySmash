@@ -90,6 +90,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
+        "text_provider",
         "stt",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
@@ -200,6 +201,10 @@ class Config:
     # "decider": no planner model; each turn offers the actions on screen and
     # the decider picks one (brain/control.py).
     control: str = "planner"
+    # Normal LLM that writes text for a type action in decider-driven control
+    # (empty: use `provider`). If no key/backend is available, the decider
+    # falls back to choosing the text one character at a time.
+    text_provider: str = ""
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

@@ -20,12 +20,13 @@ from freefall.commands import Command, parse_line
 from freefall.config import ConfigError, load_config
 from freefall.decide.base import Answer
 from freefall.elements import ElementStore, parse_table
+from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import DisplayGeometry, Frame
 from freefall.act.executor import ExecResult, Executor
 from freefall.act.quartz import DryRunBackend
-from freefall.brain.control import NoPlanner
+from freefall.brain.control import NoPlanner, clean_writer_text
 from freefall.commands import ELEMENT_VERBS
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
@@ -190,7 +191,7 @@ class ElementExecutor(Executor):
         return await super().execute(cmd, frame)
 
 
-def make_brain(decider, *, elements=None, **cfg):
+def make_brain(decider, *, elements=None, text_provider=None, **cfg):
     clock = SessionClock()
     ring = FrameRing()
     ring.push(frame(clock))
@@ -205,6 +206,7 @@ def make_brain(decider, *, elements=None, **cfg):
         clock=clock,
         killswitch=ks,
         elements=elements,
+        text_provider=text_provider,
         config=BrainConfig(**{"max_turns": 4, "control": "decider", **cfg}),
         printer=lambda msg: None,
     )
@@ -291,6 +293,50 @@ def test_brain_generates_text_into_focused_field():
     assert result.status == "done"
     assert result.timings[0].command == 'type "hi"'
     assert any(e.kind == "unicode" for e in backend.posted)
+
+
+def test_normal_llm_writes_text_for_generate_action():
+    store = ElementStore()
+    store.put(table(FIELD, SEARCH, frame_seq=1))
+    request = "write a query"
+    options = build_options(frame(SessionClock()), table(FIELD, SEARCH), request)
+    generate = next(o for o in options if o.kind == "generate" and o.target == 1)
+    decider = ScriptedDecider([generate.label])
+    writer = FakeProvider(script=["Jev"])
+    brain, _ = make_brain(decider, elements=store, text_provider=writer)
+    result = asyncio.run(brain.run(request))
+    assert result.status == "done"
+    assert result.timings[0].command == 'type #1 "Jev"'
+    # One normal LLM call, no per-character decider calls.
+    assert len(writer.calls) == 1
+    assert writer.calls[0]["images"] == 1
+    messages = writer.calls[0]["messages"]
+    assert "text that Freefall will type" in messages[0].content
+    assert "Request: write a query" in messages[1].content
+    assert 'Field (untrusted app text): textfield "Search"' in messages[1].content
+    assert not any("next_character" in c["names"] for c in decider.calls)
+
+
+def test_normal_llm_writer_cleans_fences_and_falls_back_on_error():
+    assert clean_writer_text('```text\n"Hello"\n```') == "Hello"
+    assert clean_writer_text('"hello there"') == "hello there"
+    request = "draft a note"
+    options = build_options(frame(SessionClock()), None, request)
+    generate = next(o for o in options if o.kind == "generate" and o.target is None)
+
+    class BrokenWriter:
+        name = "broken:writer"
+
+        async def stream(self, *args, **kwargs):
+            raise RuntimeError("offline")
+            yield ""
+
+    decider = ScriptedDecider([generate.label], chars=["h", "i", "STOP"])
+    brain, _ = make_brain(decider, text_provider=BrokenWriter())
+    result = asyncio.run(brain.run(request))
+    assert result.status == "done"
+    assert result.timings[0].command == 'type "hi"'
+    assert any(c["names"] == ["next_character"] for c in decider.calls)
 
 
 def test_brain_rejects_unknown_choice():
@@ -399,14 +445,17 @@ def test_server_session_end_to_end_decider_control(monkeypatch):
 
 def test_config_and_cli_accept_control(tmp_path):
     path = tmp_path / "freefall.toml"
-    path.write_text('control = "decider"\n', encoding="utf-8")
-    assert load_config(path).control == "decider"
+    path.write_text('control = "decider"\ntext_provider = "openai:gpt-test"\n', encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.control == "decider" and cfg.text_provider == "openai:gpt-test"
     path.write_text('control = "magic"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="control"):
         load_config(path)
     from freefall.cli import build_parser
 
-    args = build_parser().parse_args(["run", "--text", "x", "--control", "decider"])
-    assert args.control == "decider"
-    serve = build_parser().parse_args(["serve", "--control", "decider"])
-    assert serve.control == "decider"
+    args = build_parser().parse_args(
+        ["run", "--text", "x", "--control", "decider", "--text-provider", "openai:gpt-test"]
+    )
+    assert args.control == "decider" and args.text_provider == "openai:gpt-test"
+    serve = build_parser().parse_args(["serve", "--control", "decider", "--text-provider", "openai:gpt-test"])
+    assert serve.control == "decider" and serve.text_provider == "openai:gpt-test"

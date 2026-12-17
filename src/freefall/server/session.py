@@ -826,8 +826,21 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
+        writer = None
         if model is None and control == "decider":
             model = NoModel()  # decider-driven control never calls the planner
+            writer_spec = getattr(cfg, "text_provider", "") or (provider or cfg.provider)
+            try:
+                from ..cli import _vendor_has_key
+
+                has_key = _vendor_has_key(cfg, writer_spec)
+            except Exception:
+                has_key = True
+            if writer_spec and has_key:
+                try:
+                    writer = get_provider(writer_spec, cfg)
+                except Exception:
+                    writer = None
         sink = WireSink(self, scripted=planning and control == "planner" and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
@@ -843,6 +856,7 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
+            text_provider=writer,
             telemetry=self.telemetry,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",

@@ -46,6 +46,7 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "control": getattr(args, "control", None),
+        "text_provider": getattr(args, "text_provider", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -739,10 +740,19 @@ async def _run_async(args, cfg: Config) -> int:
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
+    writer = None
     if cfg.control == "decider":
         from .brain.control import NoPlanner
 
         provider = NoPlanner()
+        writer_spec = cfg.text_provider or cfg.provider
+        if writer_spec and _vendor_has_key(cfg, writer_spec):
+            try:
+                writer = get_provider(writer_spec, cfg)
+            except Exception as exc:
+                out(f"writer {writer_spec} unavailable: {type(exc).__name__}")
+        elif writer_spec:
+            out(f"writer {writer_spec}: key missing; generated text uses character choices")
     else:
         provider = get_provider(cfg.provider, cfg)
     decider_spec = cfg.decider
@@ -750,7 +760,10 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
         decider_spec = "local"
     decider = get_decider(decider_spec, cfg)
-    out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
+    out(
+        f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}"
+        + (f" writer={writer.name}" if writer is not None else "")
+    )
     tele.event(
         "session",
         version=__version__,
@@ -827,6 +840,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        text_provider=writer,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1292,6 +1306,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["planner", "decider"],
         help="planner writes command lines (default), or decider picks each action from options on screen",
     )
+    r.add_argument(
+        "--text-provider",
+        help="normal LLM that writes text for typing in decider control (default: --provider/config provider)",
+    )
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
@@ -1370,6 +1388,7 @@ def build_parser() -> argparse.ArgumentParser:
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--control", choices=["planner", "decider"], help="planner (default) or decider-driven control")
+    serve.add_argument("--text-provider", help="normal LLM that writes text for typing in decider control")
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")

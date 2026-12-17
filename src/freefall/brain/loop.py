@@ -28,6 +28,7 @@ from ..commands import (
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
     MAX_STROKES_PER_TURN,
+    MAX_TYPE_CHARS,
     MUTATING,
     NORM1000,
     Command,
@@ -292,8 +293,12 @@ class Brain:
         elements=None,
         app_notes=None,
         front_app: FrontApp | None = None,
+        text_provider: Provider | None = None,
     ):
         self.provider = provider
+        # Normal LLM used for writing text in decider-driven control (None:
+        # the decider chooses the text one character at a time).
+        self.text_provider = text_provider
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -1508,7 +1513,34 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
-    async def _generate_text(self, request: str, frame: Frame) -> str:
+    async def _writer_text(self, request: str, frame: Frame, table, field: str | None) -> str:
+        """Ask the normal LLM provider to write the text for one type action."""
+        assert self.text_provider is not None
+        provider = self.text_provider
+        context = control.writer_context(
+            request=request,
+            frame=frame,
+            table=table,
+            field=field,
+            transcript=self.transcript,
+            confirmed=self.confirmed,
+            feedback=self.feedback,
+        )
+        messages = [Message("system", control.WRITE_SYSTEM_PROMPT), Message("user", context)]
+        chunks: list[str] = []
+        async for chunk in provider.stream(
+            messages, images=[frame], max_tokens=max(200, min(self.cfg.max_tokens, 800))
+        ):
+            if self.killswitch.stopped or self.interrupted.is_set():
+                raise RuntimeError("stopped while writing text")
+            chunks.append(str(chunk))
+        text = control.clean_writer_text("".join(chunks))
+        if not text:
+            raise RuntimeError(f"writer {getattr(provider, 'name', 'model')} returned no text")
+        self._log("writer", backend=getattr(provider, "name", ""), chars=len(text))
+        return text
+
+    async def _character_text(self, request: str, frame: Frame) -> str:
         """Build text for a type action one character choice at a time."""
         name = getattr(self.decider, "name", "decider")
         chars: list[str] = []
@@ -1535,10 +1567,30 @@ class Brain:
         text = "".join(chars).strip()
         if not text:
             raise RuntimeError(f"decider {name} generated no text to type")
+        return text
+
+    async def _generate_text(self, request: str, frame: Frame, table=None, field: str | None = None) -> str:
+        """Text for a type action: the normal LLM writer first, else characters."""
+        source = "characters"
+        text = ""
+        if self.text_provider is not None:
+            try:
+                text = await self._writer_text(request, frame, table, field)
+                source = getattr(self.text_provider, "name", "writer")
+            except Exception as exc:
+                self.print(
+                    f"writer {getattr(self.text_provider, 'name', 'model')} failed "
+                    f"({type(exc).__name__}); falling back to character choices"
+                )
+                self._log("writer_error", error=type(exc).__name__)
+        if not text:
+            text = await self._character_text(request, frame)
         if not all(ch.isprintable() or ch == "\n" for ch in text):
-            raise RuntimeError(f"decider {name} generated unprintable text")
-        self.print(f"generated text: {len(text)} chars")
-        self._log("generated_text", chars=len(chars), length=len(text))
+            raise RuntimeError("generated text is not printable")
+        if len(text) > MAX_TYPE_CHARS:
+            raise RuntimeError(f"generated text is longer than {MAX_TYPE_CHARS} characters")
+        self.print(f"generated text: {len(text)} chars ({source})")
+        self._log("generated_text", source=source, length=len(text))
         return text
 
     async def _decider_turn(self, turn, frame: Frame, table, request_t: float, obs_t: float) -> tuple[int, bool]:
@@ -1608,7 +1660,12 @@ class Brain:
             self.print(f"coordinate: {point[0]} {point[1]}")
             self._log("choice", turn=turn, option=option.label, lines=list(lines), x=point[0], y=point[1])
         elif option.kind == "generate":
-            text = await self._generate_text(request, frame)
+            field = None
+            if option.target is not None and table is not None:
+                el = table.get(option.target)
+                if el:
+                    field = element_describe(el)
+            text = await self._generate_text(request, frame, table, field)
             line = f"type #{option.target} {quote(text)}" if option.target is not None else f"type {quote(text)}"
             lines = (line,)
             self._log("choice", turn=turn, option=option.label, lines=[line], target=option.target)
