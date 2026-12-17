@@ -204,20 +204,122 @@ pub fn exe_matches(image_path: &str, name: &str) -> bool {
     !want.is_empty() && stem.eq_ignore_ascii_case(want)
 }
 
-/// Pick the app instance for `--private NAME`: the process of the topmost
-/// visible window whose executable matches. `image` answers the image path
-/// of a pid (QueryFullProcessImageNameW).
+/// Pick the app instance for `--private`: `NAME` takes the process of the
+/// topmost visible window whose executable matches; `pid:N` names one
+/// process directly, for two instances of one app or an executable the name
+/// does not match (as on Linux). `image` answers the image path of a pid
+/// (QueryFullProcessImageNameW); the pid path asks it only to recognise
+/// Windows Terminal, which Private mode refuses by any name (public #919).
 pub fn find_target(
     windows: &[(isize, WindowInfo)],
-    name: &str,
+    spec: &str,
     image: &dyn Fn(u32) -> Option<String>,
 ) -> Result<TargetBinding, String> {
+    // Windows Terminal holds many tabs, each running its own program, so
+    // binding it could show or type into the wrong tab. Private mode refuses
+    // it outright, whatever windows are on screen (public #919).
+    if is_windows_terminal(spec) {
+        return Err(terminal_refusal());
+    }
+    if let Some(pid) = spec.strip_prefix("pid:") {
+        let pid: u32 = pid.parse().map_err(|_| "pid:N needs a number")?;
+        let found = windows.iter().find(|(_, w)| w.on_screen && w.owner.pid == pid);
+        // The same refusal by pid: the reason is what the window holds, not
+        // what the process is called.
+        if found
+            .as_ref()
+            .is_some_and(|(_, w)| image(w.owner.pid).is_some_and(|p| is_windows_terminal(&p)))
+        {
+            return Err(terminal_refusal());
+        }
+        return found
+            .map(|(_, w)| w.owner)
+            .ok_or_else(|| format!("no visible window of process {pid}; start it first"));
+    }
     windows
         .iter()
         .filter(|(_, w)| w.on_screen)
-        .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, name)))
+        .find(|(_, w)| image(w.owner.pid).is_some_and(|p| exe_matches(&p, spec)))
         .map(|(_, w)| w.owner)
-        .ok_or_else(|| format!("no visible window of an app named {name:?}; start it first"))
+        .ok_or_else(|| {
+            let missing = format!("no visible window of an app named {spec:?}; start it first");
+            // Windows Terminal draws cmd, PowerShell and every other console
+            // program it hosts, so those have no window of their own and
+            // `--private cmd` finds nothing (public #919). Binding Windows
+            // Terminal instead would share every Terminal window and every
+            // tab, other programs' included, so Private mode never does that
+            // and the hint does not suggest it.
+            let terminal = windows
+                .iter()
+                .any(|(_, w)| w.on_screen && image(w.owner.pid).is_some_and(|p| is_windows_terminal(&p)));
+            if terminal && !is_windows_terminal(spec) {
+                let stem = spec.rsplit(['\\', '/']).next().unwrap_or(spec);
+                format!(
+                    "{missing}. If it runs in Windows Terminal, Private mode cannot share it: Windows \
+                     Terminal shows it inside a window whose tabs can hold other programs. Start it in \
+                     a console window of its own (conhost.exe {stem}) and try again"
+                )
+            } else {
+                missing
+            }
+        })
+}
+
+/// The executable that hosts console programs on Windows 11 (public #919).
+const TERMINAL: &str = "WindowsTerminal";
+
+/// Whether an executable name or full image path names Windows Terminal
+/// (public #919).
+pub fn is_windows_terminal(spec_or_path: &str) -> bool {
+    exe_matches(spec_or_path, TERMINAL)
+}
+
+/// Why Private mode never binds Windows Terminal, by name or by pid (public
+/// #919): its tabs can hold other programs, so the agent could see or type
+/// into the wrong one.
+pub fn terminal_refusal() -> String {
+    "Private mode cannot share Windows Terminal: its tabs can hold other programs, so \
+     the agent could see or type into the wrong one. Start the shell in a console window \
+     of its own (for example conhost.exe powershell) and name the shell instead (--private \
+     powershell)"
+        .to_string()
+}
+
+/// Resolve the target binding for a Windows GUI session, pure (tested on any OS):
+/// - `private_app = Some(raw)`: Private mode fails closed. An empty app refuses
+///   instead of falling back to full screen; a non-empty spec resolves via
+///   [`find_target`] (`NAME` or `pid:N`, refusing Windows Terminal) and returns
+///   the exact error reason unchanged.
+/// - `private_app = None` with `background = true`: Background mode binds the
+///   foreground process, refusing Windows Terminal (#919) and exited processes.
+/// - Otherwise: full screen (`Ok(None)`).
+pub fn resolve_gui_target(
+    private_app: Option<&str>,
+    background: bool,
+    foreground_pid: Option<u32>,
+    windows: &dyn Fn() -> Vec<(isize, WindowInfo)>,
+    image: &dyn Fn(u32) -> Option<String>,
+    start_time: &dyn Fn(u32) -> Option<u64>,
+) -> Result<Option<(TargetBinding, Option<String>)>, String> {
+    if let Some(raw) = private_app {
+        let spec = raw.trim();
+        if spec.is_empty() {
+            return Err("Private mode: pick an app to share in Settings.".into());
+        }
+        let binding = find_target(&windows(), spec, image)?;
+        return Ok(Some((binding, Some(spec.to_string()))));
+    }
+    if background {
+        let Some(pid) = foreground_pid.filter(|&p| p != 0) else {
+            return Err("Background mode acts in one app: click into it, then open Freefall again.".into());
+        };
+        if image(pid).is_some_and(|p| is_windows_terminal(&p)) {
+            return Err(terminal_refusal());
+        }
+        let start = start_time(pid).ok_or_else(|| "that app has closed".to_string())?;
+        return Ok(Some((TargetBinding { pid, start_time: start }, None)));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -414,7 +516,217 @@ mod tests {
             })
         };
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
-        assert!(find_target(&list, "word", &image).is_err());
+        assert!(
+            find_target(&list, "word", &image)
+                .unwrap_err()
+                .ends_with("start it first")
+        );
+    }
+
+    #[test]
+    fn a_console_program_in_windows_terminal_is_never_bound_to_the_terminal() {
+        // public #919, Windows 11: `--private cmd` and `--private powershell`
+        // found nothing while both ran, because Windows Terminal owns their
+        // windows. Private mode must never fall back to the Terminal (it
+        // would share every Terminal window and every tab), and the hint
+        // must not tell the user to bind it either.
+        let terminal = TargetBinding { pid: 1, start_time: 5 };
+        let w = |on_screen| WindowInfo {
+            owner: terminal,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        let list = vec![(1, w(true)), (2, w(true))];
+        let image = |_| Some(r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string());
+        for (name, stem) in [
+            ("cmd", "cmd"),
+            ("powershell.exe", "powershell.exe"),
+            (r"C:\x\pwsh", "pwsh"),
+        ] {
+            let e = find_target(&list, name, &image).unwrap_err();
+            assert!(e.contains("Private mode cannot share it"), "{e}");
+            assert!(e.contains(&format!("(conhost.exe {stem})")), "{e}");
+            assert!(!e.contains("--private"), "never points at the Terminal: {e}");
+        }
+        // Naming the Terminal itself is refused (see the test below).
+        assert!(find_target(&list, "windowsterminal", &image).is_err());
+        // No Terminal on screen: the plain message.
+        let hidden = vec![(1, w(false))];
+        assert!(
+            find_target(&hidden, "cmd", &image)
+                .unwrap_err()
+                .ends_with("start it first")
+        );
+    }
+
+    #[test]
+    fn windows_terminal_itself_is_refused_in_any_case() {
+        // Windows Terminal holds many tabs, so binding it could show or type
+        // into the wrong one: `--private WindowsTerminal` is refused even
+        // when a Terminal window is on screen, and no window is bound.
+        let terminal = TargetBinding { pid: 1, start_time: 5 };
+        let w = WindowInfo {
+            owner: terminal,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen: true,
+        };
+        let list = vec![(1, w.clone())];
+        let image = |_| Some(r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string());
+        for name in [
+            "WindowsTerminal",
+            "windowsterminal",
+            "WINDOWSTERMINAL",
+            "WindowsTerminal.exe",
+            "windowsterminal.EXE",
+            r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe",
+        ] {
+            let e = find_target(&list, name, &image).unwrap_err();
+            assert!(e.contains("cannot share Windows Terminal"), "{name}: {e}");
+            assert!(e.contains("console window of its own"), "{name}: {e}");
+            assert!(!e.contains("--private WindowsTerminal"), "{name}: {e}");
+        }
+        // Refused with no Terminal on screen too.
+        assert!(
+            find_target(&[], "WindowsTerminal", &image)
+                .unwrap_err()
+                .contains("cannot share Windows Terminal")
+        );
+        // The shell's own console window (conhost) is still accepted.
+        let shell = TargetBinding { pid: 2, start_time: 7 };
+        let list = vec![(1, w.clone()), (2, WindowInfo { owner: shell, ..w })];
+        let image = |pid: u32| {
+            Some(if pid == 1 {
+                r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string()
+            } else {
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
+            })
+        };
+        assert_eq!(find_target(&list, "powershell", &image).unwrap(), shell);
+        assert_eq!(find_target(&list, "PowerShell.exe", &image).unwrap(), shell);
+    }
+
+    #[test]
+    fn finds_one_process_by_pid_when_a_name_cannot_pick_it() {
+        let first = TargetBinding { pid: 1, start_time: 5 };
+        let second = TargetBinding { pid: 2, start_time: 6 };
+        let w = |owner, on_screen| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        // Two instances of one app: one executable, two processes, in
+        // z-order (topmost first), plus an off-screen window of the first.
+        let list = vec![(1, w(first, true)), (2, w(second, true)), (3, w(first, false))];
+        let image = |_pid: u32| Some(r"C:\a\same.exe".to_string());
+        // The name can only take the topmost instance; pid:N takes that process.
+        assert_eq!(find_target(&list, "same", &image).unwrap(), first);
+        assert_eq!(find_target(&list, "pid:2", &image).unwrap(), second);
+        assert_eq!(find_target(&list, "pid:1", &image).unwrap(), first);
+        // The pid's window must be on screen, like the name path's.
+        let hidden = TargetBinding { pid: 3, start_time: 7 };
+        let only_hidden = vec![(1, w(hidden, false))];
+        assert_eq!(
+            find_target(&only_hidden, "pid:3", &image).unwrap_err(),
+            "no visible window of process 3; start it first"
+        );
+        assert!(find_target(&list, "pid:99", &image).is_err());
+        // `pid:` needs a number; anything else is still a name.
+        assert_eq!(find_target(&list, "pid:x", &image).unwrap_err(), "pid:N needs a number");
+        assert!(find_target(&list, "pid:", &image).is_err());
+        // Windows Terminal is refused by pid too: the reason is what its
+        // window holds, not what the process is called (public #919).
+        let terminal_image = |pid: u32| {
+            Some(if pid == 2 {
+                r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string()
+            } else {
+                r"C:\a\same.exe".to_string()
+            })
+        };
+        let e = find_target(&list, "pid:2", &terminal_image).unwrap_err();
+        assert!(e.contains("cannot share Windows Terminal"), "{e}");
+        assert_eq!(find_target(&list, "pid:1", &terminal_image).unwrap(), first);
+    }
+
+    #[test]
+    fn gui_target_resolution_fails_closed_preserves_errors_and_blocks_terminal() {
+        let app = TargetBinding {
+            pid: 10,
+            start_time: 100,
+        };
+        let term = TargetBinding {
+            pid: 20,
+            start_time: 200,
+        };
+        let w = |owner| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen: true,
+        };
+        let wins = || vec![(1, w(app)), (2, w(term))];
+        let image = |pid: u32| match pid {
+            10 => Some(r"C:\Windows\System32\notepad.exe".to_string()),
+            20 => Some(r"C:\Program Files\WindowsApps\Terminal\WindowsTerminal.exe".to_string()),
+            _ => None,
+        };
+        let start = |pid: u32| match pid {
+            10 => Some(100),
+            20 => Some(200),
+            _ => None,
+        };
+
+        // Private mode with empty app must fail closed, never fall back to full screen.
+        assert_eq!(
+            resolve_gui_target(Some("  "), false, Some(10), &wins, &image, &start).unwrap_err(),
+            "Private mode: pick an app to share in Settings."
+        );
+        // Private mode preserves exact find_target errors (Terminal refusal, bad pid, Terminal hint).
+        assert!(
+            resolve_gui_target(Some("WindowsTerminal"), false, None, &wins, &image, &start)
+                .unwrap_err()
+                .contains("cannot share Windows Terminal")
+        );
+        assert!(
+            resolve_gui_target(Some("pid:20"), false, None, &wins, &image, &start)
+                .unwrap_err()
+                .contains("cannot share Windows Terminal")
+        );
+        assert_eq!(
+            resolve_gui_target(Some("pid:abc"), false, None, &wins, &image, &start).unwrap_err(),
+            "pid:N needs a number"
+        );
+        assert!(
+            resolve_gui_target(Some("cmd"), false, None, &wins, &image, &start)
+                .unwrap_err()
+                .contains("conhost.exe cmd")
+        );
+        // Valid Private mode by pid:N binds that exact process and keeps the spec as scope name.
+        assert_eq!(
+            resolve_gui_target(Some(" pid:10 "), false, None, &wins, &image, &start).unwrap(),
+            Some((app, Some("pid:10".to_string())))
+        );
+        // Background mode refuses Windows Terminal foreground windows too (#919).
+        assert!(
+            resolve_gui_target(None, true, Some(20), &wins, &image, &start)
+                .unwrap_err()
+                .contains("cannot share Windows Terminal")
+        );
+        assert_eq!(
+            resolve_gui_target(None, true, Some(10), &wins, &image, &start).unwrap(),
+            Some((app, None))
+        );
+        assert_eq!(
+            resolve_gui_target(None, true, None, &wins, &image, &start).unwrap_err(),
+            "Background mode acts in one app: click into it, then open Freefall again."
+        );
+        assert_eq!(
+            resolve_gui_target(None, true, Some(99), &wins, &image, &start).unwrap_err(),
+            "that app has closed"
+        );
+        // Full-screen mode returns None without needing a target.
+        assert_eq!(
+            resolve_gui_target(None, false, None, &|| panic!("should not enumerate"), &image, &start).unwrap(),
+            None
+        );
     }
 }
 

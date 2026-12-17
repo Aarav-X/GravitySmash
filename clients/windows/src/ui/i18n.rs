@@ -294,6 +294,22 @@ const TEMPLATES: &[(&str, &str)] = &[
         "Private mode: open {q} first, then try again.",
         "私密模式：请先打开 {0}，然后重试。",
     ),
+    (
+        "no visible window of process {n}; start it first",
+        "未找到进程 {0} 的可见窗口；请先启动该应用。",
+    ),
+    (
+        "no visible window of an app named {q}; start it first. If it runs in Windows Terminal, Private mode cannot share it: Windows Terminal shows it inside a window whose tabs can hold other programs. Start it in a console window of its own (conhost.exe {q}) and try again",
+        "未找到名为 {0} 的可见窗口；请先启动该应用。如果它运行在 Windows Terminal 中，隐私模式无法共享它：Windows Terminal 的标签页可能包含其他程序。请在独立控制台窗口中启动它（conhost.exe {1}）后再重试。",
+    ),
+    (
+        "no visible window of an app named {q}; start it first",
+        "未找到名为 {0} 的可见窗口；请先启动该应用。",
+    ),
+    (
+        "no visible window of {q} on any display",
+        "在任何显示器上都未找到 {0} 的可见窗口。",
+    ),
     ("The brain stopped: {q}", "大脑已停止：{0}"),
     ("The brain did not start: {q}", "大脑未能启动：{0}"),
     ("The brain didn't answer: {q}", "大脑没有回应：{0}"),
@@ -898,6 +914,11 @@ const ZH: &[(&str, &str)] = &[
     ),
     ("Freefall could not start", "Freefall 无法启动"),
     ("that app has closed", "那个应用已关闭"),
+    ("pid:N needs a number", "pid:N 需要一个进程号数字"),
+    (
+        "Private mode cannot share Windows Terminal: its tabs can hold other programs, so the agent could see or type into the wrong one. Start the shell in a console window of its own (for example conhost.exe powershell) and name the shell instead (--private powershell)",
+        "隐私模式无法共享 Windows Terminal：它的标签页可能包含其他程序，智能体可能会看到或输入到错误的标签页。请在独立的控制台窗口中启动该终端（例如 conhost.exe powershell），并改选对应的终端程序（--private powershell）。",
+    ),
     ("the app", "该应用"),
     ("no display", "没有显示器"),
     // 7-screen / 6-step onboarding & Mac 1:1 parity
@@ -1540,5 +1561,25 @@ mod tests {
             z("No key for OpenAI speech to text. Add it in Settings > Voice or Settings > Models, or pick a speech model on this PC in Settings > Voice. You can still type.")
                 .contains("设置 > 语音")
         );
+    }
+
+    #[test]
+    fn private_mode_target_errors_translate_to_chinese() {
+        assert!(z(&crate::winlist::terminal_refusal()).contains("Windows Terminal"));
+        assert!(z(&crate::winlist::terminal_refusal()).contains("隐私模式无法共享"));
+        assert_eq!(z("pid:N needs a number"), "pid:N 需要一个进程号数字");
+        assert_eq!(
+            z("no visible window of process 42; start it first"),
+            "未找到进程 42 的可见窗口；请先启动该应用。"
+        );
+        assert_eq!(
+            z("no visible window of an app named \"notepad\"; start it first"),
+            "未找到名为 \"notepad\" 的可见窗口；请先启动该应用。"
+        );
+        let hint = z(
+            "no visible window of an app named \"cmd\"; start it first. If it runs in Windows Terminal, Private mode cannot share it: Windows Terminal shows it inside a window whose tabs can hold other programs. Start it in a console window of its own (conhost.exe cmd) and try again",
+        );
+        assert!(hint.contains("conhost.exe cmd"), "{hint}");
+        assert!(hint.contains("隐私模式无法共享它"), "{hint}");
     }
 }

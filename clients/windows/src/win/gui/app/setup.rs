@@ -897,7 +897,9 @@ impl App {
     }
 
     pub(super) fn pick_private_app(&mut self, i: usize, hit: Hit) {
-        let apps = system::running_apps(&self.settings.private_app);
+        let mut apps = system::running_apps(&self.settings.private_app);
+        // Private mode refuses Windows Terminal (#919), so never offer it in the picker.
+        apps.retain(|a| !crate::winlist::is_windows_terminal(a));
         let mut items: Vec<&str> = vec!["Pick an app"];
         items.extend(apps.iter().map(String::as_str));
         let checked = if self.settings.private_app.is_empty() {

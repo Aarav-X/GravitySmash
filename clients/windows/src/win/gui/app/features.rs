@@ -195,9 +195,10 @@ impl App {
         self.worker_tx = Some(cmd_tx);
         self.worker_mode = Some(mode);
         let wait = self.brain_to_wait_for();
-        let private_app = (self.settings.capture_mode == CaptureMode::App
-            && !self.settings.private_app.trim().is_empty())
-        .then(|| self.settings.private_app.clone());
+        // Private mode fails closed: keep Some("") when no app is chosen so
+        // prepare_full refuses instead of falling back to full-screen capture.
+        let private_app =
+            (self.settings.capture_mode == CaptureMode::App).then(|| self.settings.private_app.trim().to_string());
         let target_hwnd = if mode == Mode::Background || self.settings.capture_mode == CaptureMode::App {
             LAST_FOREGROUND.get()
         } else {

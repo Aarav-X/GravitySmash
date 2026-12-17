@@ -1911,22 +1911,19 @@ fn prepare_full(
         }
     }
 
-    let binding = if let Some(name) = private_app_name {
-        let b = win::find_target(name).map_err(|_| format!("Private mode: open {name} first, then try again."))?;
-        Some((b, name.to_string()))
-    } else if mode == Mode::Background {
-        if target_hwnd == 0 {
-            return Err("Background mode acts in one app: click into it, then open Freefall again.".into());
-        }
-        let (pid, _) = win::probe::owner_of(win::probe::hwnd(target_hwnd));
-        let start_time = win::probe::start_time(pid).ok_or("that app has closed")?;
-        Some((
-            freefall_client_core::privacy::TargetBinding { pid, start_time },
-            app_name(target_hwnd).unwrap_or_else(|| "the app".into()),
-        ))
-    } else {
-        None
-    };
+    let fg_pid = (target_hwnd != 0).then(|| win::probe::owner_of(win::probe::hwnd(target_hwnd)).0);
+    let binding = crate::winlist::resolve_gui_target(
+        private_app_name,
+        mode == Mode::Background,
+        fg_pid,
+        &win::probe::windows,
+        &win::probe::image_path,
+        &win::probe::start_time,
+    )?
+    .map(|(b, spec)| {
+        let name = spec.unwrap_or_else(|| app_name(target_hwnd).unwrap_or_else(|| "the app".into()));
+        (b, name)
+    });
 
     let backends = win::backends(binding.as_ref().map(|b| b.0), mode == Mode::Background)?;
     if let Some((b, name)) = &binding {
