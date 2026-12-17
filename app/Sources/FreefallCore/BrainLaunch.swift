@@ -181,6 +181,71 @@ public enum BrainLaunch {
         return note
     }
 
+    /// What a quick HTTP probe to a local brain port found.
+    public enum ProbeResult: Equatable, Sendable {
+        /// Responded like a WebSocket brain (HTTP 426 / `Upgrade: websocket`).
+        case brain
+        /// Responded as another program (non-WebSocket HTTP response or non-HTTP banner).
+        case occupied
+        /// Accepted TCP but sent nothing before the probe timeout.
+        case unknown
+    }
+
+    /// Classify the bytes returned to a plain HTTP probe (`GET /v1/session`,
+    /// `Connection: close`) against a local port. A real Freefall brain
+    /// (current or older) answers `HTTP/1.1 426 Upgrade Required` with
+    /// `Upgrade: websocket`. Any other HTTP status or non-HTTP banner means
+    /// another program owns the port.
+    public static func classifyProbe(_ response: Data) -> ProbeResult {
+        guard !response.isEmpty else { return .unknown }
+        let text = String(decoding: response.prefix(2048), as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let first = lines.first?.trimmingCharacters(in: .whitespaces),
+              first.uppercased().hasPrefix("HTTP/") else {
+            return .occupied
+        }
+        let status = first.split(separator: " ").dropFirst().first.map(String.init)
+        if status == "426" { return .brain }
+        for raw in lines.dropFirst() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { break }
+            let lower = line.lowercased()
+            if lower.hasPrefix("upgrade:") && lower.contains("websocket") { return .brain }
+            if lower.hasPrefix("x-freefall-brain:") { return .brain }
+        }
+        return .occupied
+    }
+
+    /// Replace the port in a WebSocket URL string, keeping scheme, host and path.
+    public static func alternatePortURL(_ urlString: String, port: Int) -> String? {
+        guard (1...65535).contains(port),
+              var components = URLComponents(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = components.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
+              let host = components.host, !host.isEmpty else { return nil }
+        components.port = port
+        return components.string
+    }
+
+    /// Plain words when another local program already listens on the brain's port.
+    public static func portOccupiedMessage(port: Int, brainURL: String? = nil) -> String {
+        let next = port < 65535 ? port + 1 : port - 1
+        if let brainURL, let suggested = alternatePortURL(brainURL, port: next) {
+            return "Port \(port) is in use by another program, not Freefall. Quit it, or change the Brain URL in Settings > Models (for example \(suggested))."
+        }
+        return "Port \(port) is in use by another program, not Freefall. Quit it, or change the Brain URL in Settings > Models."
+    }
+
+    /// Plain words when connecting to what looked like an already-running
+    /// local brain fails before the session opens.
+    public static func externalBrainFailedNote(brainURL: String, error: String) -> String {
+        if let ep = localEndpoint(brainURL) {
+            return "Could not connect to a Freefall brain at \(brainURL) (\(error)). Another program may be using port \(ep.port) — quit it, or change the Brain URL in Settings > Models."
+        }
+        return "Could not connect to the brain at \(brainURL): \(error)"
+    }
+
     /// Scrub key values and common token shapes from text shown in the UI.
     public static func redact(_ text: String, secrets: [String]) -> String {
         var t = text

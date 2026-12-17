@@ -157,6 +157,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     statusDot
                     TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
+                        .onSubmit { state.connect() }
                     if case .unreachable = state.status { Button("Retry") { state.connect() } }
                 }
             }
