@@ -140,7 +140,7 @@ class WireGate(SafetyGate):
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
         target = (
-            verdict.reason.removeprefix("target is ")
+            verdict.reason.removeprefix("target is ").split("; risk ", 1)[0]
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
@@ -529,11 +529,21 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
-        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+        table = None
+        if self.elements:
+            # The gate floor reads what a click lands on: prefer the table
+            # read at or after this frame, else the newest that fits (#1573).
+            table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.2)
+            if table is None:
+                table = self.elements.for_frame(frame.width, frame.height)
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        # `_plan` resolves click targets from self.table, which only `_turn`
+        # sets: without it a direct pixel click ran with no element under it,
+        # so a risky name (button "Send") never reached the floor (#1573).
+        self.table = table
         try:
             for i, cmd in enumerate(commands, 1):
                 t = self.clock.now()
@@ -542,6 +552,7 @@ class SessionBrain(Brain):
                 if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                     break
         finally:
+            self.table = None
             # MCP act, Live act and Insert end here, and the caller then goes
             # back to Listening: never leave the mouse button down.
             await self._let_go_bounded("direct commands ended")
