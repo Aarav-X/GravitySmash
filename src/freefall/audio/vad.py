@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import array
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 
@@ -48,6 +49,7 @@ class EnergyVAD:
     noise_escape_db: float = 10.0  # at least this far below the loudest speech
     noise_steady_db: float = 6.0  # and within this range of levels the whole time
     max_utterance_s: float = 20.0
+    floor_window_ms: int = field(default=3000, kw_only=True)  # steady room noise (0: off)
     noise_db: float = -60.0
     _voiced_samples: int = 0
     _silent_samples: int = 0
@@ -59,6 +61,8 @@ class EnergyVAD:
     _buf: bytearray = field(default_factory=bytearray)
     _pre: list[bytes] = field(default_factory=list)
     _total_samples: int = 0
+    _recent: deque[tuple[float, int]] = field(default_factory=deque, init=False, repr=False)
+    _recent_samples: int = field(default=0, init=False)
 
     @property
     def _t(self) -> float:
@@ -75,6 +79,7 @@ class EnergyVAD:
         voiced = db > max(self.min_db, self.noise_db + self.margin_db)
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
+        self._room(db, samples)
         out: list[VADEvent] = []
         if not self._active:
             self._pre = (self._pre + [pcm])[-10:]
@@ -138,3 +143,24 @@ class EnergyVAD:
             pcm, self._buf = bytes(self._buf), bytearray()
             return [VADEvent("end", pcm, self._t)]
         return []
+
+    def _room(self, db: float, samples: int) -> None:
+        """Learn steady noise even when it exceeds the speech threshold from startup.
+
+        A fan close to the mic can keep opening utterances up to the time
+        limit. Raise the floor only to the quietest chunk in a steady window.
+        Quiet sound between utterances can still bring it back down.
+        """
+        if self.floor_window_ms <= 0 or not samples:
+            return
+        self._recent.append((db, samples))
+        self._recent_samples += samples
+        window = self.floor_window_ms * self.rate
+        while (self._recent_samples - self._recent[0][1]) * 1000 >= window:
+            self._recent_samples -= self._recent.popleft()[1]
+        if self._recent_samples * 1000 >= window:
+            quietest = min(d for d, _ in self._recent)
+            # The 10 ms fan fixture can span 8 dB. Echo can flatten continuous
+            # speech to a 10 dB range, inside the default 12 dB speech margin.
+            if max(d for d, _ in self._recent) <= quietest + min(self.margin_db, 9.0):
+                self.noise_db = max(self.noise_db, quietest)
