@@ -105,6 +105,36 @@ def test_windows_capture_never_silently_ignores_exclusions():
         backends.make_backend("auto", ["secret"])
 
 
+def _as_darwin(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(backends, "sys", SimpleNamespace(platform="darwin"))
+
+
+def test_macos_explicit_mss_backend_refuses_exclusions(monkeypatch):
+    _as_darwin(monkeypatch)
+    # mss grabs whole displays: honouring --exclude-app is impossible there.
+    with pytest.raises(backends.CaptureError, match="exclude-app"):
+        backends.make_backend("mss", ["secret"])
+
+
+def test_macos_auto_fallback_never_lands_on_mss_with_exclusions(monkeypatch):
+    from unittest.mock import Mock
+
+    _as_darwin(monkeypatch)
+    monkeypatch.setattr(backends, "SCKBackend", Mock(side_effect=ImportError("no pyobjc")))
+    with pytest.raises(backends.CaptureError, match="exclude-app"):
+        backends.make_backend("auto", ["secret"])
+
+
+def test_macos_auto_still_falls_back_to_mss_without_exclusions(monkeypatch):
+    _as_darwin(monkeypatch)
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(backends, "SCKBackend", Mock(side_effect=ImportError("no pyobjc")))
+    assert backends.make_backend("auto", None).name == "mss"
+
+
 def test_cli_dry_run_on_secondary_monitor(monkeypatch, tmp_path, capsys):
     from contextlib import nullcontext
 
