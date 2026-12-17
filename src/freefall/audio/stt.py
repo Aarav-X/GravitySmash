@@ -19,6 +19,7 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
@@ -273,7 +274,19 @@ class LocalWhisper(OpenAITranscription):
         url = f"{self.base_url}/audio/transcriptions"
         try:
             async with self._client() as c:
-                resp = await c.post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
+                from ..assistant.services import SPEECH_URL
+
+                # Only retry a refused connection on the managed port. Never
+                # replay an upload after the server received the audio.
+                deadline = t0 + min(10.0, self.timeout_s)
+                while True:
+                    try:
+                        resp = await c.post(url, data=data, files={"file": ("audio.wav", wav, "audio/wav")})
+                        break
+                    except httpx.ConnectError:
+                        if self.base_url != SPEECH_URL or time.perf_counter() >= deadline:
+                            raise
+                        await asyncio.sleep(0.15)
         except httpx.TransportError as exc:
             # The message is the whole hint the app's 40-character overlay
             # shows; brain.log gets the detail. Only the loopback host and

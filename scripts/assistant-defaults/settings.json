@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "classifier": true,
+  "timeout_seconds": 1.2,
+  "fast_reasoning": true,
+  "timings": true
+}

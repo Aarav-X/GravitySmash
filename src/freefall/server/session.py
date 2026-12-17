@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -15,7 +16,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import assistant, draw, instant
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -370,6 +371,16 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
+    async def assistant_progress(self, detail):
+        # Working is a recognised client state, unlike the raw names of routes.
+        self.status = "Working"
+        await self.emit("computer.label.updated", label="Working", detail=detail[:28])
+
+    async def assistant_notice(self, text):
+        # The client's transient caption bubble does not invoke speech synthesis
+        # or replace the confirmation pill.
+        await self.emit("live.transcript", role="agent", text=text, final=True)
+
     async def label(self, value):
         if value in ("Paused", "Listening"):
             self.held.clear()
@@ -575,9 +586,14 @@ class Session:
         self.early.feed(payload, self.audio)
 
     async def listen(self, pcm, early=None):
+        started = time.monotonic()
+        router = None
         try:
             failure = None
             text = None
+            router = assistant.current(self.cfg, self.platform)
+            if router and not self.turn_busy():
+                await self.assistant_progress("Transcribing…")
             if early is not None:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
@@ -594,12 +610,29 @@ class Session:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
-            if is_stop(text):
+            if router:
+                router.record("Voice", transcription_ms=round((time.monotonic() - started) * 1000, 2))
+            if is_stop(text) or (router and is_stop(router.strip(text))):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if router and self.turn_busy():
+                router.record("Voice", busy=True)
+                await self.assistant_notice(
+                    "Previous task still running. Say “Chat, stop” or press Esc twice, then retry."
+                )
+                return
+            if router:
+                clean = router.strip(text)
+                if not clean:
+                    await self.label("Listening")
+                    await self.assistant_notice("Say a command after Chat.")
+                    return
+                if re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
+                    await self.assistant_notice(f"Heard “{text[:70]}”")
+                await self.assistant_progress("Checking command…")
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
@@ -638,6 +671,10 @@ class Session:
             await self.audio_error(
                 failure or _transcription_error(self.cfg.stt, exc), f"{type(exc).__name__}: {exc}"[:300]
             )
+
+        finally:
+            if router and self.status == "Working" and not self.turn_busy():
+                await self.label("Listening")
 
     async def audio_error(self, short: str, detail: str) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
@@ -988,6 +1025,12 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        router = assistant.current(self.cfg, self.platform) if user and key is None and provider is None else None
+        if router:
+            text = router.strip(text)
+            if is_stop(text):
+                await self.stop()
+                return
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1007,11 +1050,32 @@ class Session:
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
             app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
-            )
+            context = dict(last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app)
+            route = None
+            table = None
+            if router:
+                frame = self.ring.newest()
+                if frame and self.target_app and not self.local:
+                    table = self.elements.for_frame(frame.width, frame.height)
+                    if table and table.frame_seq != frame.seq:
+                        table = None
+                intent, route, text = await router.route(text, table=table, **context)
+                self.idle()
+                if self.guard_tripped():
+                    raise ValueError("capture stopped")
+            else:
+                intent = instant.match(text, **context)
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider, user=user)
+                if route:
+                    target = router.target(intent)
+                    detail = (
+                        f"Opening {target}…"
+                        if target and (mode or self.mode) in ("drive", "background")
+                        else f"{route} · {intent.kind}"
+                    )
+                    await self.assistant_progress(detail)
+                    self.idle()
+                return self.start_instant(text, intent, mode, decider, user=user, table=table, route=route)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
@@ -1021,6 +1085,9 @@ class Session:
         self.mode = mode or self.mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            if router and not routine:
+                router.tune(b.provider, text)
+                b.assistant_router = router
         except Exception:
             self.mode = previous
             raise
@@ -1118,13 +1185,23 @@ class Session:
         candidate = None
         try:
             await self.publish_tasks()
-            await self.label("Thinking")
+            router = getattr(b, "assistant_router", None)
+            if router:
+                await self.assistant_progress("Spark · planning…")
+                if re.fullmatch(r"[\w ,.?!’-]{1,64}", t.title) and not re.search(
+                    r"\b(type|password|passcode|token|secret|code|pin|key)\b|\d{4}", t.title, re.I
+                ):
+                    await self.assistant_notice(f"Spark is working on “{t.title}”")
+            else:
+                await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
                     if routine is None:
                         result = await b.run(t.title)
+                        if router:
+                            router.timings("Spark", b.timings)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:
@@ -1204,7 +1281,7 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None, user=False):
+    def start_instant(self, text, intent, mode=None, decider=None, user=False, table=None, route=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
@@ -1214,7 +1291,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, table, route))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1224,7 +1301,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, table=None, route=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
@@ -1239,8 +1316,15 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
+                if intent.kind == "element":
+                    if not b.elements or b.elements.latest is not table or table.frame_seq != frame.seq:
+                        raise instant.InstantError("The button changed. Please try again.")
+                    lines = [f"press #{intent.text}"]
+                else:
+                    lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                if route:
+                    b.assistant_router = assistant.current(self.cfg, self.platform)
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
@@ -1282,6 +1366,12 @@ class Session:
             status = "error"
             await self.task_crashed(t, exc)
         finally:
+            if route and b and (router := assistant.current(self.cfg, self.platform)):
+                router.timings(route, b.timings)
+                if status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
+                    await self.assistant_notice(
+                        f"Opened {target}" + (" in the background" if self.mode == "background" else "")
+                    )
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)

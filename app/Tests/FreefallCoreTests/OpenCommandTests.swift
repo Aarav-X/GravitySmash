@@ -19,6 +19,8 @@ import Testing
     let home = "/Homes/me"
     let folders: Set<String> = ["/Homes/me", "/Homes/me/Downloads", "/Homes/me/Desktop", "/Homes/me/Projects", "/Applications"]
     let apps: [String: [String]] = [
+        "/Homes/me/.nix-profile/Applications": ["kitty.app"],
+        "/Applications/DaVinci Resolve": ["DaVinci Resolve.app"],
         "/Applications": ["Safari.app", "Visual Studio Code.app", "Notes.txt"],
         "/System/Applications": ["System Settings.app", "Notes.app"],
         "/System/Applications/Utilities": ["Terminal.app"],
@@ -29,6 +31,8 @@ import Testing
     }
 
     @Test func resolvesFoldersAndApps() {
+        #expect(resolve("Kitty") == .app(path: "/Homes/me/.nix-profile/Applications/kitty.app"))
+        #expect(resolve("DaVinci Resolve") == .app(path: "/Applications/DaVinci Resolve/DaVinci Resolve.app"))
         #expect(resolve("downloads") == .folder(path: "/Homes/me/Downloads"))
         #expect(resolve("Desktop") == .folder(path: "/Homes/me/Desktop"))
         #expect(resolve("home") == .folder(path: "/Homes/me"))

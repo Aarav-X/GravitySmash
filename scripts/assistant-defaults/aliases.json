@@ -1,0 +1,66 @@
+{
+  "prefixes": [
+    "chat",
+    "hey chat",
+    "yo chat",
+    "your chair",
+    "your chat",
+    "yo, chat",
+    "hey, chat",
+    "yo chair",
+    "your chad"
+  ],
+  "applications": {
+    "ChatGPT": [
+      "gpt",
+      "chat gpt",
+      "openai"
+    ],
+    "Visual Studio Code": [
+      "vscode",
+      "vs code"
+    ],
+    "Firefox": [
+      "browser",
+      "fire fox"
+    ],
+    "DaVinci Resolve": [
+      "davinci",
+      "da vinci",
+      "da vinci resolve",
+      "resolve"
+    ],
+    "kitty": [
+      "kittie"
+    ],
+    "Claude": [
+      "claud",
+      "clawed"
+    ]
+  },
+  "phrases": {
+    "bring up gpt": "open ChatGPT",
+    "show my downloads": "open Downloads",
+    "go back a page": "go back",
+    "turn the volume down": "press volumedown",
+    "turn the volume up": "press volumeup",
+    "volume up": "press volumeup",
+    "volume down": "press volumedown",
+    "toggle mute": "press mute",
+    "get my tunes up": "open music",
+    "open black board": "open Blackboard",
+    "open g mail": "open Gmail",
+    "opened a venti": "open DaVinci Resolve",
+    "open a venti": "open DaVinci Resolve",
+    "open davinci resolve": "open DaVinci Resolve",
+    "open-clawed": "open Claude",
+    "open-claude": "open Claude"
+  },
+  "folders": {
+    "music": "~/Music"
+  },
+  "websites": {
+    "blackboard": "https://blackboard.durham.ac.uk/",
+    "gmail": "https://mail.google.com/mail/u/0/"
+  }
+}

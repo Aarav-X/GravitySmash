@@ -36,6 +36,7 @@ class Executor:
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        self.direct_open = None
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
@@ -50,8 +51,25 @@ class Executor:
             res.error = "element commands need a client with an element table"
             return res
         if cmd.verb == "open" and self.live:
-            # Opening apps and folders is done by the Freefall app client.
-            res.error = "open needs the Freefall app client"
+            # CLI owner shortcut only. Never give model-generated lines a launch capability.
+            if not self.direct_open or cmd.args["text"] != self.direct_open[0]:
+                res.error = "open needs the Freefall app client"
+                return res
+            _, path = self.direct_open
+            self.direct_open = None
+            if self.killswitch.stopped:
+                res.error = "stopped"
+                return res
+            try:
+                args = ["-b", "org.mozilla.firefox", path] if isinstance(path, str) else [str(path)]
+                proc = await asyncio.create_subprocess_exec("/usr/bin/open", *args, stderr=asyncio.subprocess.DEVNULL)
+                if await proc.wait():
+                    res.error = "open failed"
+                else:
+                    res.posted_t = self.clock.now()
+                    res.injected = True
+            except OSError:
+                res.error = "open unavailable"
             return res
         if cmd.verb == "copy" and self.live:
             res.error = "copy needs the Freefall app client"

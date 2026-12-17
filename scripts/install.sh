@@ -89,7 +89,11 @@ if [ "$APP_BUILD" = 1 ]; then
   command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
   SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
   [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
-  "$ROOT/app/scripts/bundle.sh"
+  if [ -L "$ROOT/app/build/Freefall.app" ] && [ "$(readlink "$ROOT/app/build/Freefall.app")" = "../../local/Freefall.app" ]; then
+    "$ROOT/scripts/assistant-build"
+  else
+    "$ROOT/app/scripts/bundle.sh"
+  fi
 fi
 
 # ---------------------------------------------------------------- done

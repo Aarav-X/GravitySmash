@@ -52,7 +52,7 @@ public enum OpenTarget: Equatable, Sendable {
 
     public static func appDirectories(home: String) -> [String] {
         ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
-         home + "/Applications"]
+         home + "/Applications", home + "/.nix-profile/Applications", "/Applications/DaVinci Resolve"]
     }
 
     /// - Parameters:

@@ -26,6 +26,22 @@ import Testing
         return e
     }
 
+    @Test func assistantWebShortcutsUseFirefox() throws {
+        let opens = Opens()
+        let drive = executor(.drive, opens: opens)
+        let firefox = URL(fileURLWithPath: "/Applications/Firefox.app")
+        drive.assistantFirefox = true
+        drive.firefoxURL = { firefox }
+        for address in ["https://blackboard.durham.ac.uk/", "https://mail.google.com/mail/u/0/"] {
+            let url = try #require(URL(string: address))
+            #expect(drive.execute(.open(target: address), mapping: nil).ok)
+            #expect(opens.calls.last?.0 == .link(url: url, browser: firefox))
+        }
+        drive.firefoxURL = { nil }
+        #expect(!drive.execute(.open(target: "https://mail.google.com/mail/u/0/"), mapping: nil).ok)
+        #expect(opens.calls.count == 2)
+    }
+
     @Test func webAndDraftUseOnlyTheWorkspace() throws {
         let opens = Opens()
         for (address, kind) in [("https://example.com", "url"), ("http://example.com/a", "url"),

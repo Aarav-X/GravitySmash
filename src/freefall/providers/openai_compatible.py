@@ -59,6 +59,7 @@ class OpenAICompatibleProvider:
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
+        self.fast_first_turn = False
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
@@ -79,6 +80,9 @@ class OpenAICompatibleProvider:
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+        elif self.fast_first_turn:
+            self.fast_first_turn = False
+            p["reasoning_effort"] = "none"
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
         return p

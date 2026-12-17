@@ -737,6 +737,10 @@ public final class Executor {
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
+    public var assistantFirefox = Bundle.main.object(forInfoDictionaryKey: "FreefallSparkModel") != nil
+    public var firefoxURL: () -> URL? = {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.mozilla.firefox")
+    }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
@@ -765,6 +769,13 @@ public final class Executor {
                         return fail("off_target_app")
                     }
                     browser = app
+                }
+                if assistantFirefox && url.scheme?.lowercased() == "https" {
+                    guard let firefox = firefoxURL() else { return fail("open_not_found") }
+                    if let scoped = browser, scoped.standardizedFileURL != firefox.standardizedFileURL {
+                        return fail("off_target_app")
+                    }
+                    browser = firefox
                 }
                 target = .link(url: url, browser: browser)
             } else {

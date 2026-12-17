@@ -902,10 +902,22 @@ async def _run_async(args, cfg: Config) -> int:
             return 2
         # The database outlives this process. A new request owns its notes,
         # even if a previous command left an unfinished task active.
+        from . import assistant
+
+        router = assistant.current(cfg)
+        shortcut = None
+        if router:
+            brain.assistant_router = router
+            task_text, shortcut, route = await assistant.cli_route(router, task_text, brain, executor)
+            out(f"route: {route}")
+            if route == "Stopped":
+                return 1
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        result = await brain.run_shortcut(task_text, shortcut) if shortcut else await brain.run(task_text)
+        if router:
+            router.timings(route, brain.timings)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -979,14 +991,25 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
+    from . import assistant
+
+    voice_router = assistant.current(cfg)
+
     def on_intent(text: str) -> None:
+        if voice_router:
+            return  # Do not launch from the first half of a multi-step request.
         out(f"voice intent: {text!r}")
         brain.task_from_partial = True
         if not first.done():
             first.set_result(text)
 
     def on_final(text: str) -> None:
-        out(f"voice final: {text!r}")
+        if voice_router:
+            voice_router.record("Voice", transcription_ms=round(pipe.events[-1].stt_ms, 2))
+            if not first.done():
+                first.set_result(text)
+        else:
+            out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
     pipe = VoicePipeline(
@@ -1593,6 +1616,17 @@ def exit_with_app(stdin=None) -> None:
 def cmd_serve(args):
     from .server import serve
 
+    services = None
+    if os.environ.get("FREEFALL_ASSISTANT_SPARK") == "1" and (args.provider or "").startswith("openai-compatible:"):
+        from .assistant import spark_environment
+        from .assistant.manage import warm
+        from .assistant.services import launch
+
+        os.environ.update(spark_environment())
+        services = launch()
+        warm()
+        args.decider = "local"
+        args.stt = "whisper-local"
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
@@ -1638,6 +1672,9 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+    finally:
+        if services:
+            services.stdin.close()
 
 
 def cmd_speech_model(args):

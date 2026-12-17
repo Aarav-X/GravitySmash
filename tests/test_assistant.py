@@ -1,0 +1,295 @@
+"""Checkout-local assistant. No real model, audio, desktop or network."""
+
+import asyncio
+import json
+import shutil
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from freefall import assistant, instant
+from freefall.providers.openai_compatible import OpenAICompatibleProvider
+from test_brain import make
+from test_instant import client, send, ack, until
+
+
+@pytest.fixture
+def router(monkeypatch, tmp_path):
+    shutil.copytree(assistant.ROOT.parent / "scripts/assistant-defaults", tmp_path / "config")
+    for d in ("runtime", "logs"):
+        (tmp_path / d).mkdir()
+    monkeypatch.setattr(assistant, "ROOT", tmp_path)
+    monkeypatch.setattr(assistant, "_version", None)
+    monkeypatch.setattr(assistant, "_cache", None)
+    return assistant.load(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "text,target",
+    [
+        ("Chat, open ChatGPT", "ChatGPT"),
+        ("Yo chat, open GPT.", "ChatGPT"),
+        ("Chat, open Blackboard", "https://blackboard.durham.ac.uk/"),
+        ("Chat, open Gmail", "https://mail.google.com/mail/u/0/"),
+        ("Chat, open G mail", "https://mail.google.com/mail/u/0/"),
+        ("Open Safari", "Safari"),
+        ("Chat, open the browser", "Firefox"),
+        ("Chat open Claude", "Claude"),
+        ("open-clawed.", "Claude"),
+        ("Yo chat, open clawed.", "Claude"),
+        ("Your chair, open blackboard.", "https://blackboard.durham.ac.uk/"),
+        ("Your chat, open DaVinci.", "DaVinci Resolve"),
+        ("Your chat opened a venti.", "DaVinci Resolve"),
+        ("Yo, Chat, open Blackboard.", "https://blackboard.durham.ac.uk/"),
+        ("Chat, open Kitty", "kitty"),
+        ("Chat, open the calendar", "Calendar"),
+        ("Chat, open DaVinci", "DaVinci Resolve"),
+        ("Chat, open Da Vinci", "DaVinci Resolve"),
+        ("Open up the music folder", "~/Music"),
+        ("Hey chat, open music", "~/Music"),
+        ("switch to browser", "Firefox"),
+        ("bring up gpt", "ChatGPT"),
+    ],
+)
+def test_native(router, text, target):
+    router.classify = AsyncMock(side_effect=AssertionError)
+    intent, route, _ = asyncio.run(router.route(router.strip(text)))
+    assert route == "Native" and intent == instant.Intent("open", text=target)
+    assert target not in (assistant.ROOT / "logs/timings.jsonl").read_text()
+
+
+def test_reload(router, caplog):
+    cfg = SimpleNamespace(provider="openai-compatible:holo4-27b")
+    before = assistant.current(cfg, "macos")
+    path = assistant.ROOT / "config/aliases.json"
+    data = json.loads(path.read_text())
+    data["phrases"]["draw"] = "open Notes"
+    path.write_text(json.dumps(data))
+    after = assistant.current(cfg, "macos")
+    assert after is not before and after.expand("draw") == "open Notes"
+    path.write_text("{")
+    assert assistant.current(cfg, "macos") is after and "unchanged" in caplog.text
+
+
+def test_preserve_text(router):
+    assert router.strip("ChatGPT") == "ChatGPT"
+    intent, _, _ = asyncio.run(router.route("Type Chat, open Safari"))
+    assert intent.text == "Chat, open Safari" and intent.kind == "type"
+
+
+@pytest.mark.parametrize("answer,route", [("open", "Local"), ("pass", "Spark"), ("rm", "Spark"), ("timeout", "Spark")])
+def test_classifier(router, answer, route, monkeypatch):
+    (assistant.ROOT / "runtime/router.pid").touch()
+
+    async def respond(self, url, **kwargs):
+        assert url == "http://127.0.0.1:18179/v1/chat/completions"
+        if answer == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"choices": [{"message": {"content": json.dumps({"action": answer})}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", respond)
+    result, actual, _ = asyncio.run(router.route("Bring up the OpenAI application"))
+    assert actual == route
+    assert (result.text if result else None) == ("ChatGPT" if answer == "open" else None)
+
+
+def test_fallback(router, monkeypatch):
+    assert asyncio.run(router.route("Bring up the OpenAI application"))[1] == "Spark"
+    (assistant.ROOT / "runtime/router.pid").touch()
+    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(side_effect=AssertionError))
+    for s in ("Open Safari and research laptops", "Find the settings button on this page", "Open Safari or Firefox"):
+        assert asyncio.run(router.route(s))[1] == "Spark"
+
+
+def test_element(router):
+    table = SimpleNamespace(truncated=False, elements={2: {"role": "AXButton", "title": "Settings"}})
+    assert asyncio.run(router.route("Click the Settings button", table=table))[0].text == "2"
+    table.elements[3] = table.elements[2]
+    assert asyncio.run(router.route("Click the Settings button", table=table))[0] is None
+
+
+def test_first_turn(router):
+    provider = OpenAICompatibleProvider("holo4-27b", None, "http://127.0.0.1:8002/v1")
+    router.tune(provider, "Click the settings button")
+    assert provider.payload([], [], 55)["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in provider.payload([], [], 55)
+
+
+def test_cli_direct(router):
+    brain, _, backend, _ = make("", dry_run=True)
+
+    async def go():
+        text, intent, route = await assistant.cli_route(router, "Chat open GPT", brain, brain.executor)
+        assert route == "Native"
+        return await brain.run_shortcut(text, intent)
+
+    result = asyncio.run(go())
+    assert result.status == "done" and backend.posted == []
+    assert result.timings[0].command == 'open "ChatGPT"'
+
+
+def test_wire(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("dry-run") as (ws, s):
+            await send(ws, "input.text.append", text="Chat, open the browser")
+            await until(ws, "computer.label.updated", label="Working", detail="Native · open")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Firefox"'
+            await ack(ws, c)
+            await until(ws, "computer.label.updated", label="Listening")
+            await s.job
+            s.stop = AsyncMock()
+            await s.start("Chat, stop", user=True)
+            s.stop.assert_awaited_once()
+
+    asyncio.run(asyncio.wait_for(go(), 3))
+
+
+def test_cli_firefox_dispatch(router, monkeypatch):
+    brain, _, backend, _ = make("", dry_run=False)
+    brain.executor.live = True
+    launch = AsyncMock(return_value=SimpleNamespace(wait=AsyncMock(return_value=0)))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+
+    async def go():
+        text, intent, route = await assistant.cli_route(router, "Chat, open Gmail", brain, brain.executor)
+        assert route == "Native"
+        return await brain.run_shortcut(text, intent)
+
+    result = asyncio.run(go())
+    assert result.status == "done" and backend.posted == []
+    launch.assert_awaited_once_with(
+        "/usr/bin/open",
+        "-b",
+        "org.mozilla.firefox",
+        "https://mail.google.com/mail/u/0/",
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    assert brain.executor.direct_open is None
+
+
+def test_profile(tmp_path, monkeypatch):
+    from freefall.config import load_config
+
+    root = tmp_path / "local"
+    monkeypatch.setattr(assistant, "ROOT", root)
+    (tmp_path / ".env").write_text(
+        "OPENAI_COMPATIBLE_API_KEY=fixture\nOPENAI_API_KEY=do-not-use\nFREEFALL_OPENAI_COMPATIBLE_BASE_URL=https://example.org"
+    )
+    env = assistant.spark_environment()
+    assert "OPENAI_API_KEY" not in env
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    cfg = load_config(overrides=dict(provider="openai-compatible:holo4-27b", stt="whisper-local", decider="local"))
+    assert cfg.api_key("openai-compatible") == "fixture"
+    assert cfg.base_url("openai-compatible") == "http://127.0.0.1:8002/v1"
+    assert cfg.data_dir == str(root / "runtime/brain") and cfg.runs_dir == str(root / "logs/runs")
+
+
+def test_unsafe_site_edit(router):
+    file = assistant.ROOT / "config/aliases.json"
+    aliases = json.loads(file.read_text())
+    aliases["websites"]["gmail"] = "file:///etc/passwd"
+    file.write_text(json.dumps(aliases))
+    with pytest.raises(ValueError):
+        assistant.load(assistant.ROOT)
+
+
+def test_remove_and_uninstall_keep_user_config(tmp_path, monkeypatch):
+    from freefall.assistant import manage
+
+    model = tmp_path / "models/qwen3-4b/model.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"fixture")
+    config = tmp_path / "config/aliases.json"
+    config.parent.mkdir()
+    config.write_text("personal")
+    monkeypatch.setattr(manage, "ROOT", tmp_path)
+    monkeypatch.setattr(manage, "MODEL", model)
+    monkeypatch.setattr(manage, "ENGINE", tmp_path / "engines/llama.cpp")
+    monkeypatch.setattr(manage, "PID", tmp_path / "runtime/router.pid")
+    manage.main(["models", "remove", "qwen3-4b"])
+    assert not model.exists() and config.read_text() == "personal"
+    manage.main(["uninstall"])
+    assert config.read_text() == "personal" and (tmp_path / "disabled").exists()
+
+
+def test_launch_warms_only_when_enabled(router, monkeypatch):
+    from freefall.assistant import manage
+    from unittest.mock import Mock
+
+    model = assistant.ROOT / "model"
+    model.touch()
+    monkeypatch.setattr(manage, "ROOT", assistant.ROOT)
+    monkeypatch.setattr(manage, "MODEL", model)
+    monkeypatch.setattr(manage, "SERVER", model)
+    monkeypatch.setattr(manage, "start", Mock())
+    monkeypatch.setattr(manage.threading, "Thread", lambda **kwargs: SimpleNamespace(start=kwargs["target"]))
+    manage.warm()
+    manage.start.assert_called_once()
+    model.unlink()
+    manage.warm()
+    manage.start.assert_called_once()
+
+
+def test_remember_only_successful_named_app(router, monkeypatch):
+    (assistant.ROOT / "runtime/router.pid").touch()
+    post = AsyncMock(
+        return_value=httpx.Response(
+            200,
+            request=httpx.Request("POST", "http://127.0.0.1/"),
+            json={"choices": [{"message": {"content": '{"action":"open"}'}}]},
+        )
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    for phrase in ("Bring up that OpenAI app", "bring up THAT OpenAI app"):
+        intent, source, _ = asyncio.run(router.route(phrase))
+        assert source == "Local" and intent.text == "ChatGPT"
+    assert post.await_count == 1
+    assert "OpenAI" not in repr(router.cache)
+    assert not assistant.load(assistant.ROOT).cache
+
+
+def test_voice_busy_and_stop(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("dry-run") as (ws, s):
+            s.acting = True
+            early = SimpleNamespace(take=AsyncMock(return_value="Your chair, open Blackboard."))
+            await s.listen(b"", early)
+            msg = await until(ws, "live.transcript")
+            assert "Chat, stop" in msg["text"]
+            assert s.job is None
+            s.stop = AsyncMock()
+            early.take.return_value = "Your chat, stop."
+            await s.listen(b"", early)
+            s.stop.assert_awaited_once()
+            s.acting = False
+
+    asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_voice_feedback(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            await s.listen(b"", SimpleNamespace(take=AsyncMock(return_value="Your chair, open Blackboard.")))
+            await until(ws, "computer.label.updated", label="Working", detail="Transcribing…")
+            assert "Your chair" in (await until(ws, "live.transcript"))["text"]
+            await until(ws, "computer.label.updated", label="Working", detail="Opening Blackboard…")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "https://blackboard.durham.ac.uk/"'
+            await ack(ws, c)
+            assert (await until(ws, "live.transcript"))["text"] == "Opened Blackboard"
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 4))

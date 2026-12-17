@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build one local Spark app. The standard build path is a relative alias.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p local/cache/tmp local/logs
+export CLANG_MODULE_CACHE_PATH="$PWD/local/cache/clang" TMPDIR="$PWD/local/cache/tmp"
+swift build --package-path app --cache-path "$PWD/local/cache/swift" -c release --product FreefallApp
+dest=local/Freefall.app
+mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
+cp app/.build/release/FreefallApp "$dest/Contents/MacOS/Freefall"
+cp app/Resources/Freefall-Info.plist "$dest/Contents/Info.plist"
+cp app/Resources/AppIcon.icns "$dest/Contents/Resources/"
+plutil -insert FreefallSparkModel -string "${FREEFALL_SPARK_MODEL:-holo4-27b}" "$dest/Contents/Info.plist"
+codesign --force --options runtime --entitlements app/Resources/Freefall.entitlements --sign - "$dest"
+codesign --verify --strict "$dest"
+mkdir -p app/build
+if [ ! -e app/build/Freefall.app ] && [ ! -L app/build/Freefall.app ]; then
+    ln -s ../../local/Freefall.app app/build/Freefall.app
+fi

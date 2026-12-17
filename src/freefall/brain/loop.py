@@ -1392,9 +1392,12 @@ class Brain:
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
+            sent = self.clock.now()
             res = await self.executor.execute(
                 replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
             )
+            if getattr(self, "assistant_router", None):
+                timing.extra["ack_ms"] = round((self.clock.now() - sent) * 1000, 2)
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
@@ -2217,6 +2220,29 @@ class Brain:
         return p
 
     # -------------------------------------------------------------------- run
+    async def run_shortcut(self, task, intent):
+        """CLI equivalent of a single gated, acknowledged client command."""
+        from .. import instant
+
+        self.task = task
+        with self.acting():
+            frame = await self.ring.wait_first(timeout=5.0)
+            if not frame or self._stopping():
+                return RunResult("stopped", error="No current frame or interrupted")
+            try:
+                (line,) = instant.plan(intent, frame.width, frame.height, None)
+            except instant.InstantError as exc:
+                return RunResult("error", error=str(exc))
+            cmd = parse_line(line, width=frame.width, height=frame.height)
+            if not isinstance(cmd, Command):
+                return RunResult("error", error="Invalid shortcut")
+            now = self.clock.now()
+            t = ActionTiming(1, 1, line, frame.t, now, now, now, now)
+            await self._dispatch(cmd, t, frame)
+            if t.extra.get("error") or t.extra.get("verdict") == "deny" or self._stopping() or not t.dispatched_t:
+                return RunResult("stopped", error=t.extra.get("error") or "Shortcut blocked")
+            return RunResult("done", commands=1, timings=self.timings)
+
     async def run(self, task: str) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.

@@ -37,8 +37,13 @@ public final class BrainProcess {
     let queue = DispatchQueue(label: "ai.freefall.brain")
 
     public static var defaultLogURL: URL {
-        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/Freefall")
+        let dir: URL
+        if Bundle.main.object(forInfoDictionaryKey: "FreefallSparkModel") != nil {
+            dir = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("logs")
+        } else {
+            dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Logs/Freefall")
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("brain.log")
     }
@@ -160,6 +165,10 @@ public final class BrainProcess {
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
         p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        if Bundle.main.object(forInfoDictionaryKey: "FreefallSparkModel") != nil,
+           providerSpec.hasPrefix("openai-compatible:") {
+            p.environment?["FREEFALL_ASSISTANT_SPARK"] = "1"
+        }
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
