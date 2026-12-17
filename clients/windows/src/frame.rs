@@ -11,9 +11,23 @@ pub struct Bgra {
     pub data: Vec<u8>,
 }
 
-/// Frames wider than this are scaled down before encoding (the brain refuses
-/// frames over 16 MP, and models see less detail than this anyway).
-pub const MAX_WIDTH: u32 = 1920;
+/// Limit the longer edge before encoding. A second resize by the model
+/// can put its pixel coordinates in a different space than the sent frame.
+pub const MAX_EDGE: u32 = 1920;
+
+/// Width limit for callers of the original width-only scaler.
+pub const MAX_WIDTH: u32 = MAX_EDGE;
+
+/// Scale down until neither edge is over `max_edge` (box filter, aspect kept).
+pub fn fit(src: Bgra, max_edge: u32) -> Bgra {
+    let edge = max_edge.max(1);
+    if src.height <= src.width.max(edge) || src.width == 0 {
+        return downscale(src, edge);
+    }
+    // Fix the height directly. A narrow crop may already be one pixel wide.
+    let width = ((src.width as u64 * edge as u64) / src.height as u64).max(1) as u32;
+    resize(src, width, edge)
+}
 
 /// Whether a captured frame's content size has pixels to read. Windows
 /// Graphics Capture sends 0x0 (or negative) sizes while a window is
@@ -136,6 +150,10 @@ pub fn downscale(src: Bgra, max_width: u32) -> Bgra {
     }
     let w = max_width;
     let h = ((src.height as u64 * w as u64) / src.width as u64).max(1) as u32;
+    resize(src, w, h)
+}
+
+fn resize(src: Bgra, w: u32, h: u32) -> Bgra {
     let mut data = vec![0u8; w as usize * h as usize * 4];
     for y in 0..h {
         let y0 = y as u64 * src.height as u64 / h as u64;
@@ -191,6 +209,65 @@ mod tests {
         assert!(!has_pixels(1280, 0));
         assert!(!has_pixels(-1, -1));
         assert!(has_pixels(1280, 720));
+    }
+
+    #[test]
+    fn fit_caps_the_height_of_portrait_frames() {
+        // Capping only the width left the longer edge over the limit.
+        for ((w, h), want) in [
+            ((2160, 3840), (1080, 1920)), // was 1920x3413
+            ((1600, 2560), (1200, 1920)), // was sent as it is
+            ((1920, 2880), (1280, 1920)), // was sent as it is
+            ((1, 2160), (1, 1920)),       // width cannot shrink any further
+            ((2, 4096), (1, 1920)),
+            ((1001, 3000), (640, 1920)), // round only the short edge
+        ] {
+            let out = fit(Bgra::black(w, h), MAX_EDGE);
+            assert_eq!((out.width, out.height), want, "{w}x{h}");
+        }
+        // Landscape frames keep the size the width cap gave them.
+        for ((w, h), want) in [
+            ((3840, 2160), (1920, 1080)),
+            ((3440, 1440), (1920, 803)),
+            ((1920, 1080), (1920, 1080)),
+            ((1080, 1920), (1080, 1920)),
+        ] {
+            let out = fit(Bgra::black(w, h), MAX_EDGE);
+            assert_eq!((out.width, out.height), want, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn fit_averages_rows_even_when_the_width_cannot_shrink() {
+        let mut strip = Bgra::black(1, 4);
+        for (i, px) in strip.data.chunks_exact_mut(4).enumerate() {
+            px[0] = 20 * i as u8;
+        }
+        let out = fit(strip, 2);
+        assert_eq!((out.width, out.height), (1, 2));
+        assert_eq!(out.data, [10, 0, 0, 255, 50, 0, 0, 255]);
+    }
+
+    #[test]
+    fn fit_keeps_both_edges_within_the_cap_and_the_aspect() {
+        for w in 1..=40 {
+            for h in 1..=40 {
+                let src = Bgra::black(w, h);
+                let out = fit(src.clone(), 16);
+                let got = format!("{w}x{h} -> {}x{}", out.width, out.height);
+                if w.max(h) <= 16 {
+                    assert_eq!(out, src, "{got}");
+                    continue;
+                }
+                if h <= w {
+                    assert_eq!(out, downscale(src, 16), "{got}");
+                }
+                assert_eq!(out.width.max(out.height), 16, "{got}");
+                assert!(out.width.min(out.height) >= 1, "{got}");
+                let skew = (out.width * h).abs_diff(out.height * w);
+                assert!(skew <= w.max(h), "{got}");
+            }
+        }
     }
 
     fn solid(w: u32, h: u32, bgr: [u8; 3]) -> Bgra {
