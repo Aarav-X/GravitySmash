@@ -218,9 +218,13 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
-def test_event_plans_and_mappings_are_the_same():
+def test_event_plans_and_mappings_are_the_same(monkeypatch):
     from freefall.act import events
     from freefall.act.mapping import Mapping
+
+    # lines_cases.json records macOS Quartz keycodes and flags; OSEvent.describe()
+    # switches to Windows VK codes when sys.platform == "win32".
+    monkeypatch.setattr(events.sys, "platform", "darwin")
 
     act = fixture()["act"]
     assert len(act["plans"]) >= 40
