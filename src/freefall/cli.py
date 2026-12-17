@@ -1676,7 +1676,10 @@ def cmd_serve(args):
         asyncio.run(serve(args.host, args.port, cfg, on_ready=_announce_listening))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
-        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+        # Only a real bind failure of the TCP port means "already in use":
+        # the unix control socket failing (e.g. AF_UNIX path too long under
+        # a deep HOME) used to be misreported the same way, hiding the cause.
+        if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)) and exc.filename is None:
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "

@@ -41,7 +41,22 @@ def socket_path(port):
         info = directory.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise PermissionError("~/.freefall must be private (0700)")
-    return directory / f"control-{port}.sock"
+    # Short name + short dir: a unix-socket path is capped at ~104 bytes
+    # on macOS, so a deep HOME (e.g. a sandbox Documents folder) overflows
+    # even with a short filename, and start_unix_server dies with AF_UNIX
+    # path too long — which cmd_serve then misreported as the TCP port
+    # being taken. Hash the full path to a fixed short name, and fall back
+    # to a short temp dir when home itself is too deep to fit either way.
+    digest = hashlib.sha256(str(directory / f"control-{port}.sock").encode()).hexdigest()[:16]
+    candidate = directory / f"c-{digest}.sock"
+    if len(str(candidate).encode()) > 100:
+        # tempfile.gettempdir() can itself be deep in a sandbox; /tmp is
+        # the reliable short fallback (a symlink to private/tmp on macOS).
+        for base in (Path("/tmp"), Path(tempfile.gettempdir())):
+            short = base / f"ff-{digest}.sock"
+            if len(str(short).encode()) <= 100:
+                return short
+    return candidate
 
 
 # The app that starts this brain puts a fresh random token here (public
