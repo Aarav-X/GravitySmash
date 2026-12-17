@@ -176,6 +176,24 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     return []  # say, done, note, task, inspect: no OS input
 
 
+def sync_held(held: HeldState, names: list) -> None:
+    """Take the client's report of what is down (client.state `held`). It
+    names mouse buttons too (mouse_left, mouse_right, mouse_middle): those set
+    the held button, not a key, or releasing them would look up a key code
+    that does not exist."""
+    keys, button = [], None
+    for n in names or []:
+        if not isinstance(n, str):
+            continue
+        if n.startswith("mouse_"):
+            b = n.removeprefix("mouse_")
+            button = b if b in {"left", "right", "middle"} else "left"
+        elif n in KEY_CODES:
+            keys.append(n)
+    held.keys = keys
+    held.button = button
+
+
 def release_all(held: HeldState) -> list[OSEvent]:
     evs = []
     if held.button:

@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from freefall.act.events import HeldState, plan_events, release_all
+from freefall.act.events import HeldState, plan_events, release_all, sync_held
 from freefall.act.mapping import Mapping
 from freefall.commands import Command, Rejected, parse_line
 from freefall.decide.fake import FakeDecider
@@ -47,6 +47,21 @@ def test_mouse_hold_drag_release_events():
     plan_events(parse_line("hold mouse right"), M, held)
     assert [e.kind for e in release_all(held)] == ["mouse_up"]
     assert isinstance(parse_line("hold mouse sideways"), Rejected)
+
+
+def test_reported_mouse_button_is_the_held_button_not_a_key():
+    # client.state reports mouse buttons next to keys (["shift", "mouse_left"]).
+    # Copying them into held.keys made release_all look up a key code for
+    # "mouse_left" and end the task with KeyError.
+    held = HeldState()
+    sync_held(held, ["shift", "mouse_left"])
+    assert held.keys == ["shift"] and held.button == "left"
+    assert [e.kind for e in release_all(held)] == ["mouse_up", "key_up"]
+    sync_held(held, ["mouse_right", 3, "not-a-key"])
+    assert held.keys == [] and held.button == "right"
+    assert plan_events(parse_line("release mouse"), M, held)[0].kind == "mouse_up"
+    sync_held(held, [])
+    assert held.keys == [] and held.button is None
 
 
 def test_mouse_hold_is_risk_checked():
