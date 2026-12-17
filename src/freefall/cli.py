@@ -873,6 +873,10 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    from .act.console_exit import ConsoleExitRelease
+
+    # Closing the console or Ctrl+Break skips the finally below on Windows.
+    console_exit = ConsoleExitRelease(executor.release_all, killswitch.trigger).start()
     try:
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -914,7 +918,8 @@ async def _run_async(args, cfg: Config) -> int:
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
     finally:
-        executor.release_all()
+        console_exit.release()
+        console_exit.close()
         capturer.stop()
         if monitor:
             monitor.stop()
