@@ -511,6 +511,76 @@ def test_late_disconnect_cleanup_does_not_turn_off_replacement():
     asyncio.run(run())
 
 
+def test_late_disconnect_cleanup_reports_no_stale_error_after_replacement_stops():
+    # A's close() is held; B starts and stops normally in the meantime. When A
+    # finishes, its delayed "live session closed" must not arrive after B's off.
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        await s.live_start()
+        old = s.live
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_close():
+            closing.set()
+            await release.wait()
+
+        old.backend.close = slow_close
+        await old.backend.q.put(LiveEvent("closed"))
+        try:
+            await asyncio.wait_for(closing.wait(), 2)
+            await s.live_start()
+            replacement = s.live
+            await s.live_stop()
+            release.set()
+            await asyncio.wait_for(old.loops[0], 2)
+            states = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+            offs = [c for c in states if c["on"] is False]
+            assert len(offs) == 1 and "error" not in offs[0]
+            assert offs[0]["provider"] == replacement.backend.name
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_late_disconnect_cleanup_reports_no_stale_error_after_a_refused_retry(monkeypatch):
+    # B's start is refused while A's close() is held: the client already got
+    # B's startup error; A's delayed "live session closed" must not follow it.
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        await s.live_start()
+        old = s.live
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_close():
+            closing.set()
+            await release.wait()
+
+        old.backend.close = slow_close
+        await old.backend.q.put(LiveEvent("closed"))
+        try:
+            await asyncio.wait_for(closing.wait(), 2)
+            monkeypatch.setattr(FakeLiveBackend, "connect", AsyncMock(side_effect=RuntimeError("no key for B")))
+            try:
+                await s.live_start()
+            except Exception:
+                pass  # refused: B's startup error was already emitted
+            release.set()
+            await asyncio.wait_for(old.loops[0], 2)
+            states = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"]
+            offs = [c for c in states if c["on"] is False]
+            assert len(offs) == 1
+            assert "no key for B" in offs[0]["error"] and offs[0]["error"] != "live session closed"
+        finally:
+            release.set()
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_live_agent_end_to_end_with_fake_backend():
     async def run():
         s, seen = local_session()

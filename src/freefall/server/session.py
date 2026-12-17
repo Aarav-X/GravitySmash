@@ -278,6 +278,10 @@ class Session:
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
+        # Bumped at every live_start attempt (a refusal emits its own state).
+        # A live_stop whose close() overlaps a newer attempt must not emit a
+        # stale "live session closed" after the attempt's own live.state.
+        self._live_seq = 0
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -1313,6 +1317,7 @@ class Session:
 
         if self.live is not None or self.guard_tripped():
             return
+        self._live_seq += 1
         cfg = self.cfg
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
@@ -1374,11 +1379,15 @@ class Session:
         agent, self.live = self.live, None
         if agent is None:
             return
+        seq = self._live_seq
         try:
             await agent.close()
         finally:
-            # A replacement may have started while the old backend was closing.
-            if notify and self.live is None:
+            # A replacement may have started while the old backend was
+            # closing — and already gone again: `self.live is None` then also
+            # means its stop (or refused start) already emitted a live.state,
+            # so this agent's late off would arrive as a second, stale error.
+            if notify and self.live is None and seq == self._live_seq:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
 
