@@ -127,21 +127,42 @@ enum OnboardingRender {
                                           keyCheck: shot.keyCheck, manualOpen: shot.manualOpen)
                     .environment(\.onboardingStatic, true)
                     .environment(\.colorScheme, scheme)
-                let r = ImageRenderer(content: view)
-                r.scale = 2
-                var image: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance { image = r.cgImage }
                 let file = out.appendingPathComponent("\(shot.name)-\(scheme == .dark ? "dark" : "light").png")
-                guard let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
-                      (try? png.write(to: file)) != nil else {
-                    print("failed \(file.path)")
-                    ok = false
-                    continue
-                }
-                print(file.path)
+                ok = write(view, appearance: appearance, to: file) && ok
+            }
+        }
+        // The note a launch shows instead of setup when everything is set
+        // (ReadyNote), with the talk shortcut from Settings, on the sky.
+        setenv("FREEFALL_SOLID", "1", 1)  // ImageRenderer draws no material
+        let talks = [("0-ready", Shortcut.defaultTalk), ("0-ready-ctrl-opt", Shortcut(keyCode: 49, modifiers: [.control, .option]))]
+        for (name, talk) in talks {
+            for scheme in [ColorScheme.light, .dark] {
+                reset(state)
+                state.companion.talk = talk
+                let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+                app.appearance = appearance
+                let view = ReadyNoteView(talk: state.companion.talk)
+                    .background(Theme.Gradient.altitude)
+                    .environment(\.colorScheme, scheme)
+                let file = out.appendingPathComponent("\(name)-\(scheme == .dark ? "dark" : "light").png")
+                ok = write(view, appearance: appearance, to: file) && ok
             }
         }
         return ok
+    }
+
+    static func write(_ view: some View, appearance: NSAppearance?, to file: URL) -> Bool {
+        let r = ImageRenderer(content: view)
+        r.scale = 2
+        var image: CGImage?
+        (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance { image = r.cgImage }
+        guard let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              (try? png.write(to: file)) != nil else {
+            print("failed \(file.path)")
+            return false
+        }
+        print(file.path)
+        return true
     }
 
     static let suite = "ai.freefall.app.onboarding-render"
