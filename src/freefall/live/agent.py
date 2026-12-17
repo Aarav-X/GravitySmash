@@ -36,7 +36,7 @@ _DEFAULT_TURN = "Act with tools as soon as the request is clear, even mid-senten
 _SPOKEN_TURN = (
     "Wait for a clear request directed to you. Ignore background chatter, your own voice and screen changes alone. "
     "Let the user finish before acting. Respond once in a short, complete sentence unless asked for detail. "
-    "Avoid narrating routine steps and never read out coordinates."
+    "Finish any tools before speaking. Never narrate routine steps or read out coordinates. After answering, stay silent."
 )
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -336,6 +336,10 @@ class LiveAgent:
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+        # Discard while speaking even if the outgoing socket is backed up.
+        accepts_mic = getattr(self.backend, "accepts_mic", None)
+        if accepts_mic is not None and not accepts_mic():
+            return
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:

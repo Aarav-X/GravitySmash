@@ -1,10 +1,7 @@
 """Check the OpenAI session created by a real live.start message, offline."""
 
 import asyncio
-import base64
 import json
-import math
-import struct
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -33,6 +30,9 @@ def test_openai_live_reply_mode(monkeypatch, data, mode):
             update = json.loads(socket.send.await_args_list[0].args[0])
             assert update["type"] == "session.update"
             assert update["session"]["output_modalities"] == [mode]
+            vad = update["session"]["audio"]["input"]["turn_detection"]
+            assert vad["create_response"] is (mode == "text")
+            assert vad["interrupt_response"] is (mode == "text")
         finally:
             await session.close()
 
@@ -46,70 +46,6 @@ def test_qwen_uses_the_same_voice_opt_in(monkeypatch, speak):
     monkeypatch.setenv("DASHSCOPE_API_KEY", "offline")
     backend = make_backend("qwen:fixture", Config(), speak=speak)
     assert ("audio" in backend.session_update("fixture", [])["session"]["modalities"]) == speak
-
-
-def test_spoken_reply_does_not_interrupt_itself(monkeypatch):
-    """Loop a delayed, quieter copy of the first word into the microphone."""
-
-    def pcm(samples):
-        return struct.pack(f"<{len(samples)}h", *samples)
-
-    async def run():
-        now = Mock(return_value=10.0)
-        monkeypatch.setattr("freefall.live.openai.time", Mock(monotonic=now))
-        backend = OpenAIRealtimeBackend(api_key="offline", speak=True)
-        sent = []
-        incoming = asyncio.Queue()
-
-        async def send(data):
-            message = json.loads(data)
-            if message["type"] == "input_audio_buffer.append":
-                sent.append(base64.b64decode(message["audio"]))
-
-        backend._ws = Mock(send=send, recv=incoming.get)
-        events = backend.events()
-        wave = [int(12000 * math.sin(i * 0.06 + i * i * 0.000018) + 3600 * math.sin(i * 0.19)) for i in range(4800)]
-        for chunk in (wave[:2400], wave[2400:]):
-            incoming.put_nowait(
-                json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(pcm(chunk)).decode()})
-            )
-            event = await anext(events)
-            assert event.kind == "audio_out" and event.audio == pcm(chunk)
-        now.return_value = 10.21
-        # The echo straddles the boundary between two output packets.
-        echo = pcm([x // 5 + i % 23 for i, x in enumerate(wave[1967:2927])])
-        await backend.send_audio(echo, 24000)
-        assert sent[-1] == bytes(len(echo))
-        # Continue streaming the sentence after the echo. No interruption
-        # should be emitted by the adapter until the real cancellation below.
-        tail = pcm(wave[:960])
-        incoming.put_nowait(
-            json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(tail).decode()})
-        )
-        assert (await anext(events)).audio == tail
-        # A distinct voice while playback is queued still reaches server VAD.
-        user = pcm([int(9500 * math.sin(i * 0.087)) + x // 5 for i, x in enumerate(wave[1967:2927])])
-        await backend.send_audio(user, 24000)
-        assert sent[-1] == user
-        incoming.put_nowait(json.dumps({"type": "response.done", "response": {"status": "cancelled"}}))
-        assert (await anext(events)).kind == "interrupted"
-        await backend.send_audio(echo, 24000)
-        assert sent[-1] == echo
-        await events.aclose()
-
-    asyncio.run(run())
-
-
-def test_echo_window_expires_and_cannot_suppress_future_audio():
-    from freefall.live.echo import PlaybackMatch
-
-    match = PlaybackMatch()
-    chunk = b"\x00\x40\x00\x20" * 480
-    echo = b"\x00\x10\x00\x08" * 480
-    match.append(chunk, 2.0)
-    assert match.filter(echo, 2.1) == bytes(len(echo))
-    assert match.filter(echo, 3.0) == echo
-    assert match.filter(echo[:8], 3.0) == echo[:8]
 
 
 def test_escape_cancels_pending_tool_without_prompting_another_reply(monkeypatch):
