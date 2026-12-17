@@ -21,6 +21,7 @@ if sys.platform == "win32":
 
     _TOKEN_QUERY = 0x0008
     _TOKEN_USER = 1
+    _TOKEN_OWNER = 4
 
     _SE_FILE_OBJECT = 1
     _OWNER_SECURITY_INFORMATION = 0x00000001
@@ -98,6 +99,12 @@ if sys.platform == "win32":
     ]
     _advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
 
+    _advapi32.ConvertStringSidToSidW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    _advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+
     _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         wintypes.LPCWSTR,
         wintypes.DWORD,
@@ -168,8 +175,8 @@ if sys.platform == "win32":
         finally:
             _kernel32.LocalFree(str_ptr)
 
-    def current_user_sid() -> str:
-        """Return the current process user's SID string (e.g. 'S-1-5-21-...')."""
+    def _token_sid(info_class: int) -> str:
+        """Read a SID-bearing token class (TokenUser or TokenOwner) as a string."""
         token = wintypes.HANDLE()
         if not _advapi32.OpenProcessToken(
             _kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)
@@ -177,28 +184,50 @@ if sys.platform == "win32":
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             needed = wintypes.DWORD(0)
-            _advapi32.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(needed))
+            _advapi32.GetTokenInformation(token, info_class, None, 0, ctypes.byref(needed))
             if needed.value == 0:
                 raise ctypes.WinError(ctypes.get_last_error())
             buf = ctypes.create_string_buffer(needed.value)
             if not _advapi32.GetTokenInformation(
-                token, _TOKEN_USER, buf, needed.value, ctypes.byref(needed)
+                token, info_class, buf, needed.value, ctypes.byref(needed)
             ):
                 raise ctypes.WinError(ctypes.get_last_error())
-            # TOKEN_USER begins with SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; }.
+            # Both TOKEN_USER { SID_AND_ATTRIBUTES { PSID Sid; ... } } and
+            # TOKEN_OWNER { PSID Owner; } begin with a PSID at offset 0.
             sid_ptr = ctypes.c_void_p.from_buffer(buf)
             return _sid_to_str(sid_ptr)
         finally:
             _kernel32.CloseHandle(token)
 
-    def apply_sddl_dacl(path: Path, sddl: str, *, protected: bool = True) -> None:
-        """Apply the DACL from an SDDL string to ``path``."""
+    def current_user_sid() -> str:
+        """Return the current process user's SID string (e.g. 'S-1-5-21-...')."""
+        return _token_sid(_TOKEN_USER)
+
+    def current_token_owner_sid() -> str:
+        """Return the default owner SID for objects created by this process.
+
+        For non-elevated users this equals ``current_user_sid()``; for elevated
+        administrators Windows sets it to ``BUILTIN\\Administrators`` (S-1-5-32-544).
+        """
+        return _token_sid(_TOKEN_OWNER)
+
+    def _allowed_owner_sids() -> frozenset[str]:
+        return frozenset({current_user_sid(), current_token_owner_sid()})
+
+    def apply_sddl_dacl(
+        path: Path, sddl: str, *, protected: bool = True, owner_sid_str: str | None = None
+    ) -> None:
+        """Apply the DACL from an SDDL string (and optionally set owner) on ``path``."""
         sd = ctypes.c_void_p()
         if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl, _SDDL_REVISION_1, ctypes.byref(sd), None
         ):
             raise ctypes.WinError(ctypes.get_last_error())
+        owner_sid = ctypes.c_void_p()
         try:
+            if owner_sid_str is not None:
+                if not _advapi32.ConvertStringSidToSidW(owner_sid_str, ctypes.byref(owner_sid)):
+                    raise ctypes.WinError(ctypes.get_last_error())
             present = wintypes.BOOL()
             dacl = ctypes.c_void_p()
             defaulted = wintypes.BOOL()
@@ -209,19 +238,23 @@ if sys.platform == "win32":
             sec_info = _DACL_SECURITY_INFORMATION
             if protected:
                 sec_info |= _PROTECTED_DACL_SECURITY_INFORMATION
+            if owner_sid_str is not None:
+                sec_info |= _OWNER_SECURITY_INFORMATION
             err = _advapi32.SetNamedSecurityInfoW(
-                str(path), _SE_FILE_OBJECT, sec_info, None, None, dacl, None
+                str(path), _SE_FILE_OBJECT, sec_info, owner_sid if owner_sid_str else None, None, dacl, None
             )
             if err != 0:
                 raise ctypes.WinError(err)
         finally:
+            if owner_sid.value:
+                _kernel32.LocalFree(owner_sid)
             _kernel32.LocalFree(sd)
 
     def set_private_acl(path: Path) -> None:
-        """Restrict ``path`` to a protected DACL granting access only to the current user."""
+        """Restrict ``path`` to the current user (owner and protected DACL)."""
         sid = current_user_sid()
         flags = "OICI" if path.is_dir() else ""
-        apply_sddl_dacl(path, f"D:P(A;{flags};FA;;;{sid})", protected=True)
+        apply_sddl_dacl(path, f"D:P(A;{flags};FA;;;{sid})", protected=True, owner_sid_str=sid)
 
     def _inspect_windows_acl(path: Path) -> tuple[str, bool, list[tuple[str, int]] | None]:
         """Return (owner_sid, is_protected, allow_aces) for ``path``.
@@ -320,15 +353,16 @@ def require_private_dir(path: Path, message: str = "~/.freefall must be private 
     if sys.platform == "win32":
         ensure_private_dir(path)
         me = current_user_sid()
+        allowed_owners = _allowed_owner_sids()
         owner_str, is_protected, allow_aces = _inspect_windows_acl(path)
-        if owner_str != me or allow_aces is None:
+        if owner_str not in allowed_owners or allow_aces is None:
             raise PermissionError(message)
         for sid, mask in allow_aces:
             if sid == me or sid in _PRIVILEGED_SIDS:
                 continue
             if mask & _WRITE_ACCESS_MASK:
                 raise PermissionError(message)
-        if not is_protected or any(sid != me for sid, _mask in allow_aces):
+        if owner_str != me or not is_protected or any(sid != me for sid, _mask in allow_aces):
             set_private_acl(path)
         if not is_owner_only(path):
             raise PermissionError(message)
