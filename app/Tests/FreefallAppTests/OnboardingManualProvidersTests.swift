@@ -17,6 +17,7 @@ import Testing
 @MainActor
 @Test func configureManuallyOffersDeepSeek() {
     #expect(OnboardingView.manualProviders.contains { $0.value == "DeepSeek" && $0.title == "DeepSeek" })
+    #expect(OnboardingView.manualProviders.contains { $0.value == "Custom" && $0.title == "Custom" })
 }
 
 @MainActor

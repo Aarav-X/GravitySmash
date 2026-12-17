@@ -14,6 +14,8 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+        /// True when the brain accepts `FREEFALL_<VENDOR>_BASE_URL` for this provider.
+        public var supportsBaseURL: Bool { vendor != "fake" && vendor != "chatgpt" }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -51,6 +53,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "Custom", vendor: "openai-compatible", keyAccount: "OPENAI_COMPATIBLE_API_KEY",
+                 defaultModel: "gpt-4o", keyHint: "Any OpenAI-compatible /v1/chat/completions endpoint (vLLM, LM Studio, LiteLLM, gateway)"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -87,19 +91,71 @@ public enum BrainLaunch {
         return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
     }
 
+    /// Default API base URL per brain vendor (matches src/freefall/config.py DEFAULT_BASE_URLS).
+    public static func defaultBaseURL(vendor: String) -> String? {
+        switch vendor.lowercased() {
+        case "openai": return "https://api.openai.com/v1"
+        case "anthropic": return "https://api.anthropic.com/v1"
+        case "gemini": return "https://generativelanguage.googleapis.com/v1beta"
+        case "openrouter": return "https://openrouter.ai/api/v1"
+        case "deepseek": return "https://api.deepseek.com"
+        case "ollama": return "http://localhost:11434/v1"
+        case "openai-compatible": return "http://localhost:8000/v1"
+        default: return nil
+        }
+    }
+
+    /// Environment variable name read by `Config.base_url_unchecked` for a vendor.
+    public static func baseURLEnvName(vendor: String) -> String {
+        "FREEFALL_\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
+    }
+
+    /// Validate a custom base URL using the same rule as `check_base_url` in
+    /// `src/freefall/config.py`. Empty returns `(nil, nil)` (use the default).
+    public static func validatedBaseURL(_ raw: String, allowCleartext: Bool = false) -> (url: String?, error: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty { return (nil, nil) }
+        guard let c = URLComponents(string: trimmed), let scheme = c.scheme?.lowercased(),
+              let host = c.host, !host.isEmpty else {
+            return (nil, "Enter a full http:// or https:// URL.")
+        }
+        if c.user != nil || c.password != nil || (c.percentEncodedHost ?? "").contains("@") {
+            return (nil, "Base URL must not contain embedded credentials.")
+        }
+        guard KeyCheck.brainAllows(baseURL: trimmed, allowCleartext: allowCleartext) else {
+            if scheme == "http" {
+                return (nil, "Remote base URLs must use https:// (http:// is allowed only for localhost / 127.0.0.1).")
+            }
+            return (nil, "Base URL must use http:// or https://.")
+        }
+        return (trimmed, nil)
+    }
+
+    /// Extra environment variable for a provider's custom base URL, empty when
+    /// unset or invalid.
+    public static func baseURLEnvironment(vendor: String, baseURL: String?,
+                                          allowCleartext: Bool = false) -> [String: String] {
+        guard let baseURL, let clean = validatedBaseURL(baseURL, allowCleartext: allowCleartext).url else { return [:] }
+        return [baseURLEnvName(vendor: vendor): clean]
+    }
+
     /// Environment for the brain the app starts: the app's own environment
     /// without inherited model API keys (public #1220: the app names only the
     /// companies whose key is saved in it, so only those keys may reach its
-    /// brain), plus the Keychain keys (child process only; never arguments,
-    /// files or the WebSocket), plus the key names (never values) so the brain
-    /// can say where its key came from, plus the exit-with-app switch: the
-    /// brain quits when the app closes its stdin, so a crashed app never
-    /// leaves a brain with stale keys behind. A brain started by hand keeps
-    /// its own environment; this is only the app's launch.
+    /// brain), plus any non-secret settings (custom base URLs), plus the
+    /// Keychain keys (child process only; never arguments, files or the
+    /// WebSocket), plus the key names (never values) so the brain can say
+    /// where its key came from, plus the exit-with-app switch: the brain quits
+    /// when the app closes its stdin, so a crashed app never leaves a brain
+    /// with stale keys behind. A brain started by hand keeps its own
+    /// environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
+                                        extraEnv: [String: String] = [:],
                                         ownerToken: String? = nil) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
+        for (k, v) in extraEnv where !v.isEmpty && k != ownerTokenEnv && !isInheritedAPIKeyEnv(k) { env[k] = v }
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }

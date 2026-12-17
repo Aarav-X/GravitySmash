@@ -14,7 +14,7 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Custom", "Custom"), ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -34,10 +34,13 @@ extension OnboardingView {
     /// Who receives data with this provider, from the same rule as the
     /// disclosure (Live off, as it is during setup).
     func dataLine(_ provider: String) -> String {
-        let model = provider == state.provider ? state.model : BrainLaunch.provider(named: provider).defaultModel
+        let p = BrainLaunch.provider(named: provider)
+        let model = provider == state.provider ? state.model : p.defaultModel
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
-                                      localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
+                                      localBaseURL: state.localBaseURL,
+                                      customBaseURL: state.brainBaseURL(vendor: p.vendor),
+                                      voiceLocal: state.voiceStaysLocal)
         return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
     }
 
@@ -186,6 +189,7 @@ extension OnboardingView {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
+                            if state.provider == "Custom" { baseURLRow }
                             keyRow
                         }
                         modelRow
@@ -248,6 +252,34 @@ extension OnboardingView {
             }
             Text("Get one at \(chosen.keyHint). Kept as \(account) in your login Keychain.")
                 .font(.callout).foregroundStyle(OB.ink2)
+        }
+    }
+
+    var baseURLRow: some View {
+        let vendor = chosen.vendor
+        let fallback = BrainLaunch.defaultBaseURL(vendor: vendor) ?? "http://localhost:8000/v1"
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text("Base URL").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                Group {
+                    if isStatic {
+                        OBFieldLook(text: state.baseURLOverride(for: vendor).isEmpty ? fallback : state.baseURLOverride(for: vendor),
+                                    placeholder: state.baseURLOverride(for: vendor).isEmpty, mono: true).frame(width: 260)
+                    } else {
+                        TextField(fallback, text: Binding(
+                            get: { state.baseURLOverride(for: vendor) },
+                            set: { state.setBaseURLOverride($0, for: vendor) }
+                        ))
+                        .font(.system(.body, design: .monospaced))
+                        .textFieldStyle(.roundedBorder).frame(width: 260)
+                        .onSubmit { state.applyBrainSettings() }
+                    }
+                }
+                .obControl("Base URL", hint: "The OpenAI-compatible /v1 API endpoint URL")
+            }
+            if let err = state.activeBaseURLError {
+                Text(err).font(.callout).foregroundStyle(OB.ink)
+            }
         }
     }
 

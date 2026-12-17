@@ -175,12 +175,31 @@ struct SettingsView: View {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
                         state.model = BrainLaunch.provider(named: name).defaultModel
+                        if let account = BrainLaunch.provider(named: name).keyAccount { keyAccount = account }
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
+                    }.labelsHidden().frame(width: 115)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
+                }
+            }
+            if BrainLaunch.provider(named: state.provider).supportsBaseURL {
+                let p = BrainLaunch.provider(named: state.provider)
+                let fallback = BrainLaunch.defaultBaseURL(vendor: p.vendor) ?? "https://example.com/v1"
+                LabeledContent("Base URL") {
+                    TextField(fallback, text: Binding(
+                        get: { state.baseURLOverride(for: p.vendor) },
+                        set: { state.setBaseURLOverride($0, for: p.vendor) }
+                    ))
+                    .font(T.mono).textFieldStyle(.roundedBorder).frame(width: 250)
+                    .onSubmit { state.brainSettingsChanged() }
+                }
+                if let err = state.activeBaseURLError {
+                    Text(err).font(T.callout).foregroundStyle(P.cutaway)
+                } else {
+                    Text("Optional custom endpoint for \(p.name). Leave blank for default (\(fallback)); press Return to apply.")
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             ChatGPTPlanRow(state: state)
