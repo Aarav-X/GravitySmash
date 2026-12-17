@@ -26,19 +26,22 @@ def _clear_keys(monkeypatch):
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "AI_GATEWAY_API_KEY",
         "TYPESAFE_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
 
 
-def _doctor(monkeypatch, capsys, tmp_path, provider: str, handler) -> str:
+def _doctor(monkeypatch, capsys, tmp_path, provider: str, handler, *, with_key=True) -> str:
     """Run `freefall doctor` end to end with the OS checks stubbed and the local servers mocked."""
     _clear_keys(monkeypatch)
-    # Voice is set up (its default needs this key), so only the planner is checked.
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    # Keep voice independent of the selected model, including when there are no API keys.
+    if with_key:
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
     monkeypatch.chdir(tmp_path)
     toml = tmp_path / "freefall.toml"
-    toml.write_text(f'provider = "{provider}"\ndecider = "local"\n')
+    toml.write_text(f'provider = "{provider}"\ndecider = "local"\nstt = "off"\n')
     real = cli._local_servers
     monkeypatch.setattr(cli, "_local_servers", lambda cfg: real(cfg, transport=httpx.MockTransport(handler)))
     monkeypatch.setattr(cli, "_perm_checks", lambda: ALL_OK)
@@ -117,3 +120,38 @@ def test_local_servers_with_no_models_are_not_up():
         ("vllm", "not running (http://127.0.0.1:8000/v1)"),
     ]
     assert cli._local_up(local) == {"lmstudio"}
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("alternative", [True, False])
+def test_doctor_explains_denied_model_list(monkeypatch, capsys, tmp_path, status, alternative):
+    requests = []
+
+    def handler(request):
+        if request.url.port == PORTS["lmstudio"]:
+            requests.append(request)
+            return httpx.Response(status, text="private response detail")
+        if alternative:
+            return httpx.Response(200, json=MODELS)
+        raise httpx.ConnectError("offline")
+
+    out = _doctor(monkeypatch, capsys, tmp_path, "lmstudio:fixture", handler, with_key=alternative)
+    assert len(requests) == 1 and requests[0].url.path == "/v1/models"
+    assert "authorization" not in requests[0].headers
+    assert "private response detail" not in out
+    assert "To fix (1):" in out
+    assert f"LM Studio returned HTTP {status}" in out.split("To fix (1):")[1]
+    assert "needs no key" not in out
+    assert "No model is reachable" not in out and "load a model" not in out
+
+
+def test_doctor_ignores_denial_from_unselected_server(monkeypatch, capsys, tmp_path):
+    out = _doctor(monkeypatch, capsys, tmp_path, "ollama:fixture", _only("lmstudio", httpx.Response(401)))
+    assert "All good" in out
+
+
+def test_doctor_distinguishes_app_selection_from_terminal_probe():
+    cfg = Config(provider="ollama:fixture")
+    selected, app = cli.selected_key_report(cfg, "Local", None, denied={"ollama": "HTTP 401"})
+    assert "access denied" in selected
+    assert "this terminal" in app and "needs no key" not in app
