@@ -1873,6 +1873,15 @@ class Brain:
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
                     raise ProviderError("the planner returned no text")
+                elif getattr(getattr(self.provider, "timing", None), "truncated", False):
+                    # Finished lines are already queued; the buffered tail may
+                    # parse as a valid but different command after a token cut.
+                    self.print("reply cut off at the token limit; unfinished last line did not run")
+                    self._log("stream_truncated", turn=turn)
+                    self.feedback.append(
+                        "Your reply hit the output token limit; the unfinished last line did not run. "
+                        "Look at the new screenshot and write a shorter reply with complete command lines."
+                    )
                 else:
                     handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
