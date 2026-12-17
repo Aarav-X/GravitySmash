@@ -229,7 +229,7 @@ def test_a_brain_whose_app_goes_away_deletes_its_control_endpoint():
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     with socket_dir() as home:  # short: a POSIX socket path has a length limit
-        env = dict(os.environ, HOME=home, USERPROFILE=home, FREEFALL_EXIT_WITH_APP="1")
+        env = dict(os.environ, HOME=home, USERPROFILE=home, FREEFALL_DATA_DIR=home, FREEFALL_EXIT_WITH_APP="1")
 
         def endpoints():
             return list((Path(home) / ".freefall").glob(f"control-{port}.*"))
@@ -263,7 +263,13 @@ def test_a_brain_whose_app_is_gone_at_start_exits_quietly(tmp_path):
     # interrupt must not escape as a traceback, nor land while asyncio.run is
     # still building its loop (that printed "Exception ignored" noise). A
     # timing bug: a few runs.
-    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path), FREEFALL_EXIT_WITH_APP="1")
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        USERPROFILE=str(tmp_path),
+        FREEFALL_DATA_DIR=str(tmp_path),
+        FREEFALL_EXIT_WITH_APP="1",
+    )
     for _ in range(3):
         brain = subprocess.run(
             [sys.executable, "-m", "freefall.cli", "serve", "--port", "0", "--provider", "fake:demo"],
