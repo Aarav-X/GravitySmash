@@ -22,13 +22,18 @@ from pathlib import Path
 from typing import Iterator
 
 try:
-    import fcntl
-except ImportError:  # Windows: msvcrt.locking below instead
+    import fcntl as _fcntl
+except ImportError:  # Windows
     fcntl = None
+else:
+    fcntl = _fcntl
+
 try:
-    import msvcrt
-except ImportError:  # macOS and Linux: fcntl.flock above
+    import msvcrt as _msvcrt
+except ImportError:  # macOS and Linux
     msvcrt = None
+else:
+    msvcrt = _msvcrt
 
 FILE_NAME = "acting.lock"
 MESSAGE = (

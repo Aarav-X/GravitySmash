@@ -9,11 +9,15 @@ capture rectangles.
 from __future__ import annotations
 
 import ctypes
+import sys
 import re
 from ctypes import wintypes
 
 from .._win32 import ensure_dpi_aware
 from ..types import DisplayGeometry
+
+if sys.platform != "win32":
+    raise ImportError("This backend requires Windows")
 
 MONITORINFOF_PRIMARY = 1
 
