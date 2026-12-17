@@ -260,18 +260,21 @@ def test_a_brain_whose_app_is_gone_at_start_exits_quietly(tmp_path):
     import sys
 
     # The app's stdin is closed before serve starts listening: the watcher's
-    # interrupt must not escape as a traceback.
+    # interrupt must not escape as a traceback, nor land while asyncio.run is
+    # still building its loop (that printed "Exception ignored" noise). A
+    # timing bug: a few runs.
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path), FREEFALL_EXIT_WITH_APP="1")
-    brain = subprocess.run(
-        [sys.executable, "-m", "freefall.cli", "serve", "--port", "0", "--provider", "fake:demo"],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert brain.returncode == 0, brain.stderr
-    assert "Traceback" not in brain.stderr
+    for _ in range(3):
+        brain = subprocess.run(
+            [sys.executable, "-m", "freefall.cli", "serve", "--port", "0", "--provider", "fake:demo"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert brain.returncode == 0, brain.stderr
+        assert "Traceback" not in brain.stderr and "Exception ignored" not in brain.stderr, brain.stderr
 
 
 def test_serve_parser_accepts_provider_flags():
