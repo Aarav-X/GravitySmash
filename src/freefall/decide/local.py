@@ -247,7 +247,7 @@ class LocalDecider:
                 scores = [len(words & set(re.findall(r"\w+", o.lower()))) + 0.01 for o in opts]
                 total = sum(scores) or 1.0
                 a.probabilities = {o: s / total for o, s in zip(opts, scores)}
-                a.choice = max(a.probabilities, key=a.probabilities.get) if opts else None
+                a.choice = max(a.probabilities, key=a.probabilities.__getitem__) if opts else None
             else:
                 a.score = risk_level(text, q.levels or 5)
             a.latency_ms = (time.perf_counter() - start) * 1000
