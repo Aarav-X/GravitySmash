@@ -81,6 +81,7 @@ class Choices:
     async def offer(self, kind, title, value, router):
         await self.clear()
         token = uuid.uuid4().hex
+        self.pending_request = assistant.request_id.get()
         self.pending = (token, kind, value, router, self.s.job)
         self.timer = asyncio.get_running_loop().call_later(30, lambda: asyncio.create_task(self.expire(token)))
         await self.s.emit("assistant.offer", id=token, action=kind, title=title)
@@ -94,6 +95,14 @@ class Choices:
         s = self.s
         if not s.owner or not self.pending or self.pending[0] != data.get("id"):
             return
+        token = assistant.request_id.set(self.pending_request)
+        try:
+            await self._choose(data)
+        finally:
+            assistant.request_id.reset(token)
+
+    async def _choose(self, data):
+        s = self.s
         _, kind, value, r, job = self.pending
         await self.clear()
         action = data.get("choice")

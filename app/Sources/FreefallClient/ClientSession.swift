@@ -838,6 +838,7 @@ public final class ClientSession {
                     halt(nack: nil)
                 }
                 overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                if let id = l.shadowID { overlay?.model.shadowID = id }
                 events.label(l)
             }
         case EventType.commands:

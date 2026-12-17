@@ -18,7 +18,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import control, wake
+from ..assistant import control, shadow100, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -229,6 +229,10 @@ class Session:
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
+        if ws is not None and os.getenv("FREEFALL_ASSISTANT_SPARK") == "1":
+            with suppress(OSError):
+                if (assistant.ROOT / "logs/shadow100/armed").is_file():
+                    print("Passive shadow100 connected", os.getpid(), file=sys.stderr, flush=True)
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
@@ -379,7 +383,7 @@ class Session:
     async def assistant_progress(self, detail):
         # Working is a recognised client state, unlike the raw names of routes.
         self.status = "Working"
-        await self.emit("computer.label.updated", label="Working", detail=detail[:28])
+        await self.emit("computer.label.updated", label="Working", detail=detail[:28], **shadow100.label_fields())
 
     async def assistant_notice(self, text):
         # The client's transient caption bubble does not invoke speech synthesis
@@ -656,6 +660,9 @@ class Session:
                     await self.label("Listening")
                     await self.assistant_notice("Say a command after Chat.")
                     return
+                if self.owner and router.settings.get("timings") and os.getenv("FREEFALL_ASSISTANT_SPARK") == "1":
+                    with suppress(Exception):  # a failed observer cannot block a voice command
+                        shadow100.observe(text, pcm, started, handsfree is not None)
                 if re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
                     await self.assistant_notice(f"Heard “{text[:70]}”")
                 if not self.turn_busy():

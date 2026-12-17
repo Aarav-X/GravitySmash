@@ -495,6 +495,7 @@ public enum AgentLabel: String, Codable, CaseIterable, Sendable {
 }
 
 public struct LabelUpdated: Codable, Equatable, Sendable {
+    public var shadowID: String?
     public var label: String
     public var detail: String?
     public init(label: String, detail: String? = nil) {

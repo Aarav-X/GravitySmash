@@ -211,6 +211,11 @@ struct PillContent: View {
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
                 LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
+                    .background {
+                        if let id = model.shadowID, model.visible {
+                            ShadowDrawProbe(request: id).allowsHitTesting(false)
+                        }
+                    }
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)

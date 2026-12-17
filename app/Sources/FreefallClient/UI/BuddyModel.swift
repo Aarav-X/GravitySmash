@@ -91,6 +91,7 @@ public final class BuddyModel: ObservableObject {
     public static let guideInkSeconds = 6.0
 
     @Published public var state: BuddyState = .idle
+    @Published var shadowID: String?
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
@@ -133,6 +134,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
+        if shadowID != nil { shadowID = nil }
         let changed = s != state
         state = s
         labelText = text ?? s.word
