@@ -98,24 +98,68 @@ def test_a_request_in_a_loud_room_ends_like_one_in_a_quiet_room(dbfs):
     assert loud[-1] == alone, loud
 
 
-def test_voice_sends_a_loud_room_to_speech_to_text_once():
+def transcriptions(pcm, chunk_ms):
+    """Record exactly what reaches the final transcriber, without partials."""
     heard = []
 
     class STT:
         name = "fake:count"
 
         async def transcribe(self, pcm, rate):
-            heard.append(len(pcm) / 2 / rate)
+            assert rate == RATE
+            heard.append(pcm)
             return ""
 
     async def chunks():
-        data = room(24.0, -44.0).tobytes()
-        for i in range(0, len(data), 960):
-            yield data[i : i + 960], RATE
+        data = pcm.tobytes()
+        step = RATE * chunk_ms // 1000 * 2
+        for i in range(0, len(data), step):
+            yield data[i : i + step], RATE
 
-    asyncio.run(VoicePipeline(STT(), None, partial_every_s=3600).run(chunks()))
+    pipeline = VoicePipeline(STT(), None, partial_every_s=3600)
+    asyncio.run(pipeline.run(chunks()))
+    assert not pipeline.stt_failures
+    return heard
+
+
+@pytest.mark.parametrize("chunk_ms", [30, 40])
+def test_voice_sends_a_loud_room_to_speech_to_text_once(chunk_ms):
+    heard = transcriptions(room(24.0, -44.0), chunk_ms)
     # Used to be 20 s of room, then the next 4 s of it at the end of input.
-    assert heard == [pytest.approx(3.5, abs=0.06)]
+    assert [len(pcm) / 2 / RATE for pcm in heard] == [pytest.approx(3.5, abs=0.06)]
+
+
+@pytest.mark.parametrize("chunk_ms", [30, 40])
+@pytest.mark.parametrize("divisor", [1, 5], ids=["original", "quiet"])
+@pytest.mark.parametrize("seed", range(120, 130))
+def test_voice_hears_the_whole_request_after_learning_the_fan(seed, divisor, chunk_ms):
+    # At reduced volume the phrase averages about 10 dB above the fan.
+    # Its middle could survive even when the final words were lost.
+    clip = dict(fixtures())["en_fast"]
+    speech = array.array("h", (int(x / divisor) for x in clip))
+    pcm = over(room(8, -40, seed=seed), speech, at_s=5)
+    heard = transcriptions(pcm, chunk_ms)
+    assert len(heard) == 2, [len(chunk) / 2 / RATE for chunk in heard]
+    fan, request_pcm = heard
+    assert len(fan) / 2 / RATE == pytest.approx(3.5, abs=0.06)
+    phrase = pcm[5 * RATE : 5 * RATE + len(speech)].tobytes()
+    assert request_pcm.find(phrase) >= 0, "missing or truncated request"
+
+
+@pytest.mark.parametrize("chunk_ms", [10, 30, 40])
+def test_short_opening_syllables_over_a_fan_are_kept_together(chunk_ms):
+    # Either syllable alone is shorter than the 90 ms onset requirement.
+    fan = room(8, -40)
+    syllable = request(0.06, dbfs=-24)
+    start = RATE * 5040 // 1000  # aligned to all three chunk sizes
+    first = over(fan, syllable, at_s=5.04)
+    assert len(transcriptions(first, chunk_ms)) == 1
+    apart = over(first, syllable, at_s=6)
+    assert len(transcriptions(apart, chunk_ms)) == 1
+    both = over(first, syllable, at_s=5.28)
+    heard = transcriptions(both, chunk_ms)
+    assert len(heard) == 2
+    assert both[start : start + int(0.3 * RATE)].tobytes() in heard[1]
 
 
 def test_a_request_before_the_room_is_learned_ends_as_before():

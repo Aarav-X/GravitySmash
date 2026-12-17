@@ -63,6 +63,8 @@ class EnergyVAD:
     _total_samples: int = 0
     _recent: deque[tuple[float, int]] = field(default_factory=deque, init=False, repr=False)
     _recent_samples: int = field(default=0, init=False)
+    _room_gate_db: float | None = field(default=None, init=False)
+    _onset_gap_samples: int = field(default=0, init=False)
 
     @property
     def _t(self) -> float:
@@ -76,17 +78,33 @@ class EnergyVAD:
         samples = len(pcm) // 2
         self._total_samples += samples
         db = rms_dbfs(pcm)
-        voiced = db > max(self.min_db, self.noise_db + self.margin_db)
+        gate = self.noise_db + self.margin_db
+        if self._room_gate_db is not None:
+            gate = min(gate, self._room_gate_db)
+        voiced = db > max(self.min_db, gate)
         if not voiced and not self._active:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         self._room(db, samples)
         out: list[VADEvent] = []
         if not self._active:
-            self._pre = (self._pre + [pcm])[-10:]
-            self._voiced_samples = self._voiced_samples + samples if voiced else 0
-            self._peak_db = max(self._peak_db, db) if voiced else -120.0
+            # Over a learned fan, short syllables can be separated by dips
+            # below the gate. Keep the first one for up to one hangover of
+            # gaps. Only voiced samples count toward start_ms.
+            if voiced:
+                self._voiced_samples += samples
+                self._peak_db = max(self._peak_db, db)
+            elif self._voiced_samples:
+                self._onset_gap_samples += samples
+                if self._room_gate_db is None or self._onset_gap_samples * 1000 >= self.hangover_ms * self.rate:
+                    self._voiced_samples = self._onset_gap_samples = 0
+                    self._peak_db = -120.0
+            if samples:
+                self._pre.append(pcm)
+            if not self._onset_gap_samples:
+                self._pre = self._pre[-10:]
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
                 self._active = True
+                self._onset_gap_samples = 0
                 self._silent_samples = 0
                 self._steady_samples = 0
                 self._buf = bytearray(b"".join(self._pre))
@@ -162,5 +180,14 @@ class EnergyVAD:
             quietest = min(d for d, _ in self._recent)
             # The 10 ms fan fixture can span 8 dB. Echo can flatten continuous
             # speech to a 10 dB range, inside the default 12 dB speech margin.
-            if max(d for d, _ in self._recent) <= quietest + min(self.margin_db, 9.0):
+            loudest = max(d for d, _ in self._recent)
+            if loudest <= quietest + min(self.margin_db, 9.0):
+                # Once steady noise has held an utterance open, its measured
+                # peak is a better reference than the full speech margin.
+                # Cap the gate at twice the peak power (+3 dB) for both
+                # onset and hangover so softer words can keep it open.
+                if loudest < self.min_db:
+                    self._room_gate_db = None
+                elif self._active and quietest > self.noise_db:
+                    self._room_gate_db = loudest + 3.0
                 self.noise_db = max(self.noise_db, quietest)
