@@ -75,6 +75,17 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_lines_after_rejected_never_run():
+    scripts = ['click 99999 1\ntype "late"\npress return\ndone "wrong"\n', 'done "recovered"\n']
+    brain, provider, backend, _ = make(scripts)
+    result = asyncio.run(brain.run("test"))
+    assert result.status == "done"
+    assert [t.command for t in result.timings] == ['done "recovered"']
+    assert not any(e.kind in ("unicode", "key_down") for e in backend.posted)
+    assert "Skipped after a rejected line" in provider.calls[1]["messages"][1].content
+    assert 'type "late"' in provider.calls[1]["messages"][1].content
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 
