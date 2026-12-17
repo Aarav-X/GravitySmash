@@ -22,7 +22,9 @@
 
 pub mod background;
 pub mod brain;
+pub mod cycle;
 pub mod frame;
+pub mod grab;
 pub mod hooks;
 pub mod keys;
 pub mod reuse;

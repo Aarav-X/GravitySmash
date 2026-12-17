@@ -34,6 +34,29 @@ pub fn stale_monitor_keys(old: &[(isize, [i32; 4])], new: &[(isize, [i32; 4])]) 
     stale
 }
 
+/// What a monitor re-enumeration changes: the stale monitor stream keys to
+/// drop, and whether any monitor appeared, went away, moved or changed
+/// handle (which clears the encoded-frame cache). A changed layout must
+/// never reuse a frame cropped for the old one.
+pub fn layout_change(old: &[(isize, [i32; 4])], new: &[(isize, [i32; 4])]) -> (Vec<isize>, bool) {
+    (stale_monitor_keys(old, new), old != new)
+}
+
+/// Whether a window's owner is the bound target instance. A pid alone can
+/// be reused; the process start time pins it.
+pub fn owns(target: TargetBinding, pid: u32, start_time: Option<u64>) -> bool {
+    pid == target.pid && start_time == Some(target.start_time)
+}
+
+/// The intersection of two `[x, y, w, h]` rects, if it has positive area.
+pub fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let x1 = a[0].max(b[0]);
+    let y1 = a[1].max(b[1]);
+    let x2 = (a[0] + a[2]).min(b[0] + b[2]);
+    let y2 = (a[1] + a[3]).min(b[1] + b[3]);
+    (x2 > x1 && y2 > y1).then_some([x1, y1, x2 - x1, y2 - y1])
+}
+
 /// A FILETIME (100 ns ticks since 1601) as one number: the process creation
 /// time that pins a pid to one process instance.
 pub fn filetime(low: u32, high: u32) -> u64 {
@@ -508,7 +531,8 @@ mod tests {
 
 #[cfg(test)]
 mod layout_tests {
-    use super::stale_monitor_keys;
+    use super::{layout_change, owns, stale_monitor_keys};
+    use freefall_client_core::privacy::TargetBinding;
 
     fn m(handle: isize, rect: [i32; 4]) -> (isize, [i32; 4]) {
         (handle, rect)
@@ -518,6 +542,7 @@ mod layout_tests {
     fn unchanged_layout_keeps_every_stream() {
         let a = vec![m(1, [0, 0, 100, 100]), m(2, [100, 0, 100, 100])];
         assert!(stale_monitor_keys(&a, &a).is_empty());
+        assert!(!layout_change(&a, &a).1, "an unchanged layout keeps the frame cache");
     }
 
     #[test]
@@ -534,5 +559,28 @@ mod layout_tests {
         assert_eq!(stale_monitor_keys(&old, &new), vec![-1, -2]);
         let shorter = vec![m(1, [0, 0, 100, 100])];
         assert_eq!(stale_monitor_keys(&old, &shorter), vec![-2]);
+    }
+
+    #[test]
+    fn any_layout_change_clears_the_frame_cache() {
+        let old = vec![m(1, [0, 0, 100, 100])];
+        let moved = vec![m(1, [0, 0, 120, 100])];
+        let replugged = vec![m(7, [0, 0, 100, 100])];
+        let added = vec![m(1, [0, 0, 100, 100]), m(2, [100, 0, 100, 100])];
+        assert_eq!(layout_change(&old, &moved), (vec![-1], true));
+        assert_eq!(layout_change(&old, &replugged), (vec![-1], true));
+        assert_eq!(layout_change(&old, &added), (vec![], true));
+    }
+
+    #[test]
+    fn a_pid_alone_does_not_match_another_process_instance() {
+        let target = TargetBinding {
+            pid: 42,
+            start_time: 100,
+        };
+        assert!(owns(target, 42, Some(100)));
+        assert!(!owns(target, 42, Some(101)), "a reused pid is a different process");
+        assert!(!owns(target, 42, None), "an exited process owns nothing");
+        assert!(!owns(target, 43, Some(100)));
     }
 }

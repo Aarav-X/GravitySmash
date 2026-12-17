@@ -8,7 +8,6 @@
 //! capture border around what is being shared for the whole run: the
 //! system's own live indicator, next to the client's disclosure line.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::time::{Duration, Instant};
@@ -36,8 +35,10 @@ use windows::core::{BOOL, Interface};
 
 use super::jpeg::Jpeg;
 use super::probe;
+use crate::cycle::WindowCycle;
 use crate::frame::{self, Bgra, Layer};
-use crate::reuse::FrameCache;
+use crate::grab::{self, WindowRead};
+use crate::reuse::{FrameCache, GrabKey};
 use crate::staging::StagingKey;
 use crate::winlist;
 
@@ -294,26 +295,9 @@ pub struct WinCapture {
     /// The last encoded frame and what it was encoded for.
     last: FrameCache<GrabKey>,
     /// The window list probed once per capture cycle and reused by the
-    /// Private-mode grab of the same cycle; cleared at refresh and after use.
-    windows_cache: RefCell<Option<Vec<(isize, WindowInfo)>>>,
-}
-
-/// Everything a frame's pixels depend on besides whether a source stream
-/// produced a new frame. Equal keys with an unchanged source can reuse the
-/// last encoded frame.
-#[derive(PartialEq)]
-enum GrabKey {
-    Full {
-        display: u32,
-        region: [f64; 4],
-    },
-    Private {
-        target: TargetBinding,
-        region: [f64; 4],
-        /// One entry per composited layer: window, its rect and the kept
-        /// part, bottom first.
-        layers: Vec<(isize, [f64; 4], [f64; 4])>,
-    },
+    /// Private-mode grab of the same cycle; cleared at refresh and after
+    /// the grab takes it, and never shared across cycles.
+    windows: WindowCycle<Vec<(isize, WindowInfo)>>,
 }
 
 impl WinCapture {
@@ -332,7 +316,7 @@ impl WinCapture {
             streams: HashMap::new(),
             target,
             last: FrameCache::new(),
-            windows_cache: RefCell::new(None),
+            windows: WindowCycle::new(),
         })
     }
 
@@ -346,18 +330,20 @@ impl WinCapture {
     /// with live window/input coordinates. Cheap (EnumDisplayMonitors
     /// only); a failed enumeration keeps the last known layout.
     fn refresh_layout(&mut self) {
-        // The cycle starts here: the next window read must be fresh.
-        self.windows_cache.borrow_mut().take();
+        // The cycle starts here: the next window read must be fresh, and a
+        // list cached in an earlier cycle can never reach this one's grab.
+        self.windows.begin();
         let fresh = monitors();
         if fresh.is_empty() {
             return;
         }
         let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
         let new_pairs: Vec<(isize, [i32; 4])> = fresh.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
-        for key in winlist::stale_monitor_keys(&old_pairs, &new_pairs) {
+        let (stale, layout_changed) = winlist::layout_change(&old_pairs, &new_pairs);
+        for key in stale {
             self.streams.remove(&key);
         }
-        if old_pairs != new_pairs {
+        if layout_changed {
             self.last.clear();
         }
         self.monitors = fresh;
@@ -365,18 +351,14 @@ impl WinCapture {
 
     /// The window list for this capture cycle: `windows()` fills the cache
     /// and `grab` takes it, so plan_capture and the Private capture share one
-    /// EnumWindows/probe pass. Without a cached read it probes fresh.
+    /// EnumWindows/probe pass. Outside a cycle it probes fresh and does not
+    /// cache.
     fn cycle_windows(&self) -> Vec<(isize, WindowInfo)> {
-        if let Some(cached) = self.windows_cache.borrow().as_ref() {
-            return cached.clone();
-        }
-        let fresh = probe::windows();
-        *self.windows_cache.borrow_mut() = Some(fresh.clone());
-        fresh
+        self.windows.list(probe::windows)
     }
 
     fn take_windows(&self) -> Vec<(isize, WindowInfo)> {
-        self.windows_cache.borrow_mut().take().unwrap_or_else(probe::windows)
+        self.windows.take(probe::windows)
     }
 
     fn monitor_stream<'a>(
@@ -430,14 +412,6 @@ fn encode(jpeg: &Jpeg, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame,
     })
 }
 
-fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
-    let x1 = a[0].max(b[0]);
-    let y1 = a[1].max(b[1]);
-    let x2 = (a[0] + a[2]).min(b[0] + b[2]);
-    let y2 = (a[1] + a[3]).min(b[1] + b[3]);
-    (x2 > x1 && y2 > y1).then_some([x1, y1, x2 - x1, y2 - y1])
-}
-
 impl Capture for WinCapture {
     fn refresh(&mut self) {
         self.refresh_layout();
@@ -475,14 +449,15 @@ impl Capture for WinCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        // A failed grab can have used up a stream's new frame without
+        // encoding it, so the cached frame may be older than the streams:
+        // the next grab builds a fresh one. Window streams are dropped too:
+        // a window whose owner check did not finish must not keep capturing.
         let grabbed = self.grab_frame(display, plan);
         if grabbed.is_err() {
-            // A failed grab can have used up a stream's new frame without
-            // encoding it, so the cached frame may be older than the streams:
-            // the next grab builds a fresh one.
-            self.last.clear();
+            self.streams.retain(|k, _| *k < 0);
         }
-        grabbed
+        self.last.after_result(grabbed)
     }
 }
 
@@ -493,10 +468,10 @@ impl WinCapture {
             // layout is fresh before the crop (Private mode crops nothing to
             // a monitor, so it relies on the session's refresh()).
             self.refresh_layout();
-            let key = GrabKey::Full {
-                display,
-                region: plan.region,
-            };
+            // The privacy mask is empty until password-field masking
+            // (#1457) lands; it is already part of the key so a mask change
+            // can never reuse an unmasked or differently masked frame.
+            let key = GrabKey::full(display, plan.region, &[]);
             let Self {
                 d3d,
                 jpeg,
@@ -520,19 +495,11 @@ impl WinCapture {
         let windows = self.take_windows();
         let order = winlist::paint_order(&windows, target);
         let start_times = probe::memo_start_time();
-        let mut wanted: Vec<(isize, [f64; 4], [f64; 4])> = Vec::new();
-        for (hwnd, rect) in order {
+        let wanted = grab::wanted_layers(&order, keep, target, |hwnd| {
             // The app the window belongs to (a Store app frame: the app, not the frame host).
             let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
-            if pid != target.pid || start_times(pid) != Some(target.start_time) {
-                return Err("capture: a window changed owner".into());
-            }
-            for k in keep {
-                if let Some(part) = intersect(rect, *k) {
-                    wanted.push((hwnd, rect, part));
-                }
-            }
-        }
+            (pid, start_times(pid))
+        })?;
         if wanted.is_empty() {
             return Err("capture: no window of the target app on screen".into());
         }
@@ -549,41 +516,27 @@ impl WinCapture {
         // Each window is read once, then its owner is checked again: a Store
         // frame can be handed to another app between the check above and the
         // capture. A window that fails is dropped with every layer it has, and
-        // its pixels are never composited. A window that passes keeps its
-        // stream's image, which compositing borrows below.
-        let mut checked: HashMap<isize, bool> = HashMap::new();
-        let mut layers_meta: Vec<(isize, [f64; 4], [f64; 4])> = Vec::with_capacity(wanted.len());
-        let mut changed = false;
-        for (hwnd, rect, part) in wanted {
-            let owned = match checked.get(&hwnd) {
-                Some(&owned) => owned,
-                None => {
-                    changed |= Self::window_stream(d3d, streams, hwnd)?.1;
-                    let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
-                    let owned = pid == target.pid && probe::start_time(pid) == Some(target.start_time);
-                    if !owned {
-                        streams.remove(&hwnd);
-                    }
-                    checked.insert(hwnd, owned);
-                    owned
-                }
-            };
-            if owned {
-                layers_meta.push((hwnd, rect, part));
-            }
+        // its pixels are never composited (all decided and tested in
+        // `grab::read_and_keep`). A window that passes keeps its stream's
+        // image, which compositing borrows below. The privacy mask is empty
+        // until password-field masking (#1457) lands; it is already part of
+        // the key so a mask change can never reuse a differently masked frame.
+        let grabbed = grab::read_and_keep(target, plan.region, &[], &wanted, |hwnd| {
+            let changed = Self::window_stream(d3d, streams, hwnd)?.1;
+            let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
+            Ok(WindowRead {
+                changed,
+                owner: (pid, probe::start_time(pid)),
+            })
+        })?;
+        for hwnd in grabbed.dropped {
+            streams.remove(&hwnd);
         }
-        if layers_meta.is_empty() {
-            return Err("capture: no window of the target app on screen".into());
-        }
-        let key = GrabKey::Private {
-            target,
-            region: plan.region,
-            layers: layers_meta.clone(),
-        };
-        if let Some(frame) = last.reuse(&key, changed) {
+        if let Some(frame) = last.reuse(&grabbed.key, grabbed.changed) {
             return Ok(frame);
         }
-        let layers = layers_meta
+        let layers = grabbed
+            .layers
             .iter()
             .map(|(hwnd, rect, part)| {
                 let image = streams
@@ -599,7 +552,7 @@ impl WinCapture {
             .collect::<Result<Vec<Layer>, String>>()?;
         let img = frame::composite(plan.region, &layers);
         let frame = encode(jpeg, img, Some(target))?;
-        last.remember(key, &frame);
+        last.remember(grabbed.key, &frame);
         Ok(frame)
     }
 }
