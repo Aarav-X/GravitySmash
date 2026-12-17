@@ -44,7 +44,17 @@ def vocabulary():
 
     try:
         r = load(ROOT)
-        return ", ".join(dict.fromkeys(["Yo Chat", *r.websites, *r.folders, *r.names.values(), *r.phrases]))[:340]
+        return ", ".join(
+            dict.fromkeys(
+                [
+                    "Yo Chat",
+                    *r.websites,
+                    *r.folders,
+                    *r.names.values(),
+                    *[name for name in r.phrases if " " not in name],
+                ]
+            )
+        )[:340]
     except (ValueError, KeyError, TypeError, OSError):
         return "Yo Chat, Blackboard, Gmail, Firefox, DaVinci Resolve, ChatGPT, Claude, Kitty, Calendar."
 

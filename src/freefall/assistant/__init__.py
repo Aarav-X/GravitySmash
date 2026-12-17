@@ -300,7 +300,7 @@ config_error = False
 
 def current(cfg, platform=None):
     global _cache, _version, config_error
-    if resolve_platform(platform) != "macos" or not cfg.provider.startswith("openai-compatible:"):
+    if resolve_platform(platform) != "macos" or not getattr(cfg, "provider", "").startswith("openai-compatible:"):
         return None
     if not (ROOT / "config").is_dir() or (ROOT / "disabled").exists():
         return None

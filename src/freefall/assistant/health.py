@@ -98,11 +98,11 @@ class Health:
     def __init__(self, cfg):
         self.cfg = cfg
         self.state = {"speech": "starting", "local": "starting", "spark": "starting", "ssh": "checking"}
-        self.updated = 0
+        self.updated = {}
         self.retry_at = 0
 
     def ready(self, key):
-        return self.state[key] == "ready" and time.monotonic() - self.updated < 25
+        return self.state[key] == "ready" and time.monotonic() - self.updated.get(key, 0) < 25
 
     async def wait(self, key, seconds):
         end = time.monotonic() + seconds
@@ -112,37 +112,44 @@ class Health:
             await asyncio.sleep(0.1)
         return self.ready(key)
 
+    async def probe(self, session, key, port, entry):
+        from .. import assistant
+
+        status = await asyncio.to_thread(
+            check,
+            port,
+            entry,
+            self.cfg.provider.partition(":")[2],
+            self.cfg.api_key("openai-compatible") if key == "spark" else None,
+        )
+        self.state[key] = status
+        self.updated[key] = time.monotonic()
+        if key == "spark":
+            self.state["ssh"] = "connected" if status in ("ready", "wrong model", "auth error") else "check tunnel"
+        if (
+            key == "local"
+            and status == "offline"
+            and (ROOT / "runtime/router.pid").exists()
+            and time.monotonic() > self.retry_at
+        ):
+            from .manage import warm
+
+            self.retry_at = time.monotonic() + 60
+            warm()
+        await session.emit(
+            "assistant.services", config="Check local/config JSON" if assistant.config_error else "", **self.state
+        )
+
     async def watch(self, session):
+        from .. import assistant
+
+        ports = {"speech": SPEECH_PORT, "local": PORT, "spark": SPARK_PORT}
         while True:
             try:
                 entries = await asyncio.to_thread(listeners)
             except (OSError, subprocess.SubprocessError, ValueError):
                 entries = {}
-            ports = (SPEECH_PORT, PORT, SPARK_PORT)
-            values = await asyncio.gather(
-                *(
-                    asyncio.to_thread(
-                        check,
-                        p,
-                        entries.get(p),
-                        self.cfg.provider.partition(":")[2],
-                        self.cfg.api_key("openai-compatible") if p == SPARK_PORT else None,
-                    )
-                    for p in ports
-                )
-            )
-            self.state = dict(zip(("speech", "local", "spark"), values, strict=True))
-            self.state["ssh"] = "connected" if values[-1] in ("ready", "wrong model", "auth error") else "check tunnel"
-            self.updated = time.monotonic()
-            from .. import assistant
-
             assistant.current(self.cfg, session.platform)
-            if values[1] == "offline" and (ROOT / "runtime/router.pid").exists() and time.monotonic() > self.retry_at:
-                from .manage import warm
-
-                self.retry_at = time.monotonic() + 60
-                warm()
-            await session.emit(
-                "assistant.services", config="Check local/config JSON" if assistant.config_error else "", **self.state
-            )
-            await asyncio.sleep(10 if all(v == "ready" for v in values) else 3)
+            # Publish speech immediately even while the tunnel is still connecting.
+            await asyncio.gather(*(self.probe(session, key, port, entries.get(port)) for key, port in ports.items()))
+            await asyncio.sleep(10 if all(self.ready(key) for key in ports) else 3)
