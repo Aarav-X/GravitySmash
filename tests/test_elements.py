@@ -421,3 +421,13 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+def test_duplicate_numbers_reject_even_when_the_first_is_offscreen():
+    onscreen = dict(n=1, role="AXButton", title="Save", x=10, y=10, w=40, h=20)
+    offscreen_first = dict(onscreen, x=-50)  # center x = -30, outside the frame: skipped today
+    with pytest.raises(ValueError):
+        table(offscreen_first, onscreen)
+    with pytest.raises(ValueError):
+        table(onscreen, offscreen_first)
+    assert sorted(table(onscreen).elements) == [1]
