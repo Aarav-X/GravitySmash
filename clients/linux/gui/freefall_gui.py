@@ -1920,6 +1920,7 @@ class MainWindow(Adw.ApplicationWindow):
             text,
             "--seconds",
             str(self.prefs.get("seconds", 60)),
+            "--yes",
         ]
         if mode == "background":
             args.extend(["--private", private_value])

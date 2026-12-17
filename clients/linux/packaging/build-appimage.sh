@@ -66,6 +66,11 @@ install -m 0644 "$ROOT/clients/linux/packaging/freefall.svg" "$APPDIR/freefall.s
 install -d "$APPDIR/usr/share/freefall"
 install -m 0755 "$ROOT/clients/linux/overlay/freefall_overlay.py" "$APPDIR/usr/share/freefall/freefall_overlay.py"
 install -m 0644 "$ROOT/clients/linux/overlay/ff_overlay_shim.c" "$APPDIR/usr/share/freefall/ff_overlay_shim.c"
+if [ -n "$FEATURES" ]; then
+  # AppRun checks for the host's libpipewire before it starts the client
+  # and prints the install command when it is missing.
+  : >"$APPDIR/usr/share/freefall/needs-libpipewire"
+fi
 
 echo "3/6 standalone CPython"
 tar -xzf "$(fetch "$PYTHON")" -C "$APPDIR"   # extracts python/
