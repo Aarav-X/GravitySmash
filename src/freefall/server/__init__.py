@@ -51,11 +51,19 @@ def socket_path(port):
     candidate = directory / f"c-{digest}.sock"
     if len(str(candidate).encode()) > 100:
         # tempfile.gettempdir() can itself be deep in a sandbox; /tmp is
-        # the reliable short fallback (a symlink to private/tmp on macOS).
+        # the reliable short base (a symlink to private/tmp on macOS). The
+        # socket still needs a private (0700) home: /tmp itself is
+        # world-writable, so put the socket in a per-user 0700 subdir.
         for base in (Path("/tmp"), Path(tempfile.gettempdir())):
-            short = base / f"ff-{digest}.sock"
+            priv = base / f"ff-{digest}"
+            short = priv / "c.sock"
             if len(str(short).encode()) <= 100:
-                return short
+                priv.mkdir(mode=0o700, exist_ok=True)
+                info = priv.stat()
+                if info.st_uid == os.getuid() and info.st_mode & 0o077 and not info.st_mode & 0o022:
+                    priv.chmod(0o700)
+                if priv.stat().st_uid == os.getuid() and not (priv.stat().st_mode & 0o077):
+                    return short
     return candidate
 
 
