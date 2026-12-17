@@ -91,10 +91,17 @@ impl PipeWireFrames {
                     Err(e) => return fail(&ready_tx, e),
                 };
                 let first_frame = ready_tx.clone();
+                let err_tx = ready_tx.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
                         size: [0, 0],
+                    })
+                    .state_changed(move |_, _, _, new| {
+                        if let pw::stream::StreamState::Error(msg) = new {
+                            let detail = if msg.is_empty() { "stream error" } else { msg.as_str() };
+                            let _ = err_tx.send(Err(format!("pipewire: {detail}")));
+                        }
                     })
                     .param_changed(|_, n, id, param| {
                         let Some(param) = param else { return };
@@ -189,7 +196,7 @@ impl PipeWireFrames {
                         Fraction,
                         spa::utils::Fraction { num: 5, denom: 1 },
                         spa::utils::Fraction { num: 0, denom: 1 },
-                        spa::utils::Fraction { num: 30, denom: 1 }
+                        spa::utils::Fraction { num: 60, denom: 1 }
                     ),
                 );
                 let values: Vec<u8> = match spa::pod::serialize::PodSerializer::serialize(

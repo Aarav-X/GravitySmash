@@ -8,7 +8,7 @@
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
@@ -76,6 +76,52 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
         }
     }
     Ok(out)
+}
+
+/// Dispatch drive-mode events while tracking held keys and buttons. If any
+/// event fails mid-batch, releases everything already held before returning
+/// the error.
+pub fn drive_post(
+    held: &mut Held,
+    events: &[PlannedEvent],
+    mut send: impl FnMut(&PlannedEvent) -> Result<(), String>,
+) -> Result<&'static str, String> {
+    for event in events {
+        if let Err(err) = send(event) {
+            let _ = release_with(held, Held::let_go_events, &mut send);
+            return Err(err);
+        }
+        held.apply(event);
+    }
+    Ok("hid-events")
+}
+
+/// Release everything in `held` using `events_for` (`release_events` or
+/// `let_go_events`). Always clears `held` so a failing backend does not retry
+/// the same release repeatedly.
+pub fn release_with(
+    held: &mut Held,
+    events_for: fn(&Held) -> Vec<PlannedEvent>,
+    mut send: impl FnMut(&PlannedEvent) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = held.names();
+    let events = events_for(held);
+    held.clear();
+    let mut first_err = None;
+    for event in &events {
+        if let Err(err) = send(event)
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(names),
+    }
 }
 
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
@@ -158,5 +204,56 @@ mod tests {
         let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None);
         assert_eq!(r, Err(BACKGROUND_REFUSAL.into()));
         assert!(i.post(&[], Mode::Guide, None).is_err());
+    }
+
+    #[test]
+    fn drive_post_tracks_held_and_lets_go_on_failure_or_stop() {
+        let mut held = Held::default();
+        let events = vec![
+            PlannedEvent::MouseMove { x: 10.0, y: 20.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 50.0, y: 60.0 },
+            PlannedEvent::KeyDown { key: "shift".into() },
+        ];
+        let mut sent = Vec::new();
+        let via = drive_post(&mut held, &events, |e| {
+            sent.push(e.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(via, "hid-events");
+        assert_eq!(held.names(), vec!["shift", "mouse_left"]);
+
+        // let_go moves the held mouse button back to where it went down first.
+        let mut released_seq = Vec::new();
+        let names = release_with(&mut held, Held::let_go_events, |e| {
+            released_seq.push(e.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(names, vec!["shift", "mouse_left"]);
+        assert!(held.is_empty());
+        assert_eq!(
+            released_seq,
+            vec![
+                PlannedEvent::MouseMove { x: 10.0, y: 20.0 },
+                PlannedEvent::MouseUp { button: Button::Left },
+                PlannedEvent::KeyUp { key: "shift".into() },
+            ]
+        );
+
+        // Mid-batch failure releases what already went out and clears held.
+        let mut fail_sent = Vec::new();
+        let err = drive_post(&mut held, &events, |e| {
+            if matches!(e, PlannedEvent::KeyDown { .. }) {
+                return Err("boom".into());
+            }
+            fail_sent.push(e.clone());
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err, "boom");
+        assert!(held.is_empty());
+        assert_eq!(fail_sent.last(), Some(&PlannedEvent::MouseUp { button: Button::Left }));
     }
 }
