@@ -78,6 +78,7 @@ class TaskStore:
         )
         self.db.commit()
         self.log("task_add", title, cur.lastrowid)
+        assert cur.lastrowid is not None  # AUTOINCREMENT always assigns one
         return Task(cur.lastrowid, title, status)
 
     def _deactivate(self) -> None:
@@ -110,13 +111,6 @@ class TaskStore:
         ).fetchone()
         return self._row(r) if r else None
 
-    def list(self, status: str | None = None) -> list[Task]:
-        if status:
-            rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
-        else:
-            rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
-        return [self._row(r) for r in rows]
-
     def recent(self, limit: int) -> list[Task]:
         """The last tasks, in the same order as list()."""
         rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id DESC LIMIT ?", (limit,))
@@ -143,6 +137,13 @@ class TaskStore:
         else:
             rows = self.db.execute("SELECT text FROM notes WHERE task_id=? ORDER BY id DESC LIMIT ?", (task_id, limit))
         return [r[0] for r in rows][::-1]
+
+    def list(self, status: str | None = None) -> list[Task]:
+        if status:
+            rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status=? ORDER BY id", (status,))
+        else:
+            rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
+        return [self._row(r) for r in rows]
 
     def log(self, kind: str, text: str, task_id: int | None = None) -> None:
         self.db.execute(

@@ -72,7 +72,7 @@ class Step:
         action, role, label = data.get("action"), data.get("role"), data.get("label")
         if action not in ("press", "focus", "type", "plan") or not isinstance(role, str) or role not in ACTIONABLE:
             raise ValueError("invalid routine action or role")
-        if not _public_line(label, 200):
+        if not isinstance(label, str) or not _public_line(label, 200):
             raise ValueError("invalid routine label")
         step = cls(action, role, label, data.get("word"))
         if action == "type":
