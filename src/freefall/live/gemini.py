@@ -63,6 +63,7 @@ class GeminiLiveBackend:
         proactive_video: bool = False,
         thinking_level: str | None = None,
         media_resolution: str | None = "MEDIA_RESOLUTION_LOW",
+        speak: bool = True,  # native-audio Live models always answer with audio
     ):
         if not api_key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
