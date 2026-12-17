@@ -126,10 +126,6 @@ impl InputArbiter {
     }
 }
 
-/// Interactive confirmation hook for clients that can ask a human.
-/// Returns `true` only when the user explicitly approves `summary`.
-pub type ConfirmHandler = Box<dyn FnMut(&str) -> bool>;
-
 /// What a client without UI answers to `confirm.request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {

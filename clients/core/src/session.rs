@@ -17,7 +17,7 @@ use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmHandler, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -108,8 +108,6 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
-    /// Optional interactive confirmation prompt handler; falls back to `cfg.confirm`.
-    confirm_handler: Option<ConfirmHandler>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -141,7 +139,6 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
-            confirm_handler: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -357,18 +354,7 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = if self.stopped {
-                    false
-                } else if let Some(mut handler) = self.confirm_handler.take() {
-                    let answer = handler(&r.summary);
-                    self.confirm_handler = Some(handler);
-                    // Re-check the user stop monitor after blocking on human input
-                    // so Esc twice pressed during confirmation never approves.
-                    self.poll_user()?;
-                    answer && !self.stopped
-                } else {
-                    self.cfg.confirm == ConfirmPolicy::Approve
-                };
+                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -552,11 +538,6 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
-    /// Interactive confirmation handler for `confirm.request`.
-    pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
-        self.confirm_handler = Some(handler);
-    }
-
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -723,14 +704,6 @@ impl<T: Transport> Client<T> {
     pub fn refusal_hints(&self) -> impl Iterator<Item = String> + '_ {
         self.refusals.iter().map(|r| format!("{}: {}", r.cmd_id, r.hint))
     }
-
-    /// Drain refusal hints produced during the current turn.
-    pub fn take_refusal_hints(&mut self) -> Vec<String> {
-        self.refusals
-            .drain(..)
-            .map(|r| format!("{}: {}", r.cmd_id, r.hint))
-            .collect()
-    }
 }
 
 /// Exit, an error or a panic: never leave a key or button down.
@@ -760,68 +733,5 @@ mod tests {
         assert_eq!(refusal_hint(&[]), None, "nothing to post");
         let mixed = [planned("click 1 1"), planned("press a")].concat();
         assert_eq!(refusal_hint(&mixed), None, "both families: no guess");
-    }
-
-    #[test]
-    fn confirm_handler_overrides_policy_and_stopped_always_denies() {
-        use crate::fakes;
-        use crate::protocol::{BrainEvent, encode, ev};
-        use crate::safety::{UserEvent, UserEventKind};
-        use crate::transport::{Incoming, Transport, mem_pair};
-
-        let (transport, mut brain) = mem_pair();
-        let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
-        c.set_confirm_handler(Box::new(|summary| summary.contains("allow")));
-
-        let req = |id: &str, summary: &str, seq: u64| {
-            encode(
-                ev::CONFIRM_REQUEST,
-                Some("s_1"),
-                0.0,
-                seq,
-                &json!({ "confirm_id": id, "summary": summary, "countdown_s": 10.0 }),
-            )
-        };
-        brain.send_text(req("c1", "allow this action", 1)).unwrap();
-        assert!(matches!(
-            c.pump(Duration::from_millis(50)).unwrap(),
-            Some(BrainEvent::ConfirmRequest(_))
-        ));
-        brain.send_text(req("c2", "deny this action", 2)).unwrap();
-        assert!(matches!(
-            c.pump(Duration::from_millis(50)).unwrap(),
-            Some(BrainEvent::ConfirmRequest(_))
-        ));
-
-        // Esc twice stops the session; even an approving handler must deny.
-        let esc = |t| UserEvent {
-            kind: UserEventKind::KeyDown { escape: true },
-            tag: 0,
-            t,
-        };
-        c.on_user_event(esc(0.1)).unwrap();
-        c.on_user_event(esc(0.2)).unwrap();
-        assert!(c.stopped());
-
-        brain.send_text(req("c3", "allow after stop", 3)).unwrap();
-        assert!(matches!(
-            c.pump(Duration::from_millis(50)).unwrap(),
-            Some(BrainEvent::ConfirmRequest(_))
-        ));
-
-        let mut replies = Vec::new();
-        while let Ok(Some(Incoming::Text(msg))) = brain.recv(Duration::from_millis(10)) {
-            let v: Value = serde_json::from_str(&msg).unwrap();
-            if v["type"] == ev::CONFIRM_REPLY {
-                replies.push((
-                    v["data"]["confirm_id"].as_str().unwrap().to_string(),
-                    v["data"]["approved"].as_bool().unwrap(),
-                ));
-            }
-        }
-        assert_eq!(
-            replies,
-            vec![("c1".into(), true), ("c2".into(), false), ("c3".into(), false),]
-        );
     }
 }
