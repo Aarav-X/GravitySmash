@@ -184,7 +184,6 @@ struct SettingsView: View {
                 }
             }
             ChatGPTPlanRow(state: state)
-            LocalProxyRow(state: state)
         }
     }
 
@@ -209,6 +208,7 @@ struct SettingsView: View {
     var models: some View {
         Form {
             brainSection
+            LocalProxyRow(state: state)
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -556,24 +556,30 @@ private struct LocalProxyRow: View {
     @ViewState private var draft = ""
 
     private var saved: String { state.localProxyPort.map { String($0) } ?? "" }
-    private var port: UInt16? { UInt16(draft) }
-    private var valid: Bool { draft.isEmpty || (port ?? 0) > 0 }
+    private var input: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var port: UInt16? {
+        guard input.utf8.allSatisfy({ (48...57).contains($0) }),
+              let value = UInt16(input), value > 0 else { return nil }
+        return value
+    }
+    private var valid: Bool { input.isEmpty || port != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            LabeledContent("Local HTTP proxy") {
-                Text("127.0.0.1:")
-                TextField("Port", text: $draft)
-                    .textFieldStyle(.roundedBorder).frame(width: 75)
-                    .accessibilityLabel("Local HTTP proxy port")
-                Button("Apply") {
-                    state.setLocalProxyPort(port)
-                    draft = saved
-                }.disabled(!valid || draft == saved)
+        Section(header: FormHeader("Local HTTP proxy")) {
+            LabeledContent("Port on 127.0.0.1") {
+                HStack {
+                    TextField("Port", text: $draft)
+                        .textFieldStyle(.roundedBorder).frame(width: 90)
+                        .accessibilityLabel("Local HTTP proxy port")
+                    Button("Apply") {
+                        state.setLocalProxyPort(port)
+                        draft = saved
+                    }
+                    .disabled(!valid || port == state.localProxyPort || state.proxyChangeBlocked != nil)
+                }
             }
-            Text(valid
-                ? "Use a trusted local proxy for model requests, including Codex CLI. Clear the port to restore defaults. Applying restarts the brain Freefall manages."
-                : "Enter a port from 1 to 65535, or leave it blank.")
+            Text(!valid ? "Enter a port from 1 to 65535, or leave it blank."
+                : state.proxyChangeBlocked ?? "Use a trusted local proxy for model requests, including Codex CLI. Clear the port and apply to restore defaults. Applying restarts the local brain.")
                 .font(T.callout).foregroundStyle(P.ink2)
         }
         .onAppear { draft = saved }

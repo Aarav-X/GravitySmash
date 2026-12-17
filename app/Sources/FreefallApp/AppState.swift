@@ -349,11 +349,32 @@ final class AppState: ObservableObject {
     let brain = BrainProcess()
     @Published private(set) var localProxyPort: UInt16?
 
+    var proxyChangeBlocked: String? {
+        guard autoStartBrain, let url = BrainLaunch.sessionURL(brainURL),
+              BrainLaunch.localEndpoint(url.absoluteString) != nil else {
+            return "Only a local brain started by Freefall can use this setting."
+        }
+        let busy = status == .connected && ![BuddyState.idle, .done, .error].contains(label)
+        if status == .connecting || busy || current != nil || listening || live || !pendingText.isEmpty || demo == .running {
+            return "Wait for the connection or task to finish and stop listening before applying."
+        }
+        if status == .connected && !brain.running {
+            return "This brain is managed outside Freefall. Configure its proxy separately."
+        }
+        return nil
+    }
+
     func setLocalProxyPort(_ port: UInt16?) {
-        guard port != localProxyPort, port != 0 else { return }
+        guard proxyChangeBlocked == nil, port != localProxyPort, port != 0 else { return }
         localProxyPort = port
-        defaults.set(port.map { Int($0) }, forKey: "localProxyPort")
-        applyBrainSettings()
+        if let port {
+            defaults.set(Int(port), forKey: "localProxyPort")
+        } else {
+            defaults.removeObject(forKey: "localProxyPort")
+        }
+        // Mark the connection busy immediately. The launch queue replaces the
+        // owned process when its port changes, without a separate async stop.
+        if status != .off { connect() }
     }
 
     /// Keychain read for the brain we start; `--self-test` reads nothing.
@@ -680,10 +701,8 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
-        self.brain.baseEnvironment = BrainLaunch.withLocalProxy(
-            ProcessInfo.processInfo.environment, port: self.localProxyPort)
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          localProxyPort: self.localProxyPort, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
