@@ -326,11 +326,16 @@ def app_selection(run=_run_quiet) -> tuple[str | None, bool | None]:
     return name, (None if k is None else k.returncode == 0)
 
 
-def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bool | None) -> list[str]:
+def selected_key_report(
+    cfg: Config, app_provider: str | None, app_key_saved: bool | None, *, denied: dict[str, str] | None = None
+) -> list[str]:
     """Plain words: the selected model, and whether its key is available. Never a key value."""
     lines = []
     key_vendor = _key_vendor(cfg.provider)
-    if key_vendor is None:
+    vendor, _ = split_spec(cfg.provider)
+    if denied and vendor in denied:
+        lines.append(f"Selected model: {cfg.provider} (model list access denied)")
+    elif key_vendor is None:
         lines.append(f"Selected model: {cfg.provider} (needs no key)")
     else:
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
@@ -342,8 +347,11 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
             "request to a brain started here fails."
         )
     if app_provider:
-        account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
+        app_vendor = APP_PROVIDERS.get(app_provider.lower(), "")
+        account = KEY_ENV_FOR.get(app_vendor)
+        if denied and app_vendor in denied:
+            lines.append(f"Freefall.app uses {app_provider}. The model list check in this terminal was denied.")
+        elif account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
@@ -396,6 +404,8 @@ def doctor_fixes(
     cfg: Config,
     host_app: str = "your terminal app",
     app: tuple[str | None, bool | None] = (None, None),
+    *,
+    denied: dict[str, str] | None = None,
 ) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix.
 
@@ -421,7 +431,13 @@ def doctor_fixes(
         )
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
-    if not usable and sys.platform == "win32":
+    if denied and vendor in denied:
+        name, _ = LOCAL_SERVERS[vendor]
+        fixes.append(
+            f"{name} returned {denied[vendor]} for the model list. Check the server's authentication and access "
+            f"settings. Doctor could not verify whether {cfg.provider} is available."
+        )
+    elif not usable and sys.platform == "win32":
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
@@ -649,11 +665,16 @@ def cmd_doctor(args) -> int:
         print(f"  {vendor:<18} {status}")
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
+    denied = {}
     for vendor, status in local:
+        # A denied model list tells us nothing about which models are loaded.
+        code = status.partition(" (")[0]
+        if code in {"HTTP 401", "HTTP 403"}:
+            denied[vendor] = code
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
     selection = (None, None) if sys.platform == "win32" else app_selection()
-    for line in selected_key_report(cfg, *selection):
+    for line in selected_key_report(cfg, *selection, denied=denied):
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
     if sys.platform == "win32":
@@ -683,7 +704,7 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
+    fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection, denied=denied)
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
