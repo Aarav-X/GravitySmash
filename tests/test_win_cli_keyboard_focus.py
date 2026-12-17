@@ -19,6 +19,7 @@ from freefall.act import win_keyboard_focus
 from freefall.act.win_keyboard_focus import (
     ES_MULTILINE,
     ES_PASSWORD,
+    FOCUS_MOVED,
     FOCUS_REPORT_LAG_S,
     GUI_INMENUMODE,
     GUI_INMOVESIZE,
@@ -27,9 +28,11 @@ from freefall.act.win_keyboard_focus import (
     focused_brain,
     focused_text_control,
     keyboard_target,
+    keys_reach,
 )
 from freefall.brain.loop import Brain
 from freefall.commands import parse_line
+from freefall.decide.fake import FakeDecider
 from freefall.safety.gate import SafetyGate
 from freefall.server import dispatch
 
@@ -377,3 +380,278 @@ def test_unchanged_gate_floor_without_focus(monkeypatch):
     as_brain_host(monkeypatch, "windows")
     v = asyncio.run(SafetyGate(None, platform="windows").assess(parse_line('type "hello from Freefall"')))
     assert (v.action, v.reason) == ("confirm", UNKNOWN)
+
+
+# The gate checks a line before it is sent; the risk check can take a second.
+# A line checked against a named edit is sent only while the same window is
+# in front and its keys still reach the same window.
+
+CHAT, CHAT_EDIT, FIND_EDIT = 3, 4, 6
+TYPED = "hello from Freefall"
+
+
+def with_chat(api=None):
+    """Notepad in front with its Edit focused, and a chat window behind it."""
+    api = api or FakeUser32()
+    api.add(CHAT, 7, OTHER, CHAT, "ChatWindow", "Team chat")
+    api.add(CHAT_EDIT, 7, OTHER, CHAT, "Edit", "")
+    api.focused[7] = CHAT_EDIT
+    api.add(FIND_EDIT, 5, NOTEPAD, 1, "Edit", "")
+    return api
+
+
+def chat_comes_forward(api):
+    api.front = CHAT
+
+
+MOVES = [
+    ("another app comes forward", chat_comes_forward),
+    ("focus moves to another edit of the same window", lambda a: a.focused.update({5: FIND_EDIT})),
+    ("a menu opens", lambda a: a.focused.update({5: 0})),
+    ("the console comes forward", lambda a: (setattr(a, "front", 9), a.add(9, 8, TERMINAL, 9, "ConsoleWindowClass"))),
+]
+
+
+class SlowCheck(FakeDecider):
+    """A risk check during which `during(api)` happens to the desktop."""
+
+    def __init__(self, api, during=None):
+        super().__init__({"risk": 0, "step_done": 0.9})
+        self.api, self.during = api, during
+
+    async def decide(self, questions, **kw):
+        if self.during and any(q.name == "risk" for q in questions):
+            self.during(self.api)
+        return await super().decide(questions, **kw)
+
+
+def run_lines(monkeypatch, api, script, during=None, **cfg):
+    as_brain_host(monkeypatch, "windows")
+    brain, _, backend, _ = make(script, decider=SlowCheck(api, during), platform="windows", **cfg)
+    brain.__class__ = focused_brain(Brain, platform="win32")
+    printed = []
+    brain.print = printed.append
+    monkeypatch.setattr(win_keyboard_focus, "_api", api)
+    result = asyncio.run(brain.run("write a note"))
+    typed = "".join(e.text for e in backend.posted if e.kind == "unicode")
+    return brain, result, backend, typed, printed
+
+
+def test_focus_that_stays_put_types_the_whole_line(monkeypatch):
+    brain, result, _, typed, _ = run_lines(monkeypatch, with_chat(), f'type "{TYPED}"\ndone "ok"\n')
+    assert (typed, result.status) == (TYPED, "done")
+    assert brain._keys_seen() == {}
+
+
+@pytest.mark.parametrize("why, move", MOVES)
+def test_focus_that_moves_during_the_check_gets_nothing(monkeypatch, why, move):
+    brain, result, backend, typed, printed = run_lines(
+        monkeypatch, with_chat(), f'type "{TYPED}"\ndone "ok"\n', during=move
+    )
+    assert typed == "", why
+    assert not backend.posted, why
+    assert f"  REFUSED type line: {FOCUS_MOVED}" in printed, why
+    assert brain.killswitch.stopped and result.status != "done", why
+    assert any(FOCUS_MOVED in f for f in brain.feedback), why
+    assert brain._keys_seen() == {}
+
+
+def test_a_space_checked_against_the_edit_is_not_pressed_elsewhere(monkeypatch):
+    brain, _, backend, _, printed = run_lines(monkeypatch, with_chat(), "press space\n", during=chat_comes_forward)
+    assert not backend.posted
+    assert f"  REFUSED press line: {FOCUS_MOVED}" in printed
+
+
+def test_a_yes_in_the_console_does_not_send_the_line_to_the_console(monkeypatch):
+    # Return in the edit asks. The user answers in the console, which is in
+    # front when the line would be sent: the Return is refused, not pressed
+    # in the console.
+    api = with_chat()
+    api.add(9, 8, TERMINAL, 9, "ConsoleWindowClass")
+
+    async def yes_in_the_console(cmd, verdict):
+        api.front = 9
+        return True
+
+    as_brain_host(monkeypatch, "windows")
+    brain, _, backend, _ = make(["press enter\n", 'done "ok"\n'], platform="windows", dry_run=False)
+    brain.__class__ = focused_brain(Brain, platform="win32")
+    brain.gate.live, brain.gate.confirm = True, yes_in_the_console
+    printed = []
+    brain.print = printed.append
+    monkeypatch.setattr(win_keyboard_focus, "_api", api)
+    asyncio.run(brain.run("press enter"))
+    assert not backend.posted
+    assert f"  REFUSED press line: {FOCUS_MOVED}" in printed
+    # The user answers and focus comes back to the edit: Return is pressed.
+    api = with_chat()
+
+    async def yes(cmd, verdict):
+        return True
+
+    brain, _, backend, _ = make(["press enter\n", 'done "ok"\n'], platform="windows", dry_run=False)
+    brain.__class__ = focused_brain(Brain, platform="win32")
+    brain.gate.live, brain.gate.confirm = True, yes
+    monkeypatch.setattr(win_keyboard_focus, "_api", api)
+    asyncio.run(brain.run("press enter"))
+    assert [e.kind for e in backend.posted] == ["key_down", "key_up"]
+
+
+def test_lines_that_did_not_name_an_edit_are_not_held_to_it(monkeypatch):
+    # A click never reads focus: it runs whatever comes forward.
+    _, _, backend, _, printed = run_lines(
+        monkeypatch, with_chat(), 'click 10 10\ndone "ok"\n', during=chat_comes_forward
+    )
+    assert "mouse_down" in [e.kind for e in backend.posted]
+    assert not any(FOCUS_MOVED in p for p in printed)
+    # Typing without a space or line break needs no focus: it runs too.
+    _, _, _, typed, printed = run_lines(
+        monkeypatch, with_chat(), 'type "hello"\ndone "ok"\n', during=chat_comes_forward
+    )
+    assert typed == "hello"
+    assert not any(FOCUS_MOVED in p for p in printed)
+
+
+def test_only_the_line_that_named_the_edit_is_held_to_it(monkeypatch):
+    # Streamed lines are planned before earlier ones run. A typed line may
+    # move focus, so the line planned after it names nothing: the gate asks
+    # for that one, and it is not held to the edit.
+    api = with_chat()
+    brain = windows_brain(monkeypatch, api)
+    first, second = parse_line('type "one two"'), parse_line('type "three four"')
+    brain._plan(first)
+    brain._plan(second)
+    assert list(brain._keys_seen()) == [id(first)]
+    chat_comes_forward(api)
+    assert asyncio.run(brain._still_in_front(second)) is None
+    assert asyncio.run(brain._still_in_front(first)) == FOCUS_MOVED
+    assert brain._keys_seen() == {}
+    # A line dropped before it is sent leaves nothing behind.
+    api.front, brain._client_stale = 1, False  # the next turn
+    third = parse_line('type "five six"')
+    brain._plan(third)
+    assert list(brain._keys_seen()) == [id(third)]
+    brain._not_run(third)
+    assert brain._keys_seen() == {}
+    # Unknown focus records nothing.
+    api.focused[5], brain._client_stale = 0, False
+    fourth = parse_line('type "seven eight"')
+    brain._plan(fourth)
+    assert brain._keys_seen() == {}
+    assert asyncio.run(brain._still_in_front(fourth)) is None
+
+
+def test_a_send_time_read_that_fails_refuses_the_line(monkeypatch):
+    api = with_chat()
+    brain = windows_brain(monkeypatch, api)
+    line = parse_line(f'type "{TYPED}"')
+    brain._plan(line)
+
+    class Gone(FakeUser32):
+        def foreground(self):
+            raise OSError("gone")
+
+    monkeypatch.setattr(win_keyboard_focus, "_api", Gone())
+    assert asyncio.run(brain._still_in_front(line)) == FOCUS_MOVED
+
+
+def test_keys_reach_the_front_window_and_its_focus():
+    api = with_chat()
+    assert keys_reach(api) == (1, 2)
+    api.focused[5] = 0
+    assert keys_reach(api) == (1, 0), "a menu open"
+    api.front = 0
+    assert keys_reach(api) == (0, 0)
+    chat_comes_forward(api)
+    assert keys_reach(api) == (CHAT, CHAT_EDIT)
+
+
+def test_focus_that_moves_while_it_is_read_is_not_named(monkeypatch):
+    class Moving(FakeUser32):
+        def style(self, hwnd):
+            self.front = CHAT  # the chat comes forward mid-read
+            return super().style(hwnd)
+
+    for read in (win_keyboard_focus.read_focus_at, win_keyboard_focus.read_focus):
+        monkeypatch.setattr(win_keyboard_focus, "_api", with_chat(Moving()))
+        assert read() is None, read.__name__
+    monkeypatch.setattr(win_keyboard_focus, "_api", with_chat())
+    assert win_keyboard_focus.read_focus_at() == ({"role": "document", "title": "Untitled - Notepad"}, (1, 2))
+
+
+def test_a_transient_edit_cannot_name_the_button_that_regains_focus(monkeypatch):
+    class BriefEdit(FakeUser32):
+        def focus_of(self, thread):
+            # Focus visits the edit only while its class and style are read.
+            return 2 if self.reading_edit else 8
+
+        def console(self):
+            self.reading_edit = True
+            return 0
+
+        def style(self, hwnd):
+            self.reading_edit = False
+            return super().style(hwnd)
+
+    api = BriefEdit()
+    api.reading_edit = False
+    api.add(8, 5, NOTEPAD, 1, "Button", "Send")
+    v, targets = verdict(windows_brain(monkeypatch, api), f'type "{TYPED}"')
+    assert (targets, v.action, v.reason) == ([], "confirm", UNKNOWN)
+
+
+def test_foreground_changes_while_reading_the_old_threads_focus(monkeypatch):
+    class LateSwitch(FakeUser32):
+        switching = False
+
+        def focus_of(self, thread):
+            if self.switching:
+                self.front = CHAT
+            return super().focus_of(thread)
+
+    api = with_chat(LateSwitch())
+    brain = windows_brain(monkeypatch, api)
+    line = parse_line(f'type "{TYPED}"')
+    brain._plan(line)
+    api.switching = True
+    assert asyncio.run(brain._still_in_front(line)) == FOCUS_MOVED
+
+
+def test_a_deliberate_click_then_typing_does_not_bind_to_the_old_edit(monkeypatch):
+    api = with_chat()
+    brain = windows_brain(monkeypatch, api)
+    brain._plan(parse_line("click 10 10"))
+    line = parse_line(f'type "{TYPED}"')
+    assert brain._plan(line)["targets"] == []
+    chat_comes_forward(api)
+    assert asyncio.run(brain._still_in_front(line)) is None
+
+
+@pytest.mark.parametrize("change", [{"pw": 42}, {"style": ES_PASSWORD}, {"pw": None}])
+def test_same_edit_no_longer_safe_at_send_time(monkeypatch, change):
+    def protect(api):
+        api.add(2, 5, NOTEPAD, 1, "Edit", **change)
+
+    brain, result, backend, _, printed = run_lines(
+        monkeypatch, with_chat(), f'type "{TYPED}"\ndone "ok"\n', during=protect
+    )
+    assert not backend.posted
+    assert result.status == "stopped" and brain._keys_seen() == {}
+    assert f"  REFUSED type line: {FOCUS_MOVED}" in printed
+
+
+@pytest.mark.parametrize("hwnd", [1, 2])
+def test_a_top_level_edit_is_never_asked_for_its_text(hwnd):
+    api = FakeUser32(focus=hwnd)
+    api.add(1, 5, NOTEPAD, 1, "Edit", "synthetic value")
+    assert focus(api) is None
+    assert api.captions_read == []
+
+
+def test_focus_restored_before_send_still_types(monkeypatch):
+    def restore(api):
+        chat_comes_forward(api)
+        api.front = 1
+
+    _, result, _, typed, _ = run_lines(monkeypatch, with_chat(), f'type "{TYPED}"\ndone "ok"\n', during=restore)
+    assert (typed, result.status) == (TYPED, "done")
