@@ -961,7 +961,7 @@ class Session:
         vendor = _key_vendor(spec)
         if vendor is not None and self.cfg.api_key(vendor) is None:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
-            raise MissingKey(vendor, envs[0])
+            raise MissingKey(vendor, envs[0], self.platform)
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,

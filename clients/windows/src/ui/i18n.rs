@@ -329,6 +329,14 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("the speech server at {q}", "位于 {0} 的语音服务器"),
     ("Transcription failed ({q}).", "语音转写失败（{0}）。"),
     (
+        "No key for {0}. Set {q}, then restart the brain.",
+        "缺少 {0} 密钥。请在“设置 > 模型”中添加，或设置环境变量 {1} 后重启大脑。",
+    ),
+    (
+        "No key for {0}. Add it in Settings > Models, or set {q}.",
+        "缺少 {0} 密钥。请在“设置 > 模型”中添加，或设置环境变量 {1}。",
+    ),
+    (
         "No key for {0} speech to text. Add it in Settings > Voice or Settings > Models, or pick a speech model on this PC in Settings > Voice. You can still type.",
         "缺少 {0} 语音转文字密钥。请在“设置 > 语音”或“设置 > 模型”中添加，或在“设置 > 语音”中选择本机语音模型。你仍然可以打字输入。",
     ),

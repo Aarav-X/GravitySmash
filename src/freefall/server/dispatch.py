@@ -207,12 +207,18 @@ class MissingKey(ValueError):
     """The chosen model needs an API key that is not set (code `missing_key`).
 
     The message leads with "No key for <provider>." so it survives the Mac
-    overlay's 40 characters."""
+    overlay's 40 characters. Settings > Models is in the Mac app only: a
+    client that names windows or linux in session.create is told to set the
+    variable and restart the brain, which reads keys when it starts (#1618)."""
 
-    def __init__(self, vendor: str, env: str):
+    def __init__(self, vendor: str, env: str, platform: str | None = None):
         self.vendor, self.env = vendor, env
         name = VENDOR_NAMES.get(vendor, vendor)
-        super().__init__(f"No key for {name}. Add it in Settings > Models, or set {env}.")
+        if platform in ("windows", "linux"):
+            fix = f"Set {env}, then restart the brain."
+        else:
+            fix = f"Add it in Settings > Models, or set {env}."
+        super().__init__(f"No key for {name}. {fix}")
 
 
 SCRIPTED_VENDORS = {"fake"}
