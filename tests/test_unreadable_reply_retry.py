@@ -72,12 +72,14 @@ def test_an_unreadable_reply_before_any_line_is_planned_once_more():
     note = provider.calls[1]["messages"][1].content
     assert "could not be read by the model server" in note and "plain command lines" in note
     assert result.turns == 1
+    assert result.commands == 1
 
 
 def test_a_second_unreadable_reply_for_the_same_turn_stops_with_a_clear_message():
     result, provider, backend = run(ProviderError(PARSE), ProviderError(PARSE), 'click 1 1\ndone "never"\n')
     assert len(provider.calls) == 2, "never a third call for one turn"
     assert _clicks(backend) == 0
+    assert result.commands == 0
     assert result.status == "error"
     assert "could not read the model's reply twice in a row" in result.error
     assert "XML syntax error" in result.error and "pick another model" in result.error
@@ -87,6 +89,7 @@ def test_never_again_once_a_line_of_the_turn_went_out():
     result, provider, backend = run(["click 100 200\n", ProviderError(PARSE)], 'click 100 200\ndone "twice"\n')
     assert len(provider.calls) == 1, "a line of the turn was handed on: planning again could repeat it"
     assert _clicks(backend) <= 1  # the stop may cancel it before it is posted; never twice
+    assert result.commands == 1  # the command counts even if still queued
     assert result.status == "error" and "XML syntax error" in result.error
     assert "twice in a row" not in result.error
 
@@ -95,6 +98,14 @@ def test_another_provider_error_still_stops_at_once():
     result, provider, _ = run(ProviderError("HTTP 500 from 127.0.0.1: model crashed"), 'done "never"\n')
     assert len(provider.calls) == 1
     assert result.status == "error" and "HTTP 500" in result.error
+
+
+def test_only_a_clean_stream_end_counts_the_buffered_last_line():
+    line = 'done "finished"'
+    failed, _, _ = run([line, ProviderError("stream interrupted")])
+    complete, _, _ = run(line)
+    assert failed.status == "error" and failed.commands == 0
+    assert complete.status == "done" and complete.commands == 1
 
 
 def test_once_per_turn_a_later_turn_may_be_planned_again_too():
