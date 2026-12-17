@@ -311,6 +311,8 @@ import Testing
         #expect(Disclosure.fallbackSpecs(env: [:], configText: "fallback = \"nope\"\n") == [])
         #expect(Disclosure.fallbackSpecs(env: [:], configText: nil) == [])
         #expect(Disclosure.fallbackSpecs(env: [:], configText: "fallback = [\"only:one\"] # note\n") == ["only:one"])
+    }
+
     /// Public #1250: the planner, safety check and speech-to-text a connected
     /// brain reports are named, so a brain started by hand with an OpenAI key
     /// in its shell never sends to OpenAI under "Stays on this Mac".
