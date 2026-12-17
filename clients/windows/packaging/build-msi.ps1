@@ -34,7 +34,8 @@ param(
   # A full Python of the same major.minor that runs pip (CI: actions/setup-python).
   [string] $HostPython = "python",
   [string] $Version = "0.2.0",
-  [string] $WixVersion = "5.0.2"
+  [string] $WixVersion = "5.0.2",
+  [string] $Wheelhouse = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -173,6 +174,9 @@ $Pip = Join-Path $BuildVenv "Scripts\python.exe"
 $Common = @("-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", "--no-compile",
   "--no-warn-script-location", "--no-deps")
 $Locked = @("--require-hashes", "--only-binary", ":all:", "--index-url", "https://pypi.org/simple", "-r", $Lock)
+if ($Wheelhouse) {
+  $Locked = @("--require-hashes", "--only-binary", ":all:", "--no-index", "--find-links", $Wheelhouse, "-r", $Lock)
+}
 & $Pip @Common @Locked
 if ($LASTEXITCODE -ne 0) { throw "pip could not install the locked wheels into the build venv" }
 # The venv holds the same locked set: every dependency's own requirements are met.
