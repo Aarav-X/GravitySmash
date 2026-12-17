@@ -41,31 +41,11 @@ public struct Flight: Equatable, Sendable {
                 y: 2 * (1 - e) * (control.y - start.y) + 2 * e * (end.y - control.y))
     }
 
-    /// Position, tilt (degrees) and scale of the Drop at `time`.
+    /// Translating a fixed sprite keeps its tip aligned and the pixel grid crisp.
     public func pose(at time: Double) -> (point: CGPoint, tilt: Double, scale: Double) {
-        let u = progress(at: time)
-        let e = Self.easeInOutCubic(u)
-        let tan = tangent(e)
-        // Rotate toward travel; the Drop's tip points up-left (-135 deg) at rest.
-        var angle = atan2(tan.y, tan.x) * 180 / .pi + 135
-        while angle > 180 { angle -= 360 }
-        while angle < -180 { angle += 360 }
-        let w = sin(.pi * u)
-        let tilt = max(-Theme.Buddy.maxTilt, min(Theme.Buddy.maxTilt, angle * w))
-        return (point(e), tilt, 1 + 0.12 * w)
+        (point(Self.easeInOutCubic(progress(at: time))), 0, 1)
     }
 
-    /// Trail samples behind the Drop: (point, diameter, opacity), newest first.
-    public func trail(at time: Double) -> [(CGPoint, CGFloat, Double)] {
-        guard !finished(at: time) else { return [] }
-        var out: [(CGPoint, CGFloat, Double)] = []
-        let n = Theme.Buddy.trailSamples
-        for i in 1...n {
-            let t = time - Double(i) * Theme.Buddy.trailStep
-            guard t > startTime else { break }
-            let k = Double(i - 1) / Double(n - 1)
-            out.append((point(Self.easeInOutCubic(progress(at: t))), CGFloat(7 - 6 * k), 0.45 * (1 - k)))
-        }
-        return out
-    }
+    /// Keep the overlay and screenshot renderer API without generating a trail.
+    public func trail(at time: Double) -> [(CGPoint, CGFloat, Double)] { [] }
 }
