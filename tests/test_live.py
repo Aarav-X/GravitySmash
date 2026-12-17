@@ -643,13 +643,16 @@ def test_live_voice_reaches_the_client_only_when_it_asked_for_it(data, voiced):
                 if any(isinstance(m, str) and json.loads(m)["type"] == "live.transcript" for m in s.ws.sent):
                     break
                 await asyncio.sleep(0.01)
-            return [m[0] for m in s.ws.sent if isinstance(m, bytes)], s.ws.sent
+            return [m[0] for m in s.ws.sent if isinstance(m, bytes)], s.ws.sent, s.live.backend.speak
         finally:
             await s.live_stop()
 
-    voice, sent = asyncio.run(run())
+    voice, sent, backend_speaks = asyncio.run(run())
     assert any(isinstance(m, str) and json.loads(m)["type"] == "live.transcript" for m in sent)
     assert voice == ([3] if voiced else [])
+    # The backend hears the same choice, so OpenAI Realtime and Qwen Omni ask
+    # their model for audio only when the client will play it.
+    assert backend_speaks is voiced
 
 
 @pytest.mark.parametrize("complete_after_interrupt", [False, True])
@@ -1190,6 +1193,17 @@ def test_stop_never_leaves_the_session_busy_when_its_caller_is_cancelled():
         await s.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("speak", [False, True])
+def test_make_backend_passes_speak_to_every_vendor(monkeypatch, speak):
+    for env in ("GEMINI_API_KEY", "OPENAI_API_KEY", "DASHSCOPE_API_KEY"):
+        monkeypatch.setenv(env, "test-key")
+    cfg = Config()
+    for spec in ("gemini-live:gemini-4-live", "openai-realtime:gpt-realtime-2.1", "qwen:omni", "fake:fixture"):
+        make_backend(spec, cfg, silence_ms=300, speak=speak)  # no vendor rejects speak
+    openai = make_backend("openai-realtime:gpt-realtime-2.1", cfg, speak=speak)
+    assert openai.session_update("s", [])["session"]["output_modalities"] == (["audio"] if speak else ["text"])
 
 
 def test_make_backend_specs():
