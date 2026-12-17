@@ -11,9 +11,10 @@ from brain_host import as_brain_host
 from ws_test_server import socket_dir, ws_connection
 
 from freefall import instant, platforms
-from freefall.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, system_prompt
+from freefall.brain.prompt import SYSTEM_PROMPT, GUIDE_PROMPT, build_context, system_prompt
 from freefall.commands import parse_line
 from freefall.config import Config
+from freefall.types import DisplayGeometry, Frame
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.dispatch import WireGate
@@ -46,6 +47,9 @@ def test_macos_prompt_and_the_fallback_to_the_brains_own_os(monkeypatch):
     assert system_prompt() == mac
     monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="win32"))
     assert system_prompt() == system_prompt(platform="windows")
+    monkeypatch.setattr(platforms, "sys", SimpleNamespace(platform="linux"))
+    assert platforms.local_platform() == "linux"
+    assert system_prompt() == system_prompt(platform="linux")
     assert SYSTEM_PROMPT in (mac, system_prompt(platform="windows"))
     # The norm1000 rewrite still applies on top.
     assert "0-1000 grid" in system_prompt("norm1000", platform="windows")
@@ -96,9 +100,9 @@ def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
     assert not win.needs_risk_check(parse_line("press ctrl+l"))
     assert win.needs_risk_check(parse_line("press cmd+l")), "Win+L is not a navigation shortcut"
 
-    # This brain's own OS reads as macOS; the Linux client's gate follows Linux.
+    # A Linux brain reads as Linux, and the Linux client's gate follows Linux.
     as_brain_host(monkeypatch, "linux")
-    assert platforms.local_platform() == "macos"
+    assert platforms.local_platform() == "linux"
     linux = SafetyGate(platform="linux")
     assert linux.platform == "linux"
     assert linux.rule_check(parse_line("press shift+del")).action == "confirm"
@@ -142,3 +146,17 @@ def test_a_windows_session_plans_ctrl_end_to_end(monkeypatch):
 
     lines = asyncio.run(run())
     assert lines == ["press control+="], lines
+
+
+def test_build_context_labels_display_in_session_platform_units():
+    frame = Frame(
+        jpeg=b"",
+        width=1920,
+        height=1080,
+        t=0.0,
+        display=DisplayGeometry(display_id=1, x=0, y=0, width_pt=1920, height_pt=1080),
+    )
+    common = dict(task="x", frame=frame, turn=1, max_turns=2, held="none", confirmed=[], feedback=[])
+    assert "(1920x1080 px)" in build_context(**common, platform="linux")
+    assert "(1920x1080 px)" in build_context(**common, platform="windows")
+    assert "(1920x1080 pt)" in build_context(**common, platform="macos")
