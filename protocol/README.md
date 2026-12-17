@@ -58,6 +58,14 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
+- Phone pairing is LAN-only and off by default. `pairing.start`/`pairing.stop`/
+  `pairing.revoke` control it from the Mac app; the brain binds the Mac's private
+  LAN interface (never 0.0.0.0) and refuses non-private peers. `pairing.updated`
+  carries the pair URL (one-time token in the fragment) and expiry only to the
+  session that owns Phone access; other sessions see on/off and paired device
+  names. A paired device can read text status and submit a request; it cannot
+  answer confirmations (answered on the Mac only) or change modes, and Esc twice
+  on the Mac stops everything and turns phone access off.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
