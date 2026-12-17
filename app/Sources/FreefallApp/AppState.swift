@@ -1374,8 +1374,19 @@ final class PermissionsModel: ObservableObject {
         timer = nil
     }
     func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
+        // Read off-main, publish on-main only when something changed: the
+        // TCC checks can block briefly, and while the user is in System
+        // Settings the main queue is busy tracking — a main-queue read
+        // there can stall or coalesce, leaving the row stale ("Not yet")
+        // after authorization instead of turning green and advancing.
+        let nextScreen = CGPreflightScreenCaptureAccess()
+        let nextAccessibility = AXIsProcessTrusted()
+        guard nextScreen != screen || nextAccessibility != accessibility else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.screen = nextScreen
+            self.accessibility = nextAccessibility
+        }
     }
     /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
     static var allGranted: Bool {
