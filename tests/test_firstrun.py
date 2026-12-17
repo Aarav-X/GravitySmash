@@ -47,6 +47,7 @@ def _clear_keys(monkeypatch):
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
+        "NOUS_API_KEY",
         "DEEPSEEK_API_KEY",
         "TYPESAFE_API_KEY",
     ):

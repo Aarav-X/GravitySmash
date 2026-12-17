@@ -231,6 +231,9 @@ import Testing
                                       liveProvider: "gemini-live:gemini-4-live", openAIKey: true)
             == ["OpenRouter (Anthropic model)", "Google", "OpenAI"])
         #expect(Disclosure.plannerName(provider: "OpenRouter", model: "someone-new/model") == "OpenRouter")
+        #expect(Disclosure.plannerName(provider: "Nous Portal", model: "google/gemini-3.1-flash-lite")
+            == "Nous Research (Google model)")
+        #expect(Disclosure.plannerName(provider: "Nous Portal", model: "nousresearch/hermes-4-405b") == "Nous Research")
         #expect(Disclosure.plannerName(provider: "OpenAI", model: "gpt-6-luna") == "OpenAI")
         #expect(Disclosure.plannerName(provider: "Local", model: "qwen/qwen2.5vl") == nil)  // stays on the Mac
         #expect(Disclosure.firstRun(recipients: ["OpenRouter (Google model)", "OpenAI"])

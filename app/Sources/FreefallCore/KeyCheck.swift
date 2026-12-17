@@ -57,6 +57,10 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        // Nous Portal serves an OpenAI-compatible /models list over HTTPS
+        // (public on the hosted endpoint, auth-checked on custom gateways).
+        case "Nous Portal":
+            return Route(vendor: "nous", base: "https://inference-api.nousresearch.com/v1", path: "/models", headers: bearer)
         default: return nil
         }
     }

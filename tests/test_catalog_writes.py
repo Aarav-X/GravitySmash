@@ -83,7 +83,7 @@ def test_blocked_replace_preserves_the_last_copy_and_cleans_up(tmp_path, monkeyp
     assert fallback.models[0].id == "saved" and fallback.source.startswith("stale cache")
 
 
-@pytest.mark.parametrize("vendor", ["openrouter", "vercel"])
+@pytest.mark.parametrize("vendor", ["openrouter", "vercel", "nous"])
 def test_models_cli_can_list_models_without_a_writable_cache(tmp_path, monkeypatch, capsys, vendor):
     (tmp_path / "catalog").write_text("occupied")
     config = tmp_path / "config.toml"
@@ -95,3 +95,31 @@ def test_models_cli_can_list_models_without_a_writable_cache(tmp_path, monkeypat
     assert result["models"][0]["id"] == "available"
     assert result["source"] == "network (cache write failed)"
     assert (tmp_path / "catalog").read_text() == "occupied"
+
+
+def test_nous_catalog_parses_openrouter_style_entries(tmp_path):
+    cfg = Config(data_dir=str(tmp_path))
+    rows = [
+        {
+            "id": "google/gemini-3.1-flash-lite",
+            "name": "Google: Gemini 3.1 Flash Lite",
+            "context_length": 1048576,
+            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+            "supported_parameters": ["tools", "reasoning_effort"],
+        },
+        {
+            "id": "text/only",
+            "name": "Text Only",
+            "context_length": 8192,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "supported_parameters": [],
+        },
+    ]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"data": rows}))
+    result = catalog.load("nous", cfg, transport=transport)
+    assert result.vendor == "nous"
+    assert [(m.id, m.vision, m.tools) for m in result.models] == [
+        ("google/gemini-3.1-flash-lite", True, True),
+        ("text/only", False, False),
+    ]
+    assert [m.id for m in result.filtered(vision=True, tools=True)] == ["google/gemini-3.1-flash-lite"]
