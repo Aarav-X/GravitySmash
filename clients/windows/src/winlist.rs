@@ -6,7 +6,17 @@
 //! time (GetProcessTimes); a process counts as alive only while a zero-timeout
 //! wait on its handle times out (win/probe.rs), never from its exit time.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
+
+/// Remember `lookup(pid)` for one read, so a list of windows from a handful
+/// of processes probes each process once.
+pub fn memo_by_pid<T: Copy>(lookup: impl Fn(u32) -> T) -> impl Fn(u32) -> T {
+    let seen = RefCell::new(HashMap::new());
+    move |pid| *seen.borrow_mut().entry(pid).or_insert_with(|| lookup(pid))
+}
 
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
@@ -260,6 +270,20 @@ mod tests {
         );
         assert!(!list[1].1.on_screen, "cloaked is not on screen");
         assert!(!list[2].1.on_screen, "minimized is not on screen");
+    }
+
+    #[test]
+    fn memo_by_pid_looks_up_each_pid_once() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let memo = memo_by_pid(|pid| {
+            calls.set(calls.get() + 1);
+            Some(pid as u64)
+        });
+        assert_eq!(memo(7), Some(7));
+        assert_eq!(memo(7), Some(7));
+        assert_eq!(memo(8), Some(8));
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

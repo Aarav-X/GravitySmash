@@ -24,6 +24,8 @@ pub mod background;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod reuse;
+pub mod staging;
 pub mod ui;
 pub mod uia;
 pub mod winlist;

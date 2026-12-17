@@ -67,8 +67,7 @@ pub fn start_time(pid: u32) -> Option<u64> {
 /// [`start_time`] remembered per pid for one read (a tree has thousands of
 /// nodes from a handful of processes).
 pub fn memo_start_time() -> impl Fn(u32) -> Option<u64> {
-    let seen = std::cell::RefCell::new(std::collections::HashMap::new());
-    move |pid| *seen.borrow_mut().entry(pid).or_insert_with(|| start_time(pid))
+    winlist::memo_by_pid(start_time)
 }
 
 /// Full image path of a process (for `--private NAME`).
@@ -191,7 +190,10 @@ fn raw_window(h: HWND) -> RawWindow {
 
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
-    winlist::window_infos(&raw_windows(), &start_time)
+    // One read: remember each pid's start time instead of opening the same
+    // process again for every window it owns.
+    let start_times = memo_start_time();
+    winlist::window_infos(&raw_windows(), &start_times)
 }
 
 /// The real process probe for the frame guard.
