@@ -77,6 +77,10 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # True when the reply stopped at the output token limit mid-line: the
+    # parser's leftover buffer is a different command from what the model
+    # meant, so the brain drops it instead of flushing.
+    truncated: bool = False
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

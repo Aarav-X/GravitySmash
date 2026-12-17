@@ -503,6 +503,8 @@ class GeminiComputerUseProvider:
                             self.timing.output_tokens = usage.get("candidatesTokenCount")
 
                     for cand in event.get("candidates", ()):
+                        if cand.get("finishReason") == "MAX_TOKENS":
+                            self.timing.truncated = True
                         parts = cand.get("content", {}).get("parts", ())
                         for part in parts:
                             if part.get("thought"):

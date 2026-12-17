@@ -75,6 +75,31 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_a_reply_cut_at_max_tokens_drops_the_unfinished_line():
+    class Cut(FakeProvider):
+        async def stream(self, messages, **kw):
+            async for chunk in super().stream(messages, **kw):
+                yield chunk
+            self.timing.truncated = True
+
+    script = "click 10 10\nclick 640 3"  # no newline: the last line was cut mid-write
+    brain, provider, backend, _ = make(script)
+    brain.provider = cut = Cut(script=script)
+    result = asyncio.run(brain.run("test"))
+    # The finished first click ran every turn; `click 640 3` never did.
+    assert result.timings and all(t.command == "click 10 10" for t in result.timings)
+    ctx = cut.calls[-1]["messages"][1].content
+    assert "cut off at the token limit" in ctx
+
+
+def test_an_undecorated_partial_last_line_still_flushes():
+    # A provider that never reports a stop reason cannot tell a cut reply
+    # from a finished one; the leftover buffer still runs as before.
+    brain, provider, backend, _ = make("click 10 10\nclick 640 3")
+    result = asyncio.run(brain.run("test"))
+    assert "click 640 3" in [t.command for t in result.timings]
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 
