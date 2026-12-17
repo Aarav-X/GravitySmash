@@ -8,6 +8,10 @@ Use push-to-talk (Control-Space by default), speak and release. Choose **Drive**
 
 In the Freefall menu, wait for **Mac speech ready**, then switch on **Yo Chat · Hands-free**. It starts off each session. The mic stays on while enabled. The app streams its audio only to the authenticated Freefall brain on this Mac. An on-device keyword detector checks audio with up to two seconds of pre-roll in memory. It sends no idle stream to Whisper or Spark.
 
+**Settings → Voice → Hands-free** lets you choose “Yo Chat” or “Hey Chat” and a 5, 15 or 30 second follow-up window. The defaults are “Yo Chat” and 15 seconds. The menu bar shows when the mic is waiting, when it hears speech and how many seconds remain. Change the settings while idle. Freefall saves them in **local/config/voice.json** and disarms the mic.
+
+Choose a running app in **Turn off hands-free when using…** to exclude it by application name. Switching to an excluded app closes the hands-free microphone until you re-enable it. This does not stop an existing task, prevent push-to-talk or hide that app from screenshots. Use Private mode to limit screen sharing.
+
 Say **“Yo Chat, open Blackboard”** or **“Yo Chat”** followed by a pause and your command. After detection, local Whisper transcribes speech segments, including the wake phrase. The first transcript must include a recognised prefix for a command to run. The menu shows when the follow-up window is open. During those 15 seconds you can say **“open Gmail”**. Follow-ups should start with a command verb or match a configured phrase. A recognised command renews the window. Successful completion also renews it while still active. A pause of about half a second ends an utterance. Wait for feedback before speaking again, since audio during transcription is dropped. Long segments are discarded at 20 seconds.
 
 **“That’s enough”** returns to listening for the wake phrase. **“Chat, stop”** during the window or **“Yo Chat, stop”** from standby cancels work and turns off hands-free. Escape twice also stops work. Turning the switch off closes the mic. Locking, sleep, disconnecting, changing mode or using push-to-talk also disarms hands-free. Spoken replies are muted in this mode. Nearby voices and media may trigger commands. The detector does not identify the speaker. Keep push-to-talk for sensitive situations.
@@ -38,6 +42,14 @@ Say **“Chat, when I say uni, I mean Blackboard”**, then select **Save** in t
 Open **local/config/aliases.json**. Add a key inside the appropriate object and save. For example, add `"uni": "https://blackboard.durham.ac.uk/"` to `websites` to say “open uni”. Add `"check uni": "open Blackboard"` to `phrases` for an exact command. Folder values start with `~/` or `/`. Use application bundle names without .app in **applications.json** before adding nicknames. Phrase targets must be a single existing instant command. No shell or script expansion is supported. Invalid changes retain the last valid configuration in the running brain.
 
 **settings.json** controls routing, the classifier timeout, first-turn reasoning and timings. The three files reload on the next command. Native matches bypass both planners. Qwen only considers short paraphrases naming one registered app. It can select open or pass. Other tasks use the configured planner. A unique current accessibility button can be pressed directly in a shared app. Unrecognised simple launch names can trigger an Open or Cancel choice in the menu. Complex requests go to Spark.
+
+## Spark vision
+
+Freefall checks for an exact, unique, enabled button in the shared app’s current accessibility table before planning a click. The regular safety gate still applies. Relative requests such as “open the second module” can use the screen. In Settings → Models, **Compact** caps the longest edge at 1024 pixels. It reconnects the session. **Standard** keeps 1280 pixels for small text. The capture and click mapping use the same dimensions.
+
+For the local Holo4 tunnel, a planner turn uses one current screen and at most one requested detail crop. Freefall requests prompt caching from llama.cpp. The first turn of simple visual requests can skip reasoning. Recovery and complex requests retain the model’s normal reasoning. The model and server on Spark are unchanged.
+
+The **model_turn** records in **local/logs/timings.jsonl** distinguish payload preparation, time to response headers, time to first visible text and subsequent streaming. These intervals overlap. Server-reported prefill, generation and cached-token numbers appear only when supplied. Prefill includes processing the prompt and may include image processing. The measurements cannot isolate the vision encoder on their own. A Spark routing decision alone does not establish that inference completed.
 
 ## Manage from the freefall folder
 
