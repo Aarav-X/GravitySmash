@@ -34,6 +34,13 @@ KEYEVENTF_UNICODE = 0x0004
 
 WHEEL_DELTA = 120
 
+# Seconds between typed characters. Matches TYPE_GAP_MS in
+# clients/windows/src/keys.rs, where one SendInput burst of KEYEVENTF_UNICODE
+# records dropped and repeated characters in Windows 11 Notepad while
+# SendInput accepted every record (public #939); one character per call with
+# this pause was exact there.
+TYPE_GAP_S = 0.015
+
 SM_XVIRTUALSCREEN = 76
 SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
@@ -179,6 +186,9 @@ BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle":
 
 class WindowsBackend:
     name = "sendinput"
+    # The executor reads this and paces unicode text itself, one character per
+    # post, so a stop or a takeover is seen between characters (act/executor.py).
+    type_gap_s = TYPE_GAP_S
 
     def __init__(self) -> None:
         ensure_dpi_aware()
@@ -256,21 +266,23 @@ class WindowsBackend:
         if e.kind == "unicode":
             # Line breaks and tabs go as VK_RETURN / VK_TAB: most Windows controls
             # ignore a KEYEVENTF_UNICODE LF or TAB. Everything else is UTF-16 units.
+            # One SendInput call per character, TYPE_GAP_S between them (the
+            # executor normally posts one character at a time and paces them).
             text = (e.text or "").replace("\r\n", "\n")
-            inputs = []
-            for ch in text:
+            for n, ch in enumerate(text):
+                if n:
+                    time.sleep(TYPE_GAP_S)
+                inputs = []
                 vk = VK_NAMES["return"] if ch in ("\n", "\r") else VK_NAMES["tab"] if ch == "\t" else None
                 if vk is not None:
                     inputs.extend(self._vk_inputs(vk, up=False))
                     inputs.extend(self._vk_inputs(vk, up=True))
-                    continue
-                units = ch.encode("utf-16-le")
-                for i in range(0, len(units), 2):
-                    code_unit = units[i] | (units[i + 1] << 8)
-                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
-                    inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            self._dispatch(inputs)
-            if inputs:
-                time.sleep(0.004)
+                else:
+                    units = ch.encode("utf-16-le")  # a surrogate pair stays in one call
+                    for i in range(0, len(units), 2):
+                        code_unit = units[i] | (units[i + 1] << 8)
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
+                        inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                self._dispatch(inputs)
             return
         raise ValueError(f"unknown event kind {e.kind}")
