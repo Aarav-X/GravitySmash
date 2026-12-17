@@ -198,3 +198,13 @@ def test_without_verification_only_for_a_done_claim():
     assert (
         failure_message(claim) == "Task ended without verification: model said done but step_done returned no verdict"
     )
+
+
+@pytest.mark.parametrize("prefix", ["访问", "接続先", "접속"])
+def test_error_url_after_cjk(prefix):
+    exc = ValueError(f"{prefix}https://service.example/v1/teams/alpha?region=cn timeout")
+    assert error_text(exc) == f"ValueError: {prefix}https://service.example/… timeout"
+
+
+def test_error_url_with_ascii_scheme_prefix():
+    assert error_text(ValueError("foohttps://x/path?q=cn")) == "ValueError: foohttps://x/…"

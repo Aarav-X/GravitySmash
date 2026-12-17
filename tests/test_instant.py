@@ -27,6 +27,9 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
 @pytest.mark.parametrize(
     "text, kind, extra",
     [
+        ("向下滚动。", "scroll", dict(dy=360)),
+        ("向上翻页", "scroll", dict(pages=-1.0)),
+        ("下一个标签页", "press", dict(keys=("control", "tab"))),
         ("scroll down", "scroll", dict(dy=360)),
         ("Scroll up 5", "scroll", dict(dy=-600)),
         ("scroll down by 2 notches", "scroll", dict(dy=240)),
@@ -509,3 +512,10 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_mandarin_shortcuts_respect_platform_and_browser_scope():
+    assert instant.match("放大", platform="windows").keys == ("control", "=")
+    assert instant.match("刷新页面。", platform="windows", app="msedge.exe").keys == ("control", "r")
+    assert instant.match("刷新页面", platform="windows", app="notepad") is None
+    assert instant.match("向下滚动然后点击确认", platform="windows") is None

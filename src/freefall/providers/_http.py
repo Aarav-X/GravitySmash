@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any, AsyncIterator
 
 import httpx
@@ -14,6 +15,15 @@ from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
+PRECONNECT_TIMEOUT_S = 5.0
+# A reply is complete at its last event ([DONE], message_stop), but the
+# server still has to end the response, and a connection is only kept for
+# the next request when its response was read to that end. The end follows
+# the last event at once. A server that holds it back is waited for this
+# long, once, then left alone for REPLY_END_RETRY_S.
+REPLY_END_S = 0.25
+REPLY_END_RETRY_S = 60.0
+_no_reply_end: dict[str, float] = {}  # origin -> monotonic time until which its replies are not read to the end
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
@@ -43,6 +53,20 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     else:
         c = entry[1]
     return c
+
+
+async def preconnect(base_url: str) -> None:
+    """Open the pooled connection to a remote host before a request needs it,
+    or keep an open one from expiring (httpx drops an idle one after 5 s).
+    Sends a bare HEAD for "/": no key, no path, nothing about the user. A
+    failure changes nothing: the request itself connects and reports it."""
+    target = httpx.URL(base_url)
+    if target.scheme != "https" or _is_loopback(target.host):
+        return
+    try:
+        await client(base_url).head(f"{_origin(base_url)}/", timeout=PRECONNECT_TIMEOUT_S)
+    except httpx.HTTPError:
+        pass
 
 
 async def aclose_all() -> None:
@@ -77,14 +101,42 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact_provider_text(text)[:limit]
 
 
+async def read_to_end(rest: AsyncIterator[Any], url: str | httpx.URL) -> None:
+    """Call after the last event of a reply, with what is left to iterate.
+
+    Stopping there left the response unread, so the connection was closed
+    and every planner turn opened a new one: a TCP and a TLS handshake
+    before each request. Reading the rest (the end of the response, nothing
+    more) keeps the connection for the next turn. HTTPS only: without a TLS
+    handshake a new connection costs next to nothing, so a local server is
+    read exactly as before. The reply is already complete, so nothing here
+    fails or holds it: see REPLY_END_S."""
+    target = httpx.URL(url)
+    if target.scheme != "https":
+        return
+    origin = _origin(str(target))
+    if _no_reply_end.get(origin, 0.0) > time.monotonic():
+        return
+    try:
+        async with asyncio.timeout(REPLY_END_S):
+            async for _ in rest:
+                pass
+    except TimeoutError:
+        _no_reply_end[origin] = time.monotonic() + REPLY_END_RETRY_S
+    except Exception:
+        pass  # a connection that broke after the last event is simply not reused
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
-    async for line in resp.aiter_lines():
+    lines = resp.aiter_lines()
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
             data = line[5:].strip()
             if data == "[DONE]":
+                await read_to_end(lines, resp.url)
                 break
             if data:
                 yield data

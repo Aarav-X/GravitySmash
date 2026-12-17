@@ -351,11 +351,16 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
     as_brain_host(monkeypatch, "macos")
     from freefall.cli import voice_check
 
-    posts = []
+    posts, connected = [], []
 
     def handler(request: httpx.Request):
         posts.append(str(request.url))
         return httpx.Response(200, json={"text": RECORDED["en_open_type"]})
+
+    async def preconnect(base_url):
+        connected.append(base_url)
+
+    monkeypatch.setattr("freefall.server.session.preconnect", preconnect)
 
     monkeypatch.setattr(
         "freefall.audio.stt.client", lambda base_url="": httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -369,11 +374,12 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
         assert created["voice_local"] is False
         await c.speak("silence")  # never sent
         await c.wait(lambda e: e["type"] == "error")
-        assert posts == []
+        assert posts == [] and connected == []
         await c.speak("en_open_type")
         await c.wait(finished, 10)
         assert c.of("task.updated")[0]["title"] == RECORDED["en_open_type"]
 
     wire(cfg, body, monkeypatch)
     assert posts == ["https://api.openai.com/v1/audio/transcriptions"]
+    assert connected == ["https://api.openai.com/v1"]
     assert offline == []
