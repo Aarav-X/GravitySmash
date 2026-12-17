@@ -12,11 +12,40 @@ public enum Theme {
         })
     }
 
+    /// Optional accent that replaces the canopy (orange) family, so an app that
+    /// drives Freefall can make the cursor wear its own colour:
+    ///
+    ///     defaults write ai.freefall.app accentColor "#00D4FF"
+    ///
+    /// Read once at launch. Absent or invalid keeps the canopy orange.
+    public static let accentKey = "accentColor"
+    static let accentOverride: UInt32? = parseAccentHex(UserDefaults.standard.string(forKey: accentKey))
+
+    /// "#RRGGBB" or "RRGGBB" (case-insensitive, surrounding spaces ignored) → 0xRRGGBB.
+    public static func parseAccentHex(_ raw: String?) -> UInt32? {
+        guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, s.allSatisfy(\.isHexDigit) else { return nil }
+        return UInt32(s, radix: 16)
+    }
+
+    /// The canopy colour, or the accent override with the same light/dark shape.
+    static func canopyTone(_ light: UInt32, _ dark: UInt32, la: CGFloat = 1, da: CGFloat = 1,
+                           blend: (NSColor, CGFloat)? = nil) -> Color {
+        guard let accent = accentOverride else { return dynamic(light, dark, la: la, da: da) }
+        return Color(nsColor: NSColor(name: nil) { app in
+            let isDark = app.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua]) != nil
+            var c = NSColor(hex: accent)
+            if let (toward, amount) = blend { c = c.blended(withFraction: amount, of: toward) ?? c }
+            return c.withAlphaComponent(isDark ? da : la)
+        })
+    }
+
     public enum Palette {
-        public static let canopy = dynamic(0xFF6233, 0xFF7246)
-        public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
-        public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
-        public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
+        public static let canopy = canopyTone(0xFF6233, 0xFF7246)
+        public static let canopyHi = canopyTone(0xFF8F61, 0xFF9C73, blend: (.white, 0.25))
+        public static let canopyDeep = canopyTone(0xE34A1C, 0xF0582B, blend: (.black, 0.15))
+        public static let canopySoft = canopyTone(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
