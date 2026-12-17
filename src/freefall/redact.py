@@ -17,6 +17,8 @@ MARK = "[redacted]"
 # Env var names that hold keys, beyond the defaults in config.DEFAULT_KEY_ENVS.
 # Config.set_key_env adds names chosen with --key-env or a config file.
 _extra_envs: set[str] = set()
+# Secret values loaded from the OS credential store (not in os.environ).
+_extra_secrets: set[str] = set()
 _SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET")
 _MIN_SECRET_LEN = 8  # shorter values are not keys and would scrub ordinary words
 
@@ -116,6 +118,12 @@ def remember_env(name: str) -> None:
         _extra_envs.add(name)
 
 
+def remember_secret(value: str) -> None:
+    """Treat `value` (e.g. loaded from the OS credential store) as a secret to scrub."""
+    if value and len(value) >= _MIN_SECRET_LEN:
+        _extra_secrets.add(value)
+
+
 def _secret_env_names() -> set[str]:
     from .config import DEFAULT_KEY_ENVS
 
@@ -125,8 +133,8 @@ def _secret_env_names() -> set[str]:
 
 
 def configured_secrets() -> list[str]:
-    """Values of every key env var that is set, longest first."""
-    values = {os.environ.get(n, "") for n in _secret_env_names()}
+    """Values of every key env var or OS keyring secret that is set, longest first."""
+    values = {os.environ.get(n, "") for n in _secret_env_names()} | _extra_secrets
     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
 
 

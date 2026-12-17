@@ -307,20 +307,36 @@ class Config:
     # How the app's planner choice and the user's config met (`_app_provider`).
     provider_note: str = field(default="", repr=False, compare=False)
 
-    # ---- secrets (never stored, read from env at call time) ----
+    # ---- secrets (never stored in config; read from env, then native OS keyring) ----
     def api_key(self, vendor: str) -> str | None:
+        from . import keyring
+
         for name in self.key_envs.get(vendor, []):
             value = os.environ.get(name)
             if value:
                 return value
+        for name in self.key_envs.get(vendor, []):
+            value = keyring.get_secret(name)
+            if value:
+                return value
+        return None
+
+    def api_key_origin(self, vendor: str) -> tuple[str, str] | None:
+        """(env var name, 'env' | 'keyring') for the first available key, or None."""
+        from . import keyring
+
+        for name in self.key_envs.get(vendor, []):
+            if os.environ.get(name):
+                return name, "env"
+        for name in self.key_envs.get(vendor, []):
+            if keyring.get_secret(name):
+                return name, "keyring"
         return None
 
     def api_key_source(self, vendor: str) -> str | None:
-        """Name of the env var that supplies the key (never the value)."""
-        for name in self.key_envs.get(vendor, []):
-            if os.environ.get(name):
-                return name
-        return None
+        """Name of the env var (or keyring account) that supplies the key (never the value)."""
+        origin = self.api_key_origin(vendor)
+        return origin[0] if origin else None
 
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)
