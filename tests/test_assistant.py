@@ -353,3 +353,81 @@ def test_do_next_only_after_ack(router, monkeypatch):
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 5))
+
+
+@pytest.mark.parametrize(
+    "words,first,action",
+    [
+        ("Yo Chat", True, "awake"),
+        ("Your Chair, open Blackboard", True, "command"),
+        ("open Gmail", False, "command"),
+        ("open Gmail", True, "ignore"),
+        ("I was talking about dinner", False, "ignore"),
+        ("that's enough", False, "sleep"),
+        ("Chat, stop", False, "stop"),
+        ("Type Chat, open Safari", False, "command"),
+    ],
+)
+def test_wake_interpretation(router, words, first, action):
+    from freefall.assistant.wake import interpret
+
+    assert interpret(router, words, first) == action
+
+
+def test_wake_buffer_and_expiry():
+    from freefall.assistant.wake import Window
+
+    detector = SimpleNamespace(reset=lambda: None, hit=lambda pcm: False)
+    w = Window(detector)
+    for i in range(100):
+        assert w.feed(bytes(1920), i * 0.04) is None
+    assert len(w.pre) == 50 and not w.until
+    detector.hit = lambda pcm: True
+    w.feed(bytes(1920), 4)
+    assert w.until == 19
+    detector.hit = lambda pcm: False
+    w.feed(bytes(1920), 19)
+    assert not w.until and len(w.pre) == 1
+
+
+def test_handsfree_wire(router, monkeypatch):
+    from freefall.assistant import wake
+    from freefall.server.session import HEADER
+    from freefall.audio.stt import LocalWhisper
+
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+    monkeypatch.setattr(wake, "current", lambda *a: router)
+    monkeypatch.setenv("FREEFALL_WHISPER_LOCAL_BASE_URL", wake.SPEECH_URL)
+    monkeypatch.setattr(wake, "Detector", lambda: SimpleNamespace(reset=lambda: None, hit=lambda pcm: any(pcm)))
+    transcribe = AsyncMock(side_effect=["Yo Chat, open Blackboard.", "open Gmail.", "That's enough."])
+    monkeypatch.setattr(LocalWhisper, "transcribe", transcribe)
+
+    async def go():
+        async with client("drive", stt="whisper-local") as (ws, s):
+            s.health = SimpleNamespace(ready=lambda key: key == "speech")
+            await send(ws, "assistant.handsfree", enabled="yes", token="test")
+            await until(ws, "assistant.state", state="waiting")
+            silence = HEADER.pack(4, 1, 1) + bytes(1920)
+            speech = HEADER.pack(4, 1, 2) + b"\x00\x08" * 960
+            for _ in range(10):
+                s.media(silence)
+            assert not s.audio and not transcribe.called
+            for target in ("blackboard", "mail.google", "sleep"):
+                for _ in range(6):
+                    s.media(speech)
+                for _ in range(15):
+                    s.media(silence)
+                if target == "sleep":
+                    await until(ws, "assistant.state", state="waiting")
+                    break
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert target in cmd["line"]
+                await ack(ws, cmd)
+                await s.job
+            assert not s.handsfree.window.until
+            await send(ws, "assistant.handsfree", enabled="no", token="test")
+            await until(ws, "assistant.state", state="off")
+            s.media(speech)
+            assert not s.audio and not s.handsfree.window and transcribe.await_count == 3
+
+    asyncio.run(asyncio.wait_for(go(), 6))

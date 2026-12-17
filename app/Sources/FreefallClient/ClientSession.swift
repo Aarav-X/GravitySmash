@@ -509,9 +509,13 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
-    public func sendAudio(_ chunk: Data, seq: UInt32) {
+    public func handsFree(_ enabled: Bool, token: String) {
+        send("assistant.handsfree", ["enabled": enabled ? "yes" : "no", "token": token])
+    }
+
+    public func sendAudio(_ chunk: Data, seq: UInt32, wake: Bool = false) {
         guard mayTalk else { return }
-        connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
+        connection.send(media: MediaFrame(kind: wake ? .wake : .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken

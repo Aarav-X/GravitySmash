@@ -20,7 +20,12 @@ SERVER = ENGINE / "llama-b8500/llama-server"
 MODEL = ROOT / "models/qwen3-4b/model.gguf"
 PID = ROOT / "runtime/router.pid"
 ARCHIVE = ROOT / "cache/llama.tar.gz"
+WAKE = ROOT / "cache/wake.tar.bz2"
 FILES = {
+    WAKE: (
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+        "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
+    ),
     ARCHIVE: (
         "https://github.com/ggml-org/llama.cpp/releases/download/b8500/llama-b8500-bin-macos-arm64.tar.gz",
         "97cbf0ecb67ef6ab27d2e6d3f53b4b3940b1223e2975610c8d52029af7ca5b8a",
@@ -36,6 +41,39 @@ def verify(path, digest):
     with path.open("rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != digest:
             raise SystemExit(f"Checksum mismatch for {path}")
+
+
+def install_wake():
+    dest = ROOT / "models/wake"
+    dest.mkdir(exist_ok=True)
+    with tarfile.open(WAKE) as archive:
+        for member in archive:
+            if member.isfile() and member.name.endswith(("/tokens.txt", ".int8.onnx")):
+                member.name = member.name.split("/")[-1]
+                archive.extract(member, dest, filter="data")
+    keyword = ROOT / "config/wake.txt"
+    if not keyword.exists():
+        keyword.write_text("▁ Y O ▁CHA T @YO_CHAT\n")
+    uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
+    subprocess.run(
+        [
+            uv,
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--target",
+            ROOT / "modules/wake",
+            "--only-binary",
+            ":all:",
+            "sherpa-onnx==2.0.4",
+            "sherpa-onnx-core==2.0.4",
+        ],
+        check=True,
+        env=dict(
+            os.environ, UV_CACHE_DIR=str(ROOT / "cache/uv"), TMPDIR=str(ROOT / "cache/tmp"), UV_PYTHON_DOWNLOADS="never"
+        ),
+    )
 
 
 def setup():
@@ -64,7 +102,9 @@ def setup():
     if not SERVER.exists():
         with tarfile.open(ARCHIVE) as archive:
             archive.extractall(ENGINE, filter="data")
+    install_wake()
     versions = {p.name: {"url": u, "sha256": h} for p, (u, h) in FILES.items()}
+    versions["sherpa-onnx"] = "2.0.4"
     versions.update(
         {p.name: {"source": "OpenWhispr local installation", "sha256": h} for p, (_, h) in WHISPER_SOURCES.items()}
     )
@@ -189,6 +229,9 @@ def main(args):
     managed = (
         "cache",
         "cache/tmp",
+        "modules",
+        "modules/wake",
+        "models/wake",
         "models",
         "models/qwen3-4b",
         "engines",
@@ -229,6 +272,7 @@ def main(args):
         case ["stop"]:
             stop()
         case ["status"] | ["models", "list"]:
+            print("Yo Chat:", "installed" if (ROOT / "models/wake/tokens.txt").exists() else "absent")
             print("qwen3-4b:", "installed" if MODEL.exists() else "absent", "router PID:", running())
         case ["validate"]:
             load(ROOT)
@@ -241,6 +285,11 @@ def main(args):
         case ["models", "remove", "qwen3-4b"]:
             stop()
             MODEL.unlink(missing_ok=True)
+        case ["models", "remove", "wake"]:
+            for path in (ROOT / "modules/wake", ROOT / "models/wake"):
+                if path.exists():
+                    shutil.rmtree(path)
+            WAKE.unlink(missing_ok=True)
         case ["uninstall"]:
             stop()
             if not ROOT.exists():
@@ -250,6 +299,8 @@ def main(args):
             if alias.is_symlink() and alias.resolve() == ROOT / "Freefall.app":
                 alias.unlink()
             for folder in (
+                ROOT / "models/wake",
+                ROOT / "modules/wake",
                 ENGINE,
                 ROOT / "engines/whisper.cpp",
                 ROOT / "models/whisper-base",

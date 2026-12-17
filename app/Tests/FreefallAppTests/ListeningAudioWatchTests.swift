@@ -345,3 +345,18 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+@MainActor @Test func handsFreeRejectsStaleRepliesAndStopsOnDisconnect() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.brainReportsVoiceLocal = true
+    state.consent = Disclosure.Consent(accepted: Set(state.shownRecipients))
+    state.wakeToken = "current"
+    state.updateHandsFree(["token": "old", "state": "waiting"])
+    #expect(mic.starts == 0)
+    state.updateHandsFree(["token": "current", "state": "waiting"])
+    state.updateHandsFree(["token": "current", "state": "active"])
+    #expect(mic.starts == 1 && state.wakeMic)
+    state.session = nil
+    #expect(mic.stops == 1 && state.wakeToken == nil && !state.wakeMic)
+}

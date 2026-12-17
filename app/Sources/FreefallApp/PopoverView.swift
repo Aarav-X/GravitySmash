@@ -246,6 +246,15 @@ struct PopoverView: View {
         }
     }
 
+    var wakeHint: String {
+        switch state.wakeState {
+        case "active": return "Mic on · Say a command within 15s or “that’s enough”"
+        case "waiting": return "Mic on · Waiting locally for “Yo Chat”"
+        case "starting": return "Preparing local wake detector…"
+        default: return "Keeps the mic on locally. Follow up for 15 seconds."
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             if state.usesSpark {
@@ -259,6 +268,10 @@ struct PopoverView: View {
                         Button("Cancel") { state.session?.chooseAssistant("Cancel", id: id) }
                     }
                 }
+                Toggle("Yo Chat · Hands-free", isOn: Binding(get: { state.wakeToken != nil }, set: { state.setHandsFree($0) }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(state.wakeToken == nil && (state.services["speech"] != "ready" || state.listening || !state.voiceStaysLocal))
+                Text(wakeHint).font(T.callout).foregroundStyle(P.ink2)
                 let info = state.services
                 Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
                 Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")

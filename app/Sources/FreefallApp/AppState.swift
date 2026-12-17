@@ -146,7 +146,7 @@ final class AppState: ObservableObject {
                 status = .off
                 // Live sends no request that would reconnect: without a new
                 // session its open mic would stream to nothing.
-                if live { connect() }
+                if live || usesSpark { connect() }
             }
         }
     }
@@ -247,7 +247,7 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn && wakeToken == nil, engine: usesSpark ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -263,6 +263,7 @@ final class AppState: ObservableObject {
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
+        guard wakeToken == nil else { return }
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
@@ -361,7 +362,19 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     @Published var assistantOffer: [String: String] = [:]
     @Published var services: [String: String] = [:]
-    var session: ClientSession?
+    @Published var wakeToken: String?
+    @Published var wakeState = "off"
+    private var wakeObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    var wakeMic: Bool { wakeState == "waiting" || wakeState == "active" }
+    var session: ClientSession? {
+        willSet {
+            if session !== newValue {
+                setHandsFree(false)
+                services = [:]
+                assistantOffer = [:]
+            }
+        }
+    }
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
@@ -530,7 +543,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || wakeMic)
     }
 
     /// The streaming indicator line, while connected.
@@ -793,6 +806,7 @@ final class AppState: ObservableObject {
     func wire(_ s: ClientSession) {
         s.events.assistant = { [weak self, weak s] event, data in
             guard let self, let s, self.session === s, self.usesSpark else { return }
+            if event == "assistant.state" { self.updateHandsFree(data) }
             if event == "assistant.offer" { self.assistantOffer = data }
             if event == "assistant.services" { self.services = data }
         }
@@ -824,6 +838,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.setHandsFree(false)
             self.status = .unreachable(why)
             self.assistantOffer = [:]
             self.services = [:]
@@ -843,7 +858,7 @@ final class AppState: ObservableObject {
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
-        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
+        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.wakeMic } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -934,14 +949,81 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        setHandsFree(false)
         session?.userStop()
+    }
+
+    // MARK: - Local hands-free
+    func setHandsFree(_ on: Bool) {
+        if !on {
+            guard let token = wakeToken else { return }
+            wakeToken = nil
+            if wakeMic {
+                endAudioCapture()
+                mic.stop()
+                if pillShowsMicState { overlay.model.set(state: .idle) }
+            }
+            wakeState = "off"
+            for (center, observer) in wakeObservers { center.removeObserver(observer) }
+            wakeObservers.removeAll()
+            session?.handsFree(false, token: token)
+            speechChanged()
+            return
+        }
+        guard wakeToken == nil, usesSpark, disclosureAccepted, voiceStaysLocal,
+              status == .connected, !listening, !live, services["speech"] == "ready",
+              let url = BrainLaunch.sessionURL(brainURL), brain.ownerConnection(for: url) != nil,
+              let session else { return }
+        let token = UUID().uuidString
+        wakeToken = token
+        testVoice?.stop()
+        speechChanged()
+        wakeState = "starting"
+        let workspace = NSWorkspace.shared.notificationCenter
+        let events: [(NotificationCenter, Notification.Name)] = [
+            (workspace, NSWorkspace.willSleepNotification),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification),
+            (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"))
+        ]
+        for (center, name) in events {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.wakeToken == token else { return }
+                self.stop()
+            }
+            wakeObservers.append((center, observer))
+        }
+        session.resumeInput()
+        session.handsFree(true, token: token)
+    }
+
+    func updateHandsFree(_ data: [String: String]) {
+        guard let token = wakeToken, token == data["token"] else { return }
+        guard let next = data["state"], ["waiting", "active"].contains(next),
+              status == .connected, disclosureAccepted, voiceStaysLocal, !live, !listening else {
+            setHandsFree(false)
+            if let error = data["error"], !error.isEmpty { overlay.model.showError(error) }
+            return
+        }
+        if !wakeMic {
+            mic.deviceID = chosenMicrophone
+            beginAudioCapture(requiresLive: false, wake: true)
+            do { try mic.start() }
+            catch {
+                endAudioCapture()
+                setHandsFree(false)
+                overlay.model.showError("Microphone unavailable")
+                return
+            }
+            if pillShowsMicState { overlay.model.set(state: .listening) }
+        }
+        wakeState = next
     }
 
     // MARK: - Microphone audio arrival
 
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
-    private func beginAudioCapture(requiresLive: Bool) {
+    private func beginAudioCapture(requiresLive: Bool, wake: Bool = false) {
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
@@ -954,7 +1036,7 @@ final class AppState: ObservableObject {
                 self.overlay.model.setMicLevel(lv)
             }
         }
-        mic.onChunk = { [weak self] c in
+        mic.onChunk = { [weak self, weak destination = session] c in
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
@@ -962,7 +1044,8 @@ final class AppState: ObservableObject {
             guard current == gen else { return }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            if wake { destination?.sendAudio(c, seq: self.audioSeq, wake: true) }
+            else { self.session?.sendAudio(c, seq: self.audioSeq) }
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1003,7 +1086,7 @@ final class AppState: ObservableObject {
     private func clearAudioWarning() {
         guard audioWarningShowing else { return }
         audioWarningShowing = false
-        if listening || live, pillShowsMicState {
+        if listening || live || wakeMic, pillShowsMicState {
             overlay.model.set(state: .listening)
         }
     }
@@ -1020,14 +1103,17 @@ final class AppState: ObservableObject {
     /// without PCM stops: Live ends, push to talk stops listening. Quiet
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
-        guard listening || live else { return }
+        guard listening || live || wakeMic else { return }
         let now = audioClock()
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
         let stalledFor = audioWatch.stalledFor(now: now)
         audioWatchLock.unlock()
         if let stalledFor, stalledFor >= Self.micStopAfter {
-            if live {
+            if wakeMic {
+                setHandsFree(false)
+                overlay.model.showError(Self.talkMicStopped)
+            } else if live {
                 endLive(notify: true)
                 overlay.model.showError(Self.liveMicStopped)
             } else {
@@ -1094,6 +1180,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        setHandsFree(false)
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }

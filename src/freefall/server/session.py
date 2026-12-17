@@ -18,7 +18,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
-from ..assistant import control
+from ..assistant import control, wake
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -293,6 +293,7 @@ class Session:
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
         self.choices = control.Choices(self)
+        self.handsfree = wake.HandsFree(self)
         self.owner = False
         self.health = self.health_task = None
         # (reason, brain time it was reported) while the client holds screen
@@ -501,6 +502,9 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        if kind == 4:
+            self.handsfree.feed(payload)
+            return
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -596,7 +600,7 @@ class Session:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None):
+    async def listen(self, pcm, early=None, *, handsfree=None):
         assistant.begin_request()
         started = time.monotonic()
         router = None
@@ -626,6 +630,8 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if handsfree is not None and not await self.handsfree.accept(router, text, handsfree):
+                return
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -655,7 +661,11 @@ class Session:
                 if not self.turn_busy():
                     await self.assistant_progress("Checking command…")
             if not self.guard_tripped():
+                previous = self.job
+                self.request_pointer = None if handsfree is not None else self.request_pointer
                 await self.start(text, user=True)  # spoken by the user
+                if handsfree is not None and self.job and self.job is not previous:
+                    self.job.add_done_callback(self.handsfree.completed)
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -694,6 +704,9 @@ class Session:
             )
 
         finally:
+            if handsfree and self.handsfree.window and self.handsfree.window.first:
+                self.handsfree.window.reset()
+                await self.handsfree.report()
             if router and self.status == "Working" and not self.turn_busy():
                 await self.label("Listening")
 
@@ -713,6 +726,12 @@ class Session:
         if not isinstance(d, dict):
             raise ValueError("invalid event data")
         match event["type"]:
+            case "assistant.handsfree":
+                if d.get("enabled") == "yes":
+                    await self.handsfree.enable(d.get("token"))
+                elif self.handsfree.token == d.get("token"):
+                    await self.handsfree.disable()
+                    await self.choices.stop()
             case "assistant.choice":
                 await self.choices.choose(d)
             case "media.frame.meta":
@@ -1657,7 +1676,11 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         try:
-            await self.choices.stop()
+            # Closing a dead socket must never interrupt cancellation.
+            with suppress(Exception):
+                await self.handsfree.disable()
+            with suppress(Exception):
+                await self.choices.stop()
             cancelled = []
             tools = []
             self.drop_audio()
