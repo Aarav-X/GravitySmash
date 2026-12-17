@@ -38,6 +38,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 Set-StrictMode -Version Latest
 
 $Here = $PSScriptRoot
@@ -69,7 +70,10 @@ if (Test-Path -LiteralPath $AppExe) {
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
 $Archive = Join-Path $Out "python-embed.zip"
-Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
+$HasCached = (Test-Path -LiteralPath $Archive) -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -eq $PythonSha256.ToUpperInvariant())
+if (-not $HasCached) {
+  Invoke-WebRequest -Uri $PythonUrl -OutFile $Archive -UseBasicParsing
+}
 $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash
 if ($Actual -ne $PythonSha256.ToUpperInvariant()) { throw "Python archive SHA-256 is $Actual, expected $PythonSha256" }
 $PyDir = Join-Path $Stage "brain\python"
