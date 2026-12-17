@@ -550,9 +550,19 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        # The gate reads the element under a pixel click from self.table
+        # (_plan), and a direct command has no task words for the offline
+        # decider to score: without the table here, a click on Send scored
+        # as an ordinary click and ran without asking.
+        self.table = table
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
+                    if self.elements:
+                        # A line before this one may have opened a dialog:
+                        # judge the point against the newest table the
+                        # client pushed, not the one the batch started with.
+                        self.table = self.elements.for_frame(frame.width, frame.height)
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra
