@@ -311,6 +311,7 @@ pub trait FrameSource {
 
 /// Capture over a portal stream.
 pub struct PortalCapture {
+    pub(crate) max_frame_width: u32,
     session: Rc<PortalSession>,
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
@@ -320,6 +321,7 @@ pub struct PortalCapture {
 impl PortalCapture {
     pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
         PortalCapture {
+            max_frame_width: pixels::MAX_FRAME_WIDTH,
             session,
             frames,
             target,
@@ -390,7 +392,7 @@ impl Capture for PortalCapture {
             (true, Some(t)) if self.session.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
             (true, _) => return Err("Private mode without a window stream".into()),
         };
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        let canvas = canvas.fit_width(self.max_frame_width);
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,

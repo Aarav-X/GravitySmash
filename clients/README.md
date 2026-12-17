@@ -42,6 +42,17 @@ headless binaries refuse it).
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
 ```
 
+For a slow local vision model, set `FREEFALL_MAX_FRAME_WIDTH` on the Linux
+client (X11 or Wayland) to send smaller JPEGs. The default is 1920 pixels.
+Values must be integers from 320 to 1920. The client downsamples by whole
+factors, so a 1920 × 1080 screen with a 1280 limit produces 960 × 540.
+Smaller images may make fine text harder to read. This leaves the display
+resolution and provider timeouts unchanged.
+
+```sh
+FREEFALL_MAX_FRAME_WIDTH=1280 freefall-linux --mode guide --text "What app is open?"
+```
+
 | Part | X11 | Wayland |
 |---|---|---|
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |

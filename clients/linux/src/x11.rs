@@ -312,6 +312,7 @@ impl X11 {
 // ------------------------------------------------------------------ capture
 
 pub struct X11Capture {
+    pub(crate) max_frame_width: u32,
     x: X11,
     probe: ProcProbe,
     /// Private mode: the only app instance frames may be built from.
@@ -343,6 +344,7 @@ impl X11Capture {
             return Err("Private mode needs the X Composite and Damage extensions, which this X server lacks".into());
         }
         Ok(X11Capture {
+            max_frame_width: pixels::MAX_FRAME_WIDTH,
             x,
             probe: ProcProbe,
             target,
@@ -572,7 +574,7 @@ impl Capture for X11Capture {
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let (canvas, owner) = self.grab_canvas(display, plan)?;
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        let canvas = canvas.fit_width(self.max_frame_width);
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,
