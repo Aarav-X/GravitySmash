@@ -53,6 +53,8 @@ class OpenAIRealtimeBackend:
     keep_images = 2
     vendor = "openai"
     function_call_event = "response.output_item.done"
+    text_delta_events = ("response.output_text.delta", "response.output_audio_transcript.delta")
+    audio_delta_events = ("response.output_audio.delta",)
 
     def __init__(
         self,
@@ -189,6 +191,7 @@ class OpenAIRealtimeBackend:
         await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
+        cancelled_responses: set[str] = set()
         while True:
             try:
                 ev = json.loads(await self._ws.recv())
@@ -197,10 +200,14 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
-            if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
-                yield LiveEvent("transcript_out", text=ev.get("delta", ""))
-            elif kind == "response.output_audio.delta":
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+            if kind in self.text_delta_events or kind in self.audio_delta_events:
+                response_id = ev.get("response_id")
+                if isinstance(response_id, str) and response_id in cancelled_responses:
+                    continue
+                if kind in self.text_delta_events:
+                    yield LiveEvent("transcript_out", text=ev.get("delta", ""))
+                else:
+                    yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
@@ -223,6 +230,9 @@ class OpenAIRealtimeBackend:
             elif kind == "response.done":
                 resp = ev.get("response") or {}
                 if resp.get("status") == "cancelled":
+                    response_id = resp.get("id")
+                    if isinstance(response_id, str) and response_id:
+                        cancelled_responses.add(response_id)
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
