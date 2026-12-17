@@ -121,6 +121,7 @@ async def calls(agent, fx, wire, scenario, phase, rng):
     fx.events.append(scenario)
     retries = 0
     if scenario == "cancel":
+        before_cancel = len(wire.replies)
         await agent._on_event(LiveEvent("tool_cancel", args={"ids": [cid]}))
     else:
         retries = rng.randint(1, 4)
@@ -140,7 +141,7 @@ async def calls(agent, fx, wire, scenario, phase, rng):
         return False
     if scenario == "cancel":
         # Only phase 3 completed the original reply before cancellation.
-        return before_replay == int(phase == 3) and not agent.metrics.errors
+        return before_cancel == before_replay == int(phase == 3) and not agent.metrics.errors
     # Only phase 3 sends retries after the original answer is cached.
     cached = retries if phase == 3 else 0
     if scenario == "redelivery":
@@ -192,8 +193,12 @@ async def trial(scenario, phase, seed):
     except TimeoutError:
         fault = "timeout"
     finally:
+        # Closing the agent must not add another effect or reply after scoring.
+        counts = len(fx.actions), len(wire.replies)
         await agent.close()
         await settle(agent)
+        if counts != (len(fx.actions), len(wire.replies)):
+            passed = False
     return dict(
         scenario=scenario,
         phase=phase,

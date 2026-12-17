@@ -25,19 +25,28 @@ def test_replaying_the_same_schedule_is_stable(scenario, phase):
         assert a["dropped_replies"] == int(scenario == "lost_reply")
 
 
-def test_replay_cannot_mask_a_missing_original_reply(monkeypatch):
-    original = events.Wire.send_tool_result
-    sent = []
+@pytest.mark.parametrize("late", [False, True], ids=["lost", "delayed-until-cancel"])
+def test_replay_cannot_mask_a_missing_or_late_original_reply(monkeypatch, late):
+    send = events.Wire.send_tool_result
+    dispatch = events.LiveAgent._on_event
+    held = []
 
-    async def drop_first(self, call_id, name, result):
-        sent.append(call_id)
-        if len(sent) > 1:
-            await original(self, call_id, name, result)
+    async def hold_first(self, call_id, name, result):
+        if not held:
+            held.append((call_id, name, result))
+            return
+        await send(self, call_id, name, result)
 
-    monkeypatch.setattr(events.Wire, "send_tool_result", drop_first)
+    async def cancel(self, event):
+        if late and event.kind == "tool_cancel":
+            await send(self.backend, *held[0])
+        await dispatch(self, event)
+
+    monkeypatch.setattr(events.Wire, "send_tool_result", hold_first)
+    monkeypatch.setattr(events.LiveAgent, "_on_event", cancel)
     result = asyncio.run(events.trial("cancel", 3, 4))
-    assert sent == result["reply_ids"] * 2
-    assert result["replies"] == 1 and not result["passed"]
+    assert result["reply_ids"] == [held[0][0]] * (2 if late else 1)
+    assert not result["passed"]
 
 
 @pytest.mark.parametrize("phase", range(4))
@@ -53,6 +62,18 @@ def test_extra_reply_on_cancel_is_detected(monkeypatch, phase):
     result = asyncio.run(events.trial("cancel", phase, 4))
     assert result["replies"] == (3 if phase == 3 else 2)
     assert not result["passed"]
+
+
+def test_late_reply_during_cleanup_is_detected(monkeypatch):
+    original = events.LiveAgent.close
+
+    async def faulty(self):
+        self.backend.replies.append(self.backend.replies[-1])
+        await original(self)
+
+    monkeypatch.setattr(events.LiveAgent, "close", faulty)
+    result = asyncio.run(events.trial("cancel", 0, 4))
+    assert result["replies"] == 2 and not result["passed"]
 
 
 def test_duplicate_mutation_is_detected(monkeypatch):

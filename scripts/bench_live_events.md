@@ -21,9 +21,11 @@ For cancellation, redelivery and a lost reply, phase 0 is before scheduling
 the tool body, 1 is after entering it, 2 is after the simulated state
 change and 3 is after the first result. A cancellation before the change
 must leave zero effects. A cancellation after it cannot undo that effect
-and a resent call must not repeat it. A cancelled call must have no replies
-before replay in phases 0–2 and exactly one in phase 3. Replaying the call
-must add one reply in every phase.
+and a resent call must not repeat it. Before cancellation, the wire must
+have received no replies in phases 0–2 and exactly one in phase 3.
+Cancellation must leave that count unchanged. Replaying the call must
+add one reply in every phase. Closing the agent must not add a reply or
+another action.
 
 The other scenarios interrupt a partial transcript with a synthetic
 user utterance, with and without a following turn-complete, and feed
