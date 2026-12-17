@@ -268,9 +268,49 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    """Linux has no macOS TCC prompts; report display session and audio readiness."""
+    rows = []
+    session = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    if session == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
+        rows.append(("Display server", "ok", "Wayland (ScreenCast / RemoteDesktop portals)"))
+    elif os.environ.get("DISPLAY"):
+        rows.append(("Display server", "ok", f"X11 ({os.environ['DISPLAY']})"))
+    else:
+        rows.append(("Display server", "missing", "set DISPLAY (X11) or WAYLAND_DISPLAY for screen capture"))
+    try:
+        import sounddevice
+    except ImportError:
+        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    except Exception:
+        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
+    else:
+        try:
+            _call_with_timeout(
+                lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"),
+                _MIC_QUERY_TIMEOUT_S,
+            )
+        except TimeoutError:
+            rows.append(
+                (
+                    "Microphone",
+                    "unverified",
+                    f"--voice: the default input did not answer the 16 kHz mono PCM16 query"
+                    f" within {_MIC_QUERY_TIMEOUT_S:g} s",
+                )
+            )
+        except Exception:
+            rows.append(("Microphone", "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16"))
+        else:
+            rows.append(("Microphone", "ok", "--voice (default input supports 16 kHz mono PCM16)"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -763,34 +803,24 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
-    print(f"freefall {__version__} doctor\n")
-    print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
+    repaired: list[str] = []
+    if getattr(args, "fix", False):
+        from .setup_wizard import repair_data_folder
+
+        repaired = repair_data_folder(cfg.data_dir)
     perms = _perm_checks()
-    for name, status, why in perms:
-        print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
     app_lines, app_fixes, has_app = ([], [], False) if sys.platform != "darwin" else app_status.check()
-    if app_lines:
-        print()
-        for line in app_lines:
-            lead = line[: len(line) - len(line.lstrip())]
-            print_report(line.lstrip(), first=lead, rest=lead + "    ")
+    displays_list = []
+    displays_err: str | None = None
+    cursor_pos: tuple[float, float] | None = None
     try:
         from .capture.displays import cursor_position, list_displays
 
-        print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
-        for d in list_displays():
-            main = " main" if d.is_main else ""
-            print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
-            )
-        cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
+        displays_list = list(list_displays())
+        cursor_pos = cursor_position()
     except Exception as exc:
-        print(f"\nDisplays: error {exc}")
-    print()
-    print_report("Provider keys (env var names only, values never printed):")
-    for vendor in (
+        displays_err = str(exc)
+    key_vendors_list = (
         "openai",
         "anthropic",
         "gemini",
@@ -800,17 +830,116 @@ def cmd_doctor(args) -> int:
         "openai-compatible",
         "typesafe",
         "deepgram",
-    ):
-        src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
-        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
-    print("\nLocal OpenAI-compatible servers:")
+    )
+    key_origins = {vendor: cfg.api_key_origin(vendor) for vendor in key_vendors_list}
     local = asyncio.run(_local_servers(cfg))
-    for vendor, status in local:
-        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
     from .datadir import report as data_folder_report
 
-    for line in data_folder_report(cfg.data_dir):
+    data_lines = data_folder_report(cfg.data_dir)
+    selection = app_selection() if sys.platform == "darwin" else (None, None)
+    brain_up = _port_open("127.0.0.1", 8765)
+    ping_results: list[tuple[str, bool, str]] = []
+    failed_pings: list[str] = []
+    if args.ping:
+        specs = args.ping_spec or _ping_specs(cfg)
+        for spec in specs:
+            ok, message = asyncio.run(_ping(spec, cfg))
+            ping_results.append((spec, ok, message))
+            if not ok:
+                failed_pings.append(spec)
+    point_line, point_fix = pointer_check(cfg)
+    voice_line, voice_fix = voice_check(cfg)
+    plan_line, plan_fix = chatgpt_plan_check(cfg)
+    agent_lines = agent_accounts_check()
+    keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
+    up = _local_up(local)
+    if "signed in with ChatGPT" in plan_line:
+        up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
+    if failed_pings:
+        fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
+    if point_fix:
+        fixes.append(point_fix)
+    if voice_fix:
+        fixes.append(voice_fix)
+    if plan_fix:
+        fixes.append(plan_fix)
+    notes = doctor_notes(cfg)
+
+    if getattr(args, "json", False):
+        payload = {
+            "version": __version__,
+            "platform": sys.platform,
+            "ready": not fixes,
+            "repaired": repaired,
+            "permissions": [{"name": n, "status": s, "detail": w} for n, s, w in perms],
+            "displays": [
+                {
+                    "id": d.display_id,
+                    "main": bool(d.is_main),
+                    "x": d.x,
+                    "y": d.y,
+                    "width": d.width_pt,
+                    "height": d.height_pt,
+                    "scale": d.scale,
+                }
+                for d in displays_list
+            ],
+            "displays_error": displays_err,
+            "keys": {v: ({"source": orig[0], "origin": orig[1]} if orig else None) for v, orig in key_origins.items()},
+            "local_servers": dict(local),
+            "configured": {"provider": cfg.provider, "decider": cfg.decider, "stt": cfg.stt},
+            "brain_running": brain_up,
+            "pointer": point_line,
+            "voice": voice_line,
+            "chatgpt_plan": plan_line,
+            "agent_clis": agent_lines,
+            "notes": notes,
+            "fixes": fixes,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"freefall {__version__} doctor\n")
+    if repaired:
+        print("Applied local fixes:")
+        for item in repaired:
+            print_report(item, first="  - ")
+        print()
+    print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
+    for name, status, why in perms:
+        print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
+    if app_lines:
+        print()
+        for line in app_lines:
+            lead = line[: len(line) - len(line.lstrip())]
+            print_report(line.lstrip(), first=lead, rest=lead + "    ")
+    if displays_err is not None:
+        print(f"\nDisplays: error {displays_err}")
+    else:
+        print("\nDisplays:")
+        unit = "px" if sys.platform == "win32" else "pt"
+        for d in displays_list:
+            main = " main" if d.is_main else ""
+            print(
+                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
+            )
+        if cursor_pos is not None:
+            print(f"  cursor at ({cursor_pos[0]:.0f},{cursor_pos[1]:.0f})")
+    print()
+    print_report("Provider keys (env var names only, values never printed):")
+    for vendor in key_vendors_list:
+        orig = key_origins[vendor]
+        if orig:
+            src, where = orig
+            status = f"found in ${src}" if where == "env" else f"found in OS keyring ({src})"
+        else:
+            status = "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+    print("\nLocal OpenAI-compatible servers:")
+    for vendor, status in local:
+        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+    for line in data_lines:
         if line.startswith("\n"):
             print()
         if line.startswith("  "):
@@ -820,51 +949,29 @@ def cmd_doctor(args) -> int:
             print_report(line.strip(), rest="  ")
     print()
     print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):
         print_report(line, rest="  ")
-    brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
-        how = "start with freefall serve"
-    else:
+    if sys.platform == "darwin":
         how = "Freefall.app starts one by itself; by hand: freefall serve"
+    else:
+        how = "start with freefall serve"
     print_report("Brain on 127.0.0.1:8765: " + ("running" if brain_up else f"not running ({how})"), rest="  ")
-    failed_pings = []
-    if args.ping:
+    if ping_results:
         print("\nPing (tiny text requests, provider charges may apply):")
-        specs = args.ping_spec or _ping_specs(cfg)
-        for spec in specs:
-            ok, message = asyncio.run(_ping(spec, cfg))
+        for spec, _ok, message in ping_results:
             print(f"  {spec:<40} {message}")
-            if not ok:
-                failed_pings.append(spec)
-    point_line, point_fix = pointer_check(cfg)
     print_report(f"Pointer lane: {point_line}", rest="  ")
-    voice_line, voice_fix = voice_check(cfg)
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
-    plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this Mac (their own status command only):")
-    for line in agent_accounts_check():
+    machine = "Mac" if sys.platform == "darwin" else "computer"
+    print_report(f"Agent CLIs signed in on this {machine} (their own status command only):")
+    for line in agent_lines:
         print_report(line, first="  ", rest="    ")
-    keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
-    up = _local_up(local)
-    if "signed in with ChatGPT" in plan_line:
-        up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
-    fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
         for fix in terminal_permission_fixes(perms, _host_app()):
             print(f"\nNote (only for freefall run in this terminal, Freefall.app does not need it): {fix}")
-    if failed_pings:
-        fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
-    if point_fix:
-        fixes.append(point_fix)
-    if voice_fix:
-        fixes.append(voice_fix)
-    if plan_fix:
-        fixes.append(plan_fix)
-    for note in doctor_notes(cfg):
+    for note in notes:
         print()
         print_report(f"Note: {note}", rest="  ")
     if not fixes:
@@ -873,6 +980,8 @@ def cmd_doctor(args) -> int:
         print(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):
             print_report(fix, first=f"  {i}. ")
+        if getattr(args, "fix", False) and not keys and not up:
+            print("\nTip: run `freefall init` for guided model and credential setup.")
     return 0
 
 
@@ -1353,7 +1462,7 @@ def cmd_replay(args) -> int:
 
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
-    if args.target == "live" and sys.platform == "win32":
+    if args.target == "live" and sys.platform != "darwin":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
     if args.target == "live":
@@ -1447,7 +1556,7 @@ class _ExactArgs(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     p = _ExactArgs(
         prog="freefall",
-        description="Voice-and-screen computer-use agent for macOS and Windows",
+        description="Voice-and-screen computer-use agent for macOS, Windows and Linux",
     )
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1502,7 +1611,43 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    d.add_argument("--json", action="store_true", help="machine-readable JSON readiness report")
+    d.add_argument(
+        "--fix", action="store_true", help="apply safe local repairs (create data folder, drop corrupt caches)"
+    )
     d.set_defaults(func=cmd_doctor)
+
+    init_p = sub.add_parser("init", help="guided first-run setup: pick a model, save credentials, write config")
+    init_p.add_argument("--config", help="TOML config path (default: ~/.config/freefall/config.toml)")
+    init_p.add_argument("--provider", help="planner model spec, e.g. openrouter:anthropic/claude-haiku-5.5")
+    init_p.add_argument("--decider", help="safety decision backend (default: auto)")
+    init_p.add_argument("--stt", help="speech-to-text spec")
+    init_p.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    init_p.add_argument("--ping", action="store_true", help="verify model access with a tiny ping request")
+    init_p.add_argument(
+        "--yes", "--non-interactive", dest="yes", action="store_true", help="accept defaults without prompting"
+    )
+    init_p.set_defaults(func=cmd_init)
+
+    key_p = sub.add_parser("key", help="store, inspect or remove API keys in the native OS credential store")
+    key_p.add_argument("--config", help="TOML config path")
+    key_p.add_argument("key_action", choices=["status", "set", "delete"])
+    key_p.add_argument("vendor", nargs="?", help="provider name (openai, openrouter, anthropic, gemini, deepseek, ...)")
+    key_p.set_defaults(func=cmd_key)
+
+    chat_p = sub.add_parser("chat", help="interactive terminal session with slash commands (dry-run by default)")
+    common(chat_p)
+    chat_p.add_argument("--provider", help="vendor:model")
+    chat_p.add_argument("--decider", help="decision backend")
+    chat_p.add_argument("--stt", help="speech-to-text spec")
+    chat_p.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    chat_p.add_argument("--live", action="store_true", help="start in live mode (still confirms)")
+    chat_p.add_argument("--max-turns", type=int)
+    chat_p.add_argument("--fps", type=float)
+    chat_p.add_argument("--runs-dir")
+    chat_p.add_argument("--no-tap", action="store_true")
+    chat_p.add_argument("--quiet", action="store_true")
+    chat_p.set_defaults(func=cmd_chat)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")
@@ -1566,7 +1711,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
-    speech.add_argument("action", choices=["install", "status", "remove"])
+    speech.add_argument("action", choices=["install", "status", "list", "remove"])
     speech.add_argument(
         "model",
         nargs="?",
@@ -1574,8 +1719,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
-    mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
+    mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP, or configure MCP clients")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    msub = mcp.add_subparsers(dest="mcp_cmd")
+    ms = msub.add_parser("setup", help="print or write MCP client config (claude, codex, cursor, http)")
+    ms.add_argument("client", choices=["claude", "codex", "cursor", "http"])
+    ms.add_argument(
+        "--write", action="store_true", help="safely write/merge into the target config file (cursor, codex)"
+    )
+    ms.add_argument("--dry-run", action="store_true", help="preview changes without writing")
+    ms.add_argument("--path", help="custom target config path (cursor, codex)")
+    ms.add_argument("--bind", default="127.0.0.1:8766", help="host:port for `mcp setup http`")
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
@@ -1888,7 +2042,7 @@ def cmd_speech_model(args):
         print("missing", flush=True)
         return 0
     runtime = local_speech.runtime_available()
-    if args.action == "status":
+    if args.action in ("status", "list"):
         if not local_speech.python_supported():
             print("unavailable", flush=True)
             print(local_speech.UNSUPPORTED, file=sys.stderr)
@@ -1923,7 +2077,29 @@ def cmd_speech_model(args):
     return 0
 
 
+def cmd_init(args) -> int:
+    from .setup_wizard import run_init
+
+    return run_init(args)
+
+
+def cmd_key(args) -> int:
+    from .setup_wizard import run_key
+
+    return run_key(args)
+
+
+def cmd_chat(args) -> int:
+    from .chat import run_chat
+
+    return run_chat(args)
+
+
 def cmd_mcp(args):
+    if getattr(args, "mcp_cmd", None) == "setup":
+        from .setup_wizard import run_mcp_setup
+
+        return run_mcp_setup(args)
     from .mcp import run
 
     run(args.http)

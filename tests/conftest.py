@@ -80,6 +80,12 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _no_real_keyring(monkeypatch: pytest.MonkeyPatch):
+    """Tests never read or write the developer's real OS credential store."""
+    monkeypatch.setenv("FREEFALL_DISABLE_KEYRING", "1")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Push to talk falls back to a speech model downloaded on this computer:
     tests never see the real models folder, or a developer's downloaded model

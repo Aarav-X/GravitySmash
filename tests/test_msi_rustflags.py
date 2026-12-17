@@ -38,10 +38,11 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
+    function fake-python { $global:LASTEXITCODE = 0 }
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -HostPython fake-python -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
         if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {

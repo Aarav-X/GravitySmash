@@ -96,9 +96,9 @@ def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):
     assert not win.needs_risk_check(parse_line("press ctrl+l"))
     assert win.needs_risk_check(parse_line("press cmd+l")), "Win+L is not a navigation shortcut"
 
-    # This brain's own OS reads as macOS; the Linux client's gate follows Linux.
+    # A Linux brain reads its own OS as linux and follows Linux rules.
     as_brain_host(monkeypatch, "linux")
-    assert platforms.local_platform() == "macos"
+    assert platforms.local_platform() == "linux"
     linux = SafetyGate(platform="linux")
     assert linux.platform == "linux"
     assert linux.rule_check(parse_line("press shift+del")).action == "confirm"

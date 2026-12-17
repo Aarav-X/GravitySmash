@@ -34,15 +34,20 @@ THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
 
+_RECREATE_HINT = (
+    "delete .venv and run: make app" if sys.platform == "darwin" else "then run: pip install -e '.[local-stt]'"
+)
+
 UNSUPPORTED = (
     "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
-    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
+    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13 and recreate your environment "
+    f"({_RECREATE_HINT})."
 )
 
 
 NO_RUNTIME = (
     "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+    "for a source install with Python 3.12 or 3.13, run `make app` (macOS) or `pip install -e '.[local-stt]'` (Windows/Linux)."
 )
 
 

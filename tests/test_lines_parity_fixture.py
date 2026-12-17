@@ -218,9 +218,18 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
-def test_event_plans_and_mappings_are_the_same():
+def test_event_plans_and_mappings_are_the_same(monkeypatch):
+    import types
+
+    import brain_host
     from freefall.act import events
     from freefall.act.mapping import Mapping
+
+    # The fixture's keycodes and OSEvent.describe() strings are macOS ones
+    # (e.g. cmd=0x37); pin the brain host and events.sys so this parity check
+    # is host-independent on Windows runners.
+    brain_host.as_brain_host(monkeypatch, "macos")
+    monkeypatch.setattr(events, "sys", types.SimpleNamespace(platform="darwin"))
 
     act = fixture()["act"]
     assert len(act["plans"]) >= 40

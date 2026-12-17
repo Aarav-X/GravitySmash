@@ -134,16 +134,25 @@ def test_resolver_retries_when_a_changed_frame_arrives(monkeypatch):
         ring = FrameRing()
         ring.push(Frame(screen(1), 64, 40, 0.0))
         answers = [[], [], [target]]
-        query = AsyncMock(side_effect=lambda: answers.pop(0))
+        called = asyncio.Event()
+
+        def next_answer():
+            called.set()
+            return answers.pop(0)
+
+        query = AsyncMock(side_effect=next_answer)
         resolver = Resolver(query, None, ring.newest, ring=ring)
         lookup = asyncio.create_task(resolver.find("Open button", wait_s=30))
-        await real_sleep(0.01)
+        await asyncio.wait_for(called.wait(), 1)
+        called.clear()
+        await real_sleep(0.02)
         assert query.await_count == 1 and not lookup.done()
         ring.push(Frame(screen(1), 64, 40, 0.1, changed=False))  # a heartbeat: no retry
-        await real_sleep(0.01)
+        await real_sleep(0.05)
         assert query.await_count == 1
         ring.push(Frame(screen(2), 64, 40, 0.2))  # the screen changed: look again now
-        await real_sleep(0.01)
+        await asyncio.wait_for(called.wait(), 1)
+        called.clear()
         assert query.await_count == 2
         ring.push(Frame(screen(3), 64, 40, 0.3))
         found = await asyncio.wait_for(lookup, 1)
