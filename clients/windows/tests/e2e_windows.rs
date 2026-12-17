@@ -324,6 +324,29 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+/// Opening and closing capture across multiple threads must not fault: each
+/// thread activates WinRT statics fresh (bypassing windows-rs's `FactoryCache`)
+/// and `GraphicsCapture.dll` stays pinned so its worker thread never jumps into
+/// an unloaded module (PR #1512 regression on Windows 11 26200+).
+#[test]
+fn capture_opens_on_a_second_thread() {
+    if !enabled() {
+        return;
+    }
+    let open_and_grab = || {
+        std::thread::spawn(|| {
+            win::init().unwrap();
+            let mut b = win::backends(None, false).unwrap();
+            let bounds = b.capture.display_bounds(1).unwrap();
+            let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &[]).unwrap();
+            let f = b.capture.grab(1, &plan).unwrap();
+            assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8]);
+        })
+    };
+    open_and_grab().join().unwrap();
+    open_and_grab().join().unwrap();
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
