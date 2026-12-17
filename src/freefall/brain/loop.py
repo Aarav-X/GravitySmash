@@ -462,6 +462,8 @@ class Brain:
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
+        self._inspect_source: Frame | None = None
+        self._retry_zoom: tuple[Frame, list[Frame]] | None = None
         self.interrupted = asyncio.Event()
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
@@ -1603,6 +1605,7 @@ class Brain:
                 crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
+            self._inspect_source = frame
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )
@@ -1675,6 +1678,10 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        # Regenerate zoom labels only if the retry still sees the same frame.
+        retry, self._retry_zoom = self._retry_zoom, None
+        if retry is not None and frame is retry[0]:
+            self.extra_images = retry[1]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -2258,6 +2265,7 @@ class Brain:
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
+        self._retry_zoom = None
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
@@ -2304,6 +2312,9 @@ class Brain:
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
+            # _turn consumes inspect crops before the provider can fail.
+            source, self._inspect_source = self._inspect_source, None
+            zooms = self.extra_images
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2333,6 +2344,8 @@ class Brain:
                     # this turn ran, so planning it once more is safe. Once
                     # per turn; a second failure ends the run below.
                     reread = True
+                    if source is not None and zooms:
+                        self._retry_zoom = (source, zooms)
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
                     self.feedback.append(
