@@ -97,14 +97,15 @@ public enum KeychainStore {
         return SecItemDelete(q as CFDictionary) == errSecSuccess
     }
 
-    /// Account names stored under a service, without reading any secret data.
+    /// Account names stored under a service (this app's by default), without
+    /// reading any secret data.
     public static func accounts(service: String? = nil) -> [String] {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service ?? Self.service,
                                 kSecReturnAttributes as String: true, kSecMatchLimit as String: kSecMatchLimitAll]
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return [] }
-        let rows = out as? [[String: Any]] ?? []
-        return rows.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let items = out as? [[String: Any]] else { return [] }
+        return items.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
     }
 
     /// The keys for `accounts` that are saved, as env var name -> value.
