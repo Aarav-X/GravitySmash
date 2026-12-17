@@ -184,6 +184,7 @@ struct SettingsView: View {
                 }
             }
             ChatGPTPlanRow(state: state)
+            LocalProxyRow(state: state)
         }
     }
 
@@ -547,5 +548,35 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+private struct LocalProxyRow: View {
+    @ObservedObject var state: AppState
+    @ViewState private var draft = ""
+
+    private var saved: String { state.localProxyPort.map { String($0) } ?? "" }
+    private var port: UInt16? { UInt16(draft) }
+    private var valid: Bool { draft.isEmpty || (port ?? 0) > 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent("Local HTTP proxy") {
+                Text("127.0.0.1:")
+                TextField("Port", text: $draft)
+                    .textFieldStyle(.roundedBorder).frame(width: 75)
+                    .accessibilityLabel("Local HTTP proxy port")
+                Button("Apply") {
+                    state.setLocalProxyPort(port)
+                    draft = saved
+                }.disabled(!valid || draft == saved)
+            }
+            Text(valid
+                ? "Use a trusted local proxy for model requests, including Codex CLI. Clear the port to restore defaults. Applying restarts the brain Freefall manages."
+                : "Enter a port from 1 to 65535, or leave it blank.")
+                .font(T.callout).foregroundStyle(P.ink2)
+        }
+        .onAppear { draft = saved }
+        .onChange(of: saved) { _, value in draft = value }
     }
 }

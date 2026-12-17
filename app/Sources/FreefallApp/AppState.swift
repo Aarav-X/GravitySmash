@@ -347,6 +347,15 @@ final class AppState: ObservableObject {
     let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
+    @Published private(set) var localProxyPort: UInt16?
+
+    func setLocalProxyPort(_ port: UInt16?) {
+        guard port != localProxyPort, port != 0 else { return }
+        localProxyPort = port
+        defaults.set(port.map { Int($0) }, forKey: "localProxyPort")
+        applyBrainSettings()
+    }
+
     /// Keychain read for the brain we start; `--self-test` reads nothing.
     var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
     /// Is a key saved for this account (existence only); `--shot` answers without the Keychain.
@@ -405,6 +414,9 @@ final class AppState: ObservableObject {
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
+        if let port = UInt16(exactly: d.integer(forKey: "localProxyPort")), port > 0 {
+            localProxyPort = port
+        }
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
@@ -668,6 +680,8 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
+        self.brain.baseEnvironment = BrainLaunch.withLocalProxy(
+            ProcessInfo.processInfo.environment, port: self.localProxyPort)
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
                           keys: { read(accounts) }, done: done)
     }
