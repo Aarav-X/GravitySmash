@@ -273,4 +273,25 @@ import Testing
         #expect(priv?["capture"] as? String == "app")
         #expect(priv?["confirmations"] as? Bool == false)
     }
+
+    @Test func customProviderAndBaseURLOverrideDiscloseTheRealHost() {
+        // Custom (openai-compatible) on loopback stays on this Mac; remote host is named.
+        #expect(Disclosure.recipients(provider: "Custom", model: "qwen", liveProvider: nil, openAIKey: false,
+                                      customBaseURL: "http://127.0.0.1:8000/v1").isEmpty)
+        let remoteCustom = Disclosure.recipients(provider: "Custom", model: "my-vlm", liveProvider: nil, openAIKey: false,
+                                                 customBaseURL: "https://gw.example.com/v1")
+        #expect(remoteCustom == ["the server at gw.example.com"])
+        // Overriding a built-in provider's base URL to another remote host discloses that host and asks consent.
+        let override = Disclosure.recipients(provider: "DeepSeek", model: "DeepSeek-V4.1-Flash", liveProvider: nil,
+                                             openAIKey: false, customBaseURL: "https://dgx.example.io/v1")
+        #expect(override == ["the server at dgx.example.io"])
+        var consent = Disclosure.Consent()
+        consent.accept(["DeepSeek"])
+        #expect(!consent.covers(override) && consent.unaccepted(override) == ["the server at dgx.example.io"])
+        // Setting the vendor's own default URL still names the company.
+        #expect(Disclosure.recipients(provider: "DeepSeek", model: "deepseek-flash", liveProvider: nil,
+                                      openAIKey: false, customBaseURL: "https://api.deepseek.com") == ["DeepSeek"])
+        #expect(Disclosure.notesRecipient(provider: "Custom", model: "m", localBaseURL: nil,
+                                          customBaseURL: "https://gw.example.com/v1") == "the server at gw.example.com")
+    }
 }

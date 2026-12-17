@@ -196,6 +196,32 @@ import Testing
         b.stop()
     }
 
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedExtraEnvRestartsOurBrain() throws {
+        let b = repoBrain("extra-env")
+        let port = freePort()
+        let url = "ws://127.0.0.1:\(port)/v1/session"
+        func go(_ extra: [String: String]) -> BrainProcess.Outcome {
+            let lock = NSLock()
+            var out: BrainProcess.Outcome?
+            b.ensure(brainURL: url, providerSpec: "fake:demo", extraEnv: extra, keys: { [:] }) { o in
+                lock.withLock { out = o }
+            }
+            let deadline = Date().addingTimeInterval(30)
+            while lock.withLock({ out }) == nil, Date() < deadline {
+                if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
+            }
+            return lock.withLock { out } ?? .failed("timeout")
+        }
+        #expect(go(["FREEFALL_DEEPSEEK_BASE_URL": "https://one.example/v1"]) == .started)
+        let first = try #require(b.process?.processIdentifier)
+        #expect(go(["FREEFALL_DEEPSEEK_BASE_URL": "https://one.example/v1"]) == .started)
+        #expect(b.process?.processIdentifier == first, "same base URL keeps the same brain")
+        #expect(go(["FREEFALL_DEEPSEEK_BASE_URL": "https://two.example/v1"]) == .started)
+        #expect(b.process?.processIdentifier != first, "a new base URL restarts the brain")
+        #expect(b.extraEnv == ["FREEFALL_DEEPSEEK_BASE_URL": "https://two.example/v1"])
+        b.stop()
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func voiceSettingsReachTheBrainAndRestartIt() throws {
         let b = repoBrain("voice")
         let port = freePort()

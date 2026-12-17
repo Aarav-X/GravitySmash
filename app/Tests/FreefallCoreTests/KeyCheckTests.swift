@@ -11,12 +11,15 @@ import Testing
         for p in BrainLaunch.providers where p.keyAccount != nil {
             let r = try #require(KeyCheck.request(provider: p.name, key: " sk-test \n"), "\(p.name) has no check")
             #expect(r.httpMethod == "GET")
-            #expect(r.url?.scheme == "https")
+            let scheme = r.url?.scheme ?? ""
+            let loopbackHTTP = scheme == "http" && Disclosure.isLoopback(host: r.url?.host ?? "")
+            #expect(scheme == "https" || loopbackHTTP, "\(p.name): disallowed scheme \(scheme)")
             #expect(r.httpBody == nil)  // no prompt, no screenshot
             #expect(!(r.url?.absoluteString.contains("sk-test") ?? true), "\(p.name): key in the URL")
             let headers = r.allHTTPHeaderFields ?? [:]
             #expect(headers.values.contains { $0.hasSuffix("sk-test") }, "\(p.name): key not sent")
         }
+        #expect(KeyCheck.vendor(provider: "Custom") == "openai-compatible")
         #expect(KeyCheck.request(provider: "Local", key: "x") == nil)
         #expect(KeyCheck.request(provider: "OpenAI", key: "   ") == nil)
     }

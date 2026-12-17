@@ -153,6 +153,9 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    /// Optional per-vendor API base URL overrides configured in Settings > Models
+    /// (keyed by brain vendor, e.g. "openai-compatible", "deepseek", "openai").
+    @Published var customBaseURLs: [String: String] { didSet { defaults.set(customBaseURLs, forKey: "baseURLs") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -406,6 +409,7 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
+        customBaseURLs = (d.dictionary(forKey: "baseURLs") as? [String: String]) ?? [:]
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -490,18 +494,53 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal)
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+                                     openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                                     customBaseURL: brainBaseURL(vendor: vendor), voiceLocal: voiceStaysLocal)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
     var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
 
-    /// A vendor's custom base URL as the brain will read it (environment, then
-    /// its config file); nil for the company's own API. The onboarding key
-    /// check sends the key there, as the brain will.
+    /// The raw base URL override stored in app Settings for `vendor` (empty = default).
+    func baseURLOverride(for vendor: String) -> String {
+        customBaseURLs[vendor] ?? ""
+    }
+
+    /// Update the stored base URL override for `vendor`.
+    func setBaseURLOverride(_ value: String, for vendor: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            customBaseURLs.removeValue(forKey: vendor)
+        } else {
+            customBaseURLs[vendor] = trimmed
+        }
+    }
+
+    /// Validation error for the active provider's custom base URL, if any.
+    var activeBaseURLError: String? {
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        return BrainLaunch.validatedBaseURL(baseURLOverride(for: vendor), allowCleartext: cleartext).error
+    }
+
+    /// Extra environment variables (custom base URL) handed to the brain we start.
+    var brainExtraEnv: [String: String] {
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        return BrainLaunch.baseURLEnvironment(vendor: vendor, baseURL: customBaseURLs[vendor], allowCleartext: cleartext)
+    }
+
+    /// A vendor's custom base URL as the brain will read it (app Settings override,
+    /// then environment, then its config file); nil for the company's own API.
+    /// The onboarding key check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
+        let cleartext = ProcessInfo.processInfo.environment["FREEFALL_ALLOW_CLEARTEXT_BASE_URL"] == "1"
+        if let stored = customBaseURLs[vendor],
+           let clean = BrainLaunch.validatedBaseURL(stored, allowCleartext: cleartext).url {
+            return clean
+        }
         let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
         return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
                                   configText: try? String(contentsOf: config, encoding: .utf8))
@@ -509,7 +548,9 @@ final class AppState: ObservableObject {
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        return Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL,
+                                         customBaseURL: brainBaseURL(vendor: vendor))
     }
 
     var disclosureText: String {
@@ -669,7 +710,7 @@ final class AppState: ObservableObject {
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          extraEnv: self.brainExtraEnv, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a

@@ -11,9 +11,15 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "OPENAI_COMPATIBLE_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
+        #expect(BrainLaunch.spec(provider: "Custom", model: "my-vlm") == "openai-compatible:my-vlm")
+        #expect(BrainLaunch.spec(provider: "Custom", model: "") == "openai-compatible:gpt-4o")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
+        #expect(!BrainLaunch.provider(named: "Demo").supportsBaseURL)
+        #expect(!BrainLaunch.provider(named: ChatGPTPlan.providerName).supportsBaseURL)
+        #expect(BrainLaunch.provider(named: "Custom").supportsBaseURL)
+        #expect(BrainLaunch.provider(named: "DeepSeek").supportsBaseURL)
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
@@ -200,6 +206,37 @@ import Testing
         #expect(Array(uv.arguments.prefix(5)) == ["run", "--quiet", "--project", "/src/freefall", "python"])
         #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(nil, files: ["/opt/homebrew/bin/uv"]) }
         #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(.init(python: "/gone/python"), files: []) }
+    }
+
+    @Test func customBaseURLValidationAndEnvironment() {
+        #expect(BrainLaunch.baseURLEnvName(vendor: "openai-compatible") == "FREEFALL_OPENAI_COMPATIBLE_BASE_URL")
+        #expect(BrainLaunch.baseURLEnvName(vendor: "deepseek") == "FREEFALL_DEEPSEEK_BASE_URL")
+        let empty = BrainLaunch.validatedBaseURL("   ")
+        #expect(empty.url == nil && empty.error == nil)
+        let ok = BrainLaunch.validatedBaseURL(" https://gateway.example.com/v1/ ")
+        #expect(ok.url == "https://gateway.example.com/v1" && ok.error == nil)
+        let loopback = BrainLaunch.validatedBaseURL("http://127.0.0.1:8000/v1/")
+        #expect(loopback.url == "http://127.0.0.1:8000/v1" && loopback.error == nil)
+        let cleartext = BrainLaunch.validatedBaseURL("http://gateway.example.com/v1")
+        #expect(cleartext.url == nil && cleartext.error?.contains("https://") == true)
+        #expect(BrainLaunch.validatedBaseURL("http://gateway.example.com/v1", allowCleartext: true).url
+            == "http://gateway.example.com/v1")
+        let at = "@"
+        let creds = BrainLaunch.validatedBaseURL("https://user:pass" + at + "gateway.example.com/v1")
+        #expect(creds.url == nil && creds.error?.contains("credentials") == true)
+        #expect(BrainLaunch.baseURLEnvironment(vendor: "deepseek", baseURL: "https://gw.example/v1/")
+            == ["FREEFALL_DEEPSEEK_BASE_URL": "https://gw.example/v1"])
+        #expect(BrainLaunch.baseURLEnvironment(vendor: "deepseek", baseURL: "http://gw.example/v1").isEmpty)
+        let env = BrainLaunch.childEnvironment(
+            base: ["PATH": "/usr/bin"],
+            keys: ["OPENAI_COMPATIBLE_API_KEY": Self.fake],
+            extraEnv: ["FREEFALL_OPENAI_COMPATIBLE_BASE_URL": "https://gw.example/v1",
+                       BrainLaunch.ownerTokenEnv: "forged"],
+            ownerToken: "real-token"
+        )
+        #expect(env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] == "https://gw.example/v1")
+        #expect(env["FREEFALL_APP_KEYS"] == "OPENAI_COMPATIBLE_API_KEY")
+        #expect(env[BrainLaunch.ownerTokenEnv] == "real-token")
     }
 
     @Test func explainsCommonFailuresInPlainWords() {

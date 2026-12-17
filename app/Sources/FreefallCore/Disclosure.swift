@@ -55,21 +55,53 @@ public enum Disclosure {
     /// (push-to-talk speech-to-text and the safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
+    /// `customBaseURL`: a custom endpoint configured for the selected provider
+    /// (either `Custom` / `openai-compatible` or a base URL override for a
+    /// built-in provider). A non-loopback custom host is named explicitly so
+    /// disclosure and consent always reflect where frames actually go.
     /// `voiceLocal`: the connected brain reported that speech-to-text runs on
     /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
     /// goes to the Live model's company and it is not named. OpenAI stays
     /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
+                                  localBaseURL: String? = nil, customBaseURL: String? = nil,
+                                  voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
-            add(company(vendor: String(vendor)))
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        if vendor == "ollama" {
+            add(localServer(baseURL: localBaseURL ?? customBaseURL))
+        } else if vendor == "openai-compatible" {
+            add(customServer(baseURL: customBaseURL))
+        } else if let custom = customHostOverride(vendor: vendor, baseURL: customBaseURL) {
+            add(custom)
+        } else {
+            add(plannerName(provider: provider, model: model))
+        }
+        if !voiceLocal, let live = liveProvider, let liveVendor = live.split(separator: ":").first {
+            add(company(vendor: String(liveVendor)))
         }
         if openAIKey { add("OpenAI") }
         return out
+    }
+
+    /// The custom OpenAI-compatible server when it is not on this Mac
+    /// ("the server at gateway.example.com"); nil for loopback / empty.
+    public static func customServer(baseURL: String?) -> String? {
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the server at \(raw)" }
+        return isLoopback(host: host) ? nil : "the server at \(host)"
+    }
+
+    /// When a built-in cloud provider points at a custom base URL whose host
+    /// differs from the vendor's default API host, name that host instead.
+    /// Returns nil when unset or matching the vendor's default host.
+    public static func customHostOverride(vendor: String, baseURL: String?) -> String? {
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard let host = URL(string: raw)?.host?.lowercased(), !host.isEmpty else { return "the server at \(raw)" }
+        let defaultHost = BrainLaunch.defaultBaseURL(vendor: vendor).flatMap { URL(string: $0)?.host?.lowercased() }
+        if host == defaultHost { return nil }
+        return isLoopback(host: host) ? nil : "the server at \(host)"
     }
 
     /// True for localhost and loopback addresses (127.0.0.0/8, ::1), the same
@@ -146,10 +178,14 @@ public enum Disclosure {
     static let voiceStays = "; your voice stays on this Mac"
 
     /// Who receives per-app notes: the planner only (they go into its prompt),
-    /// named as in `recipients`; for the Local model, its server when that is
-    /// not on this Mac. nil: they stay on this Mac.
-    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+    /// named as in `recipients`; for the Local or Custom model, its server
+    /// when that is not on this Mac. nil: they stay on this Mac.
+    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?,
+                                      customBaseURL: String? = nil) -> String? {
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        if vendor == "ollama" { return localServer(baseURL: localBaseURL ?? customBaseURL) }
+        if vendor == "openai-compatible" { return customServer(baseURL: customBaseURL) }
+        if let custom = customHostOverride(vendor: vendor, baseURL: customBaseURL) { return custom }
         return plannerName(provider: provider, model: model)
     }
 
@@ -171,10 +207,11 @@ public enum Disclosure {
     /// the Demo model with Live off and no OpenAI key stays on this Mac.
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
-                                openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false) -> String {
+                                openAIKey: Bool, localBaseURL: String? = nil, customBaseURL: String? = nil,
+                                voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
+                                        openAIKey: openAIKey, localBaseURL: localBaseURL,
+                                        customBaseURL: customBaseURL, voiceLocal: voiceLocal),
                  voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 
