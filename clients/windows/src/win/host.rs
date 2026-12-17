@@ -6,7 +6,7 @@ use freefall_client_core::protocol::Mode;
 use serde_json::{Value, json};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-use super::{backends, capture, find_target, monitor::Monitor, probe};
+use super::{backends, capture, monitor::Monitor, probe};
 use crate::winlist;
 
 pub struct WinOs;
@@ -18,7 +18,10 @@ impl Os for WinOs {
         {
             return Err(format!("{app} is on your excluded list. Remove it there first."));
         }
-        let target = c.app.as_deref().map(find_target).transpose()?;
+        // Not win::find_target: its error lists the titles of every open window,
+        // and this one is shown in the app and kept in its log.
+        let find = |name| winlist::find_target(&probe::windows(), name, &probe::image_path);
+        let target = c.app.as_deref().map(find).transpose()?;
         if let Some(t) = target
             && Some(t.pid) == probe::parent_pid()
         {
@@ -39,7 +42,7 @@ impl Os for WinOs {
         let mut seen = Vec::new();
         let mut out = Vec::new();
         for (h, w) in probe::windows() {
-            let title = probe::title(probe::hwnd(h));
+            let title = probe::title(h);
             if !w.on_screen || title.is_empty() || Some(w.owner.pid) == own || seen.contains(&w.owner.pid) {
                 continue;
             }

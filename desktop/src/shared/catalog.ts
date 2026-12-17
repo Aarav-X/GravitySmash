@@ -42,7 +42,7 @@ export const STT: { id: SttId; name: string; note: string; keyOf?: VendorId; mod
 ]
 
 export const LIVE: { id: string; name: string; keyOf: VendorId; spec: string }[] = [
-  { id: 'gemini', name: 'Gemini Live', keyOf: 'gemini', spec: 'gemini-live:gemini-4-live' },
+  { id: 'gemini', name: 'Gemini Live', keyOf: 'gemini', spec: 'gemini-live:gemini-live-1' },
   { id: 'openai', name: 'OpenAI Realtime', keyOf: 'openai', spec: 'openai-realtime:gpt-realtime-2.1' },
 ]
 

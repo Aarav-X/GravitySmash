@@ -7,12 +7,15 @@
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod consent;
+pub mod disclosure;
 pub mod fakes;
 pub mod floor;
 pub mod host;
 pub mod lines;
 pub mod media;
 pub mod offthread;
+pub mod owner;
 pub mod plan;
 pub mod privacy;
 pub use freefall_protocol as protocol;

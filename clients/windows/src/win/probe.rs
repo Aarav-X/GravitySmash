@@ -104,14 +104,6 @@ pub fn parent_pid() -> Option<u32> {
     }
 }
 
-/// A window's title.
-pub fn title(h: HWND) -> String {
-    let mut buf = [0u16; 256];
-    // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.
-    let n = unsafe { GetWindowTextW(h, &mut buf) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
-}
-
 pub fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
@@ -141,10 +133,19 @@ pub fn raw_windows() -> Vec<RawWindow> {
     hwnds.into_iter().map(raw_window).collect()
 }
 
-fn class_name(h: HWND) -> String {
+pub fn class_name(h: HWND) -> String {
     let mut buf = [0u16; 256];
     // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.
     let n = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// A window's title. Read to list the windows `--private NAME` considered
+/// when none matched, and the apps the desktop app offers.
+pub fn title(raw: isize) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: buf is a valid out buffer; a stale handle yields 0 characters.
+    let n = unsafe { GetWindowTextW(hwnd(raw), &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 

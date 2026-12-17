@@ -18,7 +18,7 @@ use crate::backend::Backends;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, Mode, ev};
 use crate::safety::ConfirmPolicy;
-use crate::session::{Client, ClientConfig, Event, UserMonitor};
+use crate::session::{Client, ClientConfig, Event, NOT_OURS, OwnerProof, UserMonitor};
 use crate::transport::Transport;
 
 /// One chunk of speech is far below this; longer lines are refused.
@@ -228,7 +228,11 @@ fn open<T: Transport>(
     cfg.confirm = ConfirmPolicy::Ask;
     cfg.events = true;
     cfg.skip_same = true;
-    cfg.owner = Some((o.owner_nonce.clone(), o.owner_proof.clone()));
+    cfg.owner = Some(OwnerProof {
+        nonce: o.owner_nonce.clone(),
+        proof: o.owner_proof.clone(),
+        expect: o.expect_proof.clone(),
+    });
     cfg.shows = ["draw", "live", "voice.out"].map(str::to_string).into();
     cfg.scope = match (&o.app, opened.target) {
         (Some(app), Some(binding)) => {
@@ -249,10 +253,14 @@ fn open<T: Transport>(
     };
     let mut c = Client::new(cfg, dial(&o.brain)?, opened.backends);
     c.set_user_monitor(opened.user);
-    let created = c.start(Duration::from_secs(10))?;
-    if created.owner_proof.as_deref() != Some(o.expect_proof.as_str()) {
-        return Err("The process on the brain's port is not this app's brain. Nothing was sent to it.".into());
-    }
+    // Until the brain proves itself, `start` acts on nothing it sends.
+    let created = c.start(Duration::from_secs(10)).map_err(|e| {
+        if e == NOT_OURS {
+            "The process on the brain's port is not this app's brain. Nothing was sent to it.".into()
+        } else {
+            e
+        }
+    })?;
     let now = Instant::now();
     Ok((
         Live {
@@ -629,6 +637,23 @@ mod tests {
                 .contains("Nothing was sent")
         );
         assert_eq!(r.sent(), ["session.create"]);
+    }
+
+    #[test]
+    fn what_a_brain_sends_before_its_proof_is_dropped() {
+        let mut r = Rig::new();
+        r.say("ax.query", json!({"query_id": "q_1"}));
+        r.say(
+            "computer.commands",
+            json!({"cmds": [{"cmd_id": "c_1", "line": "click 10 10", "mode": "dry-run"}]}),
+        );
+        r.say(
+            "session.created",
+            json!({"session": "s_1", "brain": "b", "owner_proof": "good"}),
+        );
+        r.connect(json!({}));
+        r.event("connected");
+        assert_eq!(r.sent(), ["session.create"], "no answer to either");
     }
 
     #[test]

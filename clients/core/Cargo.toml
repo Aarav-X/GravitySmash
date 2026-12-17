@@ -16,3 +16,4 @@ freefall-protocol.workspace = true
 # The client checks risky actions itself, with the brain's own rules and words.
 freefall-gate.workspace = true
 freefall-lines.workspace = true
+getrandom.workspace = true
