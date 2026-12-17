@@ -115,6 +115,8 @@ def test_stop_error_and_plan_do_not_poison_later_turns(tmp_path):
         s.request = AsyncMock(return_value=False)
         b = s.brain("fake:demo", planning=True)
         b.provider.name = "chatgpt:default" if kind == "plan" else "openai:gpt-6-luna"
+        if kind == "error":
+            b.provider.timing.reported_cost_usd = 0.5  # previous request, not the failing one
         assert b.cfg.early_done_threshold == 0.8
         s.ring.push(Frame(b"jpeg", 100, 100, s.clock.now()))
 
@@ -177,3 +179,33 @@ def test_packaged_prices_have_dated_sources_and_all_modalities():
         assert rates == PRICES[model]
         assert set(rates) == {"in_text", "in_audio", "in_image", "out_text", "out_audio"}
         assert all(math.isfinite(rate) and rate >= 0 for rate in rates.values())
+
+
+def test_empty_reply_keeps_reported_cost(tmp_path):
+    from freefall.providers.base import StreamTiming
+
+    async def run():
+        s = Session(Config(data_dir=str(tmp_path), daily_budget_usd=1, decider="local"))
+        s.emit = AsyncMock()
+        s.request = AsyncMock(return_value=True)
+        b = s.brain("fake:demo", planning=True)
+        b.provider.name = "openrouter:test"
+        s.current = s.tasks.add("offline", activate=True).id
+        s.ring.push(Frame(b"jpeg", 100, 100, s.clock.now()))
+
+        async def stream(*args, **kwargs):
+            b.provider.timing = StreamTiming()
+            b.provider.timing.reported_cost_usd = 0.07
+            b.provider.timing.mark_done()
+            yield ""
+
+        b.provider.stream = stream
+        try:
+            result = await b.run("offline")
+            assert result.status == "error"
+            assert DailySpend(tmp_path).current()[1] == 0.07
+            assert s.describe(s.tasks.get(s.current))["planner_usd"] == 0.07
+        finally:
+            await s.close()
+
+    asyncio.run(run())

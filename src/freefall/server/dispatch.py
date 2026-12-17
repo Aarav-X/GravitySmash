@@ -661,6 +661,7 @@ class SessionBrain(Brain):
         self._meter = DailySpend(s.cfg.data_dir)
         self._ticket = None
         previous = len(self._turn_costs)
+        prior_timing = getattr(self.provider, "timing", None)
         try:
             result = await super()._turn(turn)
         except asyncio.CancelledError:
@@ -668,7 +669,14 @@ class SessionBrain(Brain):
             raise
         except Exception:
             if self._ticket:
-                self._meter.release(self._ticket)
+                # An empty reply can still include billed usage. Never reuse a previous stream's timing.
+                timing = getattr(self.provider, "timing", None)
+                cost = self._planner_cost(timing) if timing is not prior_timing else None
+                if cost is None:
+                    self._meter.release(self._ticket)
+                else:
+                    self._turn_costs.append(cost)
+                    await self._record_spend(cost)
             raise
         if len(self._turn_costs) == previous:
             return result
@@ -677,6 +685,13 @@ class SessionBrain(Brain):
             if result[1] and cost is None:
                 cost = self._estimate
                 self._turn_costs[-1] = cost
+        await self._record_spend(cost)
+        await self.report_updates()
+        return result
+
+    async def _record_spend(self, cost):
+        s = self.executor.s
+        if self._ticket:
             day, daily = self._meter.finish(self._ticket, cost)
         else:
             day, daily = self._meter.current()
@@ -686,8 +701,6 @@ class SessionBrain(Brain):
             s.spend[s.current] = dict(planner_usd=total, daily_usd=daily, spend_day=day)
             s._published_tasks.pop(s.current, None)
             await s.publish_tasks()
-        await self.report_updates()
-        return result
 
     async def run(self, task):
         result = await super().run(task)

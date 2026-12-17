@@ -1633,6 +1633,18 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    def _planner_cost(self, pt) -> float | None:
+        cost = planner_cost_usd(
+            self.provider.name,
+            getattr(pt, "input_tokens", None),
+            getattr(pt, "output_tokens", None),
+            base_url=getattr(self.provider, "base_url", ""),
+        )
+        reported = getattr(pt, "reported_cost_usd", None)
+        if reported is not None:
+            cost = reported
+        return cost
+
     async def allow_planner(self, messages, images) -> bool:
         """Session clients can ask before a request starts, before any dispatch tasks."""
         return True
@@ -1915,15 +1927,7 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
-        cost = planner_cost_usd(
-            self.provider.name,
-            getattr(pt, "input_tokens", None),
-            getattr(pt, "output_tokens", None),
-            base_url=getattr(self.provider, "base_url", ""),
-        )
-        reported = getattr(pt, "reported_cost_usd", None)
-        if reported is not None:
-            cost = reported
+        cost = self._planner_cost(pt)
         self._turn_costs.append(cost)
         self._log(
             "turn_done",
