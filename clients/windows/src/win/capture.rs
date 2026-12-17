@@ -37,6 +37,7 @@ use super::jpeg::Jpeg;
 use super::probe;
 use crate::frame::{self, Bgra, Layer};
 use crate::reuse::FrameCache;
+use crate::staging::StagingKey;
 use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
@@ -50,6 +51,13 @@ struct D3d {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     winrt: IDirect3DDevice,
+}
+
+/// A stream's staging texture and the layout it was created for, reused
+/// while the captured texture keeps that layout (`StagingKey::matches`).
+struct StagingTexture {
+    key: StagingKey,
+    texture: ID3D11Texture2D,
 }
 
 impl D3d {
@@ -87,25 +95,45 @@ impl D3d {
         Ok(D3d { device, context, winrt })
     }
 
-    fn read(&self, texture: &ID3D11Texture2D, size: SizeInt32) -> Result<Bgra, String> {
+    /// Read `texture` back through the caller's staging texture, created
+    /// (or recreated after a layout change) here.
+    fn read(
+        &self,
+        texture: &ID3D11Texture2D,
+        size: SizeInt32,
+        staging: &mut Option<StagingTexture>,
+    ) -> Result<Bgra, String> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: valid out pointer; the staging texture is created, copied,
         // mapped and unmapped on this thread, and read only while mapped.
         unsafe {
             texture.GetDesc(&mut desc);
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            desc.MiscFlags = 0;
-            let mut staging: Option<ID3D11Texture2D> = None;
-            self.device
-                .CreateTexture2D(&desc, None, Some(&mut staging))
-                .map_err(err("staging texture"))?;
-            let staging = staging.ok_or("capture: no staging texture")?;
-            self.context.CopyResource(&staging, texture);
+            let key = StagingKey {
+                width: desc.Width,
+                height: desc.Height,
+                mip_levels: desc.MipLevels,
+                array_size: desc.ArraySize,
+                format: desc.Format.0,
+                sample_count: desc.SampleDesc.Count,
+                sample_quality: desc.SampleDesc.Quality,
+            };
+            if !staging.as_ref().is_some_and(|s| s.key.matches(&key)) {
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                desc.MiscFlags = 0;
+                let mut created: Option<ID3D11Texture2D> = None;
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut created))
+                    .map_err(err("staging texture"))?;
+                let texture = created.ok_or("capture: no staging texture")?;
+                *staging = Some(StagingTexture { key, texture });
+            }
+            let staging = &staging.as_ref().ok_or("capture: no staging texture")?.texture;
+            self.context.CopyResource(staging, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(err("map"))?;
             let w = (size.Width.max(1) as u32).min(desc.Width);
             let h = (size.Height.max(1) as u32).min(desc.Height);
@@ -120,7 +148,7 @@ impl D3d {
                 let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, len);
                 Bgra::from_rows(w, h, pitch, bytes)
             };
-            self.context.Unmap(&staging, 0);
+            self.context.Unmap(staging, 0);
             img
         }
     }
@@ -133,6 +161,9 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// Kept per stream: Private mode reads windows of different sizes in
+    /// turn, and one shared texture would be recreated on every read.
+    staging: Option<StagingTexture>,
 }
 
 impl Stream {
@@ -147,6 +178,7 @@ impl Stream {
             session,
             size,
             last: None,
+            staging: None,
         })
     }
 
@@ -181,7 +213,7 @@ impl Stream {
                     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(err("surface access"))?;
                     // SAFETY: the surface wraps a D3D11 texture on our device.
                     let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
-                    let img = d3d.read(&texture, content);
+                    let img = d3d.read(&texture, content, &mut self.staging);
                     let _ = f.Close();
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
