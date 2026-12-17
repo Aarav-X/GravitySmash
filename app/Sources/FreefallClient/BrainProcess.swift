@@ -170,9 +170,15 @@ public final class BrainProcess {
         }
         // Wait for the port to actually free (a just-stopped child can hold
         // it briefly), so start() never binds against a dying predecessor.
+        // If it never frees, do NOT spawn a rival that dies on bind (the
+        // login-item relaunch case: the previous instance's brain may
+        // still be exiting). Fail cleanly; ensure()'s caller retries.
         let freeDeadline = Date().addingTimeInterval(3)
         while Self.listening(host: host, port: port), Date() < freeDeadline {
             Thread.sleep(forTimeInterval: 0.05)
+        }
+        if Self.listening(host: host, port: port) {
+            return .failed("Port \(port) is still in use by a brain that is shutting down. Retry in a moment, or quit the other Freefall and try again.")
         }
         let cmd: BrainLaunch.Command
         do {
