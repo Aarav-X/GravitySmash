@@ -14,7 +14,14 @@ Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
 running instance of that app (pid plus process creation time). `--private
 pid:N` binds that exact process instead: two instances of one app, or an
-executable the name does not match. Background mode needs `--private APP`:
+executable the name does not match. To choose between copies with the same
+name, pass the full executable path, for example `--private "D:\Apps\Editor.exe"`.
+The directory must match the running image's path (either slash style, ignoring
+ASCII case). If there is no match, the client stops without sharing another
+copy. Use the full path as Windows reports it, since relative paths and aliases
+are not resolved. Only the file name goes to the brain.
+
+Background mode needs `--private APP`:
 it only acts on the bound app, and a full-screen session binds none. The
 client prints what it shares before the first frame, and Windows draws its
 yellow capture border around it while the run lasts. `--private
@@ -146,6 +153,9 @@ Esc twice may not reach Freefall while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
+When `--private APP` binds an app that runs as administrator (Task Manager,
+for one), the client also says that Windows lets it see that app's windows
+but not read its controls or act in it.
 
 Drive mode needs a consent UI the headless binary does not have, so
 `freefall-windows` refuses `--mode drive` today (TODO in

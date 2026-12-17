@@ -1040,7 +1040,7 @@ mod tests {
 
     #[test]
     fn words_for_lines() {
-        assert_eq!(step_words("press ctrl+s").unwrap(), "Pressed ctrl+s");
+        assert_eq!(step_words("press ctrl+s").unwrap(), "Pressed control+s");
         assert_eq!(step_words("wait 300").unwrap(), "Waited 300 ms");
         assert_eq!(step_words("say \"hi there\"").unwrap(), "Said \u{201C}hi there\u{201D}");
         assert_eq!(step_words("note \"x\""), None);

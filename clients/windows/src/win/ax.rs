@@ -49,6 +49,7 @@ const _: () = {
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
+    assert!(UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
 };
 
@@ -62,15 +63,67 @@ fn native_multiline(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { GetWindowLongW(probe::hwnd(hwnd), GWL_STYLE) } & ES_MULTILINE != 0
 }
 
-/// Bounds of one read, so a huge app cannot stall the session.
-const MAX_NODES: usize = 3000;
-const MAX_DEPTH: usize = 40;
 /// UIA timeout so an unresponsive app fails closed promptly instead of
 /// stalling the capture loop for Windows' default 20 s timeout.
 const UIA_TIMEOUT_MS: u32 = 800;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
+}
+
+/// A cached element of the target, as `uia::read_subtree` walks it (#1591),
+/// skipping nested duplicate top-level roots already opened in `all_roots` (#1451).
+struct CachedElement<'a> {
+    el: IUIAutomationElement,
+    current_root: isize,
+    all_roots: &'a [isize],
+}
+
+impl<'a> uia::Cached for CachedElement<'a> {
+    fn is_offscreen(&self) -> Option<bool> {
+        // SAFETY: a cached read on an element from this thread's UIA client.
+        unsafe { self.el.CachedIsOffscreen() }.ok().map(|b| b.as_bool())
+    }
+
+    fn is_password(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { self.el.CachedIsPassword() }
+            .map(|b| b.as_bool())
+            .unwrap_or(true) // unknown: treat as secret
+    }
+
+    fn rect(&self) -> [i64; 4] {
+        // SAFETY: as above.
+        let r = unsafe { self.el.CachedBoundingRectangle() }.unwrap_or_default();
+        [
+            r.left as i64,
+            r.top as i64,
+            (r.right - r.left) as i64,
+            (r.bottom - r.top) as i64,
+        ]
+    }
+
+    fn children(&self) -> impl Iterator<Item = Self> {
+        // SAFETY: as above; the list is the element's cached children.
+        let list = unsafe { self.el.GetCachedChildren() }.ok();
+        let n = list.as_ref().and_then(|l| unsafe { l.Length() }.ok()).unwrap_or(0);
+        let current_root = self.current_root;
+        let all_roots = self.all_roots;
+        (0..n).filter_map(move |i| {
+            let child = unsafe { list.as_ref()?.GetElement(i) }.ok()?;
+            let native_hwnd = unsafe { child.CachedNativeWindowHandle() }
+                .map(|h| h.0 as isize)
+                .unwrap_or(0);
+            if uia::is_duplicate_root(native_hwnd, current_root, all_roots) {
+                return None;
+            }
+            Some(CachedElement {
+                el: child,
+                current_root,
+                all_roots,
+            })
+        })
+    }
 }
 
 pub struct WinAx {
@@ -135,28 +188,15 @@ impl WinAx {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    /// Returns `Ok(None)` when a nested child is itself another top-level root
-    /// already being read in `all_roots` (owned dialogs re-exposed under their
-    /// owner window by Win32 UIA).
-    fn read(
-        &mut self,
-        e: &IUIAutomationElement,
-        under_password: bool,
-        depth: usize,
-        current_root: isize,
-        all_roots: &[isize],
-    ) -> Result<Option<UiaElement>, String> {
+    fn read(&mut self, cached: &CachedElement<'_>, under_password: bool) -> UiaElement {
+        let (is_password, rect) = (uia::Cached::is_password(cached), uia::Cached::rect(cached));
+        let e = &cached.el;
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let native_hwnd = e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0);
-            if depth > 0 && uia::is_duplicate_root(native_hwnd, current_root, all_roots) {
-                return Ok(None);
-            }
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
-            let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
-            let r = e.CachedBoundingRectangle().unwrap_or_default();
             let multiline = control_type == uia::control::EDIT
-                && uia::looks_multiline(native_multiline(native_hwnd), (r.bottom - r.top) as i64, self.dpi);
+                && uia::looks_multiline(native_multiline(native_hwnd), rect[3], self.dpi);
             // WindowPattern.IsModal: a window that is not modal, or anything
             // that is not a window, reads false (the property's default).
             let is_modal = control_type == uia::control::WINDOW
@@ -179,12 +219,7 @@ impl WinAx {
                 is_modal,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
-                rect: [
-                    r.left as i64,
-                    r.top as i64,
-                    (r.right - r.left) as i64,
-                    (r.bottom - r.top) as i64,
-                ],
+                rect,
                 ..Default::default()
             };
             self.store.push(e.clone());
@@ -194,24 +229,7 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
-                && self.store.len() < MAX_NODES
-                && let Ok(children) = e.GetCachedChildren()
-            {
-                let n = children.Length().unwrap_or(0);
-                for i in 0..n {
-                    if self.store.len() >= MAX_NODES {
-                        break;
-                    }
-                    if let Ok(c) = children.GetElement(i)
-                        && let Some(child) =
-                            self.read(&c, under_password || is_password, depth + 1, current_root, all_roots)?
-                    {
-                        out.children.push(child);
-                    }
-                }
-            }
-            Ok(Some(out))
+            out
         }
     }
 
@@ -289,10 +307,17 @@ impl Accessibility for WinAx {
                 all_roots.push(hwnd);
             }
         }
+        let mut budget = uia::Budget::default();
         for (hwnd, root, el) in opened {
             // SAFETY: a plain DPI read of a live window (0 if it is gone).
             self.dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(probe::hwnd(hwnd)) };
-            let Some(mut e) = self.read(&el, false, 0, root, &all_roots)? else {
+            let root_el = CachedElement {
+                el,
+                current_root: root,
+                all_roots: &all_roots,
+            };
+            let mut read = |e: &CachedElement<'_>, under_password| self.read(e, under_password);
+            let Some(mut e) = uia::read_subtree(&root_el, false, 0, None, &mut budget, &mut read) else {
                 continue;
             };
             // For uia::layer: a popup menu is a top-level window of its own,

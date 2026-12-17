@@ -105,6 +105,7 @@ pub struct Client<T: Transport> {
     started: Instant,
     ids: u64,
     pub session: Option<String>,
+    background_actions: u8,
     seq: u32,
     audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
@@ -146,6 +147,7 @@ impl<T: Transport> Client<T> {
             started: Instant::now(),
             ids: 0,
             session: None,
+            background_actions: 0,
             seq: 0,
             audio_seq: 0,
             frames: VecDeque::new(),
@@ -180,6 +182,17 @@ impl<T: Transport> Client<T> {
     /// Why everything stopped: Esc pressed twice, or the input monitor stopped.
     pub fn stop_reason(&self) -> Option<&str> {
         self.arbiter.kill.reason()
+    }
+
+    fn record_action(&mut self) {
+        if self.cfg.mode == Mode::Background {
+            self.background_actions = self.background_actions.saturating_add(1);
+        }
+    }
+
+    /// Successful Background actions in the batch, including those before a refusal (#549).
+    pub(crate) fn take_background_actions(&mut self) -> u8 {
+        std::mem::take(&mut self.background_actions)
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -714,7 +727,15 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
         match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+            Ok(via) => {
+                if !matches!(
+                    line,
+                    Line::Move { .. } | Line::Release { .. } | Line::Scroll { dx: 0, dy: 0, .. }
+                ) {
+                    self.record_action();
+                }
+                Ok(json!({ "via": via }))
+            }
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -901,6 +922,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
         let via = self.b.ax.act(target, &current, &action)?;
+        self.record_action();
         Ok(json!({ "via": via, "element": read_back }))
     }
 

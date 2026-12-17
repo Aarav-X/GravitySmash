@@ -107,6 +107,35 @@ pub fn disclosure_for(a: &Args, mode: CaptureMode) -> String {
     )
 }
 
+/// Keep the original selector for local binding and disclosure. The brain
+/// needs the app name, never the folder in which the user installed it (#1671).
+fn session_args(a: &Args) -> Args {
+    let mut session = a.clone();
+    if let Some(name) = &mut session.private {
+        *name = winlist::app_name(name).to_owned();
+    }
+    session
+}
+
+/// Said before the first frame when the Private-mode app runs as
+/// administrator and this client does not, or its own token cannot be read
+/// (then worded as a possibility). Windows then shows Freefall the
+/// app's windows but blocks reading its controls and sending it input, and
+/// Esc twice may not reach Freefall while it has focus (#893).
+pub fn elevation_note(name: &str, target_elevated: Option<bool>, client_elevated: Option<bool>) -> Option<String> {
+    (target_elevated == Some(true) && client_elevated != Some(true)).then(|| {
+        // An unreadable own token is not claimed either way.
+        let (freefall, then) = match client_elevated {
+            Some(false) => ("Freefall does not", "so"),
+            _ => ("Freefall may not", "if so"),
+        };
+        format!(
+            "{name} runs as administrator and {freefall}; {then} Windows lets Freefall see its windows \
+             but not read its controls or act in it, and Esc twice may not reach Freefall while {name} has focus."
+        )
+    })
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
@@ -124,7 +153,7 @@ pub fn main() -> i32 {
         // --fake never starts a brain: it is the Start menu entry's check
         // for one that already answers.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
+        runner::run_with_output(CLIENT_NAME, &session_args(&a), backends, RunHooks::fake(), print).map_err(explain)
     } else {
         run_real(&a, mode, print)
     };
@@ -179,6 +208,15 @@ fn private_target(_: &Args) -> Result<Option<TargetBinding>, String> {
 
 #[cfg(windows)]
 fn real(a: &Args, target: Option<TargetBinding>, mode: CaptureMode, output: impl FnMut(String)) -> Result<(), String> {
+    if let (Some(name), Some(t)) = (&a.private, target)
+        && let Some(note) = elevation_note(
+            name,
+            win::probe::elevated(t.pid),
+            win::probe::elevated(std::process::id()),
+        )
+    {
+        eprintln!("{note}");
+    }
     let backends =
         win::backends_with_capture(target, a.mode == freefall_client_core::protocol::Mode::Background, mode)?;
     let monitor = win::monitor::Monitor::start()?;
@@ -188,7 +226,7 @@ fn real(a: &Args, target: Option<TargetBinding>, mode: CaptureMode, output: impl
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    runner::run_with_output(CLIENT_NAME, &session_args(a), backends, hooks, output)
 }
 
 #[cfg(not(windows))]
@@ -224,6 +262,45 @@ mod tests {
         let pid = runner::parse_args(&["--private".to_string(), "pid:4242".to_string()]).unwrap();
         assert!(disclosure(&pid).contains("only the windows of pid:4242"));
         assert!(disclosure_for(&private, CaptureMode::Fallback).contains("Windows draws a yellow border"));
+    }
+
+    #[test]
+    fn the_install_folder_stays_local() {
+        let path = r"D:\工具 新版\Editor.exe";
+        let a = runner::parse_args(&["--private".into(), path.into()]).unwrap();
+        assert_eq!(session_args(&a).private.as_deref(), Some("Editor.exe"));
+        assert!(disclosure(&a).contains(path));
+        for args in [
+            vec![],
+            vec!["--private".into(), "notepad".into()],
+            vec!["--private".into(), "pid:4242".into()],
+        ] {
+            let a = runner::parse_args(&args).unwrap();
+            assert_eq!(session_args(&a), a);
+        }
+    }
+
+    #[test]
+    fn an_app_running_as_administrator_is_named_before_the_first_frame() {
+        let note = elevation_note("Taskmgr", Some(true), Some(false)).unwrap();
+        assert!(note.contains("Taskmgr runs as administrator"), "{note}");
+        assert!(note.contains("Esc twice"), "{note}");
+        let unknown = elevation_note("Taskmgr", Some(true), None).unwrap();
+        assert!(
+            unknown.contains("and Freefall may not; if so Windows"),
+            "an unreadable own token is not claimed: {unknown}"
+        );
+        assert_eq!(
+            elevation_note("Taskmgr", Some(true), Some(true)),
+            None,
+            "both elevated: nothing is blocked"
+        );
+        assert_eq!(elevation_note("mspaint", Some(false), Some(false)), None);
+        assert_eq!(
+            elevation_note("mspaint", None, Some(false)),
+            None,
+            "unknown is not claimed"
+        );
     }
 
     #[test]
