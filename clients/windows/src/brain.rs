@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 pub const START_WAIT: Duration = Duration::from_secs(60);
 /// The most brain output lines kept for an error (the last ones).
 const KEEP_LINES: usize = 200;
+/// How long stopping the brain may take: the kill, the wait for it to exit,
+/// and the readers that collect what it printed.
+pub const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// The bundled brain's Python for the client at `exe`:
 /// `<install>\bin\freefall-windows.exe` -> `<install>\brain\python\python.exe`.
@@ -129,11 +132,57 @@ impl StartedBrain {
 
     /// Stop the brain and collect the rest of its output. Safe to repeat.
     fn stop(&mut self) {
+        if let Some(why) = self.stop_within(STOP_WAIT) {
+            eprintln!("freefall: {why}");
+        }
+    }
+
+    /// Stop the brain, waiting at most `wait` in all for it to exit and for
+    /// its output to close. `Some(why)` when something did not stop in time:
+    /// a kill that did not land, or a process the brain started that still
+    /// holds its output open after the brain is gone.
+    ///
+    /// Both waits are real: a brain wedged in the kernel, and a checker the
+    /// brain started that inherited its pipes, outlive the brain itself.
+    /// Waiting for either forever hangs the client on quit, with nothing on
+    /// screen and no way out but closing the terminal.
+    fn stop_within(&mut self, wait: Duration) -> Option<String> {
+        let pid = self.child.id();
         drop(self.child.stdin.take());
         let _ = self.child.kill();
-        let _ = self.child.wait();
-        for reader in self.readers.drain(..) {
-            let _ = reader.join();
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if Instant::now() >= deadline => {
+                    return Some(format!(
+                        "the brain (pid {pid}) did not stop within {} s; it may still be running",
+                        wait.as_secs()
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        // A reader ends when its pipe closes. A process the brain started
+        // can keep that pipe open after the brain is gone, so the join gets
+        // the rest of the deadline: the client stops waiting and says so.
+        let readers = std::mem::take(&mut self.readers);
+        if readers.is_empty() {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for reader in readers {
+                let _ = reader.join();
+            }
+            let _ = tx.send(());
+        });
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => None,
+            Err(_) => Some(format!(
+                "the brain's output was still open {} s after it stopped: a process it started is holding it",
+                wait.as_secs()
+            )),
         }
     }
 
@@ -328,6 +377,77 @@ mod tests {
         assert!(brain.exited().is_none(), "still running");
         drop(brain);
         assert!(!listening(addr), "the brain stopped with the run");
+    }
+
+    /// The stand-in brain the two tests below use: this test binary, told by
+    /// an environment variable what to do. No shell and no other program, so
+    /// it runs on every OS, Windows included, where the client's supervision
+    /// of the brain is what is under test.
+    const FAKE_BRAIN: &str = "FREEFALL_TEST_FAKE_BRAIN";
+    /// How long the child the fake brain leaves behind keeps its output open.
+    const HOLD_S: u64 = 12;
+
+    fn fake_brain_command(addr: SocketAddr) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "brain::tests::fake_brain", "--nocapture"])
+            .env(FAKE_BRAIN, format!("listen:{}", addr.port()));
+        cmd
+    }
+
+    /// A stand-in brain: listen on the port, and leave a child of its own
+    /// holding its stdout and stderr open, the way the checker the brain
+    /// starts does. Does nothing in a normal run.
+    #[test]
+    fn fake_brain() {
+        let Ok(mode) = std::env::var(FAKE_BRAIN) else {
+            return;
+        };
+        let Some(port) = mode.strip_prefix("listen:") else {
+            // The child the brain left behind: outlive it with its output open.
+            std::thread::sleep(Duration::from_secs(HOLD_S));
+            return;
+        };
+        let listener = TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "brain::tests::fake_brain", "--nocapture"])
+            .env(FAKE_BRAIN, "hold")
+            .spawn()
+            .unwrap();
+        // The client kills this process, and the child it started outlives it
+        // with its output open. Left alone, both end after the same wait.
+        std::thread::sleep(Duration::from_secs(HOLD_S));
+        drop(listener);
+        let _ = holder.wait();
+    }
+
+    #[test]
+    fn dropping_the_brain_does_not_wait_for_a_process_it_left_behind() {
+        // The brain's own child inherits its stdout and stderr, so those
+        // pipes stay open after the brain is killed. A client that waits for
+        // the pipes to close never finishes quitting.
+        let addr = free_addr();
+        let brain = StartedBrain::start(fake_brain_command(addr), addr, Duration::from_secs(20)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(brain);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(8)).is_ok(),
+            "dropping the brain never returned: a process it started held its output open"
+        );
+    }
+
+    #[test]
+    fn stopping_says_when_a_process_the_brain_started_still_holds_its_output() {
+        let addr = free_addr();
+        let mut brain = StartedBrain::start(fake_brain_command(addr), addr, Duration::from_secs(20)).unwrap();
+        let why = brain
+            .stop_within(Duration::from_secs(2))
+            .expect("a process still held the brain's output open, so stopping had something to say");
+        assert!(why.contains("output was still open 2 s after it stopped"), "{why}");
+        // Safe to repeat: nothing left to wait for.
+        assert_eq!(brain.stop_within(Duration::from_secs(2)), None);
     }
 
     #[cfg(unix)]
