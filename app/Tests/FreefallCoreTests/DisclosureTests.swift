@@ -293,6 +293,8 @@ import Testing
         let missing = BrainLaunch.ConfigPlan.missing(path: path)
         #expect(Disclosure.recipients(provider: "config.toml", model: "", liveProvider: nil,
                                       openAIKey: false, configPlan: missing) == ["the planner in config.toml"])
+    }
+
     /// Public #1250: the planner, safety check and speech-to-text a connected
     /// brain reports are named, so a brain started by hand with an OpenAI key
     /// in its shell never sends to OpenAI under "Stays on this Mac".
