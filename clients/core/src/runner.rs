@@ -174,7 +174,7 @@ pub fn run_with_output(
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
+        let display = if matches!(cfg.platform.as_deref(), Some("windows" | "linux")) {
             match backends.capture.displays().as_slice() {
                 [] => return Err("no display".into()),
                 [only] => only.id,

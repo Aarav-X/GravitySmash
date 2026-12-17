@@ -58,15 +58,45 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Origin of the stream in global logical points (`[0, 0]` for a
+    /// Private window stream, or `position` for a monitor stream).
+    pub fn origin(&self, private: bool) -> [f64; 2] {
+        if private {
+            [0.0, 0.0]
+        } else {
+            self.position.unwrap_or([0, 0]).map(f64::from)
+        }
+    }
+
     /// `[x, y, w, h]` in logical points, from the stream properties (or the
     /// frame size when the compositor omits the size or reports an empty one).
-    pub fn bounds(&self, frame: Option<[u32; 2]>) -> Option<[f64; 4]> {
-        let [x, y] = self.position.unwrap_or([0, 0]);
+    /// In Private mode, a window stream is its own display with origin `[0, 0]`.
+    pub fn bounds_for(&self, private: bool, frame: Option<[u32; 2]>) -> Option<[f64; 4]> {
+        let [x, y] = self.origin(private);
         let [w, h] = match self.size {
             Some([w, h]) if w > 0 && h > 0 => [f64::from(w), f64::from(h)],
             _ => frame?.map(f64::from),
         };
-        (w > 0.0 && h > 0.0).then_some([x as f64, y as f64, w, h])
+        (w > 0.0 && h > 0.0).then_some([x, y, w, h])
+    }
+
+    /// `[x, y, w, h]` in logical points, from the stream properties (or the
+    /// frame size when the compositor omits the size or reports an empty one).
+    pub fn bounds(&self, frame: Option<[u32; 2]>) -> Option<[f64; 4]> {
+        self.bounds_for(false, frame)
+    }
+}
+
+/// Fail closed when Private mode was requested but the portal did not return
+/// a window stream.
+pub fn check_stream(stream: &Stream, private: bool) -> Result<(), String> {
+    if !private {
+        return Ok(());
+    }
+    match stream.source_type {
+        Some(SOURCE_WINDOW) => Ok(()),
+        Some(_) => Err("Private mode needs a window, and a whole screen was picked".into()),
+        None => Err("Private mode needs a window stream, and the portal did not identify its source type".into()),
     }
 }
 
@@ -258,5 +288,19 @@ mod tests {
                 on_screen: true
             }]
         );
+
+        let moved_window = Stream {
+            position: Some([1920, 100]),
+            size: Some([800, 600]),
+            source_type: Some(SOURCE_WINDOW),
+            ..window.clone()
+        };
+        assert_eq!(moved_window.origin(true), [0.0, 0.0]);
+        assert_eq!(moved_window.origin(false), [1920.0, 100.0]);
+        assert_eq!(moved_window.bounds_for(true, None), Some([0.0, 0.0, 800.0, 600.0]));
+        assert!(check_stream(&moved_window, true).is_ok());
+        assert!(check_stream(&monitor, false).is_ok());
+        assert!(check_stream(&monitor, true).is_err());
+        assert!(check_stream(&Stream::default(), true).is_err());
     }
 }

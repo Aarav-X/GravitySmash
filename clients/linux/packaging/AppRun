@@ -25,6 +25,7 @@ listening() {
 case "${1:-}" in
   brain) shift; brain "$@" ;;
   client) shift; exec "$CLIENT" "$@" ;;
+  --help|-h) exec "$CLIENT" "$@" ;;
 esac
 
 if listening; then

@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::Connection;
@@ -168,9 +168,7 @@ impl Portal {
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
         let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
-        if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
-            return Err("Private mode needs a window, and a whole screen was picked".into());
-        }
+        portal::check_stream(&stream, private)?;
         let fd: OwnedFd = self
             .conn
             .call_method(
@@ -331,13 +329,7 @@ impl PortalCapture {
     }
 
     fn bounds(&self) -> Option<[f64; 4]> {
-        let b = self.session.stream.bounds(self.frame_size())?;
-        // A window stream is its own display: origin at 0,0.
-        Some(if self.target.is_some() {
-            [0.0, 0.0, b[2], b[3]]
-        } else {
-            b
-        })
+        self.session.stream.bounds_for(self.target.is_some(), self.frame_size())
     }
 }
 
@@ -406,42 +398,27 @@ impl Capture for PortalCapture {
 /// compositor's dialog).
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    private: bool,
+    held: Held,
 }
 
 impl RemoteInput {
-    pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
-    }
-}
-
-impl Input for RemoteInput {
-    fn name(&self) -> &'static str {
-        "portal-remote-desktop"
-    }
-
-    fn post(
-        &mut self,
-        events: &[PlannedEvent],
-        mode: Mode,
-        target: Option<TargetBinding>,
-    ) -> Result<&'static str, String> {
-        if mode != Mode::Drive {
-            return input::ElementsOnly.post(events, mode, target);
+    pub fn new(session: Rc<PortalSession>, private: bool) -> Self {
+        RemoteInput {
+            session,
+            private,
+            held: Held::default(),
         }
-        let s = &self.session;
+    }
+
+    fn send_event(s: &PortalSession, private: bool, event: &PlannedEvent) -> Result<(), String> {
         let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
+        let origin = s.stream.origin(private);
+        for op in input::ops(std::slice::from_ref(event))? {
             match op {
                 Op::Motion { x, y } => s.notify(
                     "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
+                    &(&handle, Options::new(), s.stream.node, x - origin[0], y - origin[1]),
                 )?,
                 Op::Button { button, press } => s.notify(
                     "NotifyPointerButton",
@@ -463,7 +440,49 @@ impl Input for RemoteInput {
                 Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
             }
         }
-        Ok("hid-events")
+        Ok(())
+    }
+}
+
+impl Input for RemoteInput {
+    fn name(&self) -> &'static str {
+        "portal-remote-desktop"
+    }
+
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        if mode != Mode::Drive {
+            return input::ElementsOnly.post(events, mode, target);
+        }
+        let session = self.session.clone();
+        let private = self.private || target.is_some();
+        input::drive_post(&mut self.held, events, |event| {
+            Self::send_event(&session, private, event)
+        })
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let session = self.session.clone();
+        let private = self.private;
+        input::release_with(&mut self.held, Held::release_events, |event| {
+            Self::send_event(&session, private, event)
+        })
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let session = self.session.clone();
+        let private = self.private;
+        input::release_with(&mut self.held, Held::let_go_events, |event| {
+            Self::send_event(&session, private, event)
+        })
     }
 }
 
