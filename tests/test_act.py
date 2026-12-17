@@ -25,6 +25,12 @@ def _mac_brain(monkeypatch):
 RETINA = Mapping(shot_w=1280, shot_h=831, origin_x=0, origin_y=0, width_pt=1512, height_pt=982)
 
 
+@pytest.mark.parametrize("line", ["move 1 2", "click 1 2", "double 1 2", "drag 1 2 3 4", "scroll 1 2 0 10"])
+def test_pointer_commands_require_a_frame_mapping(line):
+    with pytest.raises(ValueError, match="pointer command without a frame mapping"):
+        plan_events(parse_line(line), None, HeldState())
+
+
 def test_failed_chord_releases_only_posted_keys():
     class Failing(DryRunBackend):
         def post(self, event):
