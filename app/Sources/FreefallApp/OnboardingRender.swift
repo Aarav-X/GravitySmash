@@ -62,6 +62,16 @@ enum OnboardingRender {
             s.provider = "Anthropic"
             s.model = BrainLaunch.provider(named: "Anthropic").defaultModel
         },
+        Shot(name: "1-agent-openrouter", step: .agent) { s in
+            s.agentAccounts = accounts([])
+            s.provider = "OpenRouter"
+            s.model = BrainLaunch.provider(named: "OpenRouter").defaultModel
+        },
+        Shot(name: "1-agent-openrouter-saved-id", step: .agent) { s in  // a saved id not in the menu
+            s.agentAccounts = accounts([])
+            s.provider = "OpenRouter"
+            s.model = "x-ai/grok-5"
+        },
         Shot(name: "1-agent-checking", step: .agent) { s in
             s.agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
         },
@@ -131,17 +141,34 @@ enum OnboardingRender {
                 r.scale = 2
                 var image: CGImage?
                 (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance { image = r.cgImage }
-                let file = out.appendingPathComponent("\(shot.name)-\(scheme == .dark ? "dark" : "light").png")
-                guard let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
-                      (try? png.write(to: file)) != nil else {
-                    print("failed \(file.path)")
-                    ok = false
-                    continue
-                }
-                print(file.path)
+                ok = write(image, to: out.appendingPathComponent("\(shot.name)-\(scheme == .dark ? "dark" : "light").png")) && ok
+            }
+        }
+        // The model menu's rows, open, as a static list (a pop-up cannot be captured while open).
+        let openRouter = BrainLaunch.provider(named: "OpenRouter").defaultModel
+        for (name, model) in [("1-agent-model-menu", openRouter), ("1-agent-model-menu-saved-id", "x-ai/grok-5")] {
+            for scheme in [ColorScheme.light, .dark] {
+                let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+                app.appearance = appearance
+                let r = ImageRenderer(content: ModelMenuPreview(provider: "OpenRouter", model: model)
+                    .environment(\.colorScheme, scheme))
+                r.scale = 2
+                var image: CGImage?
+                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance { image = r.cgImage }
+                ok = write(image, to: out.appendingPathComponent("\(name)-\(scheme == .dark ? "dark" : "light").png")) && ok
             }
         }
         return ok
+    }
+
+    static func write(_ image: CGImage?, to file: URL) -> Bool {
+        guard let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              (try? png.write(to: file)) != nil else {
+            print("failed \(file.path)")
+            return false
+        }
+        print(file.path)
+        return true
     }
 
     static let suite = "ai.freefall.app.onboarding-render"

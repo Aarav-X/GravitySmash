@@ -1,6 +1,7 @@
 import AppKit
 import FreefallClient
 import FreefallCore
+import ScreenCaptureKit
 import SwiftUI
 
 /// `FreefallApp --shot NAME`: render one window with sample data so the
@@ -54,6 +55,11 @@ enum Shots {
             w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, flow: .walked(to: step)))
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
+        case "settings-models":  // the Models page, OpenRouter with its priced model menu
+            state.provider = "OpenRouter"
+            state.model = BrainLaunch.provider(named: "OpenRouter").defaultModel
+            w = AppWindows.make("settings", state: state)
+            w.contentViewController = NSHostingController(rootView: SettingsView(state: state, pane: .models))
         default:
             w = AppWindows.make(name, state: state)
         }
@@ -71,9 +77,60 @@ enum Shots {
                 try? String(w.windowNumber).write(toFile: argv[i + 1], atomically: true, encoding: .utf8)
             }
             print("window \(w.windowNumber) \(s)")
+            // `--png PATH`: this window only, through ScreenCaptureKit's own-process content
+            // (macOS 14.4+), which needs no Screen Recording permission.
+            let own = CGWindowID(w.windowNumber), scale = w.backingScaleFactor
+            if let i = argv.firstIndex(of: "--png"), i + 1 < argv.count {
+                let path = argv[i + 1]
+                Task.detached { print(await png(own, scale: scale, menu: false, to: path) ? path : "failed \(path)") }
+            }
+            // `--menu-png PATH` (settings-models): opens the model menu and saves it, open.
+            // The main queue waits while a menu tracks, so the capture runs off it and
+            // run-loop timers in the common modes close the menu.
+            if let i = argv.firstIndex(of: "--menu-png"), i + 1 < argv.count,
+               let button = modelPopUp(in: w.contentView) {
+                let path = argv[i + 1]
+                func after(_ seconds: Double, _ run: @escaping () -> Void) {
+                    RunLoop.main.add(Timer(timeInterval: seconds, repeats: false) { _ in run() }, forMode: .common)
+                }
+                after(0.6) { Task.detached { print(await png(own, scale: scale, menu: true, to: path) ? path : "failed \(path)") } }
+                after(2.5) { button.menu?.cancelTracking() }
+                after(3.5) { exit(0) }
+                button.performClick(nil)
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
         app.run()
+    }
+
+    /// The model menu's pop-up button in a window, if it has one.
+    static func modelPopUp(in view: NSView?) -> NSPopUpButton? {
+        guard let view else { return nil }
+        if let b = view as? NSPopUpButton, b.itemTitles.contains(ModelCatalog.typeAnother) { return b }
+        return view.subviews.lazy.compactMap { modelPopUp(in: $0) }.first
+    }
+
+    /// This window as on screen, or with `menu` the open menu above it,
+    /// through ScreenCaptureKit's own-process content (macOS 14.4+), which
+    /// needs no Screen Recording permission. A Form's rows are layer content,
+    /// which `cacheDisplay` and `CALayer.render` leave out.
+    static func png(_ own: CGWindowID, scale: CGFloat, menu: Bool, to path: String) async -> Bool {
+        guard #available(macOS 14.4, *), let content = try? await SCShareableContent.currentProcess else { return false }
+        let pick = menu
+            ? content.windows.first { $0.windowID != own && $0.isOnScreen && $0.windowLayer == Int(CGWindowLevelForKey(.popUpMenuWindow)) }
+            : content.windows.first { $0.windowID == own }
+        guard let window = pick else { return false }
+        let config = SCStreamConfiguration()
+        // An open menu comes back with the window under it, so it gets more pixels.
+        let size = window.frame.size, factor = menu ? scale * 3 : scale
+        config.width = Int(size.width * factor)
+        config.height = Int(size.height * factor)
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window),
+                                                                     configuration: config),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: URL(fileURLWithPath: path))) != nil
     }
 
     /// Sample tasks shaped like the design mock. Never saved to disk.

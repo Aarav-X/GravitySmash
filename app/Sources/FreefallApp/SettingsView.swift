@@ -29,6 +29,12 @@ struct SettingsView: View {
     /// The app whose notes Remove is about to delete (asks first).
     @ViewState var removeNotesApp: String?
 
+    /// `pane`: the page it opens on (`--shot settings-models` opens Models).
+    init(state: AppState, pane: Pane = .general) {
+        self.state = state
+        _pane = State(initialValue: pane)
+    }
+
     var body: some View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
@@ -171,7 +177,7 @@ struct SettingsView: View {
                 }
             }
             LabeledContent("Provider and model") {
-                HStack {
+                HStack(alignment: .firstTextBaseline) {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
                         state.model = BrainLaunch.provider(named: name).defaultModel
@@ -179,12 +185,29 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if ModelCatalog.entries(for: state.provider).isEmpty {
+                        modelField.frame(width: 130)
+                    } else {
+                        let current = ModelCatalog.current(provider: state.provider, model: state.model)
+                        // As the field's Return: a running brain picks up a new pick.
+                        ModelMenu(provider: state.provider, model: $state.model, picked: { state.applyBrainSettings() }) {
+                            $0.frame(width: 200)
+                                .accessibilityLabel("Model")
+                                .accessibilityValue([current.title, current.price].compactMap { $0 }.joined(separator: ", "))
+                                .accessibilityHint("Models that can see your screen, with their price. The first is the best value.")
+                        } field: {
+                            modelField.frame(width: 200)
+                        }
+                    }
                 }
             }
             ChatGPTPlanRow(state: state)
         }
+    }
+
+    var modelField: some View {
+        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
+            .onSubmit { state.brainSettingsChanged() }
     }
 
     var statusDot: some View {

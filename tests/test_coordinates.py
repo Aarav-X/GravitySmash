@@ -177,6 +177,8 @@ def test_provider_conventions():
     assert coordinate_space(get_provider("openrouter:anthropic/claude-haiku-5-5", cfg)) == PIXELS
     assert coordinate_space(get_provider("ollama:qwen2.5vl", cfg)) == PIXELS
     assert coordinate_space(get_provider("deepseek:deepseek-flash", cfg)) == NORM1000
+    # A routed DeepSeek plans on the grid like the DeepSeek provider (OpenRouter's default).
+    assert coordinate_space(get_provider("openrouter:deepseek/deepseek-v4.1-flash", cfg)) == NORM1000
     assert coordinate_space(get_provider("gemini-computer-use:gemini-3-computer-use", cfg)) == PIXELS
     assert coordinate_space(FakeProvider()) == PIXELS
     # Config override wins; "auto" defers to the provider.
