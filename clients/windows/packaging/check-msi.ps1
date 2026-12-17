@@ -35,6 +35,7 @@ $Logs = Split-Path -Parent $Msi
 $InstallDir = Join-Path $env:ProgramFiles "Freefall"
 $Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall.lnk"
 $ConsoleShortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall (command line).lnk"
+$DesktopShortcut = Join-Path ([Environment]::GetFolderPath("CommonDesktopDirectory")) "Freefall.lnk"
 $UninstallKeys = @(
   "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
   "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
@@ -90,23 +91,25 @@ try {
 $Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "freefall.cmd"))
 if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only line ends" }
 
-foreach ($Pair in @(@($Shortcut, "bin\freefall-app.exe"), @($ConsoleShortcut, "freefall.cmd"))) {
-  if (-not (Test-Path -LiteralPath $Pair[0])) { throw "no Start menu entry at $($Pair[0])" }
+foreach ($Pair in @(@($Shortcut, "bin\freefall-app.exe"), @($ConsoleShortcut, "freefall.cmd"), @($DesktopShortcut, "bin\freefall-app.exe"))) {
+  if (-not (Test-Path -LiteralPath $Pair[0])) { throw "no shortcut at $($Pair[0])" }
   $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Pair[0])
   $Want = Join-Path $InstallDir $Pair[1]
-  if ($Link.TargetPath -ne $Want) { throw "the Start menu entry $($Pair[0]) points at '$($Link.TargetPath)', expected '$Want'" }
-  Write-Host "Start menu: $(Split-Path -Leaf $Pair[0]) -> $($Link.TargetPath)"
+  if ($Link.TargetPath -ne $Want) { throw "the shortcut $($Pair[0]) points at '$($Link.TargetPath)', expected '$Want'" }
+  Write-Host "Shortcut: $($Pair[0]) -> $($Link.TargetPath)"
 }
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; from freefall.audio import local_speech; assert local_speech.runtime_available(); print('installed local-stt ok', onnxruntime.__version__)"
+if ($LASTEXITCODE -ne 0) { throw "installed local-stt speech engine does not import" }
 
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
-foreach ($Link in @($Shortcut, $ConsoleShortcut)) {
-  if (Test-Path -LiteralPath $Link) { throw "the Start menu entry is still there after uninstall: $Link" }
+foreach ($Link in @($Shortcut, $ConsoleShortcut, $DesktopShortcut)) {
+  if (Test-Path -LiteralPath $Link) { throw "the shortcut is still there after uninstall: $Link" }
 }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
 Write-Host "install check: PASS"

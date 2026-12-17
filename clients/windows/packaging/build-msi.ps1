@@ -231,6 +231,9 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# On-device speech-to-text engine (local-stt: ONNX Runtime + onnx-asr + numpy).
+& $Python -I -B -c "import onnxruntime, onnx_asr, numpy; from freefall.audio import local_speech; assert local_speech.runtime_available(), 'local-stt metadata missing'; print('local-stt ok', onnxruntime.__version__)"
+if ($LASTEXITCODE -ne 0) { throw "bundled local-stt speech engine does not import" }
 # The launchers: freefall.cmd (the Start menu entry) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no

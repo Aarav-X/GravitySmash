@@ -54,7 +54,7 @@ RUNTIME_URL = (
 
 LOCK = ROOT / "scripts" / "brain-lock.txt"  # every wheel the brain installs, by SHA-256
 # The Windows MSI's brain (clients/windows/packaging/build-msi.ps1): base
-# dependencies only, for the python.org embeddable Python's minor version.
+# dependencies plus local-stt, for the python.org embeddable Python's minor version.
 WINDOWS_LOCK = ROOT / "scripts" / "brain-lock-windows.txt"
 WINDOWS_PY_MINOR = "3.13"
 INDEX_URL = "https://pypi.org/simple"
@@ -246,7 +246,7 @@ def check_lock(lock: dict[str, tuple[str, list[str]]], pins: dict[str, str], nam
 # Use the target's sys.platform and platform.machine(), never the build host's.
 TARGETS = {
     "macos": (LOCK, "aarch64-apple-darwin", "darwin", "arm64", BRAIN_EXTRAS, PY_MINOR),
-    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", "AMD64", (), WINDOWS_PY_MINOR),
+    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", "AMD64", BRAIN_EXTRAS, WINDOWS_PY_MINOR),
 }
 
 

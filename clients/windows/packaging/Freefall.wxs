@@ -68,10 +68,25 @@
       </Component>
     </StandardDirectory>
 
+    <!-- Desktop shortcut for all users (DesktopFolder is the Public Desktop in a
+         per-machine install). Double-clicking launches freefall-app.exe directly. -->
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="A9E42C1F-7B38-4D62-9F15-2C8E4B7A1D06">
+        <Shortcut Id="FreefallDesktop"
+                  Name="Freefall"
+                  Description="Freefall voice and screen assistant"
+                  Target="[INSTALLFOLDER]bin\freefall-app.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FreefallIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuEntry" />
+      <ComponentRef Id="DesktopShortcut" />
     </Feature>
 
     <!-- License, progress and a last page. The last page names the folder,
@@ -79,7 +94,7 @@
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall."
+                 Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Desktop icon or Start menu: Freefall."
                  After="CostFinalize"
                  Sequence="ui" />
   </Package>

@@ -54,6 +54,22 @@ def test_start_menu_entries_open_the_app_and_the_launcher():
     assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
 
 
+def test_desktop_shortcut_opens_the_app():
+    pkg = wxs().find(f"{W}Package")
+    desktop = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "DesktopFolder"]
+    assert len(desktop) == 1
+    (comp,) = desktop[0].findall(f"{W}Component")
+    (link,) = comp.findall(f"{W}Shortcut")
+    assert link.get("Name") == "Freefall"
+    assert link.get("Target") == "[INSTALLFOLDER]bin\\freefall-app.exe"
+    assert link.get("WorkingDirectory") == "INSTALLFOLDER"
+    assert link.get("Icon") == "FreefallIcon"
+    key = comp.find(f"{W}RegistryValue")
+    assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
+    feature = pkg.find(f"{W}Feature")
+    assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
+
+
 def test_the_installer_has_pages_and_says_where_freefall_went():
     pkg = wxs().find(f"{W}Package")
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
@@ -213,13 +229,15 @@ def test_ci_and_release_install_check_and_remove_the_msi():
     for needle in (
         'DisplayName -ceq "Freefall"',
         "Start Menu\\Programs\\Freefall.lnk",
-        'Join-Path $InstallDir "freefall.cmd"',
+        "CommonDesktopDirectory",
+        "freefall.cmd",
         "/qn",
         "/l*v",
         "-notin @(0, 3010, 1641)",
         "still lists Freefall after uninstall",
         "is still there after uninstall",
         "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
+        "import onnxruntime, onnx_asr, numpy",
     ):
         assert needle in CHECK, needle
 
