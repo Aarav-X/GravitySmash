@@ -179,12 +179,26 @@ BUTTON_UP = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP, "middle":
 
 class WindowsBackend:
     name = "sendinput"
+    # Cached for one command (Executor.begin_command/end_command): display
+    # layout cannot change in the middle of the few events of one line.
+    # Outside a command (release_all after a failure, for one) every post
+    # reads the layout fresh and caches nothing.
+    _screen_cache: tuple[int, int, int, int] | None = None
+    _in_command = False
 
     def __init__(self) -> None:
         ensure_dpi_aware()
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
         self._user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
         self._user32.SendInput.restype = wintypes.UINT
+
+    def begin_command(self) -> None:
+        self._in_command = True
+        self._screen_cache = None
+
+    def end_command(self) -> None:
+        self._in_command = False
+        self._screen_cache = None
 
     def _dispatch(self, inputs: list[INPUT]) -> None:
         if not inputs:
@@ -199,13 +213,18 @@ class WindowsBackend:
             )
 
     def _virtual_screen(self) -> tuple[int, int, int, int]:
+        if self._in_command and self._screen_cache is not None:
+            return self._screen_cache
         metrics = self._user32.GetSystemMetrics
-        return (
+        screen = (
             metrics(SM_XVIRTUALSCREEN),
             metrics(SM_YVIRTUALSCREEN),
             metrics(SM_CXVIRTUALSCREEN),
             metrics(SM_CYVIRTUALSCREEN),
         )
+        if self._in_command:
+            self._screen_cache = screen
+        return screen
 
     def _move_inputs(self, x: float, y: float) -> list[INPUT]:
         left, top, width, height = self._virtual_screen()

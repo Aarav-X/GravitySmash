@@ -25,6 +25,24 @@ def _mac_brain(monkeypatch):
 RETINA = Mapping(shot_w=1280, shot_h=831, origin_x=0, origin_y=0, width_pt=1512, height_pt=982)
 
 
+def test_executor_scopes_backend_caches_to_one_command():
+    class Backend(DryRunBackend):
+        def __init__(self):
+            super().__init__()
+            self.marks = []
+
+        def begin_command(self):
+            self.marks.append("begin")
+
+        def end_command(self):
+            self.marks.append("end")
+
+    backend = Backend()
+    executor = Executor(backend, SessionClock())
+    asyncio.run(executor.execute(parse_line("press a"), None))
+    assert backend.marks == ["begin", "end"]
+
+
 def test_failed_chord_releases_only_posted_keys():
     class Failing(DryRunBackend):
         def post(self, event):
