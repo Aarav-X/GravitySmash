@@ -1,4 +1,4 @@
-//! Freefall for Windows: the tray app with a GUI, next to the CLI
+﻿//! Freefall for Windows: the tray app with a GUI, next to the CLI
 //! (`freefall-windows`). The OS-neutral pieces compile and test on any OS;
 //! the windows themselves are Windows-only, like the macOS app is macOS-only.
 
@@ -78,32 +78,66 @@ mod imp {
         let secrets = Secrets::load();
         let history = History::load();
 
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_title("Freefall")
-                .with_inner_size([380.0, 680.0])
-                .with_min_inner_size([360.0, 420.0])
-                .with_icon(Arc::new(crate::icon::egui_icon(64)))
-                .with_resizable(true),
-            centered: true,
-            ..Default::default()
+        // wgpu (DirectX 12 / Vulkan) first; glow (OpenGL) as the fallback.
+        // Old Intel drivers can leave Windows without a usable OpenGL 2.0,
+        // and then a glow-only build exits at startup.
+        let start = |renderer: eframe::Renderer,
+                         fake: bool,
+                         brain: Option<String>,
+                         cfg: Config,
+                         secrets: Secrets,
+                         history: History|
+         -> Result<(), eframe::Error> {
+            let options = eframe::NativeOptions {
+                viewport: egui::ViewportBuilder::default()
+                    .with_title("Freefall")
+                    .with_inner_size([380.0, 680.0])
+                    .with_min_inner_size([360.0, 420.0])
+                    .with_icon(Arc::new(crate::icon::egui_icon(64)))
+                    .with_resizable(true),
+                centered: true,
+                renderer,
+                ..Default::default()
+            };
+            eframe::run_native(
+                "Freefall",
+                options,
+                Box::new(move |cc| {
+                    Ok(Box::new(App::new(
+                        cc.egui_ctx.clone(),
+                        fake,
+                        brain,
+                        cfg,
+                        secrets,
+                        history,
+                    )))
+                }),
+            )
         };
-        eframe::run_native(
-            "Freefall",
-            options,
-            Box::new(move |cc| {
-                Ok(Box::new(App::new(
-                    cc.egui_ctx.clone(),
+        match start(
+            eframe::Renderer::Wgpu,
+            cli.fake,
+            cli.brain.clone(),
+            cfg.clone(),
+            secrets.clone(),
+            history.clone(),
+        ) {
+            Ok(()) => Ok(()),
+            Err(wgpu_err) => {
+                eprintln!("freefall: the DirectX renderer failed ({wgpu_err}); trying OpenGL");
+                start(
+                    eframe::Renderer::Glow,
                     cli.fake,
-                    cli.brain.clone(),
+                    cli.brain,
                     cfg,
                     secrets,
                     history,
-                )))
-            }),
-        )
-        .map_err(|e| format!("the window could not start: {e}"))?;
-        Ok(())
+                )
+                .map_err(|glow_err| {
+                    format!("the window could not start: DirectX: {wgpu_err}; OpenGL: {glow_err}")
+                })
+            }
+        }
     }
 }
 

@@ -13,9 +13,14 @@ OS-facing library, the way `app/` is the macOS app around its core.
 
 ```
 freefall-windows-gui                     # the tray app; closing hides to the tray
-freefall-windows-gui --fake              # fake backends: nothing captured or touched
+freefall-windows-gui --fake              # fake backends, any OS: nothing captured or touched
 freefall-windows-gui --brain ws://127.0.0.1:8765/v1/session
 ```
+
+The window renders with wgpu (DirectX 12, Vulkan) and falls back to glow
+(OpenGL) when DirectX cannot start: some old Intel drivers leave Windows
+without a usable OpenGL 2.0, and a glow-only build exits at startup with
+`egui_glow requires opengl 2.0+`.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
