@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 from unittest.mock import patch
 
 from freefall.act.ax import AXElement
@@ -8,9 +9,11 @@ from freefall.brain import Brain, BrainConfig, timing_table
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
+from freefall.providers.base import ProviderError
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
+from freefall.telemetry import Telemetry, read_run
 from freefall.types import DisplayGeometry, Frame
 
 DISPLAY = DisplayGeometry(1, 0, 0, 1512, 982, 2.0)
@@ -64,6 +67,37 @@ def test_commands_dispatch_while_model_is_still_streaming():
     assert provider.timing.done_at is not None
     assert brain.clock.from_mono(provider.timing.done_at) - first.dispatched_t > 0.1
     assert [e.kind for e in backend.posted][:3] == ["mouse_move", "mouse_down", "mouse_up"]
+
+
+def test_failed_stream_keeps_commands_from_both_turns(tmp_path):
+    brain, provider, backend, _ = make(["click 10 10\n", 'click 20 20\nwait 9000\ndone "finished"\n'])
+    waiting = asyncio.Event()
+    execute = brain.executor.execute
+    stream = provider.stream
+
+    async def signal_wait(cmd, frame):
+        if cmd.verb == "wait":
+            waiting.set()
+        return await execute(cmd, frame)
+
+    async def fail_during_second_turn(*args, **kwargs):
+        async for chunk in stream(*args, **kwargs):
+            yield chunk
+        if len(provider.calls) == 2:
+            # The second click finished, wait is in flight and done is still queued.
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            raise ProviderError("stream interrupted")
+
+    brain.executor.execute = signal_wait
+    provider.stream = fail_during_second_turn
+    with closing(Telemetry(tmp_path, brain.clock)) as log:
+        brain.telemetry = log
+        result = asyncio.run(brain.run("test"))
+
+    assert result.status == "error" and "stream interrupted" in result.error
+    assert len(provider.calls) == 2 and _clicks(backend) == 2
+    assert result.commands == 4
+    assert [e["commands"] for e in read_run(log.path) if e["type"] == "run_done"] == [4]
 
 
 def test_lines_after_done_never_run():
