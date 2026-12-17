@@ -304,6 +304,7 @@ impl App {
     }
 
     pub(super) fn reset_session(&mut self) {
+        self.stop_speech();
         self.worker_alive.store(false, Ordering::Release);
         self.worker_mode = None;
         if let Some(tx) = self.worker_tx.take() {

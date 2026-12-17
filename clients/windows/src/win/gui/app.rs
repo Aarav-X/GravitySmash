@@ -990,6 +990,7 @@ impl App {
     /// Run a task; `forced` overrides the mode (the practice dry run). The
     /// Demo model always runs as a dry run or Guide.
     pub(super) fn start_task_in(&mut self, text: String, forced: Option<Mode>, replay: bool) {
+        self.stop_speech();
         if forced.is_some() {
             // Forced mode (e.g. Dry-run demo or replay) gets a fresh session in that mode.
             self.reset_session();

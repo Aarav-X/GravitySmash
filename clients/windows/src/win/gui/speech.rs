@@ -3,12 +3,13 @@
 //! WinHTTP -> `VoicePlayer`, falling back to SAPI5 when unavailable).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 
+use windows::Win32::Foundation::WAIT_TIMEOUT;
 use windows::Win32::Media::Speech::{
-    ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK, SpObjectTokenCategory, SpVoice,
+    ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK,
+    SpObjectTokenCategory, SpVoice,
 };
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_REFRESH,
@@ -18,13 +19,16 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows::core::{PCWSTR, w};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::{BOOL, PCWSTR, w};
 
 use super::audio::VoicePlayer;
-use super::render::wide;
-use crate::ui::speech_models::{CLOUD_VOICES, openai_speed, sapi_rate};
+use crate::ui::speech_models::{
+    CLOUD_VOICES, SpeechBackend, SpeechJob, SpeechLanguage, SpeechWorker, detect_speech_language, openai_speed,
+    sapi_rate, speech_wide,
+};
 use crate::ui::store::VoiceEngine;
 
 const SPCAT_VOICES: PCWSTR = w!(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices");
@@ -38,63 +42,24 @@ pub struct SpeakConfig {
     pub openai_key: Option<String>,
 }
 
-enum SapiCmd {
-    Speak { text: String, voice: String, rate: i32 },
-    Stop,
-    Shutdown,
-}
-
-/// Manages both SAPI5 and OpenAI TTS with immediate barge-in cancellation.
+/// Manages both SAPI5 and OpenAI TTS with ordered SAPI queuing within a turn,
+/// immediate barge-in cancellation, and bounded shutdown teardown.
 pub struct Speaker {
-    sapi_tx: Sender<SapiCmd>,
+    sapi: Arc<SpeechWorker>,
     player: VoicePlayer,
     epoch: Arc<AtomicU64>,
+    openai_active: Arc<AtomicBool>,
 }
 
 impl Speaker {
     pub fn new(player: VoicePlayer) -> Self {
-        let (sapi_tx, rx) = mpsc::channel::<SapiCmd>();
-        thread::spawn(move || {
-            // SAFETY: dedicated STA thread for SAPI5 COM objects.
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                let voice_obj: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        SapiCmd::Speak { text, voice, rate } => {
-                            if let Some(ref sp) = voice_obj {
-                                let _ = sp.SetRate(rate);
-                                if voice.trim().is_empty() {
-                                    let _ = sp.SetVoice(None);
-                                } else if let Some(tok) = find_sapi_token(&voice) {
-                                    let _ = sp.SetVoice(&tok);
-                                }
-                                let w = wide(&text);
-                                let _ =
-                                    sp.Speak(PCWSTR(w.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
-                            }
-                        }
-                        SapiCmd::Stop => {
-                            if let Some(ref sp) = voice_obj {
-                                let _ = sp.Speak(PCWSTR::null(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
-                            }
-                        }
-                        SapiCmd::Shutdown => {
-                            if let Some(ref sp) = voice_obj {
-                                let _ = sp.Speak(PCWSTR::null(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
-                            }
-                            break;
-                        }
-                    }
-                }
-                drop(voice_obj);
-                CoUninitialize();
-            }
-        });
+        let epoch = Arc::new(AtomicU64::new(0));
+        let sapi = Arc::new(SpeechWorker::spawn(epoch.clone(), SapiEngine::open));
         Self {
-            sapi_tx,
+            sapi,
             player,
-            epoch: Arc::new(AtomicU64::new(0)),
+            epoch,
+            openai_active: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -111,13 +76,14 @@ impl Speaker {
                 .map(str::trim)
                 .filter(|k| !k.is_empty() && !k.chars().any(char::is_control))
         {
-            // Cancel any in-flight stream so two HTTP responses never interleave PCM chunks.
+            // Cancel any in-flight stream or SAPI reply so audio never overlaps.
+            self.openai_active.store(true, Ordering::SeqCst);
             let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
             self.player.flush();
-            let _ = self.sapi_tx.send(SapiCmd::Stop);
+            self.sapi.wake();
             let epoch_ref = self.epoch.clone();
             let player = self.player.clone();
-            let sapi_tx = self.sapi_tx.clone();
+            let sapi = self.sapi.clone();
             let key = key.to_string();
             let voice = CLOUD_VOICES
                 .iter()
@@ -131,43 +97,219 @@ impl Speaker {
                 if !stream_openai_tts(&key, &voice, speed, &limited, &player, &epoch_ref, epoch)
                     && epoch_ref.load(Ordering::SeqCst) == epoch
                 {
-                    let _ = sapi_tx.send(SapiCmd::Speak {
-                        text: limited,
-                        voice: String::new(),
-                        rate: fallback_rate,
-                    });
+                    sapi.enqueue(
+                        epoch,
+                        SpeechJob {
+                            text: limited,
+                            voice: String::new(),
+                            rate: fallback_rate,
+                        },
+                    );
                 }
             });
             return;
         }
-        // Cancel any active OpenAI TTS stream so SAPI5 and cloud audio never overlap.
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-        self.player.flush();
-        let _ = self.sapi_tx.send(SapiCmd::Speak {
-            text: limited,
-            voice: cfg.voice.clone(),
-            rate: sapi_rate(cfg.rate),
-        });
+        // If switching away from an active OpenAI TTS stream, cancel it first so
+        // cloud audio and SAPI5 never overlap; otherwise keep the current epoch
+        // so consecutive SAPI5 `say` lines in one turn play in order.
+        let epoch = if self.openai_active.swap(false, Ordering::SeqCst) {
+            let next = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            self.player.flush();
+            self.sapi.wake();
+            next
+        } else {
+            self.epoch.load(Ordering::SeqCst)
+        };
+        self.sapi.enqueue(
+            epoch,
+            SpeechJob {
+                text: limited,
+                voice: cfg.voice.clone(),
+                rate: sapi_rate(cfg.rate),
+            },
+        );
     }
 
     pub fn stop(&self) {
+        self.openai_active.store(false, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.player.flush();
-        let _ = self.sapi_tx.send(SapiCmd::Stop);
+        self.sapi.wake();
     }
 
     pub fn shutdown(&self) {
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-        let _ = self.sapi_tx.send(SapiCmd::Shutdown);
+        self.openai_active.store(false, Ordering::SeqCst);
+        self.player.flush();
+        self.sapi.shutdown();
     }
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// RAII COM apartment guard; only constructed after `CoInitializeEx` returns
+/// `S_OK` or `S_FALSE` on the worker thread.
+struct ComApartment;
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // SAFETY: balances the matching successful CoInitializeEx on this thread.
+        unsafe { CoUninitialize() };
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActiveVoice {
+    Default,
+    Alternate,
+    Explicit(String),
+}
+
+struct SapiEngine {
+    voice: ISpVoice,
+    default: Option<ISpObjectToken>,
+    alternate: Option<(SpeechLanguage, ISpObjectToken)>,
+    active: ActiveVoice,
+    // Declared last: Rust drops fields in declaration order, releasing every
+    // COM interface before `ComApartment::drop` calls `CoUninitialize`.
+    _apartment: ComApartment,
+}
+
+impl SapiEngine {
+    fn open() -> Option<Box<dyn SpeechBackend>> {
+        // SAFETY: dedicated worker thread owns this MTA apartment and all SAPI COM objects.
+        unsafe {
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                return None;
+            }
+            let apartment = ComApartment;
+            let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER).ok()?;
+            let default = voice.GetVoice().ok();
+            let alternate = default.as_ref().and_then(alternate_voice);
+            Some(Box::new(Self {
+                voice,
+                default,
+                alternate,
+                active: ActiveVoice::Default,
+                _apartment: apartment,
+            }))
+        }
+    }
+
+    fn restore_default(&mut self) -> bool {
+        if self.active == ActiveVoice::Default {
+            return true;
+        }
+        // SAFETY: `self.voice` and optional `self.default` live on this COM thread.
+        let ok = match self.default.as_ref() {
+            Some(tok) => unsafe { self.voice.SetVoice(tok) }.is_ok(),
+            None => unsafe { self.voice.SetVoice(None) }.is_ok(),
+        };
+        if ok {
+            self.active = ActiveVoice::Default;
+        }
+        ok
+    }
+
+    fn speak_line(&self, line: &[u16]) -> bool {
+        // SPF_IS_NOT_XML prevents SAPI from parsing replies starting with '<' as SSML/XML.
+        let flags = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32;
+        // SAFETY: `line` is NUL-terminated UTF-16 from `speech_wide` and SAPI copies it synchronously.
+        unsafe { self.voice.Speak(PCWSTR(line.as_ptr()), flags, None) }.is_ok()
+    }
+}
+
+impl SpeechBackend for SapiEngine {
+    fn speak(&mut self, job: &SpeechJob) -> bool {
+        // SAFETY: all SAPI5 calls stay on the owning COM worker thread.
+        unsafe {
+            let _ = self.voice.SetRate(job.rate);
+        }
+        let line = speech_wide(&job.text);
+
+        let want = job.voice.trim();
+        if !want.is_empty() {
+            let already = matches!(&self.active, ActiveVoice::Explicit(cur) if cur.eq_ignore_ascii_case(want));
+            let ready = if already {
+                true
+            } else if let Some(tok) = unsafe { find_sapi_token(want) }
+                && unsafe { self.voice.SetVoice(&tok) }.is_ok()
+            {
+                self.active = ActiveVoice::Explicit(want.to_string());
+                true
+            } else {
+                false
+            };
+            if ready && self.speak_line(&line) {
+                return true;
+            }
+            // Configured voice was removed or unusable; fall back to system default.
+        } else if let Some((other_lang, ref tok)) = self.alternate
+            && detect_speech_language(&job.text) == Some(other_lang)
+        {
+            let ready = if self.active == ActiveVoice::Alternate {
+                true
+            } else if unsafe { self.voice.SetVoice(tok) }.is_ok() {
+                self.active = ActiveVoice::Alternate;
+                true
+            } else {
+                false
+            };
+            if ready && self.speak_line(&line) {
+                return true;
+            }
+            // Alternate voice token unusable; retry with system default.
+        }
+
+        self.restore_default() && self.speak_line(&line)
+    }
+
+    fn stop(&mut self) {
+        let flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+        // SAFETY: null pointer with SPF_PURGEBEFORESPEAK cancels active SAPI playback.
+        unsafe {
+            let _ = self.voice.Speak(PCWSTR::null(), flags, None);
+        }
+    }
+
+    fn speaking(&self) -> bool {
+        // SAFETY: SpeakCompleteEvent returns a borrowed handle owned by ISpVoice; never close it.
+        unsafe {
+            let event = self.voice.SpeakCompleteEvent();
+            !event.is_invalid() && WaitForSingleObject(event, 0) == WAIT_TIMEOUT
+        }
+    }
+}
+
+/// Pair en-US (`409`) and zh-CN (`804`) automatically when one of them is the
+/// user's default SAPI5 voice so mixed-language replies read naturally.
+fn alternate_voice(default: &ISpObjectToken) -> Option<(SpeechLanguage, ISpObjectToken)> {
+    let en = w!("Language=409");
+    let zh = w!("Language=804");
+    for (primary, other, lang) in [(zh, en, SpeechLanguage::English), (en, zh, SpeechLanguage::Chinese)] {
+        let mut matches = BOOL::default();
+        // SAFETY: SAPI token attribute query on the owning COM thread.
+        unsafe {
+            default.MatchesAttributes(primary, &mut matches).ok()?;
+            if matches.as_bool() {
+                let tokens = default.GetCategory().ok()?.EnumTokens(other, PCWSTR::null()).ok()?;
+                return Some((lang, tokens.Item(0).ok()?));
+            }
+        }
+    }
+    None
 }
 
 /// List installed Windows SAPI5 voice names.
 pub fn list_system_voices() -> Vec<String> {
     let mut out = Vec::new();
-    // SAFETY: STA/COM query for installed SAPI5 voice tokens.
+    // SAFETY: COM query for installed SAPI5 voice tokens.
     unsafe {
-        let cat: Result<ISpObjectTokenCategory, _> = CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL);
+        let cat: Result<ISpObjectTokenCategory, _> =
+            CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER);
         let Ok(cat) = cat else { return out };
         if cat.SetId(SPCAT_VOICES, false).is_err() {
             return out;
@@ -199,7 +341,7 @@ pub fn list_system_voices() -> Vec<String> {
 
 unsafe fn find_sapi_token(want: &str) -> Option<ISpObjectToken> {
     unsafe {
-        let cat: ISpObjectTokenCategory = CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL).ok()?;
+        let cat: ISpObjectTokenCategory = CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER).ok()?;
         cat.SetId(SPCAT_VOICES, false).ok()?;
         let enumerator = cat.EnumTokens(PCWSTR::null(), PCWSTR::null()).ok()?;
         let mut count = 0u32;
@@ -383,5 +525,25 @@ fn stream_openai_tts(
             played = true;
         }
         played
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sapi_engine_opens_stops_and_tears_down_com_cleanly() {
+        // Silent lifecycle test: verifies MTA COM init, ISpVoice creation,
+        // alternate-voice pairing lookup, purge stop, and RAII COM teardown
+        // without emitting audio.
+        let handle = thread::spawn(|| {
+            if let Some(mut engine) = SapiEngine::open() {
+                engine.stop();
+                assert!(!engine.speaking());
+                drop(engine);
+            }
+        });
+        handle.join().expect("sapi lifecycle thread must not panic");
     }
 }
