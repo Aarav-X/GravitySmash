@@ -187,8 +187,16 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
     [x, y, (rect[2] * sx).round() as i64, (rect[3] * sy).round() as i64]
 }
 
-/// Frames wider than this are scaled down before encoding.
+/// Frames wider than this are scaled down before encoding. A client run may
+/// lower it with `--frame-width` (public #1225): the brain's `max_edge` only
+/// scales the frames it captures itself, so a client frame went out at this
+/// width whatever the brain was configured for, and a local model timed out
+/// on the larger image. The default stays 1920 so nothing changes unless the
+/// user asks.
 pub const MAX_FRAME_WIDTH: u32 = 1920;
+/// The narrowest frame a run may ask for. Below this a full screen is too
+/// small to read controls on, and the request is refused rather than served.
+pub const MIN_FRAME_WIDTH: u32 = 640;
 pub const JPEG_QUALITY: u8 = 70;
 
 #[cfg(test)]
@@ -292,5 +300,29 @@ mod tests {
             to_canvas([110.0, 120.0, 50.0, 40.0], [100.0, 100.0, 200.0, 100.0], [400, 200]),
             [20, 40, 100, 80]
         );
+    }
+
+    /// Public #1225: the width a client sends is `fit_width`'s cap, so a run
+    /// that asks for 1280 sends a 1280-wide frame (960x540 for a 1920x1080
+    /// screen, since the scale is an integer) instead of 1920. A 1920-wide
+    /// screen at the default cap is untouched.
+    #[test]
+    fn a_lower_frame_width_shrinks_the_frame() {
+        let full = Canvas::black(1920, 1080);
+        assert_eq!(
+            (
+                full.clone().fit_width(MAX_FRAME_WIDTH).width,
+                full.clone().fit_width(MAX_FRAME_WIDTH).height
+            ),
+            (1920, 1080)
+        );
+        let small = full.fit_width(1280);
+        assert_eq!((small.width, small.height), (960, 540));
+        // A 4K screen at 1280 lands at 1280x720 (exact halving, no remainder).
+        let uhd = Canvas::black(3840, 2160).fit_width(1280);
+        assert_eq!((uhd.width, uhd.height), (1280, 720));
+        // The floor is enforced where the flag is parsed, not here: the canvas
+        // only ever scales down to the cap it is given.
+        assert_eq!(MIN_FRAME_WIDTH, 640);
     }
 }

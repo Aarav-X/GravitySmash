@@ -322,6 +322,8 @@ pub struct X11Capture {
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
+    /// Longest edge a frame is scaled to (`--frame-width`, public #1225).
+    frame_width: u32,
 }
 
 impl X11Capture {
@@ -349,6 +351,7 @@ impl X11Capture {
             redirected: RefCell::new(HashMap::new()),
             paint: RefCell::new(PaintTracker::default()),
             private_ok,
+            frame_width: pixels::MAX_FRAME_WIDTH,
         })
     }
 
@@ -572,13 +575,17 @@ impl Capture for X11Capture {
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let (canvas, owner) = self.grab_canvas(display, plan)?;
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        let canvas = canvas.fit_width(self.frame_width);
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,
             height: canvas.height,
             owner,
         })
+    }
+
+    fn set_frame_width(&mut self, width: u32) {
+        self.frame_width = width;
     }
 }
 

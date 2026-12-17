@@ -31,6 +31,15 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+
+    /// The frame width this run asked for (`--frame-width`). A backend that
+    /// can scale during capture reads it; the rest keep their own cap and the
+    /// session reports the width it actually sent. Public #1225.
+    fn set_frame_width(&mut self, _width: u32) {}
+    /// What `set_frame_width` last set, for tests and the run's own reporting.
+    fn frame_width(&self) -> u32 {
+        crate::runner::DEFAULT_FRAME_WIDTH
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -251,6 +251,8 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// Longest edge a frame is scaled to (`--frame-width`, public #1225).
+    frame_width: u32,
 }
 
 impl WinCapture {
@@ -268,6 +270,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            frame_width: frame::MAX_WIDTH,
         })
     }
 
@@ -323,7 +326,7 @@ impl WinCapture {
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
-        let img = frame::downscale(img, frame::MAX_WIDTH);
+        let img = frame::downscale(img, self.frame_width);
         Ok(Frame {
             jpeg: self.jpeg.encode(&img)?,
             width: img.width,
@@ -344,6 +347,10 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 impl Capture for WinCapture {
     fn refresh(&mut self) {
         self.refresh_layout();
+    }
+
+    fn set_frame_width(&mut self, width: u32) {
+        self.frame_width = width;
     }
 
     fn displays(&self) -> Vec<DisplayInfo> {

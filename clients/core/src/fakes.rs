@@ -21,6 +21,9 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// What `set_frame_width` was given (public #1225). The fixture JPEG is a
+    /// fixed 1280x800, so this records the request rather than rescaling.
+    pub frame_width: u32,
 }
 
 impl FakeCapture {
@@ -36,6 +39,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            frame_width: crate::runner::DEFAULT_FRAME_WIDTH,
         }
     }
 }
@@ -72,6 +76,14 @@ impl Capture for FakeCapture {
             height: FIXTURE_SIZE[1],
             owner,
         })
+    }
+
+    fn set_frame_width(&mut self, width: u32) {
+        self.frame_width = width;
+    }
+
+    fn frame_width(&self) -> u32 {
+        self.frame_width
     }
 }
 

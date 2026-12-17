@@ -39,7 +39,7 @@ headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N] [--frame-width PX]
 ```
 
 | Part | X11 | Wayland |
@@ -62,6 +62,12 @@ or reports an empty size, Freefall uses the frame dimensions.
 AT-SPI application name; two running instances are refused (use `pid:N`).
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
+
+`--frame-width PX` (at least 640) caps the width of the frames the client
+sends, default 1920. The brain's `max_edge` scales only the frames the brain
+captures itself, so it does not change a client's frames: a local vision model
+that times out on a full-screen frame is helped by lowering this instead
+(public #1225). The Windows client takes the same flag.
 
 What has run where:
 

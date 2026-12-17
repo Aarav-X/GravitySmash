@@ -315,6 +315,8 @@ pub struct PortalCapture {
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    /// Longest edge a frame is scaled to (`--frame-width`, public #1225).
+    frame_width: u32,
 }
 
 impl PortalCapture {
@@ -323,6 +325,7 @@ impl PortalCapture {
             session,
             frames,
             target,
+            frame_width: pixels::MAX_FRAME_WIDTH,
         }
     }
 
@@ -390,13 +393,17 @@ impl Capture for PortalCapture {
             (true, Some(t)) if self.session.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
             (true, _) => return Err("Private mode without a window stream".into()),
         };
-        let canvas = canvas.fit_width(pixels::MAX_FRAME_WIDTH);
+        let canvas = canvas.fit_width(self.frame_width);
         Ok(Frame {
             jpeg: canvas.jpeg(pixels::JPEG_QUALITY)?,
             width: canvas.width,
             height: canvas.height,
             owner,
         })
+    }
+
+    fn set_frame_width(&mut self, width: u32) {
+        self.frame_width = width;
     }
 }
 

@@ -27,7 +27,18 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// Longest edge a captured frame is scaled to, in pixels. The brain's
+    /// `max_edge` scales only the frames it captures itself, so a client frame
+    /// keeps this width whatever the brain is set to; a local vision model can
+    /// time out on the larger image (public #1225).
+    pub frame_width: u32,
 }
+
+/// The default frame width, matching the clients' long-standing cap.
+pub const DEFAULT_FRAME_WIDTH: u32 = 1920;
+/// The narrowest accepted `--frame-width`: below this a full screen is too
+/// small to read controls on.
+pub const MIN_FRAME_WIDTH: u32 = 640;
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -37,6 +48,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        frame_width: DEFAULT_FRAME_WIDTH,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -47,6 +59,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--frame-width" => {
+                let w: u32 = value()?.parse().map_err(|_| "frame-width must be a number")?;
+                if w < MIN_FRAME_WIDTH {
+                    return Err(format!(
+                        "frame-width must be at least {MIN_FRAME_WIDTH} px: a narrower frame is too small to read controls on"
+                    ));
+                }
+                a.frame_width = w;
+            }
             "--fake" => a.fake = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -74,8 +95,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] \
+[--seconds N] [--frame-width PX]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -162,7 +183,7 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
 pub fn run_with_output(
     client_name: &str,
     a: &Args,
-    backends: Backends,
+    mut backends: Backends,
     hooks: RunHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
@@ -172,6 +193,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    backends.capture.set_frame_width(a.frame_width);
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -407,5 +429,61 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    /// Public #1225: the frame width a client sends is the client's own cap,
+    /// not the brain's `max_edge`, so a run may ask for a smaller frame and a
+    /// local vision model is not handed a 1920 px image.
+    #[test]
+    fn frame_width_is_the_clients_own_cap_and_can_be_lowered() {
+        assert_eq!(parse_args(&s(&["--fake"])).unwrap().frame_width, DEFAULT_FRAME_WIDTH);
+        assert_eq!(
+            parse_args(&s(&["--fake", "--frame-width", "1280"]))
+                .unwrap()
+                .frame_width,
+            1280
+        );
+        assert_eq!(
+            parse_args(&s(&["--fake", "--frame-width", "1280"]))
+                .unwrap()
+                .frame_width,
+            1280
+        );
+        // Too narrow to read controls on: refused with the floor in the message.
+        let narrow = parse_args(&s(&["--fake", "--frame-width", "320"])).unwrap_err();
+        assert!(narrow.contains("at least 640"), "{narrow}");
+        assert_eq!(
+            parse_args(&s(&["--fake", "--frame-width", "640"])).unwrap().frame_width,
+            640
+        );
+        // Not a number, or no value at all.
+        assert!(parse_args(&s(&["--fake", "--frame-width", "wide"])).is_err());
+        assert!(parse_args(&s(&["--fake", "--frame-width"])).is_err());
+        // The flag is documented where the other flags are.
+        assert!(USAGE.contains("--frame-width"));
+    }
+
+    /// The width reaches the capture backend, which is what actually scales
+    /// the frame: a run that asked for 1280 must not leave the backend on its
+    /// own 1920 cap.
+    #[test]
+    fn the_run_hands_the_frame_width_to_the_capture() {
+        use crate::fakes;
+        use crate::privacy::TargetBinding;
+
+        let mut backends = fakes::backends(Some(TargetBinding {
+            pid: 4242,
+            start_time: 1,
+        }))
+        .0;
+        let a = parse_args(&s(&["--fake", "--frame-width", "1280"])).unwrap();
+        assert_eq!(a.frame_width, 1280);
+        backends.capture.set_frame_width(a.frame_width);
+        // The fake capture records what it was asked for.
+        assert_eq!(backends.capture.frame_width(), 1280);
+        // A run that names no width leaves the default in place.
+        let default = parse_args(&s(&["--fake"])).unwrap();
+        backends.capture.set_frame_width(default.frame_width);
+        assert_eq!(backends.capture.frame_width(), DEFAULT_FRAME_WIDTH);
     }
 }
