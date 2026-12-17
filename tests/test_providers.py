@@ -69,6 +69,50 @@ def test_anthropic_stream(mock, monkeypatch):
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
 
 
+def test_anthropic_max_tokens_marks_the_reply_truncated(mock, monkeypatch):
+    mock(
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 640 3"}},
+                {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 600}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    assert "".join(collect(p)) == "click 640 3"  # the text still streams; the flag marks it
+    assert p.timing.truncated is True
+
+
+def test_anthropic_end_turn_is_not_truncated(mock, monkeypatch):
+    mock(
+        lambda r: sse(
+            [
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": 'done "ok"\n'}},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 4}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    collect(p)
+    assert p.timing.truncated is False
+
+
+def test_openai_compatible_length_marks_the_reply_truncated(mock, monkeypatch):
+    mock(lambda r: sse([{"choices": [{"delta": {"content": "scroll 1 2 0 -5"}, "finish_reason": "length"}]}]))
+    p = get_provider("ollama:llava", cfg_with(monkeypatch))
+    collect(p, images=())
+    assert p.timing.truncated is True
+
+
+def test_gemini_max_tokens_marks_the_reply_truncated(mock, monkeypatch):
+    mock(lambda r: sse([{"candidates": [{"content": {"parts": [{"text": "click 1 "}]}, "finishReason": "MAX_TOKENS"}]}]))
+    p = get_provider("gemini:gemini-3.1-flash-lite", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    collect(p, images=())
+    assert p.timing.truncated is True
+
+
 def test_gemini_stream(mock, monkeypatch):
     seen = mock(
         lambda r: sse(

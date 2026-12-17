@@ -15,6 +15,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..act.keys import normalize_key
+from ..redact import redact
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
@@ -149,7 +150,7 @@ class WireGate(SafetyGate):
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
         target = (
-            verdict.reason.removeprefix("target is ")
+            verdict.reason.removeprefix("target is ").split("; risk ", 1)[0]
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
@@ -362,6 +363,35 @@ def recoverable(error, mode):
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 
 
+def stop_reason(cmd: Command, extra: dict) -> str:
+    """Plain-words reason a refused or failed line stopped the task.
+
+    Names only `cmd.verb` and the sanitized gate reason or client error:
+    never `cmd.raw`, which can hold typed text or secrets.
+    """
+    verb = cmd.verb
+    error = extra.get("error")
+    verdict = extra.get("verdict")
+    reason = extra.get("reason") or ""
+    if isinstance(error, str) and error.startswith("denied:"):
+        reason = reason or error.removeprefix("denied:").strip()
+        error = None
+    if verdict == "deny" or reason:
+        clean = " ".join(redact(str(reason)).split())
+        if clean.endswith("(not confirmed)"):
+            why = clean.removesuffix("(not confirmed)").strip()
+            if why:
+                return f"{verb} was not confirmed (timed out or declined: {why})"
+            return f"{verb} was not confirmed (timed out or declined)"
+        if clean:
+            return f"{verb} denied by safety gate: {clean}"
+        return f"{verb} denied by safety gate"
+    if isinstance(error, str) and error.strip():
+        clean = " ".join(redact(error).split())
+        return f"{verb} failed: {clean}"
+    return "command failed or denied"
+
+
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
@@ -501,7 +531,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(stop_reason(cmd, timing.extra))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -551,7 +581,13 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
-        table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
+        table = None
+        if self.elements:
+            # The gate floor reads what a click lands on: prefer the table
+            # read at or after this frame, else the newest that fits (#1573).
+            table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.2)
+            if table is None:
+                table = self.elements.for_frame(frame.width, frame.height)
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
@@ -559,7 +595,7 @@ class SessionBrain(Brain):
         # The gate reads the element under a pixel click from self.table
         # (_plan), and a direct command has no task words for the offline
         # decider to score: without the table here, a click on Send scored
-        # as an ordinary click and ran without asking.
+        # as an ordinary click and ran without asking (#1573 / #1576).
         self.table = table
         with self.acting():
             try:
@@ -575,6 +611,7 @@ class SessionBrain(Brain):
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                         break
             finally:
+                self.table = None
                 # MCP act, Live act and Insert end here, and the caller then goes
                 # back to Listening: never leave the mouse button down.
                 await self._let_go_bounded("direct commands ended")

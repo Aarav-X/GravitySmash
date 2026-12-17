@@ -75,6 +75,52 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_lines_after_a_rejected_line_never_run():
+    # The off-screen click is rejected; the type after it was written assuming
+    # the click moved focus, so it must not land wherever focus happens to be.
+    brain, provider, backend, _ = make('click 99999 10\ntype "hello"\n')
+    result = asyncio.run(brain.run("test"))
+    assert result.commands == 0
+    assert not any(e.kind == "unicode" for e in backend.posted)
+    ctx = provider.calls[1]["messages"][1].content
+    assert "rejected 'click 99999 10'" in ctx
+    assert 'skipped \'type "hello"\'' in ctx
+
+
+def test_a_done_after_a_rejected_line_does_not_end_the_task():
+    script = 'type "' + "x" * 2001 + '"\npress return\ndone "ok"\n'
+    brain, provider, backend, _ = make(script)
+    result = asyncio.run(brain.run("test"))
+    assert result.status != "done"
+    assert not any(e.kind == "key_down" for e in backend.posted)
+    assert not any(e.kind == "unicode" for e in backend.posted)
+
+
+def test_a_reply_cut_at_max_tokens_drops_the_unfinished_line():
+    class Cut(FakeProvider):
+        async def stream(self, messages, **kw):
+            async for chunk in super().stream(messages, **kw):
+                yield chunk
+            self.timing.truncated = True
+
+    script = "click 10 10\nclick 640 3"  # no newline: the last line was cut mid-write
+    brain, provider, backend, _ = make(script)
+    brain.provider = cut = Cut(script=script)
+    result = asyncio.run(brain.run("test"))
+    # The finished first click ran every turn; `click 640 3` never did.
+    assert result.timings and all(t.command == "click 10 10" for t in result.timings)
+    ctx = cut.calls[-1]["messages"][1].content
+    assert "cut off at the token limit" in ctx
+
+
+def test_an_undecorated_partial_last_line_still_flushes():
+    # A provider that never reports a stop reason cannot tell a cut reply
+    # from a finished one; the leftover buffer still runs as before.
+    brain, provider, backend, _ = make("click 10 10\nclick 640 3")
+    result = asyncio.run(brain.run("test"))
+    assert "click 640 3" in [t.command for t in result.timings]
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 

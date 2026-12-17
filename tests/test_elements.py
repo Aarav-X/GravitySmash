@@ -292,6 +292,46 @@ def test_element_command_cannot_bypass_confirmation(approved):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("approved", [False, True])
+def test_pixel_click_on_a_risky_element_asks(approved):
+    """#1573: a direct `act` click lands on what the element table has under
+    the point, so button "Send" asks like `press #3` on it does."""
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["click 19 68"]))  # SEND's centre
+            q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
+            assert 'button "Send"' in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approved)
+            if approved:
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == "click 19 68"
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                assert "ok" in (await work)[-1]
+            else:
+                assert "denied" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+def test_pixel_click_with_no_element_under_it_still_allows():
+    """#1573: a click on bare space keeps working without a prompt."""
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["click 60 50"]))  # between RESULT and SEND
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 60 50"
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
 def test_direct_pixel_click_on_send_asks_with_the_local_decider():
     # A direct command has no task words for the offline decider to score:
     # the element under the point is what the name floor reads. The client
