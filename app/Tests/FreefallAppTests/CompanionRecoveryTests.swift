@@ -83,6 +83,17 @@ struct CompanionRecoveryTests {
         #expect(state.status == .unreachable("Drive requires Input Monitoring"))
     }
 
+    @Test func aFailedExternalBrainHandshakeReplacesMisleadingExternalNote() {
+        let (state, _, _) = app()
+        let s = session(state)
+        state.status = .connecting
+        state.brainNote = state.externalBrainNote
+        s.events.disconnected("There was a bad response from the server.")
+        #expect(state.brainNote != state.externalBrainNote)
+        #expect(state.brainNote?.contains("port 8765") == true)
+        #expect(state.brainNote?.contains("bad response") == true)
+    }
+
     @Test func aSessionClosedOnPurposeDoesNotRecover() {
         let (state, starts, _) = app()
         let old = session(state)

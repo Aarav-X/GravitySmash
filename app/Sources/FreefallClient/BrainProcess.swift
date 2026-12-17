@@ -101,9 +101,14 @@ public final class BrainProcess {
 
     /// True when something accepts TCP connections on host:port.
     public static func listening(host: String, port: Int) -> Bool {
+        guard let fd = connectSocket(host: host, port: port) else { return false }
+        close(fd)
+        return true
+    }
+
+    private static func connectSocket(host: String, port: Int) -> Int32? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
+        guard fd >= 0 else { return nil }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = in_port_t(UInt16(port).bigEndian)
@@ -111,7 +116,31 @@ public final class BrainProcess {
         let r = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
-        return r == 0
+        guard r == 0 else {
+            close(fd)
+            return nil
+        }
+        return fd
+    }
+
+    /// Check whether `host:port` is free (`nil`), a Freefall WebSocket brain
+    /// (`.brain`), another program (`.occupied`), or a silent TCP listener
+    /// (`.unknown`). Sends a plain HTTP probe (`Connection: close`) which
+    /// Freefall's `_ProbeFilter` ignores without logging a traceback.
+    public static func probe(host: String, port: Int, timeoutMs: Int = 250) -> BrainLaunch.ProbeResult? {
+        guard let fd = connectSocket(host: host, port: port) else { return nil }
+        defer { close(fd) }
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: timeoutMs / 1000, tv_usec: __darwin_suseconds_t((timeoutMs % 1000) * 1000))
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let req = "GET /v1/session HTTP/1.1\r\nHost: \(host):\(port)\r\nConnection: close\r\n\r\n"
+        _ = req.withCString { ptr in send(fd, ptr, strlen(ptr), 0) }
+        var buf = [UInt8](repeating: 0, count: 2048)
+        let n = recv(fd, &buf, buf.count, 0)
+        if n <= 0 { return .unknown }
+        return BrainLaunch.classifyProbe(Data(buf[0..<n]))
     }
 
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
@@ -132,10 +161,20 @@ public final class BrainProcess {
                 current = k
                 if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
-            if Self.listening(host: ep.host, port: ep.port) {
-                let mine = running
-                DispatchQueue.main.async { done(mine ? .started : .alreadyRunning) }
+            if running, Self.listening(host: ep.host, port: ep.port) {
+                DispatchQueue.main.async { done(.started) }
                 return
+            }
+            if let probed = Self.probe(host: ep.host, port: ep.port) {
+                switch probed {
+                case .occupied:
+                    let why = BrainLaunch.portOccupiedMessage(port: ep.port, brainURL: brainURL)
+                    DispatchQueue.main.async { done(.failed(why)) }
+                    return
+                case .brain, .unknown:
+                    DispatchQueue.main.async { done(.alreadyRunning) }
+                    return
+                }
             }
             let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, arguments: arguments,
                                 keys: current ?? keys())

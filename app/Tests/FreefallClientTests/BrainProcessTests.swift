@@ -103,6 +103,70 @@ import Testing
         #expect(!b.running)
     }
 
+    /// A TCP server that accepts one connection, replies with fixed bytes, and closes.
+    func replyingListener(port: Int, response: String) -> Int32 {
+        let fd = foreignListener(port: port)
+        let bytes = Array(response.utf8)
+        DispatchQueue.global().async {
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            var junk = [UInt8](repeating: 0, count: 512)
+            _ = recv(client, &junk, junk.count, 0)
+            _ = bytes.withUnsafeBytes { ptr in send(client, ptr.baseAddress, bytes.count, 0) }
+            close(client)
+        }
+        return fd
+    }
+
+    @Test func nonBrainHTTPServerReportsPortConflictWithoutReadingKeys() {
+        let b = BrainProcess()
+        b.logURL = scratchLog("conflict-http")
+        let port = freePort()
+        let fd = replyingListener(port: port, response: "HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        defer { close(fd) }
+        var asked = false
+        let out = ensure(b, port: port, spec: "gemini:gemini-3.1-flash-lite",
+                         keys: { asked = true; return ["GEMINI_API_KEY": Self.syntheticKey] })
+        guard case .failed(let why) = out else {
+            Issue.record("expected port conflict failure, got \(out)")
+            return
+        }
+        #expect(why.contains("Port \(port)") && why.contains("another program") && why.contains(":\(port + 1)/v1/session"))
+        #expect(!asked, "the Keychain must not be read when another program owns the port")
+        #expect(!b.running && b.process == nil)
+    }
+
+    @Test func nonHTTPBannerReportsPortConflictWithoutReadingKeys() {
+        let b = BrainProcess()
+        b.logURL = scratchLog("conflict-banner")
+        let port = freePort()
+        let fd = replyingListener(port: port, response: "SSH-2.0-TestBanner\r\n")
+        defer { close(fd) }
+        var asked = false
+        let out = ensure(b, port: port, spec: "openrouter:x/y",
+                         keys: { asked = true; return ["OPENROUTER_API_KEY": Self.syntheticKey] })
+        guard case .failed(let why) = out else {
+            Issue.record("expected port conflict failure, got \(out)")
+            return
+        }
+        #expect(why.contains("Port \(port)") && !asked && !b.running)
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func externalFreefallBrainIsRecognizedWithoutReadingKeys() {
+        let external = repoBrain("external-owner")
+        let port = freePort()
+        #expect(external.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started,
+                "log: \(external.logTail())")
+        defer { external.stop() }
+        let appBrain = BrainProcess()
+        appBrain.logURL = scratchLog("external-client")
+        var asked = false
+        let out = ensure(appBrain, port: port, spec: "openrouter:x/y",
+                         keys: { asked = true; return ["OPENROUTER_API_KEY": Self.syntheticKey] })
+        #expect(out == .alreadyRunning)
+        #expect(!asked && !appBrain.running)
+    }
+
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
         b.logURL = scratchLog("foreign")

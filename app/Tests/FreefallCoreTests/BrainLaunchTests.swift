@@ -209,4 +209,29 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func classifiesLocalPortProbeResponses() {
+        let ws426 = Data("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nUpgrade: websocket\r\n\r\n".utf8)
+        #expect(BrainLaunch.classifyProbe(ws426) == .brain)
+        let wsHeader = Data("HTTP/1.1 400 Bad Request\r\nUpgrade: websocket\r\n\r\n".utf8)
+        #expect(BrainLaunch.classifyProbe(wsHeader) == .brain)
+        let freefallHeader = Data("HTTP/1.1 200 OK\r\nX-Freefall-Brain: 1\r\n\r\n".utf8)
+        #expect(BrainLaunch.classifyProbe(freefallHeader) == .brain)
+        let http404 = Data("HTTP/1.0 404 Not Found\r\nContent-Type: text/html\r\n\r\nNot found".utf8)
+        #expect(BrainLaunch.classifyProbe(http404) == .occupied)
+        let http200 = Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8)
+        #expect(BrainLaunch.classifyProbe(http200) == .occupied)
+        let sshBanner = Data("SSH-2.0-OpenSSH_9.9\r\n".utf8)
+        #expect(BrainLaunch.classifyProbe(sshBanner) == .occupied)
+        #expect(BrainLaunch.classifyProbe(Data()) == .unknown)
+    }
+
+    @Test func portOccupiedMessageSuggestsAlternatePort() {
+        #expect(BrainLaunch.alternatePortURL("ws://127.0.0.1:8765/v1/session", port: 8766) == "ws://127.0.0.1:8766/v1/session")
+        #expect(BrainLaunch.alternatePortURL("http://127.0.0.1:8765", port: 8766) == nil)
+        let msg = BrainLaunch.portOccupiedMessage(port: 8765, brainURL: "ws://127.0.0.1:8765/v1/session")
+        #expect(msg.contains("Port 8765") && msg.contains("another program") && msg.contains("ws://127.0.0.1:8766/v1/session"))
+        let failed = BrainLaunch.externalBrainFailedNote(brainURL: "ws://127.0.0.1:8765/v1/session", error: "bad response")
+        #expect(failed.contains("port 8765") && failed.contains("bad response"))
+    }
 }
