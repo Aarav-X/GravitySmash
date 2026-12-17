@@ -265,3 +265,7 @@ on every pull request, with Python 3.13 as the host.
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
+
+After installing the MSI, open a new terminal and run `freefall-brain` to start
+the bundled brain. The command in `bin\` forwards arguments to the original
+`freefall-brain.cmd` in the installation folder.

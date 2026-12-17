@@ -48,6 +48,10 @@ $Stage = Join-Path $Out "stage"
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
+# Only bin goes on PATH. Chain to the existing launcher at the install root
+# so its %~dp0 still locates the bundled Python. No CALL or second expansion.
+Set-Content -LiteralPath (Join-Path $Stage "bin\freefall-brain.cmd") -Encoding Ascii -Value '@"%~dp0..\freefall-brain.cmd" %*'
+
 Write-Host "1/4 client (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
