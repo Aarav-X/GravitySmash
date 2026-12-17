@@ -105,10 +105,17 @@ def test_windows_prompt_teaches_paths_that_type_as_written():
     # From public #1537 (fiodorov9): a single backslash in type "C:\new\temp"
     # is a new line and a tab, so the path would press return halfway. The
     # prompt's own example parses back to the path.
+    #
+    # The example avoids a real user folder (public #1713): a path through a
+    # user's home read as a machine path to the leak scan, which then failed
+    # `make ci-leaks` on the test that quotes it. C:\temp keeps both escapes
+    # visible (`\t` in temp, `\n` in new) without naming anyone.
     text = prompt.system_prompt("norm1000")
     example = re.search(r'type "C:[^"]*"', text)
     assert example, "the Windows prompt shows how to type a path"
-    assert parse_line(example.group(0)).args["text"] == r"C:\Users\me\new.txt"
+    assert parse_line(example.group(0)).args["text"] == r"C:\temp\new.txt"
+    # Both escape sequences are still in the example, so it still teaches them.
+    assert "\\temp" in text and "\\new" in text
 
 
 def test_windows_capture_never_silently_ignores_exclusions():
