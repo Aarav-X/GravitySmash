@@ -63,8 +63,12 @@ public final class SystemSpeech: SpeechEngine {
     let synth = AVSpeechSynthesizer()
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
+    private let requestedVoice: String?
+    private(set) var siriProcess: Process?
+    private var siriQueue: [String] = []
 
     public init(voice: String? = nil, rate: Double = 0.5) {
+        self.requestedVoice = voice
         self.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
         // AVSpeechUtterance's own scale: 0...1, default 0.5.
         let lo = Double(AVSpeechUtteranceMinimumSpeechRate), hi = Double(AVSpeechUtteranceMaximumSpeechRate)
@@ -83,16 +87,130 @@ public final class SystemSpeech: SpeechEngine {
 
     public func speak(_ text: String) {
         guard let u = utterance(text) else { return }
-        synth.speak(u)  // queued after anything still speaking
+        if let id = requestedVoice, Self.isSiriVoice(id) {
+            DispatchQueue.main.async { [weak self] in
+                self?.siriQueue.append(text)
+                self?.startNextSiri()
+            }
+        } else {
+            synth.speak(u)
+        }
     }
 
-    public func stop() { synth.stopSpeaking(at: .immediate) }
+    public func stop() {
+        synth.stopSpeaking(at: .immediate)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.siriQueue.removeAll()
+            let p = self.siriProcess
+            self.siriProcess = nil
+            if let p, p.isRunning { p.terminate() }
+        }
+    }
+
+    // Siri voices may be unavailable to an app's AVSpeechSynthesizer.
+    // Resolve and speak them in a separate system process. Text goes over
+    // stdin so it is absent from the process argument list.
+    private static let siriSpeak = #"""
+    ObjC.import("AVFoundation");
+    ObjC.import("Foundation");
+    function run(args) {
+      var v = $.AVSpeechSynthesisVoice.voiceWithIdentifier(args[0]);
+      ObjC.unwrap(v.identifier);
+      var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+      var t = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
+      var u = $.AVSpeechUtterance.speechUtteranceWithString(t);
+      u.voice = v;
+      u.rate = Number(args[1]);
+      var synth = $.AVSpeechSynthesizer.alloc.init;
+      synth.speakUtterance(u);
+      var deadline = Date.now() + 900000;
+      do {
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05));
+      } while (synth.isSpeaking && Date.now() < deadline);
+      if (synth.isSpeaking) synth.stopSpeakingAtBoundary(0);
+    }
+    """#
+
+    private func startNextSiri() {
+        guard siriProcess == nil, !siriQueue.isEmpty, let id = requestedVoice else { return }
+        let text = siriQueue.removeFirst()
+        let p = Process()
+        let input = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-l", "JavaScript", "-e", Self.siriSpeak, id, String(rate)]
+        p.standardInput = input
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { [weak self, weak p] _ in
+            DispatchQueue.main.async {
+                guard let self, let p, self.siriProcess === p else { return }
+                if p.terminationStatus != 0 { NSLog("Freefall: Siri speech failed") }
+                self.siriProcess = nil
+                self.startNextSiri()
+            }
+        }
+        do {
+            try p.run()
+            siriProcess = p
+            DispatchQueue.global().async {
+                try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+                try? input.fileHandleForWriting.close()
+            }
+        } catch {
+            NSLog("Freefall: unable to start Siri speech")
+            startNextSiri()
+        }
+    }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
+    static func isSiriVoice(_ id: String) -> Bool {
+        id.hasPrefix("com.apple.siri.") || id.contains(".gryphon_")
+    }
+
+    private static let siriList = #"""
+    ObjC.import("AVFoundation");
+    var vs = $.AVSpeechSynthesisVoice.speechVoices, out = [];
+    for (var i = 0; i < Number(vs.count); i++) {
+      var v = vs.objectAtIndex(i), id = ObjC.unwrap(v.identifier);
+      if (id.indexOf("com.apple.siri.") === 0 || id.indexOf(".gryphon_") >= 0)
+        out.push([id, ObjC.unwrap(v.name), ObjC.unwrap(v.language)]);
+    }
+    JSON.stringify(out);
+    """#
+
+    // The helper sees the same Siri catalog as the speech helper.
+    private static let siriVoices: [[String]] = {
+        let p = Process(), output = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-l", "JavaScript", "-e", siriList]
+        p.standardOutput = output
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return [] }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return [] }
+        return (try? JSONDecoder().decode([[String]].self, from: data)) ?? []
+    }()
+
+    static func voiceCatalog(_ entries: [[String]]) -> [(id: String, name: String)] {
+        let ordered = entries.filter { $0.count == 3 }.sorted {
+            let a = $0[0].hasPrefix("com.apple.siri.") ? 0 : 1
+            let b = $1[0].hasPrefix("com.apple.siri.") ? 0 : 1
+            return (a, $0[2], $0[1], $0[0]) < (b, $1[2], $1[1], $1[0])
+        }
+        var seen = Set<String>()
+        return ordered.compactMap { v -> (id: String, name: String)? in
+            guard seen.insert(v[2] + "|" + v[1]).inserted else { return nil }
+            return (v[0], "Siri (\(v[1])) (\(v[2]))")
+        }.sorted { $0.name < $1.name }
+    }
+
     public static var voices: [(id: String, name: String)] {
-        AVSpeechSynthesisVoice.speechVoices()
-            .sorted { ($0.language, $0.name) < ($1.language, $1.name) }
+        let standard = AVSpeechSynthesisVoice.speechVoices()
+            .filter { !isSiriVoice($0.identifier) }
             .map { ($0.identifier, "\($0.name) (\($0.language))") }
+        return (standard + voiceCatalog(siriVoices)).sorted { $0.name < $1.name }
     }
 }
 

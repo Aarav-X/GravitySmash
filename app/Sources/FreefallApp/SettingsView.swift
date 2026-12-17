@@ -391,7 +391,7 @@ struct SettingsView: View {
                 .disabled(!state.voiceOn)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
-                    Text("Default").tag("")
+                    Text("Default (speech synthesizer)").tag("")
                     if state.voiceEngine == .system {
                         ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
                     } else {
