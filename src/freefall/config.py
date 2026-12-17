@@ -33,6 +33,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     # Optional: only for a self-hosted realtime server that asks for a key.
     "local-realtime": ["LOCAL_REALTIME_API_KEY"],
+    "local-omni": ["LOCAL_OMNI_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -56,6 +57,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "whisper-local": "http://127.0.0.1:8178/v1",
     # Live mode on a realtime model you host (live/local.py), e.g. oMLX /v1/realtime.
     "local-realtime": "http://127.0.0.1:8000/v1",
+    "local-omni": "http://127.0.0.1:8080/v1",
 }
 
 FREEFALL_ENVS = {

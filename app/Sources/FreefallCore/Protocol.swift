@@ -140,18 +140,30 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai", localVendor]
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai", localVendor, omniVendor]
     /// A realtime model you host (src/freefall/live/local.py), e.g. Qwen3-Omni on oMLX.
     public static let localVendor = "local-realtime"
     public static let localDefaultURL = "http://127.0.0.1:8000/v1"
+    /// A model you host that hears and sees, over Chat Completions
+    /// (src/freefall/live/local_omni.py), e.g. Qwen3-Omni on llama.cpp.
+    public static let omniVendor = "local-omni"
+    public static let omniDefaultURL = "http://127.0.0.1:8080/v1"
+    /// Self-hosted Live vendors and their default base URLs.
+    public static let selfHosted: [String: String] = [localVendor: localDefaultURL, omniVendor: omniDefaultURL]
 
-    /// Whether `spec` is a local-realtime model whose server listens on this
+    /// The self-hosted vendor of `spec` (local-realtime or local-omni), nil for any other.
+    public static func selfHostedVendor(_ spec: String?) -> String? {
+        guard let v = spec?.split(separator: ":").first.map({ $0.lowercased() }), selfHosted[v] != nil else { return nil }
+        return v
+    }
+
+    /// Whether `spec` is a self-hosted Live model whose server listens on this
     /// Mac's loopback interface (a literal 127.x or ::1 address, as the brain
     /// checks it). Then Live may run while the voice stays on this Mac.
-    /// `baseURL` is `base_urls.local-realtime` as the brain reads it, nil for the default.
+    /// `baseURL` is `base_urls.<vendor>` as the brain reads it, nil for the default.
     public static func staysOnMac(_ spec: String?, baseURL: String?) -> Bool {
-        guard let s = spec, s.split(separator: ":").first.map({ $0.lowercased() }) == localVendor,
-              let host = URLComponents(string: baseURL ?? localDefaultURL)?.host?
+        guard let vendor = selfHostedVendor(spec),
+              let host = URLComponents(string: baseURL ?? selfHosted[vendor]!)?.host?
                 .trimmingCharacters(in: CharacterSet(charactersIn: "[]")) else { return false }
         if host == "::1" { return true }
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)

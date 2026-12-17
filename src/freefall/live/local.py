@@ -231,17 +231,22 @@ def create(model: str, config, **kw) -> LocalRealtimeBackend:
 
 
 def stays_on_this_mac(spec: str | None, config) -> bool:
-    """True when `spec` is a local-realtime model whose server listens on
-    this Mac's loopback interface (a literal 127.0.0.0/8 or ::1, the same rule
-    as the local Whisper server). Then Live may run while the voice stays on
-    this Mac: the microphone never leaves the machine."""
+    """True when `spec` is a self-hosted Live model (local-realtime or
+    local-omni) whose server listens on this Mac's loopback interface (a
+    literal 127.0.0.0/8 or ::1, the same rule as the local Whisper server).
+    Then Live may run while the voice stays on this Mac: the microphone never
+    leaves the machine."""
     from ..audio.stt import LocalURLError, loopback_url
     from ..config import split_spec
+    from .local_omni import DEFAULT_BASE_URL as OMNI_URL
+    from .local_omni import VENDOR as OMNI
 
-    if not spec or split_spec(spec)[0] != VENDOR:
+    defaults = {VENDOR: DEFAULT_BASE_URL, OMNI: OMNI_URL}
+    vendor = split_spec(spec)[0] if spec else ""
+    if vendor not in defaults:
         return False
     try:
-        loopback_url(config.base_url_unchecked(VENDOR) or DEFAULT_BASE_URL)
+        loopback_url(config.base_url_unchecked(vendor) or defaults[vendor])
     except LocalURLError:
         return False
     return True

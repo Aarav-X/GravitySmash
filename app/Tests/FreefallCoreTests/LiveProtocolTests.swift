@@ -56,6 +56,16 @@ import Testing
         #expect(!LiveProviders.staysOnMac(nil, baseURL: nil))
     }
 
+    @Test func localOmniStaysOnTheMacOnlyOnLoopback() {
+        let spec = "local-omni:qwen3-omni"
+        #expect(LiveProviders.forApp(spec) == spec)
+        #expect(LiveProviders.selfHostedVendor(spec) == "local-omni")
+        #expect(LiveProviders.selfHostedVendor("gemini-live:gemini-4-live") == nil)
+        #expect(LiveProviders.staysOnMac(spec, baseURL: nil))  // default 127.0.0.1:8080
+        #expect(LiveProviders.staysOnMac(spec, baseURL: "http://127.0.0.1:9931/v1"))
+        #expect(!LiveProviders.staysOnMac(spec, baseURL: "http://192.168.1.20:8080/v1"))
+    }
+
     @Test func readsTheSpeechModelTool() {
         let s = LocalSpeechModel.status(line: "whisper:turbo missing")
         #expect(s?.id == "whisper:turbo" && s?.state == .missing)

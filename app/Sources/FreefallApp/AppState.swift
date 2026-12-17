@@ -450,10 +450,11 @@ final class AppState: ObservableObject {
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
 
-    /// The Live model is a local-realtime server on this Mac's loopback
-    /// interface: Live never sends the microphone off the Mac.
+    /// The Live model is a self-hosted server (local-realtime or local-omni)
+    /// on this Mac's loopback interface: Live never sends the microphone off the Mac.
     var liveStaysOnMac: Bool {
-        LiveProviders.staysOnMac(liveProvider, baseURL: brainBaseURL(vendor: LiveProviders.localVendor))
+        guard let vendor = LiveProviders.selfHostedVendor(liveProvider) else { return false }
+        return LiveProviders.staysOnMac(liveProvider, baseURL: brainBaseURL(vendor: vendor))
     }
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 

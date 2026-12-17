@@ -1518,3 +1518,202 @@ def test_local_realtime_stays_on_this_mac_only_on_loopback(url, local):
         cfg.base_urls["local-realtime"] = url
     assert stays_on_this_mac("local-realtime:qwen3-omni", cfg) is local
     assert not stays_on_this_mac("openai-realtime:gpt-realtime-2.1", cfg)
+
+
+# ------------------------------------------------------------ local-omni
+class _FakeChat:
+    """Stands in for the Chat Completions stream: one list of chunks per request."""
+
+    def __init__(self, *replies, gate=None):
+        self.replies = list(replies)
+        self.payloads = []
+        self.gate = gate
+
+    async def stream(self, url, *, headers, payload, base_url=""):
+        self.payloads.append(json.loads(json.dumps(payload)))
+        if self.gate is not None:
+            await self.gate.wait()
+        for chunk in self.replies.pop(0):
+            yield chunk
+
+
+def _delta(**d):
+    return {"choices": [{"delta": d}]}
+
+
+def _omni(monkeypatch, *replies, gate=None):
+    from freefall.live import local_omni
+
+    chat = _FakeChat(*replies, gate=gate)
+    monkeypatch.setattr(local_omni, "sse_json", chat.stream)
+    b = local_omni.LocalOmniBackend("qwen3-omni", silence_ms=300)
+    b._system = "sys"
+    b._tools = [{"type": "function", "function": {"name": "say", "description": "", "parameters": {"type": "object"}}}]
+    return b, chat
+
+
+async def _drain(b):
+    out = []
+    while not b._q.empty():
+        out.append(b._q.get_nowait())
+    return out
+
+
+async def _speak(b, seconds=0.5):
+    await b.send_audio(tone(seconds), 24000)
+    await b.send_audio(silence(0.6), 24000)  # past the 500 ms pause
+
+
+def test_local_omni_needs_no_key_and_defaults_to_llama_server():
+    cfg = Config()
+    b = make_backend("local-omni:qwen3-omni", cfg)
+    assert b.name == "local-omni:qwen3-omni" and b._key is None
+    assert b.base_url == "http://127.0.0.1:8080/v1" and "authorization" not in b.headers()
+    with pytest.raises(ValueError, match="model name"):
+        make_backend("local-omni:", cfg)
+
+
+def test_local_omni_sends_the_spoken_turn_with_the_newest_screen_and_runs_tools(monkeypatch):
+    call = {"index": 0, "id": "c1", "function": {"name": "say", "arguments": '{"text": "hi"}'}}
+    first = [_delta(content="On "), _delta(content="it."), _delta(tool_calls=[call]), {"usage": {"prompt_tokens": 9}}]
+    second = [_delta(content="Done.")]
+
+    async def run():
+        b, chat = _omni(monkeypatch, first, second)
+        crop = Frame(jpeg(16, 16), 16, 16, 1, meta={"crop": [8, 8, 16, 16]})
+        assert not await b.send_frame(crop)
+        for _ in range(3):
+            assert await b.send_frame(Frame(jpeg(320, 160), 320, 160, 0))
+        await _speak(b)
+        await b._reply
+        user = chat.payloads[0]["messages"][-1]["content"]
+        assert [p["type"] for p in user] == ["input_audio", "image_url"]
+        wav = base64.b64decode(user[0]["input_audio"]["data"])
+        assert wav[:4] == b"RIFF" and user[0]["input_audio"]["format"] == "wav"
+        assert chat.payloads[0]["tools"][0]["function"]["name"] == "say"
+        events = await _drain(b)
+        assert events[:2] == [LiveEvent("activity", active=True), LiveEvent("activity", active=False)]
+        assert "".join(e.text for e in events if e.kind == "transcript_out") == "On it."
+        assert LiveEvent("tool_call", call_id="c1", name="say", args={"text": "hi"}) in events
+        assert events[-1] == LiveEvent("turn_complete")
+        assert await b.send_frame(Frame(jpeg(320, 160), 320, 160, 2))
+        await b.send_tool_result("c1", "say", {"ok": True})
+        await b._reply
+        msgs = chat.payloads[1]["messages"]
+        assert [m["role"] for m in msgs[-3:]] == ["assistant", "tool", "user"]
+        assert msgs[-3]["tool_calls"][0]["id"] == "c1" and msgs[-2]["tool_call_id"] == "c1"
+        assert [p["type"] for p in msgs[-1]["content"]] == ["text", "image_url"]
+        # Only the newest screen stays an image.
+        assert (
+            sum(
+                p.get("type") == "image_url"
+                for m in msgs
+                for p in (m["content"] if isinstance(m["content"], list) else [])
+            )
+            == 1
+        )
+        await b.send_tool_result("c1", "say", {"ok": True})  # a repeat is ignored
+        assert len(chat.payloads) == 2
+
+    asyncio.run(run())
+
+
+def test_local_omni_understands_tool_calls_left_in_the_text(monkeypatch):
+    reply = [
+        _delta(content="Sure. <tool_"),
+        _delta(content='call>{"name": "say", "arguments": {"text": "x"}}</tool_call>'),
+    ]
+
+    async def run():
+        b, chat = _omni(monkeypatch, reply)
+        await _speak(b)
+        await b._reply
+        return await _drain(b), b._history[-1]
+
+    events, last = asyncio.run(run())
+    assert "".join(e.text for e in events if e.kind == "transcript_out") == "Sure. "
+    calls = [e for e in events if e.kind == "tool_call"]
+    assert len(calls) == 1 and calls[0].name == "say" and calls[0].args == {"text": "x"} and calls[0].call_id
+    assert last["tool_calls"][0]["id"] == calls[0].call_id
+
+
+def test_local_omni_barge_in_cancels_the_reply_and_answers_open_calls(monkeypatch):
+    async def run():
+        gate = asyncio.Event()
+        b, chat = _omni(monkeypatch, [_delta(content="never")], [_delta(content="ok")], gate=gate)
+        await b.send_audio(tone(0.5), 24000)
+        await b.send_audio(silence(0.6), 24000)
+        await asyncio.sleep(0)
+        b._awaiting = {"c9"}  # a call still running
+        await b.send_audio(tone(0.5), 24000)  # the user speaks again
+        events = await _drain(b)
+        assert LiveEvent("interrupted") in events
+        gate.set()
+        await b.send_audio(silence(0.6), 24000)
+        await b._reply
+        roles = [m["role"] for m in chat.payloads[1]["messages"]]
+        assert roles[-2:] == ["tool", "user"] and chat.payloads[1]["messages"][-2]["tool_call_id"] == "c9"
+
+    asyncio.run(run())
+
+
+def test_local_omni_keeps_few_spoken_turns_as_audio(monkeypatch):
+    async def run():
+        b, chat = _omni(monkeypatch, *[[_delta(content="ok")] for _ in range(5)])
+        for _ in range(5):
+            await _speak(b)
+            await b._reply
+        audio = [p for m in b._history for p in (m["content"] if isinstance(m["content"], list) else [])]
+        return sum(p["type"] == "input_audio" for p in audio), sum(
+            p.get("text") == "[an earlier spoken turn]" for p in audio
+        )
+
+    kept, dropped = asyncio.run(run())
+    assert (kept, dropped) == (3, 2)
+
+
+def test_local_omni_short_noise_is_not_a_turn(monkeypatch):
+    async def run():
+        b, chat = _omni(monkeypatch)
+        await b.send_audio(tone(0.1), 24000)
+        await b.send_audio(silence(1.0), 24000)
+        return chat.payloads, await _drain(b)
+
+    assert asyncio.run(run()) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("url", "local"),
+    [(None, True), ("http://127.0.0.1:9931/v1", True), ("http://192.168.1.20:8080/v1", False)],
+)
+def test_local_omni_stays_on_this_mac_only_on_loopback(url, local):
+    from freefall.live.local import stays_on_this_mac
+
+    cfg = Config()
+    if url:
+        cfg.base_urls["local-omni"] = url
+    assert stays_on_this_mac("local-omni:qwen3-omni", cfg) is local
+
+
+def test_local_omni_connect_loads_the_model_and_names_an_unreachable_server(monkeypatch):
+    import httpx
+
+    from freefall.live import local_omni
+    from freefall.providers.base import ProviderError
+
+    seen = []
+
+    async def ok(url, *, headers, payload, base_url="", timeout=None):
+        seen.append((url, payload["max_tokens"], timeout))
+        return {}
+
+    async def down(url, **kw):
+        raise httpx.ConnectError("refused")
+
+    b = local_omni.LocalOmniBackend("qwen3-omni")
+    monkeypatch.setattr(local_omni, "post_json", ok)
+    asyncio.run(b.connect("sys", []))
+    assert seen == [("http://127.0.0.1:8080/v1/chat/completions", 1, local_omni.LOAD_TIMEOUT_S)]
+    monkeypatch.setattr(local_omni, "post_json", down)
+    with pytest.raises(ProviderError, match="can't reach the local-omni server at http://127.0.0.1:8080/v1"):
+        asyncio.run(b.connect("sys", []))

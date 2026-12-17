@@ -206,6 +206,12 @@ Live mode keeps one realtime multimodal model connected: it hears you continuous
   [base_urls]
   local-realtime = "http://127.0.0.1:8000/v1"   # a server on your network: also set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1, or use https
   ```
+- **A model you host that hears and sees, without a realtime endpoint (preview).** `local-omni:<model>` runs Live over plain Chat Completions, for servers such as [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` running **Qwen3-Omni** (`ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF` with its mmproj). Freefall detects each spoken turn itself and sends it as audio (no separate speech-to-text) with the newest screen, the model answers with text and tool calls, and after every action it is asked again with the screen as it is then. Replies come back as text (llama.cpp does not run Qwen3-Omni's speech output). Only the newest screen and the last three spoken turns stay in the history as media. Default URL `http://127.0.0.1:8080/v1`, no key (`LOCAL_OMNI_API_KEY` if your server wants one); the same loopback rule as `local-realtime` applies to **Voice stays on this Mac**. On a 24 GB Mac a 3-bit quantization of Qwen3-Omni fits (IQ3_XS 12.6 GB or IQ3_M 13.5 GB, made with `llama quantize --imatrix`, plus 1.3 GB for the mmproj); a router such as the Llama app (`127.0.0.1:9931`) loads it on the first turn:
+
+  ```toml
+  [base_urls]
+  local-omni = "http://127.0.0.1:9931/v1"
+  ```
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`. It reports the runs, success rate, and median and p95 latencies. For the first action it also splits the time into capture to model response, model response to input posted, and posted to result back. Add `--clients headless,overlay` to run the same requests with the companion overlay the app shows. Every run, failures included, goes to `results.json`.
 
