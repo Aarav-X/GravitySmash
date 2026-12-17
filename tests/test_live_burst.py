@@ -23,6 +23,17 @@ from freefall.types import Frame
 real_sleep = asyncio.sleep
 
 
+async def until(cond, timeout: float = 2.0) -> None:
+    """Yield to the loop until `cond()` holds, or `timeout` passes. A fixed
+    short sleep is not enough on Windows: its monotonic clock ticks every
+    ~15.6 ms and asyncio treats a timer due within one tick as ready, so
+    `sleep(0.01)` returns before the woken task has run."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while not cond() and loop.time() < end:
+        await real_sleep(0.005)
+
+
 def screen(i: int) -> bytes:
     buf = BytesIO()
     Image.new("RGB", (64, 40), "white" if i % 2 else "black").save(buf, "JPEG")
@@ -137,13 +148,13 @@ def test_resolver_retries_when_a_changed_frame_arrives(monkeypatch):
         query = AsyncMock(side_effect=lambda: answers.pop(0))
         resolver = Resolver(query, None, ring.newest, ring=ring)
         lookup = asyncio.create_task(resolver.find("Open button", wait_s=30))
-        await real_sleep(0.01)
+        await until(lambda: query.await_count == 1)
         assert query.await_count == 1 and not lookup.done()
         ring.push(Frame(screen(1), 64, 40, 0.1, changed=False))  # a heartbeat: no retry
-        await real_sleep(0.01)
+        await real_sleep(0.05)  # longer than a Windows clock tick, so a retry would show
         assert query.await_count == 1
         ring.push(Frame(screen(2), 64, 40, 0.2))  # the screen changed: look again now
-        await real_sleep(0.01)
+        await until(lambda: query.await_count == 2)
         assert query.await_count == 2
         ring.push(Frame(screen(3), 64, 40, 0.3))
         found = await asyncio.wait_for(lookup, 1)
