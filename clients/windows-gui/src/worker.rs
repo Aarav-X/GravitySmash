@@ -362,7 +362,10 @@ impl Worker {
         let exe = std::env::current_exe().unwrap_or_default();
         let python = dev_python().or_else(|| brain::bundled_python(&exe));
         let Some(python) = python else {
-            return Ok(None);
+            return Err(format!(
+                "No brain is answering at {} and none could be started: there is no bundled brain next to the app and no .venv in the checkout. Install Freefall from the MSI, or in a checkout run `make venv`, or set FREEFALL_PYTHON to a python.exe that has the freefall brain installed.",
+                p.brain_url
+            ));
         };
         let token = freefall_client_core::owner::random_token_hex();
         let mut cmd = brain::command(&python, addr);
@@ -420,6 +423,7 @@ impl Worker {
                 self.session = Some(active);
             }
             Err(note) => {
+                eprintln!("freefall: no session: {note}");
                 self.rep.emit(UiEvent::Status {
                     state: ConnState::Unreachable,
                     note: Some(note),
@@ -659,8 +663,26 @@ impl Worker {
 }
 
 /// A repository checkout can point the app at its `.venv` brain for
-/// development: `FREEFALL_PYTHON=...\.venv\Scripts\python.exe`.
+/// development: `FREEFALL_PYTHON=...\.venv\Scripts\python.exe`. A checkout is
+/// also found on its own: every folder above the exe is checked for
+/// `.venv\Scripts\python.exe` (a release build in `clients\target\release`
+/// finds the checkout's venv without any environment variable).
 fn dev_python() -> Option<PathBuf> {
-    let p = PathBuf::from(std::env::var_os("FREEFALL_PYTHON")?);
-    p.is_file().then_some(p)
+    if let Some(p) = std::env::var_os("FREEFALL_PYTHON") {
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    for _ in 0..6 {
+        let python = dir.join(".venv").join("Scripts").join("python.exe");
+        if python.is_file() {
+            return Some(python);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
 }

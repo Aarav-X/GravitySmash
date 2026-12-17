@@ -45,6 +45,9 @@ pub enum PlatformEvent {
     Quit,
     TalkPressed,
     TalkReleased,
+    /// A hotkey could not be registered (another app holds it); the text
+    /// names which one and what still works.
+    Note(String),
 }
 
 enum ToPlatform {
@@ -75,9 +78,12 @@ impl Platform {
             .name("freefall-platform".into())
             .spawn(move || {
                 let (hwnd, hicon) = match setup_window() {
-                    Ok(v) => {
+                    Ok((hwnd, hicon, hotkey_note)) => {
+                        if let Some(note) = hotkey_note {
+                            emit(PlatformEvent::Note(note));
+                        }
                         let _ = ready_tx.send(Ok(()));
-                        v
+                        (hwnd, hicon)
                     }
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -139,7 +145,7 @@ fn emit(ev: PlatformEvent) {
     }
 }
 
-fn setup_window() -> Result<(HWND, windows::Win32::UI::WindowsAndMessaging::HICON), String> {
+fn setup_window() -> Result<(HWND, windows::Win32::UI::WindowsAndMessaging::HICON, Option<String>), String> {
     unsafe {
         let module = GetModuleHandleW(None).map_err(|e| format!("tray: {e}"))?;
         let hinstance = HINSTANCE(module.0);
@@ -182,16 +188,24 @@ fn setup_window() -> Result<(HWND, windows::Win32::UI::WindowsAndMessaging::HICO
         TRAY_ICON.store(hicon.0 as usize, Ordering::SeqCst);
         add_tray(hwnd, hicon);
 
-        // Ctrl+Alt+Space opens Freefall from anywhere (best effort: another
-        // app may already hold it, the tray icon still works).
-        let _ = RegisterHotKey(
+        // Ctrl+Alt+Space opens Freefall from anywhere. Another app may
+        // already hold it (IMEs often take Ctrl+Space): report it so the
+        // window can say so instead of the shortcut doing nothing.
+        let mut hotkey_note = None;
+        if RegisterHotKey(
             Some(hwnd),
             HOTKEY_ID,
             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
             VK_SPACE.0 as u32,
-        );
+        )
+        .is_err()
+        {
+            hotkey_note = Some(
+                "The Ctrl+Alt+Space open shortcut is held by another app. Freefall still opens from its tray icon (double-click it).".to_string(),
+            );
+        }
         SetTimer(Some(hwnd), TIMER_ID, 25, None);
-        Ok((hwnd, hicon))
+        Ok((hwnd, hicon, hotkey_note))
     }
 }
 

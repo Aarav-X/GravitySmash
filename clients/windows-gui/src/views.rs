@@ -9,7 +9,7 @@ use egui::{
 use crate::app::{
     App, CurrentTask, InkShape, Pane, PendingConfirm, View, format_ago, format_elapsed, mode_note,
 };
-use crate::config::{self, PROVIDERS};
+use crate::config::{self, PROVIDERS, SPEECH_MODELS};
 use crate::history::Entry;
 use crate::hotkey;
 use crate::theme::{self, Pal, StepStatus};
@@ -962,11 +962,38 @@ fn settings_voice(ui: &mut Ui, app: &mut App, pal: &Pal) {
     ui.add_space(10.0);
     theme::section_header(ui, pal, "Speech to text");
     ui.label(RichText::new("Speech model").size(13.0).color(pal.ink));
-    field(ui, pal, &mut app.cfg.stt, "brain default", 280.0, false);
+    let current = SPEECH_MODELS
+        .iter()
+        .find(|m| m.spec == app.cfg.stt.trim())
+        .map(|m| m.label)
+        .unwrap_or("Custom");
+    egui::ComboBox::from_id_salt("ff-stt-model")
+        .width(280.0)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for m in SPEECH_MODELS {
+                if ui
+                    .selectable_label(app.cfg.stt.trim() == m.spec, m.label)
+                    .clicked()
+                {
+                    app.cfg.stt = m.spec.to_string();
+                }
+            }
+        });
+    let note = SPEECH_MODELS
+        .iter()
+        .find(|m| m.spec == app.cfg.stt.trim())
+        .map(|m| m.note)
+        .unwrap_or("Any brain speech spec works here, e.g. groq:whisper-large-v3-turbo.");
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Spec").size(12.0).color(pal.ink2));
+        field(ui, pal, &mut app.cfg.stt, "brain default", 240.0, false);
+    });
+    hint_label(ui, pal, note);
     hint_label(
         ui,
         pal,
-        "For example openai:gpt-4o-mini-transcribe. Leave empty for the brain's default. A key for the chosen voice provider goes in Settings > Models.",
+        "A key for the chosen voice provider goes in Settings > Models. Audio is captured at the device's rate and sent as 24 kHz mono.",
     );
     apply_button(ui, app, pal, "Save & reconnect");
 }

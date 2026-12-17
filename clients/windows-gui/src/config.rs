@@ -87,6 +87,8 @@ pub fn key_env(vendor: &str) -> Option<&'static str> {
         "gemini" => Some("GEMINI_API_KEY"),
         "openrouter" => Some("OPENROUTER_API_KEY"),
         "deepseek" => Some("DEEPSEEK_API_KEY"),
+        "nvidia" => Some("NVIDIA_API_KEY"),
+        "groq" => Some("GROQ_API_KEY"),
         _ => None,
     }
 }
@@ -102,6 +104,7 @@ pub struct ProviderOption {
 pub const PROVIDERS: &[ProviderOption] = &[
     ProviderOption { label: "Demo (no key, offline)", vendor: "fake", default_model: "demo", needs_key: false },
     ProviderOption { label: "OpenRouter", vendor: "openrouter", default_model: "anthropic/claude-haiku-5.5", needs_key: true },
+    ProviderOption { label: "NVIDIA NIM", vendor: "nvidia", default_model: "meta/llama-3.2-90b-vision-instruct", needs_key: true },
     ProviderOption { label: "OpenAI", vendor: "openai", default_model: "gpt-6-luna", needs_key: true },
     ProviderOption { label: "Anthropic", vendor: "anthropic", default_model: "claude-haiku-5.5", needs_key: true },
     ProviderOption { label: "Google Gemini", vendor: "gemini", default_model: "gemini-3.1-flash-lite", needs_key: true },
@@ -117,6 +120,49 @@ pub fn split_provider(provider: &str) -> (&str, &str) {
         None => (provider, ""),
     }
 }
+
+/// A speech-to-text choice for Settings > Voice (and its one-line note).
+pub struct SpeechModel {
+    pub spec: &'static str,
+    pub label: &'static str,
+    pub note: &'static str,
+}
+
+/// The brain accepts `groq:<model>`, `openai:<model>`, `deepseek:asr`,
+/// `whisper-local:<spec>` and `openai-compatible:<model>`; this is the short
+/// list the menu offers (the field itself stays free text).
+pub const SPEECH_MODELS: &[SpeechModel] = &[
+    SpeechModel {
+        spec: "",
+        label: "Brain default",
+        note: "Whatever the brain picks (usually OpenAI; needs an OpenAI key).",
+    },
+    SpeechModel {
+        spec: "whisper-local:whisper:small",
+        label: "On this PC, no key (Whisper small)",
+        note: "Runs on this computer, nothing leaves it. The brain downloads the model once; needs the local-stt extra (in the MSI brain and dev .venv).",
+    },
+    SpeechModel {
+        spec: "whisper-local:parakeet:v3",
+        label: "On this PC, no key (Parakeet v3)",
+        note: "Faster local English/European-language model; downloads once.",
+    },
+    SpeechModel {
+        spec: "groq:whisper-large-v3-turbo",
+        label: "Groq (fast, needs a free GROQ_API_KEY)",
+        note: "Groq's Whisper large v3 turbo; the key goes in Settings > Models > API keys.",
+    },
+    SpeechModel {
+        spec: "openai:gpt-4o-mini-transcribe",
+        label: "OpenAI",
+        note: "Uses the saved OPENAI_API_KEY.",
+    },
+    SpeechModel {
+        spec: "deepseek:asr",
+        label: "DeepSeek",
+        note: "Uses the saved DEEPSEEK_API_KEY.",
+    },
+];
 
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("FREEFALL_DATA_DIR") {
@@ -203,7 +249,15 @@ impl Secrets {
     /// own environment (a key in the environment is used when none is saved).
     pub fn env_for_brain(&self) -> Vec<(String, String)> {
         let mut out: BTreeMap<String, String> = BTreeMap::new();
-        for vendor in ["openai", "anthropic", "gemini", "openrouter", "deepseek"] {
+        for vendor in [
+            "openai",
+            "anthropic",
+            "gemini",
+            "openrouter",
+            "deepseek",
+            "nvidia",
+            "groq",
+        ] {
             let Some(name) = key_env(vendor) else { continue };
             let value = self
                 .get(vendor)

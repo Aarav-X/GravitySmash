@@ -762,6 +762,10 @@ impl App {
                 }
                 PlatformEvent::TalkPressed => self.on_talk_pressed(),
                 PlatformEvent::TalkReleased => self.on_talk_released(),
+                PlatformEvent::Note(text) => {
+                    self.push_log(format!("tray: {text}"));
+                    self.note.get_or_insert(text);
+                }
             }
         }
         // Session worker.
