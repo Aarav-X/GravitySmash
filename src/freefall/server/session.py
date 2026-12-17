@@ -1017,6 +1017,9 @@ class Session:
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
         if planning and not guide and (earlier := self.history):
+            if self.health:
+                # Bound older context independently of the current request and keep trust markers intact.
+                earlier = [(q[:96], a[:144], user) for q, a, user in earlier[-6:]]
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
@@ -1114,7 +1117,10 @@ class Session:
                 frame = self.ring.newest()
                 if frame and self.target_app and not self.local:
                     table = self.elements.for_frame(frame.width, frame.height)
-                    if table and table.frame_seq != frame.seq:
+                    if assistant.BUTTON.fullmatch(text) and (not table or table.frame_seq < frame.seq):
+                        # AX follows its screenshot on the wire. Give it a small head start.
+                        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, timeout=0.075)
+                    if table and (table.frame_seq != frame.seq or self.ring.newest() is not frame):
                         table = None
                 intent, route, text = await router.route(
                     text, table=table, local_ready=not self.health or self.health.ready("local"), **context
@@ -1257,7 +1263,9 @@ class Session:
             await self.publish_tasks()
             router = getattr(b, "assistant_router", None)
             if router:
-                await self.assistant_progress("Spark · planning…")
+                await self.assistant_progress(
+                    "Spark · looking…" if getattr(b.provider, "fast_first_turn", False) else "Spark · planning…"
+                )
                 if re.fullmatch(r"[\w ,.?!’-]{1,64}", t.title) and not re.search(
                     r"\b(type|password|passcode|token|secret|code|pin|key)\b|\d{4}", t.title, re.I
                 ):
@@ -1272,6 +1280,7 @@ class Session:
                         result = await b.run(t.title)
                         if router:
                             router.timings("Spark", b.timings)
+                            router.record("Spark", outcome=result.status)
                     else:
                         result = await routines.replay(b, routine)
                         if result is None:

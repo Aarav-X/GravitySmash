@@ -34,7 +34,12 @@ COMPLEX = re.compile(
     r"\b(and|then|after|before|if|or|not|never|don't|without|except|unless|research|explain|why|screen|page|find|search|click|type|send|delete|write)\b|[,;:\n]",
     re.I,
 )
-VISUAL = re.compile(r"(?:click|press|focus|scroll|find)\b.{1,80}", re.I)
+VISUAL = re.compile(r"(?:click|press|focus|scroll|find|locate|point to|show me) (?:the )?[\w ’'\-]{1,72}[.!]?", re.I)
+COMPLEX_VISUAL = re.compile(
+    r"\b(and|or|then|why|if|unless|after|before|research|explain|compare|check|verify|delete|remove|submit|send|pay|confirm|buy|retry|again|troubleshoot|diagnose|wrong|issue|problem|error|broken|not|never|don['’]t)\b",
+    re.I,
+)
+BUTTON = re.compile(r"(?:please )?(?:click|press|tap)(?: on)? (?:the )?([\w ’'\-]{1,64}?)(?: button)?[.!]?", re.I)
 
 
 def norm(s):
@@ -184,6 +189,19 @@ class Router:
         intent = instant.match(request, **context)
         if intent and intent.kind == "open":
             name = intent.text.casefold()
+            # A follow-up about a page item needs screen context, not an app-name suggestion.
+            if (
+                not self.target(intent)
+                and name not in self.websites
+                and name not in self.names
+                and name not in self.folders
+                and re.fullmatch(
+                    r"(?:first|second|third|fourth|last|next|previous|selected|highlighted) (?:one|module|link|item|result|file|email|message|tab|document|folder)",
+                    name,
+                )
+            ):
+                self.record("Spark", routing_ms=round((time.monotonic() - started) * 1000, 2))
+                return None, "Spark", text
             if re.search(r"\b(or|then|and)\b", name) and "://" not in name:
                 self.record("Spark", routing_ms=round((time.monotonic() - started) * 1000, 2))
                 return None, "Spark", text
@@ -207,7 +225,8 @@ class Router:
             not intent
             and table
             and not table.truncated
-            and (m := re.fullmatch(r"(?:click|press) (?:the )?(.+?) button[.!]?", request, re.I))
+            and (m := BUTTON.fullmatch(request))
+            and not re.search(r"\b(and|then|or|before|after|if|unless|not|never|don['’]t)\b", m[1], re.I)
         ):
             matches = [
                 i
@@ -230,9 +249,15 @@ class Router:
 
     def tune(self, provider, text):
         if (
+            getattr(provider, "base_url", "").rstrip("/") == "http://127.0.0.1:8002/v1"
+            and getattr(provider, "model", "").lower().startswith("holo4-")
+            and hasattr(provider, "spark_record")
+        ):
+            provider.spark_record = self.record
+        if (
             self.settings["fast_reasoning"]
             and VISUAL.fullmatch(text)
-            and not re.search(r"\b(and|then|why|after|before|research|explain)\b", text, re.I)
+            and not COMPLEX_VISUAL.search(text)
             and hasattr(provider, "reasoning_effort")
         ):
             provider.fast_first_turn = True

@@ -1597,13 +1597,16 @@ class Brain:
         if right <= left or bottom <= top:
             self.feedback.append("inspect failed: region outside the screenshot")
             return
+        if getattr(self.provider, "spark_record", None) and self.extra_images:
+            self.feedback.append("One zoom per turn. Inspect another region next turn if needed.")
+            return
         box = (left, top, right, bottom)
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            if scale > 1 or (scale < 1 and getattr(self.provider, "spark_record", None)):
+                crop = crop.resize((max(1, int(crop.width * scale)), max(1, int(crop.height * scale))))
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
@@ -1676,7 +1679,7 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        frames = self.ring.latest(self.cfg.frames_per_turn)
+        frames = self.ring.latest(1 if getattr(self.provider, "spark_record", None) else self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just

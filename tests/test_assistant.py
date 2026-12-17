@@ -431,3 +431,69 @@ def test_handsfree_wire(router, monkeypatch):
             assert not s.audio and not s.handsfree.window and transcribe.await_count == 3
 
     asyncio.run(asyncio.wait_for(go(), 6))
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Find why this is broken",
+        "Click Send",
+        "Press Delete",
+        "Click OK then close",
+        "Find and compare two hotels",
+        "Click it again",
+    ],
+)
+def test_spark_preserves_reasoning(router, task):
+    provider = OpenAICompatibleProvider("holo4-27b", None, "http://127.0.0.1:8002/v1")
+    router.tune(provider, task)
+    payload = provider.payload([], [], 100)
+    assert "reasoning_effort" not in payload and payload["cache_prompt"]
+    other = OpenAICompatibleProvider("another-model", None, "http://127.0.0.1:8002/v1")
+    router.tune(other, task)
+    assert "cache_prompt" not in other.payload([], [], 100)
+
+
+def test_spark_timings_without_content(router, monkeypatch):
+    from freefall.providers import openai_compatible as api
+
+    async def fake(url, *, payload, timing, **kw):
+        assert payload["reasoning_effort"] == "none" and payload["cache_prompt"]
+        timing.mark_headers()
+        yield {"choices": [{"delta": {"content": "private answer"}}]}
+        yield {
+            "timings": {"prompt_ms": 30, "predicted_ms": 12, "cache_n": 7, "prompt": "private"},
+            "usage": {"prompt_tokens": 10, "completion_tokens": "private"},
+        }
+
+    monkeypatch.setattr(api, "sse_json", fake)
+    provider = OpenAICompatibleProvider("holo4-27b", None, "http://127.0.0.1:8002/v1")
+    router.tune(provider, "Find the settings button")
+
+    async def run():
+        return [
+            t
+            async for t in provider.stream([api.Message("user", "private")], images=[api.Frame(b"private", 30, 20, 0)])
+        ]
+
+    assert asyncio.run(run()) == ["private answer"]
+    raw = (assistant.ROOT / "logs/timings.jsonl").read_text()
+    assert "private" not in raw
+    data = json.loads(raw)
+    assert (data["image_pixels"], data["cached_tokens"], data["prefill_ms"], data["generation_ms"]) == (600, 7, 30, 12)
+    assert data["first_text_ms"] >= 0 and "reasoning_effort" not in provider.payload([], [], 10)
+
+
+def test_exact_button_only(router):
+    table = SimpleNamespace(truncated=False, elements={4: {"role": "AXButton", "title": "Settings"}})
+    for task in ("Click Settings", "Please click on the Settings button", "Tap Settings"):
+        assert asyncio.run(router.route(task, table=table))[0] == instant.Intent("element", text="4")
+    for task in ("click Settings and close", "click Set", "click Settings then quit"):
+        assert asyncio.run(router.route(task, table=table))[0] is None
+    table.truncated = True
+    assert asyncio.run(router.route("click Settings", table=table))[0] is None
+
+
+def test_page_references_use_vision(router):
+    assert asyncio.run(router.route("Open the second module"))[:2] == (None, "Spark")
+    assert asyncio.run(router.route("Open Blackboard"))[1] == "Native"
