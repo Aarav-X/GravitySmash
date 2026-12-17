@@ -17,6 +17,19 @@ struct PixelCursorTests {
         }
     }
 
+    @Test func primaryAndVoiceColours() throws {
+        for state in [BuddyState.idle, .working, .listening, .thinking] {
+            let image = PixelCursor.image(for: state)
+            let data = try #require(image.dataProvider?.data)
+            let bytes = try #require(CFDataGetBytePtr(data))
+            let tip = Theme.Buddy.tip
+            let offset = (Int(tip.y) + 4) * image.bytesPerRow + (Int(tip.x) + 4) * 4
+            let pink = state == .idle || state == .working
+            let bgra: [UInt8] = pink ? [0xB5, 0x6F, 0xFF, 0xFF] : [0xFF, 0xD7, 0x9B, 0xFF]
+            #expect(Array(UnsafeBufferPointer(start: bytes + offset, count: 4)) == bgra)
+        }
+    }
+
     @Test func micLevelUsesBoundedSprites() {
         let quiet = PixelCursor.image(for: .listening)
         let loud = PixelCursor.image(for: .listening, micLevel: 1)

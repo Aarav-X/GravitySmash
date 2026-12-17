@@ -4,7 +4,8 @@ import Foundation
 /// One immutable sprite per appearance. The first dark pixel is the click hotspot.
 enum PixelCursor {
     private static let ink: UInt32 = 0x1E2340
-    private static let lilac: UInt32 = 0xC9B8FF
+    private static let pink: UInt32 = 0xFF6FB5
+    private static let blue: UInt32 = 0x9BD7FF
     private static let mint: UInt32 = 0x9DF0CF
     private static let arrow = [
         "##",
@@ -21,16 +22,16 @@ enum PixelCursor {
         "     ##"
     ]
 
-    private static let idle = render(lilac)
-    private static let working = render(lilac, ["  #  ", "  ## ", "#####", "  ## ", "  #  "])
-    private static let thinking = render(0xA9D6F5, ["# # #"])
+    private static let idle = render(pink)
+    private static let working = render(pink, ["  #  ", "  ## ", "#####", "  ## ", "  #  "])
+    private static let thinking = render(blue, ["# # #"])
     private static let paused = render(0xFFD54A, ["## ##", "## ##", "## ##", "## ##", "## ##"])
     private static let done = render(mint, ["    #", "   ##", "# ## ", "###  ", " #   "])
-    private static let error = render(0xFF6FB5, ["##", "##", "##", "  ", "##"])
+    private static let error = render(0xB4302A, ["##", "##", "##", "  ", "##"])
     private static let listening = [
-        render(mint, ["     ", "     ", "# # #", "     ", "     "]),
-        render(mint, ["     ", "  #  ", "# # #", "  #  ", "     "]),
-        render(mint, ["  #  ", "# # #", "# # #", "# # #", "  #  "])
+        render(blue, ["     ", "     ", "# # #", "     ", "     "]),
+        render(blue, ["     ", "  #  ", "# # #", "  #  ", "     "]),
+        render(blue, ["  #  ", "# # #", "# # #", "# # #", "  #  "])
     ]
 
     static func image(for state: BuddyState, micLevel: Double = 0) -> CGImage {
