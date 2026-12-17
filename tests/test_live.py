@@ -217,6 +217,83 @@ def test_openai_dispatches_only_completed_function_calls():
     asyncio.run(run())
 
 
+def test_openai_defers_response_create_while_a_response_is_active():
+    """#1634: a fast tool result used to send response.create over the
+    response that asked for it -> conversation_already_has_active_response."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._response_active = True  # the agent's events loop saw response.created
+        b._ws.recv = AsyncMock(
+            side_effect=map(json.dumps, [dict(type="response.done", response=dict(status="completed"))])
+        )
+        await b.send_tool_result("c1", "say", {"ok": True})
+        sent = lambda: [json.loads(c.args[0])["type"] for c in b._ws.send.await_args_list]
+        # While the response was active only the item went out, no create.
+        assert sent() == ["conversation.item.create"]
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")
+        await events.aclose()
+        # response.done flushed the queued create for the follow-up turn.
+        assert sent() == ["conversation.item.create", "response.create"]
+
+    asyncio.run(run())
+
+
+def test_openai_a_rejected_create_becomes_the_queued_follow_up():
+    """#1634: a create racing a server-started response was reported as an
+    error and the follow-up turn dropped; it retries after response.done."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._ws.recv = AsyncMock(
+            side_effect=map(
+                json.dumps,
+                [
+                    dict(type="error", error=dict(code="conversation_already_has_active_response")),
+                    dict(type="response.done", response=dict(status="completed")),
+                ],
+            )
+        )
+        await b.send_text("hi")  # optimistic: the server had already started one
+        sent = lambda: [json.loads(c.args[0])["type"] for c in b._ws.send.await_args_list]
+        assert sent().count("response.create") == 1  # the racing create
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")  # the race is not an error
+        await events.aclose()
+        assert sent().count("response.create") == 2  # the retried follow-up
+
+    asyncio.run(run())
+
+
+def test_openai_two_requests_while_active_still_send_one_follow_up():
+    """#1634: several queued creates collapse into one deferred request."""
+    from freefall.live.base import LiveEvent
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = AsyncMock()
+        b._response_active = True
+        b._ws.recv = AsyncMock(
+            side_effect=map(json.dumps, [dict(type="response.done", response=dict(status="completed"))])
+        )
+        await b.send_text("one")
+        await b.send_tool_result("c1", "act", {"ok": True})
+        await b.send_text("two")
+        sent = lambda: [json.loads(c.args[0])["type"] for c in b._ws.send.await_args_list]
+        assert "response.create" not in sent()
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")
+        await events.aclose()
+        assert sent().count("response.create") == 1
+
+    asyncio.run(run())
+
+
 def test_qwen_dispatches_on_arguments_done():
     b = QwenOmniBackend(api_key="k")
     call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')

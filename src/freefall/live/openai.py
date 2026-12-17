@@ -79,6 +79,10 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        # Realtime refuses a second response.create while a response is
+        # active: track the conversation's state, coalesce follow-ups.
+        self._response_active = False
+        self._pending_create = False
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -122,6 +126,7 @@ class OpenAIRealtimeBackend:
         self._images.clear()
         self._crops_since_full = 0
         self.prefers_crops = False  # no full screen in the new conversation yet
+        self._response_active = self._pending_create = False  # a fresh conversation
 
     async def _send(self, payload: dict) -> None:
         if self._ws is None:
@@ -167,6 +172,22 @@ class OpenAIRealtimeBackend:
         self.frames_sent += 1
         return True
 
+    async def _create_response(self) -> None:
+        """Ask for a response, deferring the create while one is in flight.
+
+        Realtime rejects a second `response.create` with
+        `conversation_already_has_active_response`: a fast tool result (or a
+        second text) can land before `response.done`. One deferred create is
+        enough — several queued requests collapse into the same next turn.
+        """
+        if self._response_active:
+            self._pending_create = True
+            return
+        # Set before sending so a second caller in the send -> response.created
+        # gap queues instead of racing the server too.
+        self._response_active = True
+        await self._send({"type": "response.create"})
+
     async def send_text(self, text: str) -> None:
         await self._send(
             {
@@ -174,7 +195,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._create_response()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -183,7 +204,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._create_response()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -217,16 +238,33 @@ class OpenAIRealtimeBackend:
                 except ValueError:
                     args = {"_raw": ev.get("arguments")}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
-            elif kind == "response.done":
-                resp = ev.get("response") or {}
-                if resp.get("status") == "cancelled":
-                    yield LiveEvent("interrupted")
-                if resp.get("usage"):
-                    yield LiveEvent("usage", usage=usage_from(resp["usage"]))
-                yield LiveEvent("turn_complete")
+            elif kind == "response.created":
+                self._response_active = True
+            elif kind in ("response.done", "response.cancelled"):
+                self._response_active = False
+                if self._pending_create:
+                    # A tool result or text queued while this response ran.
+                    self._pending_create = False
+                    self._response_active = True
+                    await self._send({"type": "response.create"})
+                if kind == "response.done":
+                    resp = ev.get("response") or {}
+                    if resp.get("status") == "cancelled":
+                        yield LiveEvent("interrupted")
+                    if resp.get("usage"):
+                        yield LiveEvent("usage", usage=usage_from(resp["usage"]))
+                    yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
-                yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+                code = str(err.get("code") or err.get("message") or "error")
+                if code == "conversation_already_has_active_response":
+                    # Our create raced the response already in flight (the
+                    # server makes its own on VAD too): keep it as the queued
+                    # follow-up instead of reporting an error we just handled.
+                    self._response_active = True
+                    self._pending_create = True
+                    continue
+                yield LiveEvent("error", text=code)
 
     async def close(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None
