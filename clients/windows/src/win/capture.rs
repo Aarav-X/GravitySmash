@@ -8,6 +8,7 @@
 //! capture border around what is being shared for the whole run: the
 //! system's own live indicator, next to the client's disclosure line.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::time::{Duration, Instant};
@@ -292,6 +293,9 @@ pub struct WinCapture {
     target: Option<TargetBinding>,
     /// The last encoded frame and what it was encoded for.
     last: FrameCache<GrabKey>,
+    /// The window list probed once per capture cycle and reused by the
+    /// Private-mode grab of the same cycle; cleared at refresh and after use.
+    windows_cache: RefCell<Option<Vec<(isize, WindowInfo)>>>,
 }
 
 /// Everything a frame's pixels depend on besides whether a source stream
@@ -328,6 +332,7 @@ impl WinCapture {
             streams: HashMap::new(),
             target,
             last: FrameCache::new(),
+            windows_cache: RefCell::new(None),
         })
     }
 
@@ -341,6 +346,8 @@ impl WinCapture {
     /// with live window/input coordinates. Cheap (EnumDisplayMonitors
     /// only); a failed enumeration keeps the last known layout.
     fn refresh_layout(&mut self) {
+        // The cycle starts here: the next window read must be fresh.
+        self.windows_cache.borrow_mut().take();
         let fresh = monitors();
         if fresh.is_empty() {
             return;
@@ -354,6 +361,22 @@ impl WinCapture {
             self.last.clear();
         }
         self.monitors = fresh;
+    }
+
+    /// The window list for this capture cycle: `windows()` fills the cache
+    /// and `grab` takes it, so plan_capture and the Private capture share one
+    /// EnumWindows/probe pass. Without a cached read it probes fresh.
+    fn cycle_windows(&self) -> Vec<(isize, WindowInfo)> {
+        if let Some(cached) = self.windows_cache.borrow().as_ref() {
+            return cached.clone();
+        }
+        let fresh = probe::windows();
+        *self.windows_cache.borrow_mut() = Some(fresh.clone());
+        fresh
+    }
+
+    fn take_windows(&self) -> Vec<(isize, WindowInfo)> {
+        self.windows_cache.borrow_mut().take().unwrap_or_else(probe::windows)
     }
 
     fn monitor_stream<'a>(
@@ -448,7 +471,7 @@ impl Capture for WinCapture {
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
-        probe::windows().into_iter().map(|(_, w)| w).collect()
+        self.cycle_windows().into_iter().map(|(_, w)| w).collect()
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
@@ -494,13 +517,14 @@ impl WinCapture {
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
         let target = self.target.ok_or("capture: Private mode without a bound target")?;
-        let windows = probe::windows();
+        let windows = self.take_windows();
         let order = winlist::paint_order(&windows, target);
+        let start_times = probe::memo_start_time();
         let mut wanted: Vec<(isize, [f64; 4], [f64; 4])> = Vec::new();
         for (hwnd, rect) in order {
             // The app the window belongs to (a Store app frame: the app, not the frame host).
             let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
-            if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
+            if pid != target.pid || start_times(pid) != Some(target.start_time) {
                 return Err("capture: a window changed owner".into());
             }
             for k in keep {
