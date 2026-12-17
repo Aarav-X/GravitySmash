@@ -151,6 +151,12 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    @Published var compatibleBase: String {
+        didSet { defaults.set(compatibleBase, forKey: "compatibleBase") }
+    }
+    var compatibleEndpoint: CompatibleEndpoint? {
+        provider == CompatibleEndpoint.name ? CompatibleEndpoint(compatibleBase) : nil
+    }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
@@ -404,6 +410,7 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        compatibleBase = d.string(forKey: "compatibleBase") ?? ""
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
@@ -496,7 +503,9 @@ final class AppState: ObservableObject {
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    var localBaseURL: String? {
+        provider == CompatibleEndpoint.name ? compatibleEndpoint?.base : brainBaseURL(vendor: "ollama")
+    }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
     /// its config file); nil for the company's own API. The onboarding key
@@ -589,6 +598,16 @@ final class AppState: ObservableObject {
 
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
+        if provider == CompatibleEndpoint.name {
+            guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
+                return "Start the local brain automatically to use this endpoint."
+            }
+            guard let endpoint = compatibleEndpoint, KeychainStore.has(account: endpoint.account),
+                  !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return "Save a Base URL and key and enter a vision model in Settings > Models."
+            }
+            return nil
+        }
         let p = BrainLaunch.provider(named: provider)
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
@@ -610,6 +629,13 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        if provider == CompatibleEndpoint.name, let why = missingKey {
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -668,8 +694,16 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.keyAccountsForBrain
         let read = self.brainKeys
+        let endpoint = self.compatibleEndpoint
         self.brain.ensure(brainURL: url, providerSpec: self.providerSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          keys: {
+            var keys = read(accounts)
+            if let endpoint {
+                let values = endpoint.environment { account in read([account])[account] }
+                keys.merge(values) { _, new in new }
+            }
+            return keys
+        }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a

@@ -20,6 +20,14 @@
 
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+## 在 Mac 上配置 OpenAI 兼容接口
+
+在首次设置的 **Configure manually** 或 **Settings → Models** 中选择 **OpenAI Compatible**。
+填写服务商给出的 Base URL（例如 `https://example.com/v1`）、API Key 和支持图像输入的模型 ID，点击 **Save endpoint**。
+应用会自动补上 `/chat/completions`。远程服务须使用 HTTPS，本机回环地址可用 HTTP。
+密钥按完整地址保存在 macOS 钥匙串中。保存时不会向服务商发起验证请求。
+首次连接前请核对共享提示中的地址。此选项用于自动启动的本机后端，语音和 Live 仍单独配置。
+
 ## Install
 
 macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).

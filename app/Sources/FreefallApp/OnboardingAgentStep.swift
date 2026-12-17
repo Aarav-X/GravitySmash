@@ -15,6 +15,7 @@ extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
         ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        (CompatibleEndpoint.name, CompatibleEndpoint.name),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }
@@ -179,10 +180,15 @@ extension OnboardingView {
                        value: showManual ? "Open" : "Closed")
             if showManual {
                 VStack(alignment: .leading, spacing: 10) {
-                    OBSegments(label: "Provider", options: Self.manualProviders,
-                               selection: Binding(get: { state.provider }, set: { pick($0) }))
+                    Picker("Provider", selection: Binding(get: { state.provider }, set: { pick($0) })) {
+                        ForEach(Self.manualProviders, id: \.value) { item in
+                            Text(item.title).tag(item.value)
+                        }
+                    }
                     if Self.manualProviders.contains(where: { $0.value == state.provider }) {
-                        if state.provider == "Local" {
+                        if state.provider == CompatibleEndpoint.name {
+                            CompatibleFields(state: state)
+                        } else if state.provider == "Local" {
                             Text("Ollama on this Mac. No key, no cloud. Install Ollama and pull the model once; Freefall never downloads it for you.")
                                 .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
                         } else {
