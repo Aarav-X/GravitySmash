@@ -567,6 +567,27 @@ import Testing
         #expect(refused([base], 50, 50))
     }
 
+    /// Freefall's status pill over the point gets out of the way; one that
+    /// stays (a confirmation) still blocks the click.
+    @Test func driveWaitsForItsOwnPillToYield() {
+        let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
+        for yields in [true, false] {
+            let poster = RecordingPoster()
+            let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+            ex.pillWait = 0.05
+            var asked = 0
+            let app = StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true)
+            let pill = StackedWindow(x: 140, y: 140, w: 100, h: 26, isTarget: false, owner: "Freefall")
+            ex.windowStack = {
+                asked += 1
+                return yields && asked > 2 ? [app] : [pill, app]
+            }
+            let out = ex.execute(.click(x: 150, y: 150, button: .left, count: 1), mapping: m)
+            #expect(out.ok == yields && poster.log.isEmpty == !yields)
+            #expect(OwnWindows.pillYields)
+        }
+    }
+
     /// macOS 27 lists the mouse pointer as a window: it never blocks a click,
     /// but another app's window at the same level still does.
     @Test func theMousePointerIsNotAWindowInTheWay() {

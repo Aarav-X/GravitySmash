@@ -216,6 +216,8 @@ public final class Executor {
     static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
+    /// How long a click waits for Freefall's own status pill to let it through.
+    var pillWait: Double = 0.15
     /// How long `axType` polls `AXValue` after an AX write returns success, so
     /// asynchronous AX trees (Chromium/Electron `contenteditable`) settle before
     /// falling back to key events (which would otherwise insert a duplicate copy).
@@ -314,8 +316,16 @@ public final class Executor {
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
                 // refuse any where that is not the target app's.
-                guard let stack = windowStack() else {
+                OwnWindows.yieldPill()
+                guard var stack = windowStack() else {
                     return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
+                }
+                // Freefall's own pill is over the point: it yields within a frame or two.
+                let deadline = Date().addingTimeInterval(pillWait)
+                while CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation())?.blocker?.owner == "Freefall",
+                      Date() < deadline {
+                    usleep(10_000)
+                    stack = windowStack() ?? []
                 }
                 if let off = CaptureSource.offTarget(planned, stack: stack, pointer: pointerLocation()) {
                     let msg = Self.offTarget(app: targetApp ?? "the target app", blocker: off.blocker)
