@@ -295,6 +295,11 @@ def install(
                         resp.raise_for_status()
                         ok = save(resp.iter_bytes(CHUNK))
             except httpx.HTTPError as exc:
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (404, 410):
+                    raise LocalSpeechError(
+                        f"Speech model file unavailable (HTTP {exc.response.status_code}). "
+                        "Update Freefall or choose another model."
+                    ) from exc
                 raise LocalSpeechError(
                     f"Download failed ({type(exc).__name__}). Check your connection and try again."
                 ) from exc
