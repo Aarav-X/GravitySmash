@@ -238,10 +238,26 @@ _START_SWITCH = (
     r"/(?:b|i|min|max|separate|shared|low|normal|high|realtime|abovenormal|belownormal|wait)\b\s++"
     r"""|/(?:d|node|affinity)\s++(?:"[^"\r\n]*"|[^\s'"]++)\s++"""
 )
-# Start-Process (also saps and start) starts the program named after it.
+# Start-Process (also its aliases saps and start), conhost (`conhost
+# --headless x`), Windows Terminal (`wt -w 0 nt x`, `wt split-pane -H x`) and
+# the Program Compatibility Assistant (`pcalua -a x`) start the program named
+# after their own switches (#1603). cmd.exe's `start` also takes an optional
+# title and `/switch` flags before the program (#1523).
+# Stop a switch value before another launcher, which gets its own scan.
+# A Terminal subcommand must have exactly one reading: if it could also
+# be a switch value, each repeated switch/subcommand pair would double
+# the number of paths tried when there is no match.
+_LAUNCHER = r"(?:start-process|saps|start|conhost|wt|pcalua)"
+_NOT_LAUNCHER = rf"""(?!\b{_LAUNCHER}(?:\.exe)?['"]?\s)"""
+_WT_SUBCOMMAND = r"(?:new-tab|nt|split-pane|sp)(?=\s)"
+_LAUNCH_VALUE = (
+    rf"""(?!{_PS_DASH}|{_WT_SUBCOMMAND})"""
+    rf"""(?:"(?:{_NOT_LAUNCHER}[^"\r\n])*+"|'(?:{_NOT_LAUNCHER}[^'\r\n])*+'|(?:{_NOT_LAUNCHER}[^\s;&|()<>"'@])++)"""
+)
+_LAUNCH_SWITCH = rf"[-–—―]{{1,2}}{_NOT_LAUNCHER}\w++(?:\s++{_LAUNCH_VALUE})?"
 _WIN_START = (
-    r"""\b(?:start-process|saps)(?:\s++-f\w*+)?\s++['"]?"""
-    rf"""|\bstart\b\s++(?:(?:{_START_SWITCH}|""\s++|"[^"\r\n]*"\s++|'[^'\r\n]*'\s++))*+['"]?"""
+    rf"""\b{_LAUNCHER}(?:\.exe)?['"]?(?:\s++(?:{_LAUNCH_SWITCH}|{_WT_SUBCOMMAND}))*?\s++['"]?"""
+    rf"""|\bstart\b\s++(?:(?:{_START_SWITCH}|""\s++|"[^"\r\n]*"\s++|'[^'\r\n]*'\s++))++['"]?"""
 )
 # PowerShell runs a command on the right side of an assignment:
 # `$x = Remove-Item x` deletes x. Accept the assignment as a command start.
@@ -342,15 +358,20 @@ def _cmd_variable_text(text: str) -> str:
 
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, expanded cmd.exe variables, and
-    again without cmd.exe's ^ escapes, as the Unix check drops a backslash
-    before a letter."""
+    again without cmd.exe ^, PowerShell backtick, continuation, and inline
+    quote obfuscation (#607)."""
     expanded = _cmd_variable_text(text)
     candidates = [text] + ([expanded] if expanded != text else [])
     for t in candidates:
         if WINDOWS_DENY_TEXT.search(t):
             return True
-        if "^" in t and WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", t))):
-            return True
+        if any(ch in t for ch in ("^", "`", "'", '"')):
+            out = re.sub(r"[\^`]\r?\n", " ", t)
+            out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
+            out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
+            out = re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
+            if WINDOWS_DENY_TEXT.search(out):
+                return True
     return False
 
 
