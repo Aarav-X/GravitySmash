@@ -15,6 +15,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
+from ..act.events import sync_held
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -502,7 +503,7 @@ class SessionBrain(Brain):
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
         if not s.local:
-            self.executor.held.keys = list(s.state.get("held", []))
+            sync_held(self.executor.held, s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         # Where the line will act, so the overlay can fly there while the gate
