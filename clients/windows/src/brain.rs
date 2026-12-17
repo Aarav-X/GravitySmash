@@ -379,61 +379,72 @@ mod tests {
         assert!(!listening(addr), "the brain stopped with the run");
     }
 
-    /// A stand-in brain that listens and leaves a child holding its output
-    /// open, the way a checker subprocess it started does.
-    #[cfg(unix)]
-    fn with_a_leftover_child(addr: SocketAddr) -> (Command, PathBuf) {
-        let pidfile = std::env::temp_dir().join(format!("freefall-leftover-{}-{}", std::process::id(), addr.port()));
-        let script = format!(
-            "sleep 60 & echo $! > {}; exec python3 -c 'import socket, time; s = socket.socket(); \
-             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); \
-             s.listen(); time.sleep(60)'",
-            pidfile.display(),
-            addr.port()
-        );
-        (sh(&script), pidfile)
+    /// The stand-in brain the two tests below use: this test binary, told by
+    /// an environment variable what to do. No shell and no other program, so
+    /// it runs on every OS, Windows included, where the client's supervision
+    /// of the brain is what is under test.
+    const FAKE_BRAIN: &str = "FREEFALL_TEST_FAKE_BRAIN";
+    /// How long the child the fake brain leaves behind keeps its output open.
+    const HOLD_S: u64 = 12;
+
+    fn fake_brain_command(addr: SocketAddr) -> Command {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "brain::tests::fake_brain", "--nocapture"])
+            .env(FAKE_BRAIN, format!("listen:{}", addr.port()));
+        cmd
     }
 
-    #[cfg(unix)]
-    fn kill_leftover(pidfile: &Path) {
-        let pid = std::fs::read_to_string(pidfile).unwrap_or_default().trim().to_string();
-        if !pid.is_empty() {
-            let _ = std::process::Command::new("kill").args(["-9", &pid]).status();
-        }
-        let _ = std::fs::remove_file(pidfile);
+    /// A stand-in brain: listen on the port, and leave a child of its own
+    /// holding its stdout and stderr open, the way the checker the brain
+    /// starts does. Does nothing in a normal run.
+    #[test]
+    fn fake_brain() {
+        let Ok(mode) = std::env::var(FAKE_BRAIN) else {
+            return;
+        };
+        let Some(port) = mode.strip_prefix("listen:") else {
+            // The child the brain left behind: outlive it with its output open.
+            std::thread::sleep(Duration::from_secs(HOLD_S));
+            return;
+        };
+        let listener = TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "brain::tests::fake_brain", "--nocapture"])
+            .env(FAKE_BRAIN, "hold")
+            .spawn()
+            .unwrap();
+        // The client kills this process, and the child it started outlives it
+        // with its output open. Left alone, both end after the same wait.
+        std::thread::sleep(Duration::from_secs(HOLD_S));
+        drop(listener);
+        let _ = holder.wait();
     }
 
-    #[cfg(unix)]
     #[test]
     fn dropping_the_brain_does_not_wait_for_a_process_it_left_behind() {
         // The brain's own child inherits its stdout and stderr, so those
         // pipes stay open after the brain is killed. A client that waits for
         // the pipes to close never finishes quitting.
         let addr = free_addr();
-        let (cmd, pidfile) = with_a_leftover_child(addr);
-        let brain = StartedBrain::start(cmd, addr, Duration::from_secs(20)).unwrap();
+        let brain = StartedBrain::start(fake_brain_command(addr), addr, Duration::from_secs(20)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             drop(brain);
             let _ = tx.send(());
         });
-        let dropped = rx.recv_timeout(Duration::from_secs(10));
-        kill_leftover(&pidfile);
         assert!(
-            dropped.is_ok(),
+            rx.recv_timeout(Duration::from_secs(8)).is_ok(),
             "dropping the brain never returned: a process it started held its output open"
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn stopping_says_when_a_process_the_brain_started_still_holds_its_output() {
         let addr = free_addr();
-        let (cmd, pidfile) = with_a_leftover_child(addr);
-        let mut brain = StartedBrain::start(cmd, addr, Duration::from_secs(20)).unwrap();
-        let why = brain.stop_within(Duration::from_secs(2));
-        kill_leftover(&pidfile);
-        let why = why.expect("a process still held the brain's output open, so stopping had something to say");
+        let mut brain = StartedBrain::start(fake_brain_command(addr), addr, Duration::from_secs(20)).unwrap();
+        let why = brain
+            .stop_within(Duration::from_secs(2))
+            .expect("a process still held the brain's output open, so stopping had something to say");
         assert!(why.contains("output was still open 2 s after it stopped"), "{why}");
         // Safe to repeat: nothing left to wait for.
         assert_eq!(brain.stop_within(Duration::from_secs(2)), None);
