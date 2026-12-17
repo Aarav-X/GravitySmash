@@ -358,6 +358,14 @@ Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `stru
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
+**A local model that times out.** A request waits 60 s for the model's next byte, which is plenty for a hosted model. A local one that is loading weights or running on the CPU can need longer for a full-screen frame, and the task then failed with `ReadTimeout`. Raise the wait at the top level of `~/.config/freefall/config.toml`:
+
+```toml
+read_timeout_s = 180
+```
+
+It applies only to a loopback base URL (Ollama, LM Studio, vLLM, `openai-compatible` on this machine); a hosted endpoint keeps 60 s, because one that goes quiet that long is a fault, not a slow machine. `FREEFALL_READ_TIMEOUT_S` does the same. A smaller frame also helps: the Windows and Linux clients take `--frame-width PX` (see `clients/README.md`), since the brain's `max_edge` scales only the frames the brain captures itself.
+
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
 
 Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by default, `deepseek:asr`, `gemini:<model>`, or on this computer, with no key (table below). `freefall serve` and the app use `deepseek:asr` by themselves when DeepSeek is the model and no OpenAI key is set.

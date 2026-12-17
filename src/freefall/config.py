@@ -22,6 +22,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+# How long a model request may wait for its next byte when the user raises it
+# for a local model (public #1225). Bounded so a typo cannot wait for a day.
+MAX_READ_TIMEOUT_S = 600.0
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
@@ -201,6 +205,12 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # How long a model request waits for its next byte. 60 s is enough for a
+    # hosted model; a local one loading weights or running on CPU can need
+    # minutes for a full-screen frame, and its request failed at 60 s
+    # (public #1225). Only a loopback base URL may raise it: a remote endpoint
+    # that goes quiet that long is a fault, not a slow machine. 0 keeps 60 s.
+    read_timeout_s: float = 0.0
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -533,6 +543,13 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    # public #1225: a local model may need longer than the 60 s default for a
+    # full-screen frame. Bounded so a typo cannot wait for a day.
+    if cfg.read_timeout_s < 0 or cfg.read_timeout_s > MAX_READ_TIMEOUT_S:
+        raise ConfigError(
+            f"read_timeout_s must be 0 (the 60 s default) to {MAX_READ_TIMEOUT_S:g} "
+            "(check FREEFALL_READ_TIMEOUT_S or the config file)"
+        )
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(
@@ -544,6 +561,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     from .safety.egress import keep_local
 
     cfg.kept_local = keep_local(cfg)
+    # public #1225: the raised read budget reaches the provider HTTP pool. Set
+    # here so the brain, the CLI and the MCP server all pick it up from one
+    # place; it applies to loopback base URLs only (see _http.timeout_for).
+    from .providers._http import set_local_read_timeout
+
+    set_local_read_timeout(cfg.read_timeout_s)
     return cfg
 
 

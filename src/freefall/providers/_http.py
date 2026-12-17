@@ -15,6 +15,27 @@ from .base import ProviderError, StreamTiming
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
 
+# A read timeout the user raised for a local model (`read_timeout_s`, public
+# #1225). It only applies to a loopback base URL: a hosted endpoint that goes
+# quiet for minutes is a fault, not a slow machine. Set once per process by
+# the brain and the CLI from the loaded config.
+_local_read_timeout: float = 0.0
+
+
+def set_local_read_timeout(seconds: float) -> None:
+    """Raise the read timeout used for loopback base URLs (0 keeps 60 s)."""
+    global _local_read_timeout
+    _local_read_timeout = max(0.0, float(seconds))
+
+
+def timeout_for(base_url: str) -> httpx.Timeout:
+    """The timeout for a request to `base_url`: the default, or the raised
+    read budget on a loopback host."""
+    if _local_read_timeout and _is_loopback(httpx.URL(base_url).host):
+        return httpx.Timeout(connect=10.0, read=_local_read_timeout, write=30.0, pool=10.0)
+    return DEFAULT_TIMEOUT
+
+
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
 # so a client from a finished loop must never be handed to the next one: the
@@ -35,7 +56,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
-            timeout=DEFAULT_TIMEOUT,
+            timeout=timeout_for(base_url),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
@@ -107,7 +128,9 @@ async def sse_json(
 ) -> AsyncIterator[dict[str, Any]]:
     """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
+    async with c.stream(
+        "POST", url, headers=headers, json=payload, timeout=timeout_for(base_url or _origin(url))
+    ) as resp:
         if timing:
             timing.mark_headers()
         if resp.status_code >= 400:
@@ -141,7 +164,7 @@ async def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
-    resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
+    resp = await c.post(url, headers=headers, json=payload, timeout=timeout or timeout_for(base_url or _origin(url)))
     if resp.status_code >= 400:
         raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
     return resp.json()
