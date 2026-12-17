@@ -31,12 +31,15 @@ public struct SpeechSettings: Equatable, Sendable {
     public var voice: String?
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
+    /// One word = spoken form per line. Applied only to spoken replies.
+    public var pronunciations = ""
 
-    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5, pronunciations: String = "") {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
         self.rate = rate
+        self.pronunciations = pronunciations
     }
 
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
@@ -46,6 +49,12 @@ public enum Speech {
     /// The engine for these settings, or nil when voice is off. The cloud
     /// voice needs an OpenAI key; without one the on-device voice speaks.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
+        guard let engine = makeEngine(s, openAIKey: openAIKey) else { return nil }
+        guard !s.pronunciations.isEmpty else { return engine }
+        return PronouncedSpeech(engine: engine, rules: s.pronunciations)
+    }
+
+    private static func makeEngine(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
@@ -77,7 +86,7 @@ public final class SystemSpeech: SpeechEngine {
 
     /// The utterance `speak` plays for a line; nil for a blank one.
     public func utterance(_ text: String) -> AVSpeechUtterance? {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         let u = AVSpeechUtterance(string: t)
         u.voice = voice
@@ -204,6 +213,11 @@ public final class SystemSpeech: SpeechEngine {
             guard seen.insert(v[2] + "|" + v[1]).inserted else { return nil }
             return (v[0], "Siri (\(v[1])) (\(v[2]))")
         }.sorted { $0.name < $1.name }
+    }
+
+    public static func language(for id: String) -> String? {
+        siriVoices.first { $0.count == 3 && $0[0] == id }?[2]
+            ?? AVSpeechSynthesisVoice(identifier: id)?.language
     }
 
     public static var voices: [(id: String, name: String)] {

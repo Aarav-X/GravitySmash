@@ -23,10 +23,12 @@ struct SiriSpeechTests {
     @Test @MainActor func playsSelectedSiriVoiceWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["FREEFALL_TEST_SIRI_AUDIO"] == "1" else { return }
         #expect(SystemSpeech.voices.contains { $0.id == "com.apple.siri.natural.Sandra" && $0.name.contains("Siri (Voice 2)") })
-        let speech = SystemSpeech(voice: "com.apple.siri.natural.Sandra")
-        speech.speak("Hako, este e um teste da resposta do Freefall com a voz Siri Voice dois.")
+        let settings = SpeechSettings(enabled: true, voice: "com.apple.siri.natural.Sandra", pronunciations: "Hako = Ráco")
+        let speech = try #require(Speech.make(settings, openAIKey: { nil }))
+        let local = try #require((speech as? PronouncedSpeech)?.engine as? SystemSpeech)
+        speech.speak("Hako, esta é uma ação de teste. A pronúncia está correta?")
         try await Task.sleep(for: .milliseconds(700))
-        let process = speech.siriProcess
+        let process = local.siriProcess
         #expect(process?.isRunning == true)
         try await Task.sleep(for: .seconds(7))
         if let process, !process.isRunning { #expect(process.terminationStatus == 0) }
