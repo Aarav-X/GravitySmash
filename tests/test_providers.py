@@ -481,3 +481,19 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_cleartext_can_be_allowed_for_one_server_only(monkeypatch):
+    # The macOS app's Custom provider: the user allowed http:// to one server,
+    # and that never relaxes another provider's URL.
+    cfg = Config()
+    monkeypatch.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "http://gpu-box.lan:8000")
+    cfg.base_urls["openai-compatible"] = "http://GPU-box.lan:8000/v1"
+    assert cfg.base_url("openai-compatible") == "http://GPU-box.lan:8000/v1"
+    for url in ("http://gpu-box.lan:8001/v1", "http://other.lan:8000/v1", "http://gpu-box.lan/v1"):
+        cfg.base_urls["openai"] = url
+        with pytest.raises(ValueError):
+            cfg.base_url("openai")
+    monkeypatch.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "http://box.lan, http://gpu-box.lan:8000")
+    cfg.base_urls["x"] = "http://box.lan/v1"
+    assert cfg.base_url("x") == "http://box.lan/v1"

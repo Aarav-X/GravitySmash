@@ -175,16 +175,22 @@ struct SettingsView: View {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
+                        state.model = state.startingModel(for: name)
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if state.provider != CustomEndpoint.providerName {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
-            ModelPicksNote(provider: state.provider, model: state.model)
+            if state.provider == CustomEndpoint.providerName {
+                CustomEndpointForm(state: state, list: state.customModels)
+            } else {
+                ModelPicksNote(provider: state.provider, model: state.model)
+            }
             ChatGPTPlanRow(state: state)
         }
     }
@@ -212,7 +218,10 @@ struct SettingsView: View {
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                    // Not Custom's: its own form ties the key to its server.
+                    ForEach(BrainLaunch.providers.filter { !$0.keyOptional }.compactMap(\.keyAccount), id: \.self) {
+                        Text($0).font(T.mono)
+                    }
                 }
                 .onChange(of: keyAccount) { _, _ in
                     keyDraft = KeychainDraft()

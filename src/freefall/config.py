@@ -151,6 +151,27 @@ def ws_proxy(url: str) -> bool | None:
     return None if _is_loopback(urlsplit(url).hostname) else True
 
 
+def _cleartext_allowed(parts) -> bool:
+    """FREEFALL_ALLOW_CLEARTEXT_BASE_URL: "1" allows cleartext http:// to any
+    host; a comma-separated list of origins (`http://box.lan:8000`) allows
+    only those. The macOS app sets the one origin the user allowed for its
+    Custom server, so another provider's http:// URL stays refused."""
+    allowed = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "").strip()
+    if allowed == "1":
+        return True
+    if not allowed or not parts.hostname:
+        return False
+    here = f"http://{parts.hostname.lower()}:{parts.port or 80}"
+    for item in allowed.split(","):
+        try:
+            o = urlsplit(item.strip())
+            if o.scheme == "http" and o.hostname and f"http://{o.hostname.lower()}:{o.port or 80}" == here:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def check_base_url(vendor: str, url: str) -> None:
     """Raise ValueError for a provider URL that would leak keys or screenshots.
 
@@ -168,7 +189,7 @@ def check_base_url(vendor: str, url: str) -> None:
         raise ValueError(f"base URL for {vendor!r} must not contain credentials")
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
-    cleartext_ok = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") == "1"
+    cleartext_ok = _cleartext_allowed(parts)
     if parts.scheme == "http" and not _is_loopback(host) and not cleartext_ok:
         raise ValueError(
             f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "

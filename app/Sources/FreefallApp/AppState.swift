@@ -161,6 +161,7 @@ final class AppState: ObservableObject {
     @Published var model: String {
         didSet {
             defaults.set(model, forKey: "model")
+            if provider == CustomEndpoint.providerName { defaults.set(model, forKey: "customModel") }
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
     }
@@ -172,6 +173,25 @@ final class AppState: ObservableObject {
         set { defaults.set(newValue, forKey: "providerPickedForMe") }
     }
     var pickingFirstModel = false
+    /// The Custom provider's server (`http://gpu-box.lan:8000/v1`), as typed.
+    /// Kept without a user name, password, query or fragment (`CustomEndpoint.storable`).
+    @Published var customBaseURL: String {
+        didSet { defaults.set(CustomEndpoint.storable(customBaseURL), forKey: "customBaseURL") }
+    }
+    /// The server (its origin) the user allowed http:// to. The opt-in
+    /// belongs to that server: another address asks again.
+    @Published var customCleartextOrigin: String? {
+        didSet { defaults.set(customCleartextOrigin, forKey: "customCleartextOrigin") }
+    }
+    /// The server (its origin) the saved Custom key was saved for. The key is
+    /// sent only there; another address needs the user's OK first.
+    @Published var customKeyOrigin: String? { didSet { defaults.set(customKeyOrigin, forKey: "customKeyOrigin") } }
+    /// How much the Custom model thinks before each step (default Off: speed).
+    @Published var customThinking: CustomEndpoint.Thinking {
+        didSet { defaults.set(customThinking.rawValue, forKey: "customThinking") }
+    }
+    /// The Custom server's model list, shared by onboarding and Settings.
+    let customModels = CustomModelList()
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall asks only before quitting an app or closing a window
@@ -491,6 +511,10 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        customBaseURL = d.string(forKey: "customBaseURL") ?? ""
+        customCleartextOrigin = d.string(forKey: "customCleartextOrigin")
+        customKeyOrigin = d.string(forKey: "customKeyOrigin")
+        customThinking = CustomEndpoint.Thinking(rawValue: d.string(forKey: "customThinking") ?? "") ?? .off
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -587,8 +611,63 @@ final class AppState: ObservableObject {
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
 
-    /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    /// Where the selected model's own server runs (Local or Custom), as the brain will read it.
+    var localBaseURL: String? { serverBaseURL(for: provider) }
+
+    /// Where `name`'s server runs: the Custom URL typed in the app, else the
+    /// Ollama URL from the brain's environment or config.
+    func serverBaseURL(for name: String) -> String? {
+        BrainLaunch.provider(named: name).vendor == CustomEndpoint.vendor ? customBaseURL : brainBaseURL(vendor: "ollama")
+    }
+
+    /// Settings the brain we start reads from its environment: the Custom
+    /// server's URL (and the http:// opt-in), only while Custom is selected.
+    /// The user allowed http:// to the server now in the address field.
+    var customAllowCleartext: Bool {
+        get { customCleartextOrigin != nil && customCleartextOrigin == CustomEndpoint.origin(customBaseURL) }
+        set { customCleartextOrigin = newValue ? CustomEndpoint.origin(customBaseURL) : nil }
+    }
+
+    /// The saved Custom key belongs to the server in the address field, and
+    /// the brain would use that address: only then is the key sent.
+    var customKeyApplies: Bool {
+        guard let o = CustomEndpoint.origin(customBaseURL), o == customKeyOrigin else { return false }
+        return CustomEndpoint.ready(baseURL: customBaseURL, allowCleartext: customAllowCleartext)
+    }
+
+    /// What the brain runs Custom with; a change restarts it once.
+    var customSnapshot: [String: String] {
+        var s = brainEnvironment
+        s["model"] = model
+        s["key"] = customKeyApplies ? customKeyOrigin : ""
+        return s
+    }
+    private var customApplied: [String: String]?
+
+    /// Applies the Custom settings if they changed since the brain last
+    /// started with them: one restart per change, whoever asks.
+    func applyCustomSettings() {
+        let now = customSnapshot
+        guard now != customApplied else { return }
+        customApplied = now
+        applyBrainSettings()
+    }
+
+    /// The brain is about to start (or restart for a key) with the current settings.
+    func noteCustomApplied() { customApplied = customSnapshot }
+
+    var brainEnvironment: [String: String] {
+        guard provider == CustomEndpoint.providerName else { return [:] }
+        return CustomEndpoint.environment(baseURL: customBaseURL, allowCleartext: customAllowCleartext,
+                                          effort: CustomEndpoint.effort(customThinking))
+    }
+
+    /// The model a provider starts with when picked: Custom gets back the last
+    /// model used with it, the others their default.
+    func startingModel(for name: String) -> String {
+        if name == CustomEndpoint.providerName { return defaults.string(forKey: "customModel") ?? "" }
+        return ModelChoice.preselectedModel(provider: name)
+    }
 
     /// What the connected brain says its safety checker is
     /// (`session.created.decider`); nil before it says so.
@@ -683,7 +762,10 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        var accounts = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        // The Custom key goes only to the server it was saved for.
+        if !customKeyApplies { accounts.removeAll { $0 == CustomEndpoint.keyAccount } }
+        return accounts
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -724,6 +806,12 @@ final class AppState: ObservableObject {
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
+        if p.name == CustomEndpoint.providerName {
+            if let why = CustomEndpoint.problem(baseURL: customBaseURL, allowCleartext: customAllowCleartext) {
+                return "Custom needs its server. \(why) (Settings > Models.)"
+            }
+            return model.trimmingCharacters(in: .whitespaces).isEmpty ? "Custom needs a model. Pick one in Settings > Models." : nil
+        }
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
@@ -810,10 +898,11 @@ final class AppState: ObservableObject {
     /// Starts the brain we own (or finds one running), then calls `done` on
     /// the main queue; replaced in tests so no real brain starts.
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
+        self.noteCustomApplied()
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          environment: self.brainEnvironment, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -871,7 +960,7 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = startingModel(for: name)
         }
         applyBrainSettings()
     }

@@ -79,7 +79,7 @@ git clone https://github.com/walidboulanouar/freefall && cd freefall && make app
 
 Steps for you, in the Freefall window that opens:
 
-1. Pick a model and paste its key, or pick **Demo** (no key) or **Local** (Ollama on this Mac).
+1. Pick a model and paste its key, or pick **Demo** (no key), **Local** (Ollama on this Mac) or **Custom** (your own OpenAI-compatible server, under Configure manually).
 2. Read what is sent and to whom, and accept.
 3. Turn on **Freefall** under System Settings > Privacy & Security > Screen & System Audio Recording, then Accessibility (on macOS 27.3 and later this page is called System & App Protection Override), then Microphone. After Screen Recording, choose **Quit & Reopen**.
 4. Hold the talk shortcut (⌃Space by default) and speak, or click the menu bar icon and type.
@@ -390,6 +390,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
+Your own server in the app: pick **Custom** (onboarding's Configure manually, or Settings > Models) and enter its address ending in `/v1`, plus an API key if it needs one. Freefall asks the server's `/models` for the model list. If the server can't list its models, choose Enter model ID manually and type the name. The app starts its brain as `openai-compatible:<model>` with `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` set to that address, and keeps the key in the login Keychain as `OPENAI_COMPATIBLE_API_KEY`, for that server only: after you change the address, the key is not sent until you choose Use here or save a new one. The app itself asks the server for `/models` (with the key, once saved), and the brain sends it your screen and task. An `http://` address on another computer works only after you turn on Allow http:// for it, because screenshots and the key would cross your network unencrypted; that opt-in covers that one server, never another provider's address. Thinking defaults to Off, because every step waits for the model: the brain sends `reasoning_effort: "none"` and the chat-template switches `thinking` and `enable_thinking` set to false, which llama.cpp, vLLM and most hosted servers honor, and retries once without them if the server refuses them. Low and Server default let the model think, which is slower.
+
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
@@ -501,7 +503,8 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek, or the server you entered for Custom) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| The server you entered for Custom | The key you saved for it, when it asks for the model list (from the app itself) | When you enter or change the address or key |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
@@ -535,7 +538,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 ollama = "http://127.0.0.1:12345/v1"
 ```
 
-Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
+In the app, **Custom** is simpler for a gateway that speaks the OpenAI API (`/v1/chat/completions`): enter its address and key there and the app's own brain uses them. For an Ollama-native gateway, replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
