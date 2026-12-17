@@ -1,15 +1,18 @@
 //! The command line both client binaries share.
 //!
 //! ```text
-//! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//! freefall-client [--fake] [--brain ws://127.0.0.1:8765/v1/session]
+//!                 [--text "..."] [--interactive] [--confirm]
+//!                 [--mode dry-run|background|guide] [--private NAME] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. A non-interactive client denies every confirmation; `--interactive`
+//! (or `--confirm` on a terminal) prompts `[y/N]`.
 
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
@@ -27,17 +30,27 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    pub interactive: bool,
+    pub confirm: bool,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Args {
+            brain: DEFAULT_BRAIN_URL.into(),
+            text: None,
+            mode: Mode::DryRun,
+            private: None,
+            fake: false,
+            seconds: 30,
+            interactive: false,
+            confirm: false,
+        }
+    }
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args {
-        brain: DEFAULT_BRAIN_URL.into(),
-        text: None,
-        mode: Mode::DryRun,
-        private: None,
-        fake: false,
-        seconds: 30,
-    };
+    let mut a = Args::default();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -48,6 +61,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--interactive" | "-i" => a.interactive = true,
+            "--confirm" => a.confirm = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -74,8 +89,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--interactive] [--confirm] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -167,7 +181,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if (a.text.is_some() || a.interactive) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -193,6 +207,13 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if (a.interactive || a.confirm) && io::stdin().is_terminal() {
+        c.set_confirm_handler(Box::new(|summary| {
+            let mut err = io::stderr().lock();
+            let mut stdin = io::stdin().lock();
+            prompt_confirm(summary, &mut stdin, &mut err)
+        }));
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     let sent = c.capture_once()?;
@@ -204,29 +225,83 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    let outcome = match &a.text {
+    let budget = Duration::from_secs(a.seconds);
+    if a.interactive {
+        if let Some(text) = &a.text
+            && let Err(err) = run_single_task(&mut c, text, budget, &mut output)
+        {
+            if is_recoverable_task_error(&err) {
+                output(format!("error: {err}"));
+            } else {
+                return Err(err);
+            }
+        }
+        if c.stopped() {
+            return Ok(());
+        }
+        let mut stdin = io::stdin().lock();
+        let mut stderr = io::stderr().lock();
+        return run_interactive_with_io(&mut c, budget, &mut stdin, &mut stderr, &mut output);
+    }
+    match &a.text {
         None => {
             output("no --text: connection check only".into());
+            let released = c.release_input();
+            drain_turn_output(&mut c, &released, &mut output);
             Ok(())
         }
-        Some(text) => {
-            c.send_text(text)?;
-            let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
-        }
-    };
-    // Exit: let go of anything the agent still holds (the Drop does it too,
-    // for error paths; this one reports what was released).
-    let released = c.release_input();
-    for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
+        Some(text) => run_single_task(&mut c, text, budget, &mut output),
     }
-    for s in &c.said {
+}
+
+/// Prompt for confirmation on a terminal; returns `true` only for `y`/`yes`.
+pub fn prompt_confirm(summary: &str, reader: &mut impl BufRead, writer: &mut impl Write) -> bool {
+    if write!(writer, "confirm: {summary} [y/N]: ").is_err() || writer.flush().is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => false,
+        Ok(_) => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+    }
+}
+
+fn is_recoverable_task_error(err: &str) -> bool {
+    err == TASK_TIMEOUT || err == "task stopped"
+}
+
+fn run_single_task<T: Transport>(
+    c: &mut Client<T>,
+    text: &str,
+    budget: Duration,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    c.send_text(text)?;
+    let start = Instant::now();
+    let outcome = wait_for_task(c, budget, || start.elapsed());
+    // Release anything still held between tasks or at exit (Drop also releases
+    // on early error paths; this path reports what was released).
+    let released = c.release_input();
+    drain_turn_output(c, &released, output);
+    outcome
+}
+
+fn drain_turn_output<T: Transport>(c: &mut Client<T>, released: &[String], output: &mut impl FnMut(String)) {
+    for r in c.results.drain(..) {
+        let detail = r.error.as_deref().map(str::to_string).unwrap_or_else(|| {
+            r.observed
+                .as_ref()
+                .and_then(|o| o.get("planned"))
+                .and_then(|p| p.as_array())
+                .map(|items| {
+                    let steps: Vec<&str> = items.iter().filter_map(|v| v.as_str()).collect();
+                    format!("dry-run: {}", steps.join(", "))
+                })
+                .unwrap_or_default()
+        });
+        output(format!("{} ok={} {}", r.cmd_id, r.ok, detail));
+    }
+    for s in c.said.drain(..) {
         output(format!("say: {s}"));
     }
     if c.stopped() {
@@ -236,7 +311,7 @@ pub fn run_with_output(
         output(format!("released: {}", released.join(", ")));
     }
     // Windows Background input refusals, one hint per command (public #900).
-    for hint in c.refusal_hints() {
+    for hint in c.take_refusal_hints() {
         output(hint);
     }
     // The rest of the session log: capture refusals, brain errors,
@@ -244,7 +319,51 @@ pub fn run_with_output(
     for line in log_lines("log", c.log.drain(..)) {
         output(line);
     }
-    outcome
+}
+
+/// Interactive REPL loop keeping one session and screen capture open across turns.
+fn run_interactive_with_io<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
+    reader: &mut impl BufRead,
+    prompt_out: &mut impl Write,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    loop {
+        if c.stopped() {
+            break;
+        }
+        write!(prompt_out, "freefall> ").map_err(|e| format!("prompt: {e}"))?;
+        prompt_out.flush().map_err(|e| format!("prompt: {e}"))?;
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).map_err(|e| format!("stdin: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if matches!(trimmed, "/quit" | "exit") {
+            break;
+        }
+        c.capture_once()?;
+        for log in log_lines("capture", c.log.drain(..)) {
+            output(log);
+        }
+        if c.stopped() {
+            output("stopped: Esc pressed twice".into());
+            break;
+        }
+        if let Err(err) = run_single_task(c, trimmed, budget, output) {
+            if is_recoverable_task_error(&err) {
+                output(format!("error: {err}"));
+            } else {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose
@@ -407,5 +526,137 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+        let interactive = parse_args(&s(&["-i", "--confirm"])).unwrap();
+        assert!(interactive.interactive && interactive.confirm);
+        assert!(parse_args(&s(&["--interactive"])).unwrap().interactive);
+    }
+
+    #[test]
+    fn prompt_confirm_accepts_yes_only_and_defaults_to_deny() {
+        let ask = |input: &[u8]| {
+            let mut reader = io::Cursor::new(input);
+            let mut out = Vec::new();
+            let approved = prompt_confirm("send message", &mut reader, &mut out);
+            let prompt = String::from_utf8(out).unwrap();
+            assert_eq!(prompt, "confirm: send message [y/N]: ");
+            approved
+        };
+        assert!(ask(b"y\n"));
+        assert!(ask(b"YES\n"));
+        assert!(ask(b"  yes  \n"));
+        assert!(!ask(b"\n"));
+        assert!(!ask(b"n\n"));
+        assert!(!ask(b"no\n"));
+        assert!(!ask(b""));
+    }
+
+    #[test]
+    fn interactive_loop_drains_turns_and_exits_on_quit_eof_or_stop() {
+        use crate::protocol::{encode, ev};
+        use crate::safety::{UserEvent, UserEventKind};
+        use crate::transport::{Incoming, mem_pair};
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        brain
+            .send_text(encode(
+                ev::SESSION_CREATED,
+                Some("s_1"),
+                0.0,
+                1,
+                &json!({"session": "s_1", "brain": "test"}),
+            ))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seq = 2u64;
+            let mut turn = 0u64;
+            while let Ok(Some(msg)) = brain.recv(Duration::from_secs(2)) {
+                match msg {
+                    Incoming::Closed => break,
+                    Incoming::Text(t) => {
+                        let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] == ev::INPUT_TEXT_APPEND {
+                            turn += 1;
+                            let req = v["data"]["text"].as_str().unwrap();
+                            brain
+                                .send_text(encode(
+                                    ev::SAY,
+                                    Some("s_1"),
+                                    0.1,
+                                    seq,
+                                    &json!({"text": format!("reply:{req}")}),
+                                ))
+                                .unwrap();
+                            seq += 1;
+                            brain
+                                .send_text(encode(
+                                    ev::TASK_UPDATED,
+                                    Some("s_1"),
+                                    0.2,
+                                    seq,
+                                    &json!({"task_id": turn, "state": "done", "title": req}),
+                                ))
+                                .unwrap();
+                            seq += 1;
+                        }
+                    }
+                    Incoming::Binary(_) => {}
+                }
+            }
+        });
+
+        let mut reader = io::Cursor::new(b"first\n   \nsecond\n/quit\nignored\n");
+        let mut prompts = Vec::new();
+        let mut lines = Vec::new();
+        run_interactive_with_io(&mut c, Duration::from_secs(2), &mut reader, &mut prompts, &mut |l| {
+            lines.push(l);
+        })
+        .unwrap();
+
+        assert_eq!(lines, vec!["say: reply:first", "say: reply:second"]);
+        assert_eq!(*h.grabs.borrow(), 2);
+        let prompt_text = String::from_utf8(prompts).unwrap();
+        assert_eq!(prompt_text.matches("freefall> ").count(), 4);
+
+        // EOF exits cleanly as well.
+        let mut eof = io::Cursor::new(b"");
+        let mut prompts2 = Vec::new();
+        let mut lines2 = Vec::new();
+        run_interactive_with_io(&mut c, Duration::from_secs(1), &mut eof, &mut prompts2, &mut |l| {
+            lines2.push(l);
+        })
+        .unwrap();
+        assert!(lines2.is_empty());
+
+        // Stopping via Esc twice breaks out of the interactive loop.
+        let esc = |t| UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t,
+        };
+        c.on_user_event(esc(0.1)).unwrap();
+        c.on_user_event(esc(0.2)).unwrap();
+        let mut after_stop = io::Cursor::new(b"should not run\n");
+        let mut prompts3 = Vec::new();
+        let mut lines3 = Vec::new();
+        run_interactive_with_io(
+            &mut c,
+            Duration::from_secs(1),
+            &mut after_stop,
+            &mut prompts3,
+            &mut |l| {
+                lines3.push(l);
+            },
+        )
+        .unwrap();
+        assert!(prompts3.is_empty());
+        assert!(lines3.is_empty());
+
+        drop(c);
+        let _ = server.join();
     }
 }
