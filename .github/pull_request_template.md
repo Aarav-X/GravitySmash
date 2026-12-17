@@ -21,3 +21,9 @@
 - [ ] Safety rules hold: dry run by default, Esc twice stops everything, secure text fields are never read,
       sends, deletes, purchases, payments and credentials still ask first.
 - [ ] Docs updated for anything a user or contributor will notice.
+
+## Review state
+
+<!-- Maintainers: `ready-for-review` when CI is green and the checklist is
+     complete; `needs-info` when something above is missing. Contributors do
+     not need to set labels. -->
