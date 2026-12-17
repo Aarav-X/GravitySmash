@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brain_host import as_brain_host
+from brain_host import as_brain_host, describes_pinned, pinned
 from ws_test_server import socket_dir, ws_connection
 
 from freefall import instant, platforms
@@ -142,3 +142,24 @@ def test_a_windows_session_plans_ctrl_end_to_end(monkeypatch):
 
     lines = asyncio.run(run())
     assert lines == ["press control+="], lines
+
+
+def test_the_host_pin_reaches_the_event_descriptions(monkeypatch):
+    """`OSEvent.describe()` prints the key code the backend sends: the Windows
+    virtual-key code on Windows, the Quartz code elsewhere. A test that pins
+    the brain's OS has to pin this too, or a macOS fixture case is compared
+    against Windows codes on a Windows runner (public #1703)."""
+    from freefall.act import events
+    from freefall.act.events import OSEvent
+
+    cmd = OSEvent("key_up", key="cmd", keycode=0x37)
+    as_brain_host(monkeypatch, "macos")
+    assert cmd.describe() == "key_up(cmd=0x37)"
+    assert describes_pinned() and pinned()
+    as_brain_host(monkeypatch, "windows")
+    assert cmd.describe() == "key_up(cmd=0x5b)", "the Windows backend's own code, unchanged"
+    as_brain_host(monkeypatch, "linux")
+    assert cmd.describe() == "key_up(cmd=0x37)", "Linux sends Quartz codes like a Mac"
+    # The pin is what the parity fixture relies on: it records macOS output.
+    as_brain_host(monkeypatch, "macos")
+    assert events.sys.platform == "darwin"

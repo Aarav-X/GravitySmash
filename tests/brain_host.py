@@ -23,6 +23,7 @@ HOST: str | None = None
 
 def as_brain_host(monkeypatch, platform: str) -> None:
     """Make the brain read key names and its own OS as on `platform`."""
+    import freefall.act.events as events
     import freefall.act.keys as keys
     import freefall.brain.prompt as prompt
     import freefall.platforms as platforms
@@ -31,6 +32,12 @@ def as_brain_host(monkeypatch, platform: str) -> None:
     monkeypatch.setattr(sys.modules[__name__], "HOST", platform)
     own = "windows" if name == "win32" else "macos"  # as platforms.local_platform decides
     monkeypatch.setattr(keys, "sys", types.SimpleNamespace(platform=name))
+    # `OSEvent.describe()` prints the key code the backend actually sends: the
+    # Windows virtual-key code on Windows, the Quartz code elsewhere (public
+    # #290, #1260). It reads `sys.platform` of its own module, so a test that
+    # pins the host has to pin this too, or a macOS fixture case is compared
+    # against Windows codes on a Windows runner (public #1703).
+    monkeypatch.setattr(events, "sys", types.SimpleNamespace(platform=name))
     monkeypatch.setattr(platforms, "local_platform", lambda: own)
     monkeypatch.setattr(prompt, "local_platform", lambda: own)  # imported by name there
 
@@ -41,6 +48,15 @@ def pinned() -> bool:
     import freefall.act.keys as keys
 
     return keys.sys is not sys
+
+
+def describes_pinned() -> bool:
+    """Does `OSEvent.describe()` read the pinned OS rather than the one running
+    the test? It prints the backend's own key code, so a host-pinned test needs
+    this pinned too (public #1703)."""
+    import freefall.act.events as events
+
+    return events.sys is not sys
 
 
 def reads_windows_keys() -> bool:
