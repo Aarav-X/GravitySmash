@@ -30,6 +30,9 @@ VENDORS: dict[str, str] = {
     "ollama": "openai_compatible",
     "lmstudio": "openai_compatible",
     "vllm": "openai_compatible",
+    # FreeLLMAPI desktop app's local router: /v1/chat/completions over
+    # loopback, picking from a pool of free cloud models (e.g. freellmapi:auto).
+    "freellmapi": "openai_compatible",
     "chatgpt": "chatgpt",
     "codex": "chatgpt",
     "fake": "fake",

@@ -36,6 +36,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
+    # FreeLLMAPI desktop app's local router (not self-hosted: it proxies to
+    # whichever cloud model it picks, like OpenRouter does).
+    "freellmapi": ["FREELLMAPI_KEY"],
 }
 
 DEFAULT_BASE_URLS: dict[str, str] = {
@@ -49,6 +52,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    "freellmapi": "http://127.0.0.1:31415/v1",
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
