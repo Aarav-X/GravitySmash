@@ -8,10 +8,14 @@ by the shared UserInputMonitor.handle logic.
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 from ctypes import wintypes
 
 from .._win32 import OUR_TAG
+
+if sys.platform != "win32":
+    raise ImportError("This backend requires Windows")
 
 WH_KEYBOARD_LL = 13
 WH_MOUSE_LL = 14

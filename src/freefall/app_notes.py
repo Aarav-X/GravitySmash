@@ -18,13 +18,18 @@ from contextlib import contextmanager
 from pathlib import Path
 
 try:
-    import fcntl
-except ImportError:  # Windows: msvcrt.locking below instead
+    import fcntl as _fcntl
+except ImportError:  # Windows
     fcntl = None
+else:
+    fcntl = _fcntl
+
 try:
-    import msvcrt
-except ImportError:  # macOS and Linux: fcntl.flock above
+    import msvcrt as _msvcrt
+except ImportError:  # macOS and Linux
     msvcrt = None
+else:
+    msvcrt = _msvcrt
 
 LOCK_WAIT_S = 10.0  # how long a writer waits for another one on Windows
 # Windows: another program can hold the notes file open for a moment (a
@@ -43,6 +48,7 @@ def _lock_windows(fd: int) -> None:
     file. LK_NBLCK fails at once while another writer (a process, or another
     handle in this one) holds it, so wait with short sleeps, up to
     LOCK_WAIT_S."""
+    assert msvcrt is not None
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
         os.lseek(fd, 0, os.SEEK_SET)
