@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import uuid
+from contextvars import ContextVar
 from collections import OrderedDict
 import json
 import logging
@@ -17,6 +19,13 @@ import httpx
 from .. import instant
 from ..commands import element_name
 from ..platforms import resolve_platform
+
+request_id = ContextVar("assistant_request", default=None)
+
+
+def begin_request():
+    request_id.set(uuid.uuid4().hex)
+
 
 ROOT = Path(__file__).resolve().parents[3] / "local"
 PORT = 18179
@@ -68,6 +77,17 @@ class Router:
         if not text.isprintable() or not text.strip() or re.match(r"type\s", text, re.I):
             return text
         request = self.phrases.get(norm(text), text)
+        if m := re.fullmatch(
+            r"(?:(?:can|could|would) you |please )?(?:please )?(?:open(?: up)?|launch|switch to|pull up|bring up|go to) (?:the |my )?([\w '-]+?)(?:,? please)?[.!?]?",
+            request,
+            re.I,
+        ):
+            key = norm(m[1])
+            alias = self.phrases.get(key, "")
+            if alias.startswith("open "):
+                return alias
+            if key in self.names or key in self.websites or key in self.folders:
+                return "open " + self.names.get(key, key)
         request = re.sub(r"^open up\s+", "open ", request, flags=re.I)
         if m := re.fullmatch(r"(?:open|launch|switch to)\s+(.+)", request, re.I):
             name = self.names.get(norm(m[1]))
@@ -80,7 +100,7 @@ class Router:
             return
         try:
             with (ROOT / "logs/timings.jsonl").open("a") as out:
-                print(json.dumps(dict(time=time.time(), route=route, **values)), file=out)
+                print(json.dumps(dict(time=time.time(), request=request_id.get(), route=route, **values)), file=out)
         except OSError:
             pass
 
@@ -94,6 +114,14 @@ class Router:
                 ack_ms=t.extra.get("ack_ms"),
                 response_ms=c["app_response"],
             )
+
+    def acknowledge(self, text, intent, success):
+        key = hashlib.sha256(" ".join(text.casefold().split()).encode()).digest()
+        self.cache.pop(key, None)
+        if success and intent.kind == "open" and intent.text in self.names.values():
+            self.cache[key] = intent.text
+            if len(self.cache) > 128:
+                self.cache.popitem(last=False)
 
     async def classify(self, text):
         # Only allow one explicitly named app. Never interpret UI content as a command.
@@ -145,9 +173,6 @@ class Router:
                 res.raise_for_status()
                 data = json.loads(res.json()["choices"][0]["message"]["content"])
                 if data == {"action": "open"}:
-                    self.cache[key] = app
-                    if len(self.cache) > 64:
-                        self.cache.popitem(last=False)
                     return instant.Intent("open", text=app)
         except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
             pass
@@ -319,6 +344,7 @@ def native_target(router, name):
 async def cli_route(router, text, brain, executor):
     from ..audio.utterance import is_stop
 
+    begin_request()
     text = router.strip(text)
     if not text or is_stop(text):
         brain.killswitch.trigger("Stopped")

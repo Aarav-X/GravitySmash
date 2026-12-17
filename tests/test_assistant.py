@@ -22,6 +22,7 @@ def router(monkeypatch, tmp_path):
     monkeypatch.setattr(assistant, "ROOT", tmp_path)
     monkeypatch.setattr(assistant, "_version", None)
     monkeypatch.setattr(assistant, "_cache", None)
+    monkeypatch.setattr(assistant, "config_error", False)
     return assistant.load(tmp_path)
 
 
@@ -252,6 +253,7 @@ def test_remember_only_successful_named_app(router, monkeypatch):
     for phrase in ("Bring up that OpenAI app", "bring up THAT OpenAI app"):
         intent, source, _ = asyncio.run(router.route(phrase))
         assert source == "Local" and intent.text == "ChatGPT"
+        router.acknowledge(phrase, intent, True)
     assert post.await_count == 1
     assert "OpenAI" not in repr(router.cache)
     assert not assistant.load(assistant.ROOT).cache
@@ -293,3 +295,61 @@ def test_voice_feedback(router, monkeypatch):
             await s.job
 
     asyncio.run(asyncio.wait_for(go(), 4))
+
+
+def test_approve_alias(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.owner = True
+            await s.start("Chat, when I say uni, I mean Blackboard.", user=True)
+            offer = await until(ws, "assistant.offer")
+            assert offer["action"] == "Save"
+            await s.choices.choose({"id": "wrong", "choice": "Save"})
+            assert "uni" not in assistant.load(assistant.ROOT).phrases
+            await s.choices.choose({"id": offer["id"], "choice": "Save"})
+            r = assistant.load(assistant.ROOT)
+            for phrase in ("uni", "open uni", "Could you please open Blackboard?"):
+                assert (await r.route(phrase))[0].text == r.websites["blackboard"]
+            await s.start("open blackbord", user=True)
+            assert s.choices.pending[1] == "Open" and not s.job
+
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_uncached_and_denied(router):
+    intent = instant.Intent("open", text="Claude")
+    router.acknowledge("Show Claude", intent, True)
+    assert router.cache
+    router.acknowledge("Show Claude", intent, False)
+    assert not router.cache
+
+
+def test_health_conflict(monkeypatch):
+    from freefall.assistant import health
+
+    monkeypatch.setattr(health, "owns", lambda *a: False)
+    assert health.check(18178, ("1", "wrong"), "", None) == "conflict"
+    assert health.check(18178, None, "", None) == "offline"
+
+
+def test_do_next_only_after_ack(router, monkeypatch):
+    monkeypatch.setattr(assistant, "current", lambda *a: router)
+
+    async def go():
+        async with client("drive") as (ws, s):
+            s.owner = True
+            await s.start("open Blackboard", user=True)
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await s.start("open Gmail", user=True)
+            offer = await until(ws, "assistant.offer")
+            await s.choices.choose({"id": offer["id"], "choice": "Do next"})
+            assert s.choices.queued and not s.job.done()
+            await ack(ws, first)
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert "mail.google.com" in second["line"]
+            await ack(ws, second)
+            await s.job
+
+    asyncio.run(asyncio.wait_for(go(), 5))

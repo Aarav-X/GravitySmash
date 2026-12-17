@@ -359,6 +359,7 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
+    @Published var assistantOffer: [String: String] = [:]
     @Published var services: [String: String] = [:]
     var session: ClientSession?
     let mic: any MicrophoneStreaming
@@ -792,6 +793,7 @@ final class AppState: ObservableObject {
     func wire(_ s: ClientSession) {
         s.events.assistant = { [weak self, weak s] event, data in
             guard let self, let s, self.session === s, self.usesSpark else { return }
+            if event == "assistant.offer" { self.assistantOffer = data }
             if event == "assistant.services" { self.services = data }
         }
         s.events.connected = { [weak self, weak s] created in
@@ -823,6 +825,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.assistantOffer = [:]
             self.services = [:]
             self.failPending(why)
             if self.live { self.endLive(notify: false) }

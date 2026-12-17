@@ -918,6 +918,8 @@ async def _run_async(args, cfg: Config) -> int:
         result = await brain.run_shortcut(task_text, shortcut) if shortcut else await brain.run(task_text)
         if router:
             router.timings(route, brain.timings)
+            if route=="Local" and shortcut:
+                router.acknowledge(task_text,shortcut,live and result.status=="done")
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise

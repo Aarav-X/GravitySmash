@@ -18,6 +18,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import assistant, draw, instant
+from ..assistant import control
 from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
@@ -291,6 +292,7 @@ class Session:
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
+        self.choices = control.Choices(self)
         self.owner = False
         self.health = self.health_task = None
         # (reason, brain time it was reported) while the client holds screen
@@ -595,6 +597,7 @@ class Session:
         self.early.feed(payload, self.audio)
 
     async def listen(self, pcm, early=None):
+        assistant.begin_request()
         started = time.monotonic()
         router = None
         try:
@@ -635,7 +638,7 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
-            if router and self.turn_busy():
+            if router and self.turn_busy() and not (self.owner and self.job and not self.job.done()):
                 router.record("Voice", busy=True)
                 await self.assistant_notice(
                     "Previous task still running. Say “Chat, stop” or press Esc twice, then retry."
@@ -649,7 +652,8 @@ class Session:
                     return
                 if re.match(r"^(?:open|launch|switch to) [\w .'-]{1,48}$", clean, re.I):
                     await self.assistant_notice(f"Heard “{text[:70]}”")
-                await self.assistant_progress("Checking command…")
+                if not self.turn_busy():
+                    await self.assistant_progress("Checking command…")
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
@@ -709,6 +713,8 @@ class Session:
         if not isinstance(d, dict):
             raise ValueError("invalid event data")
         match event["type"]:
+            case "assistant.choice":
+                await self.choices.choose(d)
             case "media.frame.meta":
                 if type(d["seq"]) is not int or (
                     "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
@@ -776,6 +782,7 @@ class Session:
                     raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
+                assistant.begin_request()
                 await self.start(d["text"], user=not replay)
             case "client.state":
                 held = d.get("held", [])
@@ -1048,6 +1055,14 @@ class Session:
             if is_stop(text):
                 await self.stop()
                 return
+            if self.owner:
+                await self.choices.clear()
+                if self.turn_busy() and self.job and not self.job.done() and not self.stopping:
+                    if self.choices.queued:
+                        await self.assistant_notice("Already queued · Chat, stop cancels both")
+                        return
+                    await self.choices.offer("Switch task", f"Busy · “{text[:50]}”?", text, router)
+                    return
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1071,6 +1086,12 @@ class Session:
             route = None
             table = None
             if router:
+                if self.owner and re.match("when I say ", text, re.I):
+                    if pair := control.lesson(router, text):
+                        await self.choices.offer("Save", f"Save “{pair[0]}” to open {pair[1]}?", pair, router)
+                    else:
+                        await self.assistant_notice("Use a new nickname and a registered destination.")
+                    return
                 frame = self.ring.newest()
                 if frame and self.target_app and not self.local:
                     table = self.elements.for_frame(frame.width, frame.height)
@@ -1079,6 +1100,12 @@ class Session:
                 intent, route, text = await router.route(
                     text, table=table, local_ready=not self.health or self.health.ready("local"), **context
                 )
+                if self.owner and (candidate := control.suggestion(router, intent)) is not None:
+                    if candidate:
+                        await self.choices.offer("Open", f"Open {candidate}?", candidate, router)
+                    else:
+                        await self.assistant_notice("Unknown destination. Try its full name.")
+                    return
                 self.idle()
                 if self.guard_tripped():
                     raise ValueError("capture stopped")
@@ -1285,6 +1312,7 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+        return t.id not in self.stopped and result.status == "done"
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
@@ -1390,8 +1418,20 @@ class Session:
             status = "error"
             await self.task_crashed(t, exc)
         finally:
-            if route and b and (router := assistant.current(self.cfg, self.platform)):
-                router.timings(route, b.timings)
+            if route and (router := assistant.current(self.cfg, self.platform)):
+                router.record(route, outcome=status)
+                if b:
+                    router.timings(route, b.timings)
+                if route == "Local":
+                    router.acknowledge(
+                        t.title,
+                        intent,
+                        status == "done"
+                        and self.mode in ("drive", "background")
+                        and b
+                        and b.timings
+                        and b.timings[-1].dispatched_t,
+                    )
                 if status == "done" and self.mode in ("drive", "background") and (target := router.target(intent)):
                     await self.assistant_notice(
                         f"Opened {target}" + (" in the background" if self.mode == "background" else "")
@@ -1402,6 +1442,8 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+        return status == "done"
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
@@ -1615,6 +1657,7 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         try:
+            await self.choices.stop()
             cancelled = []
             tools = []
             self.drop_audio()

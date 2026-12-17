@@ -493,6 +493,10 @@ public final class ClientSession {
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
+    public func chooseAssistant(_ choice: String, id: String) {
+        send("assistant.choice", ["choice": choice, "id": id])
+    }
+
     public func resumeInput() {
         stopped = false
         tap?.resetKillSwitch()

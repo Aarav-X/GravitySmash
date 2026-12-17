@@ -136,7 +136,7 @@ struct PopoverView: View {
     var sending: some View {
         HStack(spacing: 6) {
             Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+            Text(state.usesSpark ? "Voice on Mac · Spark receives screen for planning" : state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -249,6 +249,16 @@ struct PopoverView: View {
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
             if state.usesSpark {
+                if let title = state.assistantOffer["title"], let id = state.assistantOffer["id"], let action = state.assistantOffer["action"] {
+                    Text(title).font(T.label).lineLimit(2)
+                    HStack {
+                        Button(action) { state.session?.chooseAssistant(action, id: id) }
+                        if action == "Switch task" {
+                            Button("Do next") { state.session?.chooseAssistant("Do next", id: id) }
+                        }
+                        Button("Cancel") { state.session?.chooseAssistant("Cancel", id: id) }
+                    }
+                }
                 let info = state.services
                 Text("Mac speech \(info["speech"] ?? "…") · Qwen \(info["local"] ?? "…")")
                 Text("SSH \(info["ssh"] ?? "…") · Spark vision \(info["spark"] ?? "…")")
