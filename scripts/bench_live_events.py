@@ -139,7 +139,8 @@ async def calls(agent, fx, wire, scenario, phase, rng):
     if fx.actions != ["press tab"] * actions or wire.replies != [(cid, success)] * (before_replay + 1):
         return False
     if scenario == "cancel":
-        return not agent.metrics.errors
+        # Only phase 3 completed the original reply before cancellation.
+        return before_replay == int(phase == 3) and not agent.metrics.errors
     # Only phase 3 sends retries after the original answer is cached.
     cached = retries if phase == 3 else 0
     if scenario == "redelivery":
