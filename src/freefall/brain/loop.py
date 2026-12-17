@@ -2341,6 +2341,7 @@ class Brain:
                     )
                     turn -= 1  # the same turn again
                     continue
+                result.commands += self._turn_commands
                 result.status, result.error = "error", error_text(exc)
                 if unreadable and reread:
                     result.error = (
