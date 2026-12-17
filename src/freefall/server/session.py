@@ -890,6 +890,9 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                adaptive_reasoning=getattr(cfg, "adaptive_reasoning", False),
+                reasoning_effort=getattr(cfg, "reasoning_effort", ""),
+                reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
             ),
         )
         if (

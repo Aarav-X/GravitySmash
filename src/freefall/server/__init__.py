@@ -249,7 +249,7 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, on_ready=None):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
@@ -258,4 +258,10 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            # Both sockets are bound now. Only here may callers claim the
+            # brain is listening: printing that before bind raced a second
+            # brain into the same port, which then died "already in use"
+            # while its log claimed it was up.
+            if on_ready is not None:
+                on_ready()
             await asyncio.Future()

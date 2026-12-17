@@ -68,6 +68,7 @@ def _key_vendor(spec: str) -> str | None:
         "none",
         "fake",
         "nemotron",
+        "http",
         "ollama",
         "lmstudio",
         "vllm",
@@ -245,7 +246,15 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        # Probe the well-known local servers AND the configured provider's
+        # server: an oMLX/LM Studio box on a custom port (e.g. :8095) was
+        # reachable yet doctor reported "no model reachable" because only
+        # the three default ports were ever checked.
+        vendors = ["ollama", "lmstudio", "vllm"]
+        cfg_vendor, _ = split_spec(cfg.provider)
+        if cfg_vendor not in vendors and cfg_vendor in LOCAL_SERVERS:
+            vendors.append(cfg_vendor)
+        for vendor in vendors:
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -264,6 +273,7 @@ LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
+    "openai-compatible": ("your local OpenAI-compatible server", "start it and load a model"),
 }
 
 
@@ -478,6 +488,38 @@ def doctor_fixes(
     return fixes
 
 
+def visibility_report(cfg: Config, brain_up: bool) -> list[str]:
+    """Why the on-screen cursor/buddy/pointer may not be visible.
+
+    Pure function of config + brain reachability (no screen control): the
+    companion cursor is drawn by Freefall's overlay, which only exists
+    while the app runs and connects to a brain; the `point "..."` lane
+    needs an explicit pointer model. When neither is active, acting still
+    works (click/type lines) but nothing moves on screen to show it."""
+    lines: list[str] = []
+    if cfg.pointer:
+        lines.append(f'Pointer lane: on ({cfg.pointer}). `point "..."` lines move the mouse via the pointer model.')
+    else:
+        lines.append(
+            'Pointer lane: off (default). `point "..."` lines are refused with feedback, and no '
+            "pointer model moves the mouse. Enable it with FREEFALL_POINTER=dexter (needs a Dexter "
+            'server) or pointer = "dexter" in your config.'
+        )
+    if brain_up:
+        lines.append(
+            "Companion cursor: the brain is reachable, so Freefall's buddy/cursor overlay can "
+            "show. If you still see nothing, check Settings > Show buddy / Follow cursor and that "
+            "drawings are on."
+        )
+    else:
+        lines.append(
+            "Companion cursor: NOTHING TO DRAW ON. No brain is listening on 127.0.0.1:8765, so "
+            "Freefall cannot connect and its buddy/cursor overlay stays hidden. Start the app "
+            "(it starts its own brain) or run: freefall serve"
+        )
+    return lines
+
+
 def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
     notes = []
@@ -677,6 +719,8 @@ def cmd_doctor(args) -> int:
                 failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
     print(f"Pointer lane: {point_line}")
+    for line in visibility_report(cfg, brain_up):
+        print(f"  {line}")
     voice_line, voice_fix = voice_check(cfg)
     print(f"Voice (speech-to-text): {voice_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
@@ -843,6 +887,9 @@ async def _run_async(args, cfg: Config) -> int:
             language=cfg.stt_language,
             dry_run=not live,
             show_events=not args.quiet,
+            adaptive_reasoning=getattr(cfg, "adaptive_reasoning", False),
+            reasoning_effort=getattr(cfg, "reasoning_effort", ""),
+            reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
         ),
     )
 
@@ -1634,12 +1681,14 @@ def cmd_serve(args):
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
-        flush=True,
-    )
+    def _announce_listening():
+        print(
+            f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+            flush=True,
+        )
+
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, on_ready=_announce_listening))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
