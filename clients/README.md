@@ -39,8 +39,12 @@ headless binaries refuse it).
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N] [--stay SECONDS]
 ```
+
+`--stay` holds the session open with no task of its own so an MCP driver
+(`freefall_observe`/`freefall_act`) can use it; see the Windows client's
+README for details — both binaries share the runner.
 
 | Part | X11 | Wayland |
 |---|---|---|

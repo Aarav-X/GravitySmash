@@ -1580,12 +1580,16 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
+                # The element table the planner would see: an MCP agent needs
+                # the #N ids to act in modes that take element commands only.
+                table = await self.elements.wait_for(f.seq, f.width, f.height)
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
+                    elements=table.lines() if table else [],
                 )
             case "tasks":
                 return [self.describe(t) for t in self.tasks.list()]

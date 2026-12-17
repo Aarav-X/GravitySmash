@@ -450,6 +450,46 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
+def test_observe_returns_the_element_table(monkeypatch, tmp_path):
+    """MCP observe hands the driver the same #N table the planner sees."""
+    from freefall.mcp import Bridge
+    from freefall.capture.capturer import Capturer
+    from freefall.types import DisplayGeometry, Frame
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
+    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
+    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
+
+    def fake_start(self):
+        self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
+        return self
+
+    monkeypatch.setattr(Capturer, "start", fake_start)
+
+    async def run():
+        bridge = Bridge()
+        try:
+            assert (await bridge.call("observe"))["elements"] == []
+            bridge.local.elements.receive(
+                {
+                    "table": "t1",
+                    "frame_seq": 0,
+                    "frame": [128, 96],
+                    "elements": [
+                        {"n": 2, "role": "AXButton", "x": 10, "y": 10, "w": 20, "h": 10, "title": "Search"}
+                    ],
+                }
+            )
+            assert (await bridge.call("observe"))["elements"] == ['#2 button "Search" @20,15']
+        finally:
+            await bridge.close()
+
+    asyncio.run(run())
+
+
 def test_confirmation_approval_and_task_events(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     # A background task needs a non-scripted planner (fake: runs in dry-run only),
