@@ -6,7 +6,7 @@ import Testing
 @testable import FreefallClient
 @testable import FreefallCore
 
-private final class FakeRecognizer: TextRecognizing {
+private final class FakeTextRecognizer: TextRecognizing {
     private let lock = NSLock()
     private var _calls = 0
     let rows: [RecognizedText]
@@ -82,7 +82,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
     @Test func wholeScreenTextRowsRequireTheFrontmostWindowToBelongToTheTarget() async throws {
         let app = NSRunningApplication.current
         let target = app.processIdentifier
-        let fake = FakeRecognizer([
+        let fake = FakeTextRecognizer([
             RecognizedText(text: "Visible", rect: CGRect(x: 100, y: 100, width: 80, height: 20)),
             RecognizedText(text: "Covered", rect: CGRect(x: 300, y: 100, width: 80, height: 20)),
         ])
@@ -96,7 +96,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
 
         // Without the check (Private mode uses a target-app crop), both stay.
         let (all, _, _) = ElementReader.table(of: app, mapping: unitMapping, jpeg: Data([0xFF, 0xD8]),
-                                              recognizer: FakeRecognizer(fake.rows))
+                                              recognizer: FakeTextRecognizer(fake.rows))
         #expect(all.filter { $0.info.source == "text" }.count == 2)
 
         // ClientSession asks the window owner in whole-screen capture.
@@ -106,7 +106,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         cfg.mode = .dryRun
         cfg.captureEnabled = false
         cfg.targetApp = current
-        cfg.textRecognizer = FakeRecognizer(fake.rows)
+        cfg.textRecognizer = FakeTextRecognizer(fake.rows)
         var asked: [CGPoint] = []
         cfg.windowOwner = { p in asked.append(p); return owner(p) }
         let s = ClientSession(config: cfg)
@@ -176,7 +176,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
     @Test func tableAddsTextRowsWhenAXExposesFewControlsAndTimesIt() async throws {
         let app = NSRunningApplication.current
         let mapping = unitMapping
-        let fake = FakeRecognizer([
+        let fake = FakeTextRecognizer([
             RecognizedText(text: "Export", rect: CGRect(x: 100, y: 50, width: 80, height: 20)),
             RecognizedText(text: "Cancel", rect: CGRect(x: 200, y: 100, width: 60, height: 20)),
         ])
@@ -265,7 +265,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         cfg.captureEnabled = false
         cfg.targetApp = name
         cfg.windowOwner = { _ in current.processIdentifier }
-        let fake = FakeRecognizer([RecognizedText(text: "Export", rect: CGRect(x: 100, y: 100, width: 80, height: 20))])
+        let fake = FakeTextRecognizer([RecognizedText(text: "Export", rect: CGRect(x: 100, y: 100, width: 80, height: 20))])
         cfg.textRecognizer = fake
         let s = ClientSession(config: cfg)
         var logs: [String] = []
@@ -278,7 +278,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         // The off switch skips recognition entirely.
         var off = cfg
         off.textRecognitionEnabled = false
-        let fakeOff = FakeRecognizer([RecognizedText(text: "Export", rect: CGRect(x: 100, y: 100, width: 80, height: 20))])
+        let fakeOff = FakeTextRecognizer([RecognizedText(text: "Export", rect: CGRect(x: 100, y: 100, width: 80, height: 20))])
         off.textRecognizer = fakeOff
         let s2 = ClientSession(config: off)
         s2.refreshElements(seq: 1, mapping: unitMapping, jpeg: Data([0xFF, 0xD8]))
