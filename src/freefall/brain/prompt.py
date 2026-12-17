@@ -35,6 +35,7 @@ _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser addres
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
+- In type "...", write each backslash of a path twice: type "C:\\\\Users\\\\me\\\\new.txt". A single \\n is a new line and \\t a tab.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
 _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
@@ -159,6 +160,7 @@ press #N                  (press a button, link, checkbox, tab or menu item; on 
 type #N "text"            (focus field #N and type into it)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
+- Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.
 """
 
@@ -219,6 +221,7 @@ How to answer:
 GUIDE_ELEMENT_PROMPT = """
 Element ids (this turn lists the app's accessibility elements as #N):
 point #N "label"          (point at element #N; exact, use it whenever the element is in the list)
+- An element marked (in open menu), (in open popover), (in open sheet) or (in open dialog) is on top: point at it rather than a control with the same name behind it.
 """
 
 # With drawing: the shapes take #N too, and then follow the element.
