@@ -32,9 +32,16 @@ from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
+_DEFAULT_TURN = "Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates."
+_SPOKEN_TURN = (
+    "Wait for a clear request directed to you. Ignore background chatter, your own voice and screen changes alone. "
+    "Let the user finish before acting. Respond once in a short, complete sentence unless asked for detail. "
+    "Avoid narrating routine steps and never read out coordinates."
+)
+
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+{_DEFAULT_TURN}
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
@@ -295,7 +302,10 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt = LIVE_PROMPT
+        if self.speak and self.backend.name.startswith("openai-realtime:"):
+            prompt = prompt.replace(_DEFAULT_TURN, _SPOKEN_TURN)
+        await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -495,7 +505,7 @@ class LiveAgent:
             if ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
                 raise
-            result = {"ok": False, "error": "stopped by the user"}
+            result = {"ok": False, "cancelled": True, "error": "stopped by the user"}
             await self._reply(ev, result)
             raise
         except TypeError as exc:

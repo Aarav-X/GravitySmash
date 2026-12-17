@@ -13,6 +13,7 @@ import asyncio
 import base64
 import json
 import ssl
+import time
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
@@ -24,6 +25,7 @@ from ..config import ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
+from .echo import PlaybackMatch
 
 
 def usage_from(u: dict[str, Any]) -> Usage:
@@ -78,7 +80,7 @@ class OpenAIRealtimeBackend:
         self._seq = 0
         self.frames_sent = 0
         self.reconnects = 0
-        self._last_audio = 0
+        self._playback = PlaybackMatch() if speak and self.vendor == "openai" else None
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -93,6 +95,9 @@ class OpenAIRealtimeBackend:
                 "interrupt_response": True,
             },
         }
+        if self.speak:
+            audio_in["noise_reduction"] = {"type": "far_field"}
+            audio_in["turn_detection"]["threshold"] = 0.6
         if self.transcribe:
             audio_in["transcription"] = {"model": self.transcribe}
         session: dict[str, Any] = {
@@ -132,9 +137,10 @@ class OpenAIRealtimeBackend:
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
 
-        await self._send(
-            {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 24000)).decode()}
-        )
+        audio = resample_pcm16(pcm, rate, 24000)
+        if self._playback is not None:
+            audio = self._playback.filter(audio, time.monotonic())
+        await self._send({"type": "input_audio_buffer.append", "audio": base64.b64encode(audio).decode()})
 
     def image_content(self, frame: Frame) -> dict:
         return {"type": "input_image", "image_url": f"data:{frame.mime};base64,{frame.b64()}"}
@@ -183,7 +189,9 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        # A stopped tool must not start another spoken turn during teardown.
+        if result.get("cancelled") is not True:
+            await self._send({"type": "response.create"})
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -197,7 +205,10 @@ class OpenAIRealtimeBackend:
             if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":
-                yield LiveEvent("audio_out", audio=base64.b64decode(ev.get("delta", "")))
+                audio = base64.b64decode(ev.get("delta", ""))
+                if self._playback is not None:
+                    self._playback.append(audio, time.monotonic())
+                yield LiveEvent("audio_out", audio=audio)
             elif kind == "conversation.item.input_audio_transcription.delta":
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
@@ -220,6 +231,8 @@ class OpenAIRealtimeBackend:
             elif kind == "response.done":
                 resp = ev.get("response") or {}
                 if resp.get("status") == "cancelled":
+                    if self._playback is not None:
+                        self._playback.clear()
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
@@ -229,6 +242,8 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
 
     async def close(self) -> None:
+        if self._playback is not None:
+            self._playback.clear()
         cm, self._cm, self._ws = self._cm, None, None
         if cm is not None:
             try:
