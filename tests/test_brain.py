@@ -75,6 +75,27 @@ def test_lines_after_done_never_run():
     assert not any(e.kind == "unicode" for e in backend.posted)
 
 
+def test_lines_after_a_rejected_line_never_run():
+    # The off-screen click is rejected; the type after it was written assuming
+    # the click moved focus, so it must not land wherever focus happens to be.
+    brain, provider, backend, _ = make('click 99999 10\ntype "hello"\n')
+    result = asyncio.run(brain.run("test"))
+    assert result.commands == 0
+    assert not any(e.kind == "unicode" for e in backend.posted)
+    ctx = provider.calls[1]["messages"][1].content
+    assert "rejected 'click 99999 10'" in ctx
+    assert 'skipped \'type "hello"\'' in ctx
+
+
+def test_a_done_after_a_rejected_line_does_not_end_the_task():
+    script = 'type "' + "x" * 2001 + '"\npress return\ndone "ok"\n'
+    brain, provider, backend, _ = make(script)
+    result = asyncio.run(brain.run("test"))
+    assert result.status != "done"
+    assert not any(e.kind == "key_down" for e in backend.posted)
+    assert not any(e.kind == "unicode" for e in backend.posted)
+
+
 def test_cancelled_run_releases_held_input():
     brain, provider, backend, _ = make("hold shift\n" + "x" * 2000 + "\n", delay=0.01)
 

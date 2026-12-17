@@ -1346,9 +1346,10 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        rejected_seen = False
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, rejected_seen
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1357,7 +1358,16 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
+                if rejected_seen:
+                    # The lines after a rejected one were written assuming it
+                    # ran: a `press return` after a refused `type` would submit
+                    # half a text, a `done` would end an unfinished task.
+                    self.print(f"skipped after rejected line: {p.raw}")
+                    self._log("after_rejected", turn=turn, raw=p.raw)
+                    self.feedback.append(f"skipped {p.raw!r}: an earlier line in your reply was rejected")
+                    continue
                 if isinstance(p, Rejected):
+                    rejected_seen = True
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
