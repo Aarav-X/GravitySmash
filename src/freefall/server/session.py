@@ -24,12 +24,13 @@ from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import background_hint
 from ..commands import PIXELS
-from ..config import split_spec
+from ..config import ARK_SEED, split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
+from ..live.ark import ArkConversation
 from ..providers import get_provider
 from ..providers._http import preconnect
 from ..redact import error_text, redact
@@ -366,6 +367,8 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        if kind == "say" and isinstance(self.live, ArkConversation):
+            self.live.spoken(data["text"])
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -498,7 +501,7 @@ class Session:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
         if kind == 2 and self.live is not None:
-            if len(payload) % 2:
+            if len(payload) % 2 and not isinstance(self.live, ArkConversation):
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
             return
@@ -1308,6 +1311,11 @@ class Session:
                     await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                     raise LiveStartError(str(exc)) from None
             if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+                if spec == ARK_SEED:
+                    why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else '"Voice stays on this Mac" is on'
+                    error = f"{why}. Doubao Live would send a voice clip to Volcengine Ark after you pause."
+                    await self.emit("live.state", on=False, provider=spec, error=error)
+                    raise LiveStartError("Doubao Live is off while voice stays on this Mac")
                 # Live streams the microphone to its model; "voice stays on this
                 # Mac" (stt = whisper-local) rules that out, so refuse in code.
                 await self.emit(
@@ -1319,19 +1327,22 @@ class Session:
                 raise ValueError("live mode is off while voice stays on this Mac")
             backend = None
             try:
-                backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms, speak=speak)
-                grounder = None
-                if cfg.grounder:
-                    try:
-                        grounder = ProviderGrounder(cfg.grounder, cfg)
-                    except Exception:
-                        grounder = None
-                ax = self.ax_query if "ax.query" in self.capabilities else None
-                decider = get_decider(cfg.decider, cfg)
-                elements = self.elements if self.target_app and not self.local else None
-                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
-                await agent.start()
+                if split_spec(spec)[0] == "ark":
+                    agent = ArkConversation(self, spec, speak=speak)
+                else:
+                    backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms, speak=speak)
+                    grounder = None
+                    if cfg.grounder:
+                        try:
+                            grounder = ProviderGrounder(cfg.grounder, cfg)
+                        except Exception:
+                            grounder = None
+                    ax = self.ax_query if "ax.query" in self.capabilities else None
+                    decider = get_decider(cfg.decider, cfg)
+                    elements = self.elements if self.target_app and not self.local else None
+                    resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+                    agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                    await agent.start()
             except Exception as exc:
                 # Say why (no key, a dead proxy) instead of a bare "cannot start".
                 # redact() scrubs URL credentials and the proxy passwords in use.
@@ -1350,7 +1361,13 @@ class Session:
             self.live = agent
             self.drop_audio()
             self.audio_overflow = False
-            await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
+            await self.emit(
+                "live.state",
+                on=True,
+                provider=agent.backend.name,
+                fps=backend.max_fps if backend else None,
+                audio_rate=24000,
+            )
             # Listening tells clients to drop pending commands and release held input.
             if not self.turn_busy():
                 await self.label("Listening")
@@ -1369,6 +1386,8 @@ class Session:
             if notify and self.live is None:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                if isinstance(agent, ArkConversation) and not self.turn_busy() and self.status == "Thinking":
+                    await self.label("Listening")
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1590,6 +1609,8 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
+                if args["mode"] != self.mode and isinstance(self.live, ArkConversation):
+                    await self.live_stop()
                 self.mode = args["mode"]
                 return dict(mode=self.mode)
             case "stop":

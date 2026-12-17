@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, redact
-from .config import Config, ConfigError, load_config, split_spec
+from .config import ARK_SEED, Config, ConfigError, load_config, split_spec
 from .platforms import THIS_COMPUTER
 
 DEFAULT_PING_MODELS = {
@@ -23,6 +23,7 @@ DEFAULT_PING_MODELS = {
     "anthropic": "anthropic:claude-haiku-5-5",
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
+    "ark": ARK_SEED,
     "deepseek": "deepseek:deepseek-flash",
 }
 
@@ -289,7 +290,10 @@ KEY_ENV_FOR = {
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "ark": "ARK_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "dashscope": "DASHSCOPE_API_KEY",
+    "doubao": "ARK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -302,6 +306,7 @@ APP_PROVIDERS = {
     "openai": "openai",
     "anthropic": "anthropic",
     "gemini": "gemini",
+    "doubao": "ark",
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
@@ -688,7 +693,10 @@ def cmd_doctor(args) -> int:
         "anthropic",
         "gemini",
         "openrouter",
+        "ark",
         "deepseek",
+        "dashscope",
+        "doubao",
         "vercel",
         "openai-compatible",
         "typesafe",
@@ -1566,6 +1574,18 @@ def serve_notes(cfg: Config) -> list[str]:
         # voice never goes to a company the app did not name.
         notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
         cfg.stt = "deepseek:asr"
+    if (
+        cfg.provider == ARK_SEED
+        and _vendor_has_key(cfg, cfg.provider)
+        and "stt" not in cfg.named
+        and cfg.stt == Config().stt
+        and not _stt_has_key(cfg)
+        and not cfg.has_stt_base_url_override()
+    ):
+        # Only this Seed model has been checked for audio input. Never infer
+        # that an arbitrary Ark endpoint accepts voice from its API key alone.
+        notes.append(f"speech-to-text {cfg.stt} has no key, using {cfg.provider}")
+        cfg.stt = cfg.provider
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):

@@ -198,7 +198,10 @@ VENDOR_NAMES = {
     "openai": "OpenAI",
     "anthropic": "Anthropic",
     "gemini": "Gemini",
+    "ark": "Doubao",
     "deepseek": "DeepSeek",
+    "dashscope": "Qwen",
+    "doubao": "Doubao",
     "vercel": "Vercel AI Gateway",
     "typesafe": "Typesafe",
 }

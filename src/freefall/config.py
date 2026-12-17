@@ -22,18 +22,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+ARK_SEED = "ark:doubao-seed-2-2-turbo-261215"
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
     "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
+    "ark": ["ARK_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
+    "doubao": ["ARK_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
 }
@@ -43,7 +47,10 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
+    "ark": "https://ark.cn-beijing.volces.com/api/v3",
     "deepseek": "https://api.deepseek.com",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "doubao": "https://ark.cn-beijing.volces.com/api/v3",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
@@ -101,8 +108,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "stt",
         "stt_base_url",
         "stt_early",
-        # Live mode streams screen frames and the microphone to live_provider,
-        # and sends screen crops to the grounder.
+        # Live can send voice clips or continuous audio and screen frames
+        # to live_provider, and screen crops to the grounder.
         "live_provider",
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on
@@ -302,6 +309,8 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # Field names set explicitly by config file, env var, or CLI override.
+    named: set[str] = field(default_factory=set, init=False, repr=False)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -375,7 +384,7 @@ class Config:
 
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.init}
 
 
 def _checked(key: str, current: Any, value: Any) -> Any:
@@ -425,7 +434,7 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> None:
-    names = {f.name for f in fields(cfg)}
+    names = {f.name for f in fields(cfg) if f.init}
     for key, value in data.items():
         key = key.replace("-", "_")
         if key in ("keys", "base_urls"):
@@ -438,8 +447,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
                 cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
+            cfg.named.add(key)
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            cfg.named.add(key)
 
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
@@ -515,13 +526,17 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
+        if not f.init:
+            continue
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+            cfg.named.add(f.name)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env], env))
+            cfg.named.add(name)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
     # Path("") is the current directory. Only store notes, tasks or logs
