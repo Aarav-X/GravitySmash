@@ -44,8 +44,10 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// points of the same command do not open the process handle every time.
 type StartTimeSource<'a> = &'a dyn Fn(u32) -> Option<u64>;
 
+/// A Store app's frame counts as the app inside it (`winlist::owner`): when
+/// the app is in front, Windows names the frame, not the app's own window.
 fn owned_by(h: HWND, target: TargetBinding, start_time: StartTimeSource<'_>) -> bool {
-    !h.0.is_null() && probe::pid_of(h) == target.pid && start_time(target.pid) == Some(target.start_time)
+    !h.0.is_null() && probe::owner_of(h).0 == target.pid && start_time(target.pid) == Some(target.start_time)
 }
 
 /// The target's control that takes keys: the thread's focus window; when
@@ -224,36 +226,32 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        // Freefall's own windows (the app's) take no part, in any scope. Our
+        // pid is enough: they are never a Store app's.
+        let me = std::process::id();
+        let ours = |h: HWND| !h.0.is_null() && probe::pid_of(h) == me;
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let (cursor, front) = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            (cursor, GetForegroundWindow())
+        };
+        // SAFETY: a plain query; the window is checked before anything is sent.
+        let window_at = |x: f64, y: f64| unsafe {
+            WindowFromPoint(POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            })
+        };
+        let cursor = (cursor.x as f64, cursor.y as f64);
+        keys::require_not_ours(events, cursor, &|x, y| ours(window_at(x, y)), ours(front))?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent, so
             // one start-time read per pid serves every point.
             let start_time = probe::memo_start_time();
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                    &start_time,
-                )
-            };
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target, &start_time),
-            )?;
+            let on_target = |x: f64, y: f64| owned_by(window_at(x, y), target, &start_time);
+            keys::require_on_target(events, cursor, &on_target, owned_by(front, target, &start_time))?;
         }
         let (screen, layout) = screen_and_layout();
         // Checked again before each typed character after the first (#939
@@ -268,7 +266,8 @@ impl WinInput {
         // Never remembered: this runs between typed characters, and the
         // target may exit and its pid be reused partway through a line.
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t, &probe::start_time));
-        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
+        let ours_in_front = |w: isize| ours(HWND(w as *mut _));
+        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target, &ours_in_front);
         keys::drive(
             events,
             screen,

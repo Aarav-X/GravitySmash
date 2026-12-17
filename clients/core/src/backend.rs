@@ -48,6 +48,22 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// [`Accessibility::act`] with a last look at `go` right before the app is
+    /// asked to act: a stop can come while the action is being prepared.
+    /// [`crate::eyes::INTERRUPTED`] when `go` says no: nothing happened. A
+    /// backend whose `act` waits for the app first overrides it.
+    fn act_if(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        action: &AxAction,
+        go: &dyn Fn() -> bool,
+    ) -> Result<&'static str, String> {
+        if !go() {
+            return Err(crate::eyes::INTERRUPTED.into());
+        }
+        self.act(target, element, action)
+    }
 }
 
 pub trait Input {

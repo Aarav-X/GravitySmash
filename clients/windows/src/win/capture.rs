@@ -475,6 +475,10 @@ impl Capture for WinCapture {
     }
 
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        // After a display driver reset the streams only hold pictures from
+        // before it: no grab is good until the backends are rebuilt.
+        // SAFETY: a plain query on our device.
+        unsafe { self.d3d.device.GetDeviceRemovedReason() }.map_err(err("display device lost"))?;
         let grabbed = self.grab_frame(display, plan);
         if grabbed.is_err() {
             // A failed grab can have used up a stream's new frame without

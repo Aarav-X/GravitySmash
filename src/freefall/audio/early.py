@@ -99,6 +99,12 @@ class EarlyTranscriber:
     _rest: bytes = b""  # an incomplete window carried to the next chunk
 
     @property
+    def run(self) -> asyncio.Task | None:
+        """The early transcription that still covers all that was said (only
+        quiet since its snapshot), or None. Live asks its planner on it."""
+        return self._task if self._valid else None
+
+    @property
     def _window_bytes(self) -> int:
         return max(2, int(self.rate * WINDOW_MS / 1000) * 2)
 

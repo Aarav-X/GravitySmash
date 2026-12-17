@@ -126,12 +126,16 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// What a client answers to `confirm.request`: a client without UI answers
+/// from its policy (deny by default); `Ask` holds it for the user, who
+/// answers with `Client::answer_confirm` (the brain's countdown denies a
+/// request nobody answered).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

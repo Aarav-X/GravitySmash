@@ -400,6 +400,49 @@ mod tests {
     }
 
     #[test]
+    fn clicks_and_control_rects_map_to_the_screen_pixels_the_frame_shows() {
+        use crate::uia::frame_rect;
+        use freefall_client_core::plan::Mapping;
+        // A 3840x1080 monitor left of the primary, sent at half size.
+        let region = [-3840.0, 0.0, 3840.0, 1080.0];
+        let sent = downscale(solid(3840, 1080, [0, 0, 0]), MAX_WIDTH);
+        let frame = [sent.width, sent.height];
+        assert_eq!(frame, [1920, 540]);
+        let map = Mapping { region, frame };
+        // The input backends aim at the screen pixel a global point falls in
+        // (keys::absolute and the background messages floor it).
+        let screen = |px: i64, py: i64| {
+            let (x, y) = map.to_global(px, py).unwrap();
+            ((x.floor() - region[0]) as u64, (y.floor() - region[1]) as u64)
+        };
+        // The source pixels `downscale` averages into frame pixel `o`.
+        let span = |o: u64, src: u64, dst: u64| o * src / dst..((o + 1) * src / dst).max(o * src / dst + 1);
+        for px in 0..frame[0] as u64 {
+            assert!(span(px, 3840, 1920).contains(&screen(px as i64, 0).0), "column {px}");
+        }
+        for py in 0..frame[1] as u64 {
+            assert!(span(py, 1080, 540).contains(&screen(0, py as i64).1), "row {py}");
+        }
+        // The far corners.
+        assert_eq!(screen(0, 0), (1, 1));
+        assert_eq!(screen(1919, 539), (3839, 1079));
+        assert!(map.to_global(1920, 0).is_err() && map.to_global(0, 540).is_err());
+        assert_eq!(frame_rect(region, region, frame), [0, 0, 1920, 540]);
+        // A control's table rect, clicked at its center, lands inside the
+        // control: 13 px check boxes across the screen and in the corners.
+        let spread = (0..=3827).step_by(37).map(|x| (x, (x * 7) % 1067));
+        for (x, y) in spread.chain([(0, 0), (3827, 1067), (3827, 0), (0, 1067)]) {
+            let control = [region[0] + x as f64, y as f64, 13.0, 13.0];
+            let [fx, fy, fw, fh] = frame_rect(control, region, frame);
+            let (cx, cy) = screen(fx + fw / 2, fy + fh / 2);
+            assert!(
+                (x..x + 13).contains(&cx) && (y..y + 13).contains(&cy),
+                "control at {x},{y}: {cx},{cy}"
+            );
+        }
+    }
+
+    #[test]
     fn bgr24_rows_are_padded_to_four_bytes() {
         let (stride, buf) = to_bgr24(&solid(3, 2, [1, 2, 3]));
         assert_eq!(stride, 12);

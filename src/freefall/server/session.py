@@ -318,6 +318,9 @@ class Session:
         # Only the newest ACTION_TIMES_KEPT: the lines hold typed text, and a
         # long session must not keep all of it in memory.
         self.action_times: deque[dict] = deque(maxlen=ACTION_TIMES_KEPT)
+        # The last input a Live `act` posted: (session time, the client's own
+        # clock or None), as Brain.last_posted. Live waits for a frame after it.
+        self.live_posted: tuple[float, float | None] | None = None
         self.media_seq = 0
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
@@ -1326,9 +1329,12 @@ class Session:
                 log(f"refused live.start: {exc}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        if voice_stays_local(cfg) and split_spec(spec)[0] not in ("fake", "local"):
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
+            # The `local` provider is allowed: its speech to text and voice run
+            # on this computer, and only the text and the screen go to the
+            # planner the user chose.
             await self.emit(
                 "live.state",
                 on=False,
@@ -1339,6 +1345,8 @@ class Session:
         backend = None
         try:
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+            if hasattr(backend, "voice_out"):
+                backend.voice_out = speak  # the local voice is made only to be played
             grounder = None
             if cfg.grounder:
                 try:
@@ -1452,9 +1460,13 @@ class Session:
                 # The last frame may be stale: nothing acts on it.
                 return [self.held_message()]
             await self.fresh()
+            brain = None
             try:
-                return await self.brain().raw(lines)
+                brain = self.brain()
+                return await brain.raw(lines)
             finally:
+                if brain is not None and brain.last_posted is not None:
+                    self.live_posted = brain.last_posted
                 await self.label("Listening")
 
     async def insert_answer(self, text):

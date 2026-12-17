@@ -99,6 +99,10 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
 
+/// What a client with a microphone and a speaker adds (the Windows app):
+/// it streams the mic while Live is on and plays the agent's voice.
+pub const LIVE_CAPABILITIES: [&str; 2] = ["live", "voice.out"];
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
@@ -402,6 +406,78 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// What the task found or why it ended: a list of lines or one string.
+    #[serde(default)]
+    pub notes: Option<Value>,
+}
+
+impl TaskUpdated {
+    /// `notes` as lines, whichever form the brain sent.
+    pub fn note_lines(&self) -> Vec<String> {
+        match &self.notes {
+            Some(Value::String(s)) => vec![s.clone()],
+            Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// `computer.safety.started` / `computer.safety.finished`: the gate on one
+/// command. `finished` also settles a confirmation asked for that command,
+/// however it was answered (the app, a spoken answer, the countdown).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyEvent {
+    pub cmd_id: String,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub risk: Option<f64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `live.start`: the brain's configured Live provider unless one is named;
+/// the agent's voice only when `speak` is true.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LiveStart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speak: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveState {
+    pub on: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub audio_rate: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveTranscript {
+    /// "user" or "agent".
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub r#final: bool,
+}
+
+/// Who is talking. The user starting to talk pauses the agent's voice; the
+/// user stopping without `interrupted` lets it go on; the agent's
+/// `interrupted` drops what is still queued (barge-in).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveActivity {
+    /// "user" or "agent".
+    pub who: String,
+    pub active: bool,
+    #[serde(default)]
+    pub interrupted: bool,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
@@ -415,6 +491,10 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
+    SafetyFinished(SafetyEvent),
     Other(String),
 }
 
@@ -443,6 +523,10 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
+            ev::SAFETY_FINISHED => BrainEvent::SafetyFinished(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

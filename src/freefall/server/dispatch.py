@@ -9,14 +9,23 @@ from io import BytesIO
 from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
-from ..act.executor import Executor, ExecResult
+from ..act.executor import Executor, ExecResult, may_have_run, unconfirmed
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    element_text,
+    parse_line,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, TEXT_VERBS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
@@ -117,6 +126,20 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+def spoken_summary(cmd, target: str = "") -> str:
+    """The line as the spoken question says it. A line that types never says
+    its text (a password would come out of the speakers, reach the voice
+    server and the transcript): the verb, the length and the target. Names
+    lose their quotes, since confirm_question reads no quoted text."""
+    where = target if target and "unknown" not in target else element_text(cmd)
+    where = where.replace('"', "")
+    if cmd.verb in TEXT_VERBS:
+        n = len(cmd.args.get("text") or "")
+        said = f"type {n} character{'s' if n != 1 else ''}"
+        return f"{said} into {where}" if where else said
+    return f"{cmd.raw} ({where})" if where else cmd.raw
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -176,29 +199,54 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        # Live with a voice of its own (live/local.py): the question is also
+        # spoken, and a spoken yes or no answers it as a click would.
+        backend = getattr(getattr(s, "live", None), "backend", None)
+        by_voice = getattr(backend, "ask_by_voice", None)
+        if by_voice is not None:
+            question = by_voice(key, spoken_summary(cmd, target), lambda ok: s.resolve(key, ok))
+            await s.emit("live.transcript", role="agent", text=question, final=True)
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=60,
+            )
+        finally:
+            if by_voice is not None:
+                backend.confirm_settled(key)
         await s.label("Working")
         return approved is True
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
         s = self.s
+        cmd_id = s.cmd_id
         await s.emit(
             "computer.safety.finished",
-            cmd_id=s.cmd_id,
+            cmd_id=cmd_id,
             outcome="block" if v.action == "deny" else v.action,
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        if not (v.action == "confirm" and self.live):
+            return await super().finalize(cmd, v)
+        # The user is asked: a second finished for the same line says how
+        # it was answered (allow or block), so a client can take its
+        # confirmation card down however it was settled (a click, a spoken
+        # answer, the 60 s timeout or a stop).
+        outcome, risk, reason = "block", v.risk, v.reason + " (stopped)"
+        try:
+            v = await super().finalize(cmd, v)
+            outcome, risk, reason = ("block" if v.action == "deny" else "allow"), v.risk, v.reason
+            return v
+        finally:
+            with suppress(Exception):
+                await s.emit("computer.safety.finished", cmd_id=cmd_id, outcome=outcome, risk=risk, reason=reason)
 
 
 class DryRunOnly(ValueError):
@@ -351,7 +399,8 @@ class WireSink(Executor):
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# the real pointer and keyboard are in play. routines.py hands such a step to
+# the planner as not run, so AX_UNCONFIRMED (it may have run) is not one.
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
@@ -545,6 +594,16 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif unconfirmed(error) and self._recoveries < MAX_RECOVERIES:
+                # Posted, and the app did not answer in time: it may have
+                # happened. The rest of the turn was planned on it, so it is
+                # skipped; the planner looks at a frame from after it first.
+                # In every mode: counted, so an app that never answers still
+                # ends the task.
+                self._recoveries += 1
+                acked = timing.dispatched_t
+                await s.ring.wait_for(lambda f: f.t > acked, self.cfg.app_response_timeout_s)
+                self.feedback.append(may_have_run(cmd.raw))
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.

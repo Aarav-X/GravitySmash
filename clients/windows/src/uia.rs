@@ -3,7 +3,10 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
+use std::time::{Duration, Instant};
+
 use freefall_client_core::backend::AxAction;
+use freefall_client_core::eyes::INTERRUPTED;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -88,6 +91,168 @@ pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -
 /// A field value as the table holds it: at most MAX_VALUE_CHARS characters.
 pub fn clip_value(v: &str) -> String {
     v.chars().take(MAX_VALUE_CHARS).collect()
+}
+
+/// How long UI Automation waits for the app (IUIAutomation2) before a call
+/// fails with UIA_E_TIMEOUT. Its own defaults are 2 s and 20 s, so a hung app
+/// stalled each call for 20 s. The transaction timeout still leaves a large
+/// app (a browser, an IDE) seconds to send its whole cached tree in one call.
+pub const CONNECTION_TIMEOUT_MS: u32 = 2_000;
+pub const TRANSACTION_TIMEOUT_MS: u32 = 3_000;
+
+/// One whole `tree` read: every window's cached tree is asked for within it,
+/// and then field values (a call to the app each) in the time left. A call
+/// that starts in time can still take up to the transaction timeout.
+pub const TREE_BUDGET: Duration = Duration::from_secs(3);
+
+/// Bounds of one read, so a huge app cannot stall the session.
+pub const MAX_NODES: usize = 3000;
+pub const MAX_DEPTH: usize = 40;
+
+/// UIA_E_TIMEOUT: the app did not answer within the timeout.
+pub const UIA_E_TIMEOUT: u32 = 0x8013_1505;
+
+/// Why a read, or the queries before an action, failed when the app did not
+/// answer in time: nothing was done.
+pub const NOT_RESPONDING: &str = "uia: the app is not responding: its controls could not be read in time";
+
+/// The action call itself got no answer in time. It may still have worked:
+/// a press that opens a modal dialog returns only when the dialog closes.
+pub const MAY_HAVE_ACTED: &str = "ax_unconfirmed: the app did not answer in time, so the action may have happened; check the screen before doing it again";
+
+/// An action after the calls that prepare it (locating the element, asking
+/// for its patterns and its text), which on a slow app take seconds: `go`
+/// is asked before them and again right before `call`, the one call that
+/// acts, so a stop that came meanwhile wins and nothing is done.
+pub fn act_unless_stopped<P, R>(
+    go: &dyn Fn() -> bool,
+    prepare: impl FnOnce() -> Result<P, String>,
+    call: impl FnOnce(P) -> Result<R, String>,
+) -> Result<R, String> {
+    if !go() {
+        return Err(INTERRUPTED.into());
+    }
+    let ready = prepare()?;
+    if !go() {
+        return Err(INTERRUPTED.into());
+    }
+    call(ready)
+}
+
+/// The error for a failed action call (`detail` is the HRESULT's text).
+pub fn act_failed(hresult: i32, detail: &str) -> String {
+    if timed_out(hresult) {
+        MAY_HAVE_ACTED.into()
+    } else {
+        format!("uia: act: {detail}")
+    }
+}
+
+/// A UI Automation call the app did not answer in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimedOut;
+
+impl From<TimedOut> for String {
+    fn from(_: TimedOut) -> String {
+        NOT_RESPONDING.into()
+    }
+}
+
+/// Whether a failed call's HRESULT says the app did not answer in time. Any
+/// other failure (the element or window is gone, the pattern is not
+/// supported) means only that there is no answer to use.
+pub fn timed_out(hresult: i32) -> bool {
+    hresult as u32 == UIA_E_TIMEOUT
+}
+
+/// One element of a cached tree, as [`Read`] walks it.
+pub trait Node: Sized {
+    /// Its cached properties (no call to the app); `handle`, `value` and
+    /// `children` are filled by the walk.
+    fn element(&self) -> UiaElement;
+    /// Its cached children (no call to the app).
+    fn children(&self) -> Vec<Self>;
+    /// ValuePattern.Value: a call to the app. `Ok(None)` when there is none.
+    fn value(&self) -> Result<Option<String>, TimedOut>;
+}
+
+/// One `tree` read of the target's windows, within [`TREE_BUDGET`]: every
+/// window's cached tree first ([`Read::window`]), then the field values
+/// ([`Read::values`]), so values never cost a later window its controls.
+pub struct Read<'a, N> {
+    /// The live elements, indexed by `UiaElement::handle`.
+    pub store: Vec<N>,
+    now: &'a dyn Fn() -> Instant,
+    deadline: Instant,
+    /// The handles of plain fields, whose values [`Read::values`] reads.
+    fields: Vec<usize>,
+}
+
+impl<'a, N: Node> Read<'a, N> {
+    pub fn new(now: &'a dyn Fn() -> Instant, budget: Duration) -> Self {
+        Read {
+            store: Vec::new(),
+            deadline: now() + budget,
+            now,
+            fields: Vec::new(),
+        }
+    }
+
+    /// One top-level window: `root` asks the app for its cached tree, and
+    /// `Ok(None)` from it means the window closed between the list and the
+    /// read (skipped). An app that does not answer, or no time left to ask
+    /// it, fails the whole read rather than leave its controls out.
+    pub fn window(&mut self, root: impl FnOnce() -> Result<Option<N>, TimedOut>) -> Result<Option<UiaElement>, String> {
+        if (self.now)() >= self.deadline {
+            return Err(NOT_RESPONDING.into());
+        }
+        Ok(root()?.map(|n| self.walk(n, false, 0)))
+    }
+
+    /// The values of the fields the windows listed, in the time left, into
+    /// `roots`. A value read that times out ends them: the remaining fields
+    /// are listed without their values, as when the time is spent.
+    pub fn values(&mut self, roots: &mut [UiaElement]) {
+        let mut values: Vec<Option<String>> = vec![None; self.store.len()];
+        for &handle in &self.fields {
+            if (self.now)() >= self.deadline {
+                break;
+            }
+            match self.store[handle].value() {
+                Ok(v) => values[handle] = v.map(|v| clip_value(&v)),
+                Err(TimedOut) => break,
+            }
+        }
+        fn fill(e: &mut UiaElement, values: &mut [Option<String>]) {
+            e.value = values.get_mut(e.handle).and_then(Option::take);
+            e.children.iter_mut().for_each(|c| fill(c, values));
+        }
+        roots.iter_mut().for_each(|r| fill(r, &mut values));
+    }
+
+    /// The element and its subtree. Its value is read later, and only when
+    /// allowed ([`reads_value`]).
+    fn walk(&mut self, n: N, under_password: bool, depth: usize) -> UiaElement {
+        let mut out = n.element();
+        out.handle = self.store.len();
+        if reads_value(out.control_type, out.is_password, under_password) {
+            self.fields.push(out.handle);
+        }
+        let children = if depth < MAX_DEPTH && self.store.len() < MAX_NODES {
+            n.children()
+        } else {
+            Vec::new()
+        };
+        self.store.push(n);
+        for c in children {
+            if self.store.len() >= MAX_NODES {
+                break;
+            }
+            let child = self.walk(c, under_password || out.is_password, depth + 1);
+            out.children.push(child);
+        }
+        out
+    }
 }
 
 /// The control patterns an element supports, asked at act time.
@@ -284,6 +449,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+    use std::cell::{Cell, RefCell};
 
     #[test]
     fn a_document_is_not_a_text_field() {
@@ -502,6 +668,291 @@ mod tests {
             "the value is never in the cache request"
         );
     }
+
+    /// The app as the read tests see it: a clock that each value read moves
+    /// on, the names whose values were read, and one field whose read times out.
+    struct App {
+        clock: Cell<Instant>,
+        per_read: Duration,
+        times_out: &'static str,
+        reads: RefCell<Vec<String>>,
+    }
+
+    #[derive(Clone)]
+    struct Fake<'a> {
+        app: &'a App,
+        e: UiaElement,
+        kids: Vec<Fake<'a>>,
+    }
+
+    impl Node for Fake<'_> {
+        fn element(&self) -> UiaElement {
+            self.e.clone()
+        }
+        fn children(&self) -> Vec<Self> {
+            self.kids.clone()
+        }
+        fn value(&self) -> Result<Option<String>, TimedOut> {
+            let app = self.app;
+            app.reads.borrow_mut().push(self.e.name.clone());
+            app.clock.set(app.clock.get() + app.per_read);
+            if self.e.name == app.times_out {
+                return Err(TimedOut);
+            }
+            Ok(Some(format!("{} text", self.e.name)))
+        }
+    }
+
+    fn app(per_read: Duration, times_out: &'static str) -> App {
+        App {
+            clock: Cell::new(Instant::now()),
+            per_read,
+            times_out,
+            reads: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn node<'a>(app: &'a App, control_type: i32, name: &str, kids: Vec<Fake<'a>>) -> Fake<'a> {
+        Fake {
+            app,
+            e: UiaElement {
+                control_type,
+                name: name.into(),
+                is_password: name.starts_with("pw"),
+                ..Default::default()
+            },
+            kids,
+        }
+    }
+
+    /// A window of fields f1..f5, a combo box, and a password field with a
+    /// field inside it (as some sign-in controls nest their edit box).
+    fn sign_in(app: &App) -> Fake<'_> {
+        let mut kids: Vec<Fake> = (1..=5)
+            .map(|i| node(app, control::EDIT, &format!("f{i}"), vec![]))
+            .collect();
+        kids.insert(
+            2,
+            node(
+                app,
+                control::EDIT,
+                "pw",
+                vec![node(app, control::EDIT, "inner", vec![])],
+            ),
+        );
+        kids.push(node(app, control::COMBO_BOX, "combo", vec![]));
+        node(app, control::WINDOW, "window", kids)
+    }
+
+    fn read_one<'a>(app: &'a App, now: &'a dyn Fn() -> Instant) -> (Read<'a, Fake<'a>>, UiaElement) {
+        let mut read = Read::new(now, TREE_BUDGET);
+        let mut window = read.window(|| Ok(Some(sign_in(app)))).unwrap().unwrap();
+        read.values(std::slice::from_mut(&mut window));
+        (read, window)
+    }
+
+    fn values(window: &UiaElement) -> Vec<(String, Option<String>)> {
+        fn walk(e: &UiaElement, out: &mut Vec<(String, Option<String>)>) {
+            out.push((e.name.clone(), e.value.clone()));
+            e.children.iter().for_each(|c| walk(c, out));
+        }
+        let mut out = Vec::new();
+        walk(window, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_read_lists_every_control_and_values_only_of_plain_fields() {
+        let app = app(Duration::from_millis(1), "");
+        let now = || app.clock.get();
+        let (read, window) = read_one(&app, &now);
+        let text = |n: &str| Some(format!("{n} text"));
+        assert_eq!(
+            values(&window),
+            [
+                ("window".into(), None),
+                ("f1".into(), text("f1")),
+                ("f2".into(), text("f2")),
+                ("pw".into(), None),
+                ("inner".into(), None),
+                ("f3".into(), text("f3")),
+                ("f4".into(), text("f4")),
+                ("f5".into(), text("f5")),
+                ("combo".into(), text("combo")),
+            ]
+        );
+        // Handles index the live elements in the order they were listed.
+        assert_eq!(read.store.len(), 9);
+        assert_eq!(read.store[window.children[2].children[0].handle].e.name, "inner");
+    }
+
+    #[test]
+    fn a_spent_budget_leaves_out_values_but_never_controls() {
+        // A second a value: three fit in the budget.
+        let app = app(Duration::from_secs(1), "");
+        let now = || app.clock.get();
+        let (_, window) = read_one(&app, &now);
+        assert_eq!(*app.reads.borrow(), ["f1", "f2", "f3"]);
+        let listed = values(&window);
+        assert_eq!(listed.len(), 9, "every control is still listed");
+        assert!(listed[6..].iter().all(|(_, v)| v.is_none()), "{listed:?}");
+    }
+
+    #[test]
+    fn a_value_that_times_out_ends_the_value_reads() {
+        let app = app(Duration::from_millis(1), "f2");
+        let now = || app.clock.get();
+        let (_, window) = read_one(&app, &now);
+        assert_eq!(
+            *app.reads.borrow(),
+            ["f1", "f2"],
+            "no call after the app stopped answering"
+        );
+        assert_eq!(values(&window).len(), 9);
+        assert!(values(&window)[2..].iter().all(|(_, v)| v.is_none()));
+    }
+
+    #[test]
+    fn field_values_never_cost_a_later_window_its_controls() {
+        // A healthy but slow app: a second for each of the first window's values.
+        let app = app(Duration::from_secs(1), "");
+        let now = || app.clock.get();
+        let mut read = Read::new(&now, TREE_BUDGET);
+        let mut windows = vec![read.window(|| Ok(Some(sign_in(&app)))).unwrap().unwrap()];
+        let dialog = node(
+            &app,
+            control::WINDOW,
+            "dialog",
+            vec![node(&app, control::BUTTON, "OK", vec![])],
+        );
+        windows.push(
+            read.window(|| Ok(Some(dialog)))
+                .unwrap()
+                .expect("the second window is read"),
+        );
+        read.values(&mut windows);
+        assert_eq!(windows[1].children[0].name, "OK");
+        assert_eq!(*app.reads.borrow(), ["f1", "f2", "f3"], "values in the time left");
+        assert_eq!(values(&windows[0])[1].1.as_deref(), Some("f1 text"));
+    }
+
+    #[test]
+    fn a_password_field_is_never_read_on_any_path() {
+        for per_read in [0, 1, 400, 1_000, 2_999, 3_000, 5_000] {
+            for times_out in ["", "f1", "f2", "f3", "combo"] {
+                let app = app(Duration::from_millis(per_read), times_out);
+                let now = || app.clock.get();
+                let (_, window) = read_one(&app, &now);
+                let reads = app.reads.borrow();
+                assert!(
+                    !reads.iter().any(|n| n == "pw" || n == "inner"),
+                    "{per_read} ms, {times_out}: {reads:?}"
+                );
+                let listed = values(&window);
+                assert!(listed[3].1.is_none() && listed[4].1.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_fails_the_read_and_a_closed_window_is_skipped() {
+        let app = app(Duration::from_secs(1), "");
+        let now = || app.clock.get();
+        let mut read: Read<Fake> = Read::new(&now, TREE_BUDGET);
+        assert_eq!(read.window(|| Ok(None)).unwrap().map(|e| e.name), None, "closed");
+        assert_eq!(read.window(|| Err(TimedOut)).unwrap_err(), NOT_RESPONDING);
+        // A window that took the whole budget to answer, then no time left
+        // to ask for the next one.
+        let slow = || {
+            app.clock.set(app.clock.get() + TREE_BUDGET);
+            Ok(Some(sign_in(&app)))
+        };
+        assert!(read.window(slow).unwrap().is_some());
+        let mut asked = false;
+        let late = read.window(|| {
+            asked = true;
+            Ok(None)
+        });
+        assert_eq!(late.unwrap_err(), NOT_RESPONDING);
+        assert!(!asked, "the app is not asked once the budget is spent");
+        assert!(timed_out(UIA_E_TIMEOUT as i32));
+        assert!(
+            !timed_out(0x8004_0201u32 as i32),
+            "UIA_E_ELEMENTNOTAVAILABLE: gone, not hung"
+        );
+        assert!(!timed_out(0));
+        assert_eq!(String::from(TimedOut), NOT_RESPONDING);
+    }
+
+    #[test]
+    fn a_stop_while_an_action_is_prepared_wins() {
+        let stopped = Cell::new(false);
+        let pressed = Cell::new(false);
+        let go = || !stopped.get();
+        let press = |()| {
+            pressed.set(true);
+            Ok("ax-press")
+        };
+        // The user stops while the slow app answers the queries before the press.
+        let slow_queries = || {
+            stopped.set(true);
+            Ok(())
+        };
+        assert_eq!(act_unless_stopped(&go, slow_queries, press).unwrap_err(), INTERRUPTED);
+        assert!(!pressed.get(), "nothing is pressed after a stop");
+        // Stopped before: the app is not even asked.
+        let asked = Cell::new(false);
+        let ask = || {
+            asked.set(true);
+            Ok(())
+        };
+        assert_eq!(act_unless_stopped(&go, ask, press).unwrap_err(), INTERRUPTED);
+        assert!(!asked.get() && !pressed.get());
+        // No stop: prepared, then pressed; a failed query presses nothing.
+        stopped.set(false);
+        assert_eq!(act_unless_stopped(&go, || Ok(()), press), Ok("ax-press"));
+        pressed.set(false);
+        let refused = act_unless_stopped(&go, || Err::<(), _>("stale_target".to_string()), press);
+        assert_eq!(refused.unwrap_err(), "stale_target");
+        assert!(!pressed.get());
+    }
+
+    #[test]
+    fn an_action_that_times_out_may_have_happened() {
+        // A press that opens a modal dialog returns only when it closes: no
+        // answer in time is not "it failed", or the planner presses again.
+        let timeout = act_failed(UIA_E_TIMEOUT as i32, "Operation timed out");
+        assert_eq!(timeout, MAY_HAVE_ACTED);
+        assert_ne!(timeout, NOT_RESPONDING);
+        assert!(timeout.contains("may have happened") && timeout.contains("check the screen"));
+        let refused = act_failed(0x8004_0200u32 as i32, "Element not enabled");
+        assert_eq!(refused, "uia: act: Element not enabled");
+    }
+
+    #[test]
+    fn a_read_stops_at_the_node_and_depth_limits() {
+        let app = app(Duration::ZERO, "");
+        let now = || app.clock.get();
+        let wide = node(
+            &app,
+            control::WINDOW,
+            "wide",
+            (0..MAX_NODES + 10)
+                .map(|_| node(&app, control::BUTTON, "b", vec![]))
+                .collect(),
+        );
+        let mut read = Read::new(&now, TREE_BUDGET);
+        let e = read.window(|| Ok(Some(wide))).unwrap().unwrap();
+        assert_eq!((read.store.len(), e.children.len()), (MAX_NODES, MAX_NODES - 1));
+        let mut deep = node(&app, control::BUTTON, "leaf", vec![]);
+        for _ in 0..MAX_DEPTH + 5 {
+            deep = node(&app, 0, "g", vec![deep]);
+        }
+        let mut read = Read::new(&now, TREE_BUDGET);
+        read.window(|| Ok(Some(deep))).unwrap();
+        assert_eq!(read.store.len(), MAX_DEPTH + 1);
+    }
+
     #[test]
     fn background_refuses_focus_stealing_actions() {
         // #747: in Background mode, Focus and Press-on-a-field (which plans

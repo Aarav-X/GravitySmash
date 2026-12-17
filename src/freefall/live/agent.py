@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -26,20 +27,29 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
+from ..act.executor import AX_UNCONFIRMED, may_have_run
+from ..capture.ring import shows_after
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..platforms import local_platform
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+
+def live_prompt(platform: str) -> str:
+    """The Live system prompt for the client's OS (session.create `platform`):
+    a Windows client of a brain in WSL gets ctrl shortcuts, not cmd."""
+    machine = {"windows": "Windows PC", "linux": "Linux computer"}.get(platform, "Mac")
+    mod = "cmd" if machine == "Mac" else "ctrl"
+    return f"""You are Freefall, a voice and screen assistant on the user's {machine}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {mod}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -52,6 +62,9 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+
+
+LIVE_PROMPT = live_prompt(local_platform())
 
 ACT_LINE_LIMIT = 12
 
@@ -118,6 +131,83 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+
+# How the screen after a batch that posted input is put to a backend that
+# plans each step on one picture (screen_after).
+SCREEN_AFTER = "[Freefall] The screen after those actions."
+SCREEN_UNCHANGED = "[Freefall] The screen did not change after those actions."
+SCREEN_UNKNOWN = (
+    "[Freefall] No screen frame came within {s:g} s of those actions, so what they did is not shown yet. "
+    "Check before acting on it again."
+)
+
+
+# Why a Live tool call did not do its job, as a short code for brain.log:
+# never the line, a target's name or typed text, which the results carry.
+_OUTCOMES = (
+    ("busy", "busy"),
+    ("could not find", "target not found"),
+    ("unknown ref", "unknown ref"),
+    ("bad line", "bad line"),
+    ("not a command", "bad line"),
+    ("use @", "raw coordinates refused"),
+    ("act accepts at most", "too many lines"),
+    ("held:", "frames held"),
+    ("waiting for a fresh frame", "no fresh frame"),
+    ("drive requires", "drive not allowed"),
+    ("mode unavailable", "mode unavailable"),
+    ("denied", "denied"),
+    ("off_target_window", "off target window"),
+    ("off_target_app", "off target app"),
+    ("stale_target", "stale target"),
+    ("no_frame_mapping", "no frame mapping"),
+    ("no acknowledgement", "no acknowledgement"),
+    ("element_disabled", "element disabled"),
+    ("background_focus", "background focus"),
+    ("may have worked", "unconfirmed"),
+    ("interrupted", "interrupted"),
+    ("cancelled", "cancelled"),
+    ("not drawn", "not drawn"),
+    ("no screen frame", "no frame"),
+)
+
+
+def outcome(result) -> str:
+    """A tool result as brain.log tells it: ok, or a code for why not."""
+    if not isinstance(result, dict):
+        return "no result"
+    if result.get("ok") is True:
+        return "ok"
+    text = " ".join(str(result.get(k, "")) for k in ("error", "done")).lower()
+    return next((code for key, code in _OUTCOMES if key in text), "failed")
+
+
+# A trace of what Live does, for finding out why a request went wrong: what
+# was asked and answered, each tool call, what it found and where it acted.
+# Off unless FREEFALL_LIVE_TRACE names a file; it stays on this computer.
+# Typed text never goes in, only its length.
+_TYPED = re.compile(r'((?:^|\s)(?:type|write|paste)\b[^"]*)"((?:[^"\\]|\\.)*)"', re.I)
+
+
+def _untyped(text):
+    if isinstance(text, str):
+        return _TYPED.sub(lambda m: f"{m.group(1)}<{len(m.group(2))} characters>", text)
+    if isinstance(text, list):
+        return [_untyped(t) for t in text]
+    if isinstance(text, dict):
+        return {k: _untyped(v) for k, v in text.items()}
+    return text
+
+
+def trace(kind: str, **data) -> None:
+    path = os.environ.get("FREEFALL_LIVE_TRACE")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": round(time.time(), 3), "kind": kind, **_untyped(data)}, default=str)[:4000] + "\n")
+    except OSError:
+        pass
 
 
 @dataclass
@@ -217,6 +307,13 @@ def act_denied(status: str) -> bool:
     return (_trailing_group(text) or "").startswith("denied")
 
 
+def act_unconfirmed(status: str) -> bool:
+    """True when one `act` result says the line may have happened: the
+    client posted it and the app did not answer in time (AX_UNCONFIRMED)."""
+    outcome = _trailing_group((status or "").strip()) or ""
+    return outcome.startswith(f"error: {AX_UNCONFIRMED}")
+
+
 def act_failed(status: str) -> bool:
     """True when one `act` result says that line did not run.
 
@@ -289,13 +386,21 @@ class LiveAgent:
         # denied one (waiting on act_lock) sees it change and does not run.
         self.denials = 0
         self.last_act_t: float | None = None
+        # A backend that plans each step on one picture (live/local.py) asks
+        # for the screen after its tools. When the session posted input
+        # during a call, (session time, client time) by call id.
+        self._observed = hasattr(backend, "observe")
+        if self._observed:
+            backend.observe = self.screen_after
+        self._posted: dict[str, tuple[float, float | None]] = {}
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        platform = getattr(self.s, "platform", None)
+        await self.backend.connect(live_prompt(platform or local_platform()), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -449,6 +554,8 @@ class LiveAgent:
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            if ev.final:
+                trace("heard", text=ev.text)
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
@@ -468,6 +575,7 @@ class LiveAgent:
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            trace("replied", text=self.agent_text)
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -476,6 +584,11 @@ class LiveAgent:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            # A part of a local Live that does not answer (live/local.py
+            # decides when to say it, in fixed words): the client shows it.
+            notice = ev.args.get("notice")
+            if isinstance(notice, str) and notice:
+                await s.emit("error", code=str(ev.args.get("code") or "live"), message=notice)
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -489,6 +602,7 @@ class LiveAgent:
             "task": self.tool_task,
             "draw": self.tool_draw,
         }.get(ev.name)
+        posted = getattr(self.s, "live_posted", None)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -502,8 +616,15 @@ class LiveAgent:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        if self._observed and ev.call_id and (now := getattr(self.s, "live_posted", None)) is not posted:
+            self._posted[ev.call_id] = now
+            while len(self._posted) > 64:
+                self._posted.pop(next(iter(self._posted)))
         done = self.s.clock.now()
         self.last_tool_t = done
+        # Metadata only: which tool, how it went, how long it took.
+        print(f"live: tool {ev.name}: {outcome(result)} ({(done - t0) * 1000:.0f} ms)", file=sys.stderr, flush=True)
+        trace("tool", name=ev.name, args=ev.args, result=result, ms=round((done - t0) * 1000))
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
@@ -511,6 +632,32 @@ class LiveAgent:
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
         await self._reply(ev, result)
+
+    async def screen_after(self, call_ids: list[str]) -> tuple[Frame | None, str]:
+        """The screen after these tool calls, for the planner's next step: a
+        frame and its label, words alone, or (None, "") when none of them
+        posted input (they do not wait).
+
+        After input: the first changed frame captured after the last of it
+        (ring.wait_change_after, judged by the client's capture time when it
+        sends one, as the planner loop's _settle). The client sends one about
+        200 ms after an action; older clients only once a second, so this
+        waits up to app_response_timeout_s. A frame from before the input is
+        never put under that label: without a change, the words say so."""
+        posts = [p for cid in call_ids if (p := self._posted.pop(cid, None)) is not None]
+        if not posts:
+            return None, ""
+        t, client_t = max(posts, key=lambda p: p[0])
+        ring = self.s.ring
+        wait = float(getattr(self.s.cfg, "app_response_timeout_s", 1.5))
+        if await ring.wait_change_after(t, wait, client_t=client_t) is not None:
+            trace("screen after", seen="changed")
+            return ring.newest(), SCREEN_AFTER
+        if any(shows_after(f, t, client_t) for f in ring.latest(1 << 16)):
+            trace("screen after", seen="unchanged")
+            return None, SCREEN_UNCHANGED
+        trace("screen after", seen="no frame in time")
+        return None, SCREEN_UNKNOWN.format(s=wait)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:
@@ -556,6 +703,13 @@ class LiveAgent:
                 desc = m.group(1) or m.group(2)
                 if desc:
                     f = await self.resolver.find(desc)
+                    frame_now = self.s.ring.newest()
+                    trace(
+                        "target",
+                        looked_for=desc,
+                        found=None if f is None else {"label": f.label, "via": f.via, "x": f.x, "y": f.y},
+                        frame=None if frame_now is None else [frame_now.width, frame_now.height],
+                    )
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
                     self._ref(f)
@@ -624,6 +778,10 @@ class LiveAgent:
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
+                        if act_unconfirmed(status):
+                            # Neither done nor refused: the model looks first
+                            # (screen_after gives it a frame from after it).
+                            return {"ok": False, "done": done, "error": may_have_run(line.strip())}
                         return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
@@ -734,4 +892,9 @@ class LiveAgent:
             "decisions": m.decisions,
             "interrupts": m.interrupts,
             "errors": m.errors[-5:],
+            **(
+                {"early_planner": dict(vars(early))}
+                if (early := getattr(self.backend, "early_counts", None)) is not None
+                else {}
+            ),
         }

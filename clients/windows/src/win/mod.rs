@@ -7,16 +7,19 @@ pub mod input;
 pub mod jpeg;
 pub mod monitor;
 pub mod probe;
+pub mod ui;
 
-use freefall_client_core::backend::Backends;
+use freefall_client_core::backend::{Accessibility, Backends, Capture};
+use freefall_client_core::eyes::BuildSight;
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::winlist;
 
-/// Once per process, on the thread that runs the session: per-monitor DPI
-/// awareness (every coordinate is a physical pixel) and a COM apartment.
+/// On the thread that runs the session, and on any other that builds a
+/// backend: per-monitor DPI awareness (every coordinate is a physical
+/// pixel; set once per process) and a COM apartment for this thread.
 pub fn init() -> Result<(), String> {
     // SAFETY: process-wide settings, called before any window or COM object.
     unsafe {
@@ -44,5 +47,16 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+    })
+}
+
+/// Capture and UI Automation for the app's eyes thread, which builds them
+/// itself: they hold COM and Direct3D objects that stay on one thread.
+pub fn sight(target: Option<TargetBinding>, background: bool) -> BuildSight {
+    Box::new(move || {
+        init()?;
+        let capture: Box<dyn Capture> = Box::new(capture::WinCapture::new(target)?);
+        let ax: Box<dyn Accessibility> = Box::new(ax::WinAx::new(background)?);
+        Ok((capture, ax))
     })
 }
