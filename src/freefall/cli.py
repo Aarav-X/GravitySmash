@@ -1626,7 +1626,17 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     prefix = prefix or sys.prefix
     base_prefix = base_prefix or sys.base_prefix
     p = Path(prefix)
-    if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
+    if (
+        prefix == base_prefix
+        and p.name == "python"
+        and p.parent.name == "brain"
+        and (p.parent.parent / "freefall-brain.cmd").is_file()
+    ):
+        # The Windows MSI: <install dir>\brain\python, next to freefall-brain.cmd.
+        # Checked before Freefall.app so an MSI that also ships brain/manifest.json
+        # is still reported as the Windows MSI rather than Freefall.app.
+        origin = "bundled in the Freefall MSI"
+    elif p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
         origin = "bundled in Freefall.app"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
