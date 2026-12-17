@@ -14,6 +14,7 @@ from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
+PRECONNECT_TIMEOUT_S = 5.0
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
@@ -43,6 +44,20 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     else:
         c = entry[1]
     return c
+
+
+async def preconnect(base_url: str) -> None:
+    """Open the pooled connection to a remote host before a request needs it,
+    or keep an open one from expiring (httpx drops an idle one after 5 s).
+    Sends a bare HEAD for "/": no key, no path, nothing about the user. A
+    failure changes nothing: the request itself connects and reports it."""
+    target = httpx.URL(base_url)
+    if target.scheme != "https" or _is_loopback(target.host):
+        return
+    try:
+        await client(base_url).head(f"{_origin(base_url)}/", timeout=PRECONNECT_TIMEOUT_S)
+    except httpx.HTTPError:
+        pass
 
 
 async def aclose_all() -> None:

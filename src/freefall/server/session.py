@@ -31,6 +31,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..providers._http import preconnect
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
@@ -48,11 +49,31 @@ ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
-# app-server). HTTP providers already reuse one pooled connection.
+# app-server). HTTP providers connect when the user starts to talk (talk_hosts).
 WARM_VENDORS = {"chatgpt", "codex"}
+WEBSOCKET_VENDORS = {"gemini-live", "openai-realtime", "realtime"}  # no pooled HTTP connection to open
+RECONNECT_S = 4.0  # while the user talks; under the 5 s httpx keeps an idle connection
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+
+
+def talk_hosts(cfg) -> list[str]:
+    """Base URLs a spoken request is about to use, in order: speech-to-text,
+    planner, decision model. Only the configured ones that have a key."""
+    hosts = []
+    for make, spec in ((make_stt, cfg.stt), (get_provider, cfg.provider), (get_decider, cfg.decider)):
+        if split_spec(spec)[0] in WEBSOCKET_VENDORS:
+            continue
+        try:
+            adapter = make(spec, cfg)
+        except Exception:
+            continue  # a bad setting: the request itself reports it
+        adapter = getattr(adapter, "provider", adapter)  # structured:<planner>
+        url = getattr(adapter, "base_url", "")
+        if url and (getattr(adapter, "_key", None) or getattr(adapter, "api_key", None)) and url not in hosts:
+            hosts.append(url)
+    return hosts
 
 
 class LiveStartError(ValueError):
@@ -276,6 +297,8 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.connecting = None  # connections opened while the user talks (connect_early)
+        self.connected_at = None  # ... last at, in this recording (monotonic)
         self.display = 0
         self.live = None
         # Set from session.create: the app the client aims input at, if any.
@@ -498,6 +521,7 @@ class Session:
                 self.drop_audio()
                 self.audio_overflow = True
                 return
+            self.connect_early(payload)
             self.audio.extend(payload)
             self.feed_early(payload)
             return
@@ -563,6 +587,24 @@ class Session:
         if self.early is not None:
             self.early.cancel()
             self.early = None
+
+    def connect_early(self, payload):
+        """From the first speech of a recording until its end, keep connections
+        open to the hosts the request will use, so it does not wait for their
+        TLS handshakes after release. Silence contacts no one."""
+        if not self.audio:
+            self.connected_at = None
+        if self.connected_at is None:
+            if not heard_speech(payload, 24000):
+                return
+        elif time.monotonic() - self.connected_at < RECONNECT_S:
+            return
+        self.connected_at = time.monotonic()
+        if self.connecting and not self.connecting.done():
+            return
+        hosts = talk_hosts(self.cfg)
+        if hosts:
+            self.connecting = asyncio.gather(*(preconnect(url) for url in hosts), return_exceptions=True)
 
     def feed_early(self, payload):
         if self.early is None:
@@ -1548,6 +1590,10 @@ class Session:
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
                     await self.warming
+            if self.connecting and not self.connecting.done():
+                self.connecting.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.connecting
             await self.stop(False)
 
     async def call(self, op, **args):
