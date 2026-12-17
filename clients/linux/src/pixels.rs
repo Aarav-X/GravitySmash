@@ -138,13 +138,15 @@ impl Canvas {
             return self;
         }
         let k = self.width.div_ceil(max_w) as usize;
-        let (w, h) = (self.width as usize / k, self.height as usize / k);
+        // The window can be shorter than the horizontal sampling block.
+        let rows = k.min(self.height as usize).max(1);
+        let (w, h) = (self.width as usize / k, self.height as usize / rows);
         let mut rgb = vec![0u8; w * h * 3];
         for y in 0..h {
             for x in 0..w {
                 let mut sum = [0u32; 3];
-                for yy in 0..k {
-                    let row = (y * k + yy) * self.width as usize;
+                for yy in 0..rows {
+                    let row = (y * rows + yy) * self.width as usize;
                     for xx in 0..k {
                         let p = (row + x * k + xx) * 3;
                         for (s, v) in sum.iter_mut().zip(&self.rgb[p..p + 3]) {
@@ -154,7 +156,7 @@ impl Canvas {
                 }
                 let d = (y * w + x) * 3;
                 for (out, s) in rgb[d..d + 3].iter_mut().zip(sum) {
-                    *out = (s / (k * k) as u32) as u8;
+                    *out = (s / (k * rows) as u32) as u8;
                 }
             }
         }
@@ -187,9 +189,20 @@ pub fn to_canvas(rect: [f64; 4], region: [f64; 4], size: [u32; 2]) -> [i64; 4] {
     [x, y, (rect[2] * sx).round() as i64, (rect[3] * sy).round() as i64]
 }
 
-/// Frames wider than this are scaled down before encoding.
+/// Default and upper bound on the width of frames sent to the brain.
 pub const MAX_FRAME_WIDTH: u32 = 1920;
 pub const JPEG_QUALITY: u8 = 70;
+
+/// A smaller image reduces work for local vision models (#1225).
+/// Validate once, before asking the user to share a screen.
+pub fn frame_width(value: Option<&std::ffi::OsStr>) -> Result<u32, String> {
+    let Some(value) = value else { return Ok(MAX_FRAME_WIDTH) };
+    value
+        .to_str()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| (320..=MAX_FRAME_WIDTH).contains(n))
+        .ok_or_else(|| format!("FREEFALL_MAX_FRAME_WIDTH must be an integer from 320 to {MAX_FRAME_WIDTH}"))
+}
 
 #[cfg(test)]
 mod tests {
@@ -278,6 +291,35 @@ mod tests {
         assert_eq!(lit, vec![5, 6, 9, 10]);
         assert_eq!(c.paste(&white, 3, 3, 10, 10, [0, 0, 4, 4]), 0, "outside the canvas");
         assert_eq!(c.paste(&white[..5], 3, 3, 0, 0, [0, 0, 4, 4]), 0, "short source");
+    }
+
+    #[test]
+    fn smaller_width_for_local_models_is_opt_in() {
+        assert_eq!(frame_width(None), Ok(1920));
+        for invalid in ["", "abc", "0", "-1", "319", "1921", "4294967296"] {
+            assert!(frame_width(Some(invalid.as_ref())).is_err(), "{invalid}");
+        }
+        for valid in ["320", "1280", "1920"] {
+            assert_eq!(
+                frame_width(Some(valid.as_ref())).unwrap(),
+                valid.parse::<u32>().unwrap()
+            );
+        }
+        let limit = frame_width(Some("1280".as_ref())).unwrap();
+        let small = Canvas::black(1920, 1080).fit_width(limit);
+        assert_eq!((small.width, small.height), (960, 540));
+        let narrow = Canvas::black(800, 600).fit_width(limit);
+        assert_eq!((narrow.width, narrow.height), (800, 600));
+    }
+
+    #[test]
+    fn width_limit_keeps_at_least_one_row_for_a_shallow_window() {
+        let mut strip = Canvas::black(1920, 1);
+        strip.rgb.fill(123);
+        let small = strip.fit_width(320);
+        assert!(small.rgb.iter().all(|&v| v == 123));
+        assert_eq!((small.width, small.height), (320, 1));
+        assert!(small.jpeg(JPEG_QUALITY).is_ok());
     }
 
     #[test]

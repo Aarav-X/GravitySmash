@@ -196,6 +196,7 @@ mod linux {
     }
 
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+        let max_frame_width = pixels::frame_width(std::env::var_os("FREEFALL_MAX_FRAME_WIDTH").as_deref())?;
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -220,7 +221,8 @@ mod linux {
                     })?),
                     _ => None,
                 };
-                let capture = x11::X11Capture::new(x, target)?;
+                let mut capture = x11::X11Capture::new(x, target)?;
+                capture.max_frame_width = max_frame_width;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
                 } else {
@@ -252,7 +254,8 @@ mod linux {
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
                 let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
+                let mut capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
+                capture.max_frame_width = max_frame_width;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(portal_dbus::RemoteInput::new(session))
                 } else {
