@@ -332,6 +332,7 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         s.pump()
         await waitUntil { done.count == 2 }
         #expect(done.count == 2 && !done[1].ok && done[1].error?.hasPrefix("draw_paused") == true)
-        #expect(store.items.count == 1)
+        // Pausing clears the drawings (DrawOverlay.setPaused), and the refused line adds none.
+        #expect(store.items.isEmpty)
     }
 }
