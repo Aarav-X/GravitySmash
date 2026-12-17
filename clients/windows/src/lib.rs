@@ -8,7 +8,9 @@
 //!   the bound process (pid plus creation time), composited on black; no
 //!   window, no frame ([`frame`], [`winlist`], `win::capture`).
 //! - accessibility: UI Automation, one cache request on the target's own
-//!   windows; password fields are never read ([`uia`], `win::ax`).
+//!   windows; password fields are never read; an app that does not answer
+//!   within the timeouts fails the read instead of stalling it ([`uia`],
+//!   `win::ax`).
 //! - input: UIA patterns (Invoke, Toggle, Select, Value, SetFocus) for
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
@@ -20,11 +22,14 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod app;
 pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod reuse;
+pub mod staging;
 pub mod uia;
 pub mod winlist;
 
@@ -54,6 +59,19 @@ pub fn disclosure(a: &Args) -> String {
          click another window first, or close this terminal to stop.",
         a.brain
     )
+}
+
+/// The app binary (`freefall-app`): Windows only.
+pub fn app_main() -> i32 {
+    #[cfg(windows)]
+    {
+        win::ui::run()
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("freefall-app is the Windows app; on this OS use freefall-windows --fake");
+        2
+    }
 }
 
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real

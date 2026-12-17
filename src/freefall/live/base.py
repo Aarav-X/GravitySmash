@@ -59,6 +59,9 @@ class LiveEvent:
 
     kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
           interrupted | activity | turn_complete | usage | error | closed
+
+    An `error` keeps its detail in `text` (metrics only). When the user should
+    be told, `args` holds `notice` (fixed words the client shows) and `code`.
     """
 
     kind: str

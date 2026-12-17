@@ -12,10 +12,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::backend::Backends;
+use crate::backend::{Backends, Capture};
 use crate::fakes;
-use crate::privacy::{CaptureScope, TargetBinding, private_display};
-use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
+use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -173,22 +173,7 @@ pub fn run_with_output(
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
-        // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
-            match backends.capture.displays().as_slice() {
-                [] => return Err("no display".into()),
-                [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
-                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
-            }
-        } else {
-            1
-        };
-        cfg.scope = CaptureScope::Private {
-            display,
-            binding: hooks.target,
-            name: name.clone(),
-        };
+        cfg.scope = private_scope(name, cfg.platform.as_deref(), backends.capture.as_ref(), hooks.target)?;
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -245,6 +230,44 @@ pub fn run_with_output(
         output(line);
     }
     outcome
+}
+
+/// Private mode for `target`, the instance of `name`, on the display that
+/// shows most of it (Windows; other platforms use display 1). Selected
+/// once: capture still checks the bound instance on every frame.
+pub fn private_scope(
+    name: &str,
+    platform: Option<&str>,
+    capture: &dyn Capture,
+    target: TargetBinding,
+) -> Result<CaptureScope, String> {
+    private_scope_in(name, platform, &capture.displays(), &capture.windows(), target)
+}
+
+/// [`private_scope`] from a display and window list read elsewhere (the
+/// app reads them on its capture thread).
+pub fn private_scope_in(
+    name: &str,
+    platform: Option<&str>,
+    displays: &[DisplayInfo],
+    windows: &[WindowInfo],
+    target: TargetBinding,
+) -> Result<CaptureScope, String> {
+    let display = if platform == Some("windows") {
+        match displays {
+            [] => return Err("no display".into()),
+            [only] => only.id,
+            displays => private_display(target, displays, windows)
+                .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+        }
+    } else {
+        1
+    };
+    Ok(CaptureScope::Private {
+        display,
+        binding: target,
+        name: name.to_string(),
+    })
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose

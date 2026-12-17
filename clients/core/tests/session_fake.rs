@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{AxAction, Input};
 use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::media;
+use freefall_client_core::media::{self, MediaKind};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
@@ -1041,4 +1041,130 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+/// A session for the Windows app: Live capable, confirmations held for the user.
+fn live_session() -> (Client<MemTransport>, Brain) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.live = true;
+    cfg.confirm = ConfirmPolicy::Ask;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    let caps = create["capabilities"].as_array().unwrap();
+    assert!(
+        caps.contains(&json!("live")) && caps.contains(&json!("voice.out")),
+        "{create}"
+    );
+    (c, brain)
+}
+
+#[test]
+fn live_streams_the_mic_and_keeps_the_agent_voice_until_barge_in() {
+    let (mut c, mut brain) = live_session();
+    c.live_start(true).unwrap();
+    assert_eq!(brain.expect("live.start"), json!({"speak": true}));
+    c.send_audio(&[0u8; 1920]).unwrap();
+    c.send_audio(&[0u8; 1920]).unwrap();
+    assert_eq!(brain.next().1["kind"], json!(MediaKind::AudioIn as u8));
+    assert_eq!(brain.next().1["seq"], json!(2), "audio has its own sequence");
+    c.send_audio(&[0u8; 3]).unwrap();
+    assert!(brain.idle(), "odd-length PCM is not PCM16: never sent");
+
+    let voice = |brain: &mut Brain, n: u8| {
+        brain
+            .0
+            .send_binary(media::encode(MediaKind::VoiceOut, 1.0, n as u32, &[n; 4]))
+            .unwrap()
+    };
+    voice(&mut brain, 1);
+    voice(&mut brain, 2);
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(c.take_voice(), vec![vec![1u8; 4], vec![2u8; 4]]);
+    assert!(c.take_voice().is_empty());
+
+    voice(&mut brain, 3);
+    c.pump(T).unwrap();
+    brain.say(
+        "live.activity",
+        json!({"who": "agent", "active": false, "interrupted": true}),
+    );
+    let event = c.pump(T).unwrap();
+    assert!(matches!(event, Some(BrainEvent::LiveActivity(a)) if a.interrupted));
+    assert!(c.take_voice().is_empty(), "barge-in drops the voice still queued");
+
+    brain.say(
+        "live.transcript",
+        json!({"role": "user", "text": "open the menu", "final": true}),
+    );
+    assert!(matches!(c.pump(T).unwrap(), Some(BrainEvent::LiveTranscript(t)) if t.r#final && t.role == "user"));
+    c.live_stop().unwrap();
+    assert_eq!(brain.expect("live.stop"), json!({}));
+}
+
+#[test]
+fn a_client_without_a_speaker_ignores_voice_and_cannot_start_live() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    assert!(c.live_start(true).is_err());
+    brain
+        .0
+        .send_binary(media::encode(MediaKind::VoiceOut, 1.0, 1, &[1; 4]))
+        .unwrap();
+    c.pump(T).unwrap();
+    assert!(c.take_voice().is_empty());
+}
+
+#[test]
+fn the_user_answers_held_confirmations_and_stop_denies_the_rest() {
+    let (mut c, mut brain) = live_session();
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "c2", "summary": "delete the file", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert!(brain.idle(), "held for the user, not answered by policy");
+    assert_eq!(c.confirms.len(), 2);
+
+    c.answer_confirm("c1", true).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "c1", "approved": true})
+    );
+    c.answer_confirm("c1", true).unwrap();
+    assert!(brain.idle(), "an answered confirmation is answered once");
+
+    // Settled elsewhere (a spoken answer): the gate's finish drops it here.
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "c3", "cmd_id": "0007", "summary": "press return", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.confirms.len(), 2);
+    brain.say(
+        "computer.safety.finished",
+        json!({"cmd_id": "0007", "outcome": "confirm"}),
+    );
+    assert!(matches!(c.pump(T).unwrap(), Some(BrainEvent::SafetyFinished(_))));
+    assert_eq!(c.confirms.len(), 1, "c3 is settled; c2 still waits");
+
+    c.user_stop().unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "c2", "approved": false})
+    );
+    let nack = brain.expect("computer.input.nack");
+    assert_eq!(nack["scope"], json!("escape"));
+    assert!(c.stopped() && c.confirms.is_empty());
+    c.send_audio(&[0u8; 2]).unwrap();
+    assert!(brain.idle(), "no audio after a stop");
 }

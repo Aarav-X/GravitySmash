@@ -864,6 +864,29 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
         assert seen == ['type "pay"'], name  # the rest of the batch did not run
 
 
+def test_an_act_the_app_did_not_answer_tells_the_model_to_look_first():
+    from freefall.act.executor import may_have_run
+
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        seen = []
+
+        async def live_act(lines):
+            seen.append(lines[0])
+            return [
+                f"{lines[0]} (error: ax_unconfirmed: the app did not answer in time, so the action may have "
+                "happened; check the screen before doing it again)"
+            ]
+
+        s.live_act = live_act
+        return await agent.tool_act(["press space", "press tab"]), seen
+
+    out, seen = asyncio.run(run())
+    assert seen == ["press space"]  # the rest was planned on it
+    assert not out["ok"] and out["error"] == may_have_run("press space")
+
+
 def test_tool_act_does_not_stop_after_typing_those_words():
     async def run():
         s, _ = local_session()
@@ -1406,3 +1429,66 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_brain_log_tells_how_a_tool_call_went_without_its_text():
+    from freefall.live.agent import outcome
+
+    assert outcome({"ok": True, "done": ['type "hunter2" (ok)']}) == "ok"
+    refused = {"ok": False, "done": [], "error": "could not find 'Inbox from Ada' on screen"}
+    assert outcome(refused) == "target not found"
+    posted = {"ok": False, "done": ['type "hunter2" (error: off_target_window)'], "error": "x"}
+    assert outcome(posted) == "off target window"
+    assert outcome({"ok": False, "error": "something new"}) == "failed"
+    for r in (refused, posted):
+        assert "hunter2" not in outcome(r) and "Ada" not in outcome(r)
+
+
+def test_the_live_trace_is_off_by_default_and_never_holds_typed_text(tmp_path, monkeypatch):
+    import json
+
+    from freefall.live.agent import trace
+
+    path = tmp_path / "trace.jsonl"
+    monkeypatch.delenv("FREEFALL_LIVE_TRACE", raising=False)
+    trace("tool", name="act", args={"lines": ['type "hunter2"']})
+    assert not path.exists()
+    monkeypatch.setenv("FREEFALL_LIVE_TRACE", str(path))
+    trace(
+        "tool",
+        name="act",
+        args={"lines": ['click @"Send"', 'type "hunter2"']},
+        result={"done": ['type "hunter2" (ok)']},
+    )
+    line = json.loads(path.read_text())
+    assert "hunter2" not in path.read_text()
+    assert line["args"]["lines"] == ['click @"Send"', "type <7 characters>"]
+
+
+def test_a_long_table_offers_the_elements_named_like_the_target_not_the_first_ones():
+    import asyncio
+
+    from freefall.decide.base import Answer
+    from freefall.live.resolve import Resolver
+
+    # A browser: tabs and toolbar first, the page's rows far down.
+    cands = [{"role": "tab", "title": f"Tab {i} | LinkedIn", "x": 10 + i, "y": 5, "w": 9, "h": 9} for i in range(30)]
+    cands += [{"role": "button", "title": f"Toolbar {i}", "x": 10 + i, "y": 40, "w": 9, "h": 9} for i in range(30)]
+    cands.append({"role": "link", "title": "Ada Lovelace forked already", "x": 300, "y": 600, "w": 200, "h": 40})
+    offered = []
+
+    class Chooser:
+        async def decide(self, questions):
+            offered.extend(questions[0].options)
+            pick = next(o for o in questions[0].options if "Ada" in o)
+            return [Answer(name="target", kind="choice", choice=pick, confidence=0.9)]
+
+    r = Resolver(None, None, lambda: None, chooser=Chooser())
+    c = asyncio.run(r._choose("Ada Lovelace conversation in the message list", cands))
+    assert c is not None and c["title"].startswith("Ada")
+    assert any("Ada" in o for o in offered) and len(offered) <= r.max_choices + 1
+
+    # Nothing named like it among too many: no pick, the grounder looks instead.
+    offered.clear()
+    assert asyncio.run(r._choose("the blue icon", cands[:60])) is None
+    assert offered == []

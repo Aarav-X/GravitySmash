@@ -37,6 +37,66 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app: `freefall-app`
+
+`freefall-app` is the Windows app. Its window has Live, a conversation and an
+ask field. A tray icon opens it, and a floating pill shows Live while the
+window is hidden. The session, safety and privacy rules are the same as the
+command line's: they come from the shared core.
+
+- **Live** is always-on voice. The app streams the microphone (PCM16, 24 kHz,
+  mono) only while the brain says Live is on, and plays the agent's voice.
+  Talking pauses the voice, and the brain's `interrupted` drops what is
+  queued (barge-in). Live goes off when the connection to the brain drops or
+  the shared app closes, and stays off until you turn it on again. Changing the
+  mode, the shared app or the brain keeps it on.
+- **Frames** go out while Live is on or a task runs, at the rate the brain asks
+  for (one a second for a task), and one more about 200 ms after every batch that
+  acted. Nothing is captured while the app sits idle. Capture and UI Automation
+  run on a thread of their own, so an app that hangs never holds up the
+  microphone, the voice, Stop or Esc twice. If the shared app is closed, the
+  session ends, and the app connects again once it is open. A minimized window
+  keeps its session.
+- **Modes:** Dry-run, Background, Drive and Guide. Background acts in one app
+  only (Private mode). Drive acts in one shared app, or on the whole main screen.
+  It asks for consent in the window the first time; the brain also has to allow
+  it (`drive_allowed`, unless the app started the brain). Before Drive acts (a
+  typed or heard request, Live on, an approval), the window hides and the app in
+  use comes back to the front: the shared app, or else the topmost window that is
+  neither Freefall's nor the shell's. Drive never types or clicks into Freefall's
+  own window: if you open it while Drive works, the action is refused. Moving the mouse or pressing a key takes over, and Esc
+  twice stops everything.
+- **Confirmations** are answered in the window, or by voice when Live runs on
+  your own parts (`live_provider = "local"`). The spoken question never says the
+  text a line types, only its length. While the window is hidden or under another
+  app, the pill shows the question and how to answer it. In Drive, clicks pass
+  through the pill, and an approval goes out once the app is in front and the
+  pointer is still (a second at most), so that the hand that clicked Allow does
+  not count as a takeover. A countdown that runs out is a denial.
+- **Devices:** the microphone and the speaker are picked in the window. The
+  microphone menu marks a device that hears nothing. Windows' own default can
+  be a silent input. A chosen device that is not connected falls back to the
+  default until it is back. When the microphone drops out, the app opens it again
+  and says so; if that fails, or it keeps dropping out, Live goes off. The speaker
+  closes a few seconds after the last sound, so the PC can sleep.
+- **Privacy:** both windows are excluded from screen capture
+  (`WDA_EXCLUDEFROMCAPTURE`), so the brain never sees the conversation.
+  `%APPDATA%\Freefall\windows-app.txt` keeps the settings.
+  `%LOCALAPPDATA%\Freefall\freefall-app.log` keeps what happened: connects,
+  Live, the microphone's level every few seconds. It never holds what was
+  said; transcripts appear only as their length.
+- **Checks without a brain:** `freefall-app --shot DIR` renders the window and
+  the pill (with and without a question), light and dark, to PNGs. `freefall-app --mic-test FILE` lists
+  every microphone with its level and Windows' permission.
+
+Everything the app decides is in `src/app/` and tested on any OS: the
+layout, the text field, the model, the microphone's and the speaker's threads
+against fake devices, and the session worker against an in-memory brain.
+`src/win/ui/` paints with Direct2D and DirectWrite, uses WASAPI for audio, and
+runs the Win32 window, tray and menus. The window paints only what changed, and
+draws frame after frame only while the orb or a task's arc moves. The app adds
+no new crates: `windows-numerics` is already in `Cargo.lock` through `windows`.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
@@ -44,7 +104,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Process identity, window list | `OpenProcess` + `GetProcessTimes` (exited processes refused), `EnumWindows`, `IsWindowVisible`, `IsIconic`, `DWMWA_CLOAKED`, `DWMWA_EXTENDED_FRAME_BOUNDS` | `winlist.rs` |
 | Capture, full screen | Windows.Graphics.Capture monitor item, D3D11 staging readback, WIC JPEG | `frame.rs` (crop, downscale to 1920 wide) |
 | Capture, Private mode | one capture item per top-level window of the target, composited on black; no window or a failed window capture means no frame; `Frame.owner` is the target | `frame.rs` (composite), `winlist.rs` (paint order) |
-| Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree) | `uia.rs` (`to_ax`, rect mapping, re-locating an element) |
+| Accessibility | `IUIAutomation`, `ElementFromHandleBuildCache` on the target's windows, one cache request (control view, subtree); `IUIAutomation2` timeouts (2 s to connect, 3 s per call) and a 3 s budget per read: an app that does not answer fails the read, and field values it has no time for are left out; an action the app does not answer in time is reported as unconfirmed (`ax_unconfirmed`), not as failed | `uia.rs` (`to_ax`, rect mapping, re-locating an element, `Read`, `act_failed`) |
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |

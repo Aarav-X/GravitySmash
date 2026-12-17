@@ -221,6 +221,8 @@ pub struct TypingWatch<'a> {
     pub front: &'a dyn Fn() -> isize,
     /// Private mode: whether that window is the bound app's (always true otherwise).
     pub on_target: &'a dyn Fn(isize) -> bool,
+    /// Whether that window is one of Freefall's own ([`require_not_ours`]).
+    pub ours: &'a dyn Fn(isize) -> bool,
     input_at_start: u64,
     window: Option<isize>,
 }
@@ -232,12 +234,14 @@ impl<'a> TypingWatch<'a> {
         modifiers: &'a dyn Fn(&Held) -> Result<(), String>,
         front: &'a dyn Fn() -> isize,
         on_target: &'a dyn Fn(isize) -> bool,
+        ours: &'a dyn Fn(isize) -> bool,
     ) -> Self {
         TypingWatch {
             user_input,
             modifiers,
             front,
             on_target,
+            ours,
             input_at_start: user_input(),
             window: None,
         }
@@ -256,6 +260,9 @@ impl<'a> TypingWatch<'a> {
         }
         (self.modifiers)(held)?;
         let now = (self.front)();
+        if (self.ours)(now) {
+            return Err(OURS_IN_FRONT.into());
+        }
         if !(self.on_target)(now) {
             return Err("off_target_window: the target app is no longer in front".into());
         }
@@ -342,6 +349,42 @@ pub fn require_on_target(
             }
             PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if !keys_on_target => {
                 return Err("off_target_window: the target app is not in front".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Keys refused because Freefall's own window is in front: that window drops
+/// the agent's input (`ui::agent_input`), so nothing would be typed while
+/// the brain is told it was.
+pub const OURS_IN_FRONT: &str = "off_target_window: Freefall's own window is in front";
+/// A press or a scroll refused because it would land on Freefall's own window.
+pub const OURS_AT_POINT: &str = "off_target_window: Freefall's own window is at that point";
+
+/// Drive mode in any scope, the whole screen included: Freefall's own windows
+/// are never acted on. Keys go out only while a window of another process is
+/// in front (`ours_in_front`), and no press or scroll lands on a window of
+/// our own process (`ours_at`, from WindowFromPoint, which skips the pill:
+/// it lets clicks through in Drive). Checked for the whole batch before
+/// anything is sent; moving the pointer and letting go are always allowed.
+/// `cursor` is where the pointer is now.
+pub fn require_not_ours(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    ours_at: &dyn Fn(f64, f64) -> bool,
+    ours_in_front: bool,
+) -> Result<(), String> {
+    let mut at = cursor;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => at = (*x, *y),
+            PlannedEvent::MouseDown { .. } | PlannedEvent::Scroll { .. } if ours_at(at.0, at.1) => {
+                return Err(OURS_AT_POINT.into());
+            }
+            PlannedEvent::KeyDown { .. } | PlannedEvent::Unicode { .. } if ours_in_front => {
+                return Err(OURS_IN_FRONT.into());
             }
             _ => {}
         }
@@ -962,7 +1005,8 @@ mod tests {
             modifier_down.set(false);
             front.set(100);
         };
-        let watch = || TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
+        let ours = |w: isize| w == 300;
+        let watch = || TypingWatch::new(&user_input, &modifiers, &front_now, &on_target, &ours);
 
         let mut w = watch();
         assert!(w.check(&held).is_ok());
@@ -992,6 +1036,12 @@ mod tests {
         assert!(w.check(&held).is_ok());
         front.set(101); // still the target app, but another of its windows
         assert!(w.check(&held).unwrap_err().contains("another window"));
+
+        reset();
+        let mut w = watch();
+        assert!(w.check(&held).is_ok());
+        front.set(300); // the user opened Freefall's own window
+        assert_eq!(w.check(&held).unwrap_err(), OURS_IN_FRONT);
     }
 
     #[test]
@@ -1001,7 +1051,8 @@ mod tests {
         let (user_input, modifiers) = (|| 0u64, |_: &Held| Ok(()));
         let front_now = || front.get();
         let on_target = |w: isize| w == 1;
-        let mut watch = TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
+        let ours = |_: isize| false;
+        let mut watch = TypingWatch::new(&user_input, &modifiers, &front_now, &on_target, &ours);
         let mut held = Held::default();
         let mut typed = 0;
         let r = drive(
@@ -1154,6 +1205,53 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn drive_never_types_or_clicks_into_freefalls_own_window() {
+        let ours = |x: f64, _y: f64| x >= 1000.0; // Freefall's window covers x >= 1000
+        let typing = [PlannedEvent::Unicode { text: "hi".into() }];
+        let combo = [
+            PlannedEvent::KeyDown { key: "control".into() },
+            PlannedEvent::KeyDown { key: "s".into() },
+        ];
+        assert_eq!(
+            require_not_ours(&typing, (0.0, 0.0), &ours, true),
+            Err(OURS_IN_FRONT.into())
+        );
+        assert_eq!(
+            require_not_ours(&combo, (0.0, 0.0), &ours, true),
+            Err(OURS_IN_FRONT.into())
+        );
+        assert!(
+            require_not_ours(&typing, (0.0, 0.0), &ours, false).is_ok(),
+            "another app in front"
+        );
+        let click = |x| {
+            [
+                PlannedEvent::MouseMove { x, y: 10.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ]
+        };
+        assert_eq!(
+            require_not_ours(&click(1200.0), (0.0, 0.0), &ours, false),
+            Err(OURS_AT_POINT.into())
+        );
+        assert!(require_not_ours(&click(200.0), (1200.0, 0.0), &ours, false).is_ok());
+        // A press or a scroll where the pointer already is: checked at the cursor.
+        let scroll = [PlannedEvent::Scroll { dx: 0, dy: 1 }];
+        assert!(require_not_ours(&scroll, (1500.0, 0.0), &ours, false).is_err());
+        // Passing over it, and letting go, are allowed; so is anything with
+        // Freefall in front that is not a key.
+        let pass = [
+            PlannedEvent::MouseMove { x: 1500.0, y: 10.0 },
+            PlannedEvent::MouseMove { x: 100.0, y: 10.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::KeyUp { key: "control".into() },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        assert!(require_not_ours(&pass, (1500.0, 0.0), &ours, true).is_ok());
     }
 
     #[test]

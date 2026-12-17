@@ -20,6 +20,7 @@ import pytest
 from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
+from freefall.act.executor import may_have_run, unconfirmed
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
@@ -446,3 +447,67 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+# The client posted an element action and the app did not answer in time.
+UNCONFIRMED = (
+    "ax_unconfirmed: the app did not answer in time, so the action may have happened; "
+    "check the screen before doing it again"
+)
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_an_action_the_app_did_not_answer_may_have_run_and_the_task_goes_on(monkeypatch, mode):
+    from test_server import frame
+
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [["click 10 10", "press return"], ['done "opened"']], seen)
+
+    async def run():
+        async with client(mode, platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.app_response_timeout_s = 5
+            await send(ws, "input.text.append", text="make the font bigger in the settings")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10"
+            await refuse(ws, first, UNCONFIRMED)
+            await asyncio.sleep(0.3)
+            assert len(seen) == 1  # the next step waits for a frame from after it
+            await ws.send(frame(seq=18, color="black"))
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "opened"'  # press return was planned on it: skipped
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    feedback = seen[1][1]
+    assert may_have_run("click 10 10") in feedback and "did not run" not in feedback
+
+
+def test_an_app_that_never_answers_still_ends_the_task(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [[f"click {x} 10"] for x in (10, 20, 30, 40, 50)], seen)
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 10
+            s.cfg.app_response_timeout_s = 0.01
+            await send(ws, "input.text.append", text="make the font bigger in the settings")
+            for _ in range(MAX_RECOVERIES + 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await refuse(ws, c, UNCONFIRMED)
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
+    assert len(seen) == MAX_RECOVERIES + 1
+
+
+def test_an_action_that_may_have_run_is_never_a_recovery_hint():
+    # routines.py hands a recoverable step to the planner as not run.
+    for mode in ("background", "dry-run", "drive"):
+        assert recoverable(UNCONFIRMED, mode) is None
+    assert unconfirmed(UNCONFIRMED) and not unconfirmed("element_disabled: Save") and not unconfirmed(None)

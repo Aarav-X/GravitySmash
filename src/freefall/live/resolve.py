@@ -286,7 +286,17 @@ class Resolver:
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
         from ..decide.base import Question
 
-        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0][: self.max_choices]
+        usable = [c for c in cands if c.get("w", 0) > 0 and c.get("h", 0) > 0]
+        if len(usable) > self.max_choices:
+            # Too many to offer: the ones named like the target, best first.
+            # The first ones on screen are a browser's tabs and toolbar, and
+            # offered only those the model picks the nearest-sounding of them.
+            content = [t for t in words(target) if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+            near = [(score_candidate(content, None, c), i, c) for i, c in enumerate(usable)]
+            near = sorted((x for x in near if x[0] > 0), key=lambda x: (-x[0], x[1]))
+            if not near:
+                return None  # nothing is named like it: the grounder looks at the screen
+            usable = [c for _, _, c in near[: self.max_choices]]
         if not usable:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
@@ -350,11 +360,9 @@ class Resolver:
             if remaining <= 0:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining))
-        if cands and self.chooser is not None:
-            c = await self._choose(target, cands)
-            if c is not None:
-                self.stats["ax_choice"] += 1
-                return self._found(c, "ax+choice", t0, 0.8)
+        # The screen before the list: the grounder sees where things are, while
+        # a choice over the list reads only names and takes a browser's tab
+        # ("Ada just messaged you - Mail") for a row in the page.
         frame = self.frame()
         if self.grounder is not None and frame is not None:
             try:
@@ -367,5 +375,10 @@ class Resolver:
                 return Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
                 )
+        if cands and self.chooser is not None:
+            c = await self._choose(target, cands)
+            if c is not None:
+                self.stats["ax_choice"] += 1
+                return self._found(c, "ax+choice", t0, 0.8)
         self.stats["miss"] += 1
         return None

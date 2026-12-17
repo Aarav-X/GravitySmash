@@ -16,6 +16,25 @@ from .mapping import Mapping
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
 
+# A client's answer for an input it posted through an app's controls when the
+# app did not return the call in time (clients wait 3 s): it may have happened.
+# Usually harmless: a button that opens a dialog returns only when the dialog
+# closes. Neither done nor refused.
+AX_UNCONFIRMED = "ax_unconfirmed"
+
+
+def unconfirmed(error: str | None) -> bool:
+    """Whether a client error says the line may have happened (AX_UNCONFIRMED)."""
+    return isinstance(error, str) and error.split(":")[0].strip() == AX_UNCONFIRMED
+
+
+def may_have_run(line: str) -> str:
+    """What the planner is told about such a line."""
+    return (
+        f"{line} may have worked: the app did not answer in time, as when a button opens a dialog. "
+        "Look at the new screen before doing it again."
+    )
+
 
 @dataclass
 class ExecResult:

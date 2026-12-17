@@ -52,6 +52,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
+    # Local text to speech for Live mode's `local` provider (live/local.py).
+    # Loopback only, like whisper-local.
+    "tts-local": "http://127.0.0.1:8180/v1",
 }
 
 FREEFALL_ENVS = {
@@ -258,6 +261,8 @@ class Config:
     live_provider: str = "gemini-live:gemini-4-live"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # The voice of live_provider "local" on its tts-local server (Kokoro: af_heart, am_michael, ...).
+    tts_voice: str = "af_heart"
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

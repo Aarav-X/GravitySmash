@@ -2058,6 +2058,15 @@ class Brain:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
+    @property
+    def last_posted(self) -> tuple[float, float | None] | None:
+        """When the last input line went out, as _settle waits on it: session
+        time, and the client's own clock when it said (ack `at`); None before
+        the first."""
+        if self._last_dispatch_t is None:
+            return None
+        return self._last_dispatch_t, self._last_dispatch_client_t
+
     async def _settle(self) -> bool:
         """Wait (bounded) until the screen shows a reaction to our last action.
         True when a click or a Return since the last settle changed nothing on

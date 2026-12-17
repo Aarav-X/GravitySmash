@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Input};
+use crate::eyes::{self, Act, Done, Eyes, Job, Shot};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, ProcessProbe, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -31,6 +32,9 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// A client with a microphone and a speaker (the Windows app): declares
+    /// `live` and `voice.out`, so it may start Live and gets the agent's voice.
+    pub live: bool,
 }
 
 impl ClientConfig {
@@ -42,6 +46,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            live: false,
         }
     }
 }
@@ -51,6 +56,55 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+/// The frame after a batch that posted input is captured at least this
+/// long after its results went out, so it shows what the input did.
+pub const SETTLE: Duration = Duration::from_millis(200);
+/// How long a typed request waits for the frame sent before it.
+pub const ASK_WAIT: Duration = Duration::from_secs(1);
+
+/// Where frames and element tables are read.
+enum Sight {
+    /// On the session thread, one call at a time (the command-line clients).
+    Here(Box<dyn Capture>, Box<dyn Accessibility>),
+    /// On a thread of their own (the app).
+    Away(Box<Away>),
+}
+
+/// The session's side of the eyes thread: what is in flight there.
+struct Away {
+    eyes: Eyes,
+    ids: u64,
+    /// The one frame job in flight: a slow one delays the next frame.
+    frame: Option<FrameJob>,
+    /// Frame jobs started, and the newest that came back whole (its frame,
+    /// and in Private mode its table or the table's failure).
+    frames_started: u64,
+    frames_back: u64,
+    /// `ax.query` reads in flight: (job, query, frame size).
+    queries: Vec<(u64, String, [u32; 2])>,
+    /// The element command at the front of the queue, running there.
+    element: Option<u64>,
+    /// Typed requests waiting for the frame before them.
+    texts: VecDeque<HeldText>,
+}
+
+struct FrameJob {
+    id: u64,
+    number: u64,
+    /// A typed request waits for it: Live going off does not drop it.
+    keep: bool,
+    /// What it still returns is thrown away.
+    drop: bool,
+    /// The frame went out; its table comes next.
+    sent: Option<(u32, Mapping)>,
+}
+
+struct HeldText {
+    text: String,
+    /// The frame job it waits for.
+    after: u64,
+    until: Instant,
+}
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -86,7 +140,9 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
-    b: Backends,
+    sight: Sight,
+    input: Box<dyn Input>,
+    probe: Box<dyn ProcessProbe>,
     started: Instant,
     ids: u64,
     pub session: Option<String>,
@@ -115,15 +171,59 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// The agent's voice (PCM16 24 kHz mono) not yet taken by the speaker.
+    voice: VecDeque<Vec<u8>>,
+    audio_seq: u32,
+    /// Confirmations held for the user (`ConfirmPolicy::Ask`), oldest first.
+    pub confirms: Vec<ConfirmRequest>,
+    /// A frame is wanted as soon as none is in flight; `true` when a typed
+    /// request waits for it.
+    want: Option<bool>,
+    /// When the last frame was started ([`Client::see`] paces from it).
+    last_frame: Option<Instant>,
+    /// Input was posted since the last results went out.
+    posted: bool,
+    /// Session clock from which the frame after an input may be captured.
+    settle: Option<f64>,
+    /// A frame, table or action failed or was refused since the last frame
+    /// that went out whole.
+    blind: bool,
+    /// When the probe was last asked whether the bound app runs, and its answer.
+    alive_at: Option<Instant>,
+    gone: bool,
 }
 
 impl<T: Transport> Client<T> {
+    /// A session that captures and reads controls on the calling thread.
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
+        Self::with_sight(cfg, t, Sight::Here(b.capture, b.ax), b.input, b.probe)
+    }
+
+    /// A session whose capture and controls run on the eyes thread: nothing
+    /// here waits for the screen or for another app. Frames go out through
+    /// [`Client::see`], typed requests through [`Client::ask`].
+    pub fn with_eyes(cfg: ClientConfig, t: T, input: Box<dyn Input>, probe: Box<dyn ProcessProbe>, eyes: Eyes) -> Self {
+        let away = Away {
+            eyes,
+            ids: 0,
+            frame: None,
+            frames_started: 0,
+            frames_back: 0,
+            queries: Vec::new(),
+            element: None,
+            texts: VecDeque::new(),
+        };
+        Self::with_sight(cfg, t, Sight::Away(Box::new(away)), input, probe)
+    }
+
+    fn with_sight(cfg: ClientConfig, t: T, sight: Sight, input: Box<dyn Input>, probe: Box<dyn ProcessProbe>) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
         Client {
             cfg,
             t,
-            b,
+            sight,
+            input,
+            probe,
             started: Instant::now(),
             ids: 0,
             session: None,
@@ -144,6 +244,16 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            voice: VecDeque::new(),
+            audio_seq: 0,
+            confirms: Vec::new(),
+            want: None,
+            last_frame: None,
+            posted: false,
+            settle: None,
+            blind: false,
+            alive_at: None,
+            gone: false,
         }
     }
 
@@ -179,8 +289,14 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.cfg.live {
+            capabilities.extend(LIVE_CAPABILITIES.iter().map(|c| c.to_string()));
+        }
         // The brain uses the first display until the frame metadata arrives.
-        let mut displays = self.b.capture.displays();
+        let mut displays = match &self.sight {
+            Sight::Here(capture, _) => capture.displays(),
+            Sight::Away(a) => a.eyes.displays().to_vec(),
+        };
         if self.cfg.platform.as_deref() == Some("windows")
             && let CaptureScope::Private { display, .. } = self.cfg.scope
             && let Some(index) = displays.iter().position(|d| d.id == display)
@@ -195,7 +311,7 @@ impl<T: Transport> Client<T> {
             input_backend: if self.cfg.mode.posts_nothing() {
                 "dry-run".into()
             } else {
-                self.b.input.name().into()
+                self.input.name().into()
             },
             target_app,
             capabilities,
@@ -216,37 +332,287 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// Start Live: the brain hears the microphone from now on and, with
+    /// `speak`, answers aloud. Needs `ClientConfig::live`.
+    pub fn live_start(&mut self, speak: bool) -> Result<(), String> {
+        if !self.cfg.live {
+            return Err("this client has no microphone or speaker".into());
+        }
+        let start = LiveStart {
+            provider: None,
+            speak: Some(speak),
+        };
+        self.send(ev::LIVE_START, &start)
+    }
+
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.voice.clear();
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// One chunk of microphone audio, PCM16 24 kHz mono. Sent only while
+    /// Live is on (the app's microphone is closed otherwise).
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped || pcm.is_empty() || pcm.len() % 2 != 0 {
+            return Ok(());
+        }
+        self.audio_seq += 1;
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm))
+    }
+
+    /// The agent's voice received since the last call, oldest first.
+    pub fn take_voice(&mut self) -> Vec<Vec<u8>> {
+        self.voice.drain(..).collect()
+    }
+
+    /// The user's answer to a held confirmation. An unknown or already
+    /// answered id sends nothing.
+    pub fn answer_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        let Some(i) = self.confirms.iter().position(|r| r.confirm_id == confirm_id) else {
+            return Ok(());
+        };
+        self.confirms.remove(i);
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {confirm_id}: {approved} by the user"));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: confirm_id.to_string(),
+                approved,
+            },
+        )
+    }
+
+    /// The app's Stop: exactly what Esc twice does. The session stops for
+    /// good (a new one is needed), held input is let go, the brain ends the
+    /// task and Live.
+    pub fn user_stop(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        self.halt(NackScope::Escape)
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
-    /// element table (Private mode). Returns whether a frame was sent.
+    /// element table (Private mode). Returns whether a frame was sent. A
+    /// failed grab or controls read is an error. With the eyes on their own
+    /// thread this only asks for a frame, and [`Client::see`] sends it.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        if matches!(self.sight, Sight::Away(_)) {
+            self.want_frame(false);
+            self.start_frame()?;
+            return Ok(false);
+        }
+        self.capture_here(true)
+    }
+
+    /// Frames for a client that watches the screen: one every `every` (None:
+    /// none, and frames still in flight are thrown away unless a typed
+    /// request waits for them), and one captured [`SETTLE`] after a batch
+    /// that posted input went out, in place of the regular one. A failed
+    /// frame or table is logged and skipped; only a lost connection is an
+    /// error. With the eyes on their own thread this is also where their
+    /// results are checked and sent and held requests go out, so call it
+    /// on every pass of the loop.
+    pub fn see(&mut self, every: Option<Duration>) -> Result<(), String> {
+        self.take_done()?;
+        if self.stopped {
+            self.drop_eyes(true);
+            return Ok(());
+        }
+        match every {
+            None => {
+                self.settle = None;
+                self.drop_eyes(false);
+            }
+            Some(every) => {
+                if self.frame_due(every) {
+                    self.want_frame(false);
+                }
+            }
+        }
+        self.start_frame()?;
+        self.release_texts()
+    }
+
+    /// A typed request, after a frame of the screen as it is now, so the
+    /// brain plans from it. With the eyes on their own thread the text waits
+    /// for that frame and its table for at most [`ASK_WAIT`], then goes anyway.
+    pub fn ask(&mut self, text: &str) -> Result<(), String> {
+        let Sight::Away(a) = &mut self.sight else {
+            self.want_frame(true);
+            self.start_frame()?;
+            return self.send_text(text);
+        };
+        if self.stopped || self.guard.tripped().is_some() {
+            return self.send_text(text);
+        }
+        a.texts.push_back(HeldText {
+            text: text.to_string(),
+            after: a.frames_started + 1,
+            until: Instant::now() + ASK_WAIT,
+        });
+        self.want_frame(true);
+        self.start_frame()
+    }
+
+    /// The bound app instance has ended (the shared app was closed; a
+    /// minimized or hidden one still runs). Asks the probe again when its
+    /// last answer is older than `within`. Full screen: never.
+    pub fn target_gone(&mut self, within: Duration) -> bool {
+        let Some(t) = self.binding() else { return false };
+        if !self.gone && self.alive_at.is_none_or(|at| at.elapsed() >= within) {
+            self.alive_at = Some(Instant::now());
+            self.gone = self.probe.start_time(t.pid) != Some(t.start_time);
+        }
+        self.gone
+    }
+
+    fn frame_due(&self, every: Duration) -> bool {
+        // The frame after an input stands in for the regular one, which waits
+        // for it when it is less than SETTLE away.
+        if let Some(at) = self.settle
+            && self.queue.is_empty()
+        {
+            return self.now() >= at;
+        }
+        self.last_frame.is_none_or(|t| t.elapsed() >= every)
+    }
+
+    fn want_frame(&mut self, keep: bool) {
+        self.want = Some(keep || self.want == Some(true));
+    }
+
+    /// Start the wanted frame: on this thread, or on the eyes thread when
+    /// none is in flight there.
+    fn start_frame(&mut self) -> Result<(), String> {
+        let Some(keep) = self.want else { return Ok(()) };
+        if self.stopped || self.guard.tripped().is_some() {
+            self.want = None;
+            return Ok(());
+        }
+        let now = self.now();
+        let start = Instant::now();
+        match &mut self.sight {
+            Sight::Here(..) => {
+                self.want = None;
+                self.last_frame = Some(start);
+                self.settle = self.settle.filter(|at| now < *at);
+                self.capture_here(false)?;
+            }
+            Sight::Away(a) => {
+                if a.frame.is_some() {
+                    return Ok(());
+                }
+                self.want = None;
+                self.last_frame = Some(start);
+                // The job reads the clock when it starts, not before now.
+                self.settle = self.settle.filter(|at| now < *at);
+                a.ids += 1;
+                a.frames_started += 1;
+                a.frame = Some(FrameJob {
+                    id: a.ids,
+                    number: a.frames_started,
+                    keep,
+                    drop: false,
+                    sent: None,
+                });
+                a.eyes.send(Job::Frame {
+                    id: a.ids,
+                    scope: self.cfg.scope.clone(),
+                    clock: self.started,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// What the eyes thread returns is thrown away from now on: everything
+    /// after a stop (`all`), else the frames no typed request waits for.
+    fn drop_eyes(&mut self, all: bool) {
+        if all || self.want == Some(false) {
+            self.want = None;
+        }
+        if let Sight::Away(a) = &mut self.sight {
+            if let Some(job) = &mut a.frame
+                && (all || !job.keep)
+            {
+                job.drop = true;
+            }
+            if all {
+                a.texts.clear();
+                a.queries.clear();
+            }
+        }
+    }
+
+    fn capture_here(&mut self, strict: bool) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
-        // Live layout first (#748): bounds, windows and input must agree
-        // with the OS right now, not with startup coordinates.
-        self.b.capture.refresh();
-        let display = self.cfg.scope.display();
-        let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
-        let windows = self.b.capture.windows();
-        let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
-            Ok(p) => p,
-            Err(why) => {
-                self.log.push(format!("no frame: {why:?}"));
-                return Ok(false);
+        let Sight::Here(capture, _) = &mut self.sight else {
+            return Ok(false);
+        };
+        // Commands run in this same loop, so no input is posted during the grab.
+        let shot = eyes::shoot(capture.as_mut(), &self.cfg.scope, self.started);
+        let Some((seq, m)) = self.send_frame(shot, strict)? else {
+            return Ok(false);
+        };
+        if let Some(target) = self.binding()
+            && let Sight::Here(_, ax) = &mut self.sight
+        {
+            match ax.tree(target, m.region, m.frame) {
+                Ok(tree) => self.send_table(target, seq, m, &tree)?,
+                Err(e) if strict => return Err(e),
+                Err(e) => {
+                    self.blind(format!("capture failed: controls: {e}"));
+                    return Ok(true);
+                }
+            }
+        }
+        self.seen();
+        Ok(true)
+    }
+
+    /// Check one capture cycle's frame and send it. Returns its sequence
+    /// number and mapping when it went out. `strict`: a failed grab is an
+    /// error, not a log line.
+    fn send_frame(&mut self, shot: Shot, strict: bool) -> Result<Option<(u32, Mapping)>, String> {
+        let (display, plan, frame, captured) = match shot {
+            Shot::Took {
+                display,
+                plan,
+                frame,
+                captured,
+            } => (display, plan, frame, captured),
+            Shot::Refused(why) => {
+                self.blind(format!("no frame: {why:?}"));
+                return Ok(None);
+            }
+            Shot::Failed(e) if strict => return Err(e),
+            Shot::Failed(e) => {
+                self.blind(format!("capture failed: {e}"));
+                return Ok(None);
             }
         };
-        // Commands run in this same loop, so every input acknowledged so far
-        // was posted before this instant and none during the grab.
-        let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
-        if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
-            self.log
-                .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
-            return Ok(false);
+        if !self.guard.allow(frame.owner, self.probe.as_ref()) {
+            let why = self.guard.tripped().unwrap_or("guard").to_string();
+            self.blind(format!("capture stopped: {why}"));
+            return Ok(None);
         }
         self.seq += 1;
         let seq = self.seq;
-        let size = [frame.width, frame.height];
+        let m = Mapping {
+            region: plan.region,
+            frame: [frame.width, frame.height],
+        };
+        // Recorded before the brain can name it.
+        self.frames.push_back((seq, m));
+        while self.frames.len() > KEEP_FRAMES {
+            self.frames.pop_front();
+        }
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
@@ -262,25 +628,25 @@ impl<T: Transport> Client<T> {
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((
-            seq,
-            Mapping {
-                region: plan.region,
-                frame: size,
-            },
-        ));
-        while self.frames.len() > KEEP_FRAMES {
-            self.frames.pop_front();
-        }
-        if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
-        }
-        Ok(true)
+        Ok(Some((seq, m)))
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+    /// A frame or table did not go out: say why (the app shows these lines).
+    fn blind(&mut self, line: String) {
+        self.blind = true;
+        self.log.push(line);
+    }
+
+    /// A frame and its table went out whole.
+    fn seen(&mut self) {
+        if std::mem::take(&mut self.blind) {
+            self.log.push("capture ok".into());
+        }
+    }
+
+    fn send_table(&mut self, target: TargetBinding, seq: u32, m: Mapping, tree: &[AxNode]) -> Result<(), String> {
+        let size = m.frame;
+        let (elements, truncated) = privacy::element_table(tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {
@@ -317,6 +683,127 @@ impl<T: Transport> Client<T> {
         )
     }
 
+    /// Check and send what the eyes thread finished.
+    fn take_done(&mut self) -> Result<(), String> {
+        loop {
+            let Sight::Away(a) = &mut self.sight else { return Ok(()) };
+            let Some(done) = a.eyes.poll() else { return Ok(()) };
+            self.on_done(done)?;
+        }
+    }
+
+    fn on_done(&mut self, done: Done) -> Result<(), String> {
+        let Sight::Away(a) = &mut self.sight else { return Ok(()) };
+        match done {
+            Done::Frame { id, shot } => {
+                let Some(mut job) = a.frame.take_if(|j| j.id == id) else {
+                    return Ok(());
+                };
+                let table = matches!(shot, Shot::Took { .. }) && self.cfg.scope.binding().is_some();
+                // A typed request waits for the table too (or its failure):
+                // the brain plans with the element ids of this frame.
+                if !table {
+                    a.frames_back = job.number;
+                }
+                if !job.drop && !self.stopped {
+                    job.sent = self.send_frame(shot, false)?;
+                    job.drop = job.sent.is_none();
+                    if job.sent.is_some() && !table {
+                        self.seen();
+                    }
+                }
+                if table && let Sight::Away(a) = &mut self.sight {
+                    a.frame = Some(job);
+                }
+            }
+            Done::Table { id, tree } => {
+                let Some(job) = a.frame.take_if(|j| j.id == id) else {
+                    return Ok(());
+                };
+                a.frames_back = job.number;
+                if let (false, false, Some((seq, m)), Some(target)) = (job.drop, self.stopped, job.sent, self.binding())
+                {
+                    match tree {
+                        Ok(tree) => {
+                            self.send_table(target, seq, m, &tree)?;
+                            self.seen();
+                        }
+                        Err(e) => self.blind(format!("capture failed: controls: {e}")),
+                    }
+                }
+            }
+            Done::Tree { id, tree } => {
+                let Some(i) = a.queries.iter().position(|q| q.0 == id) else {
+                    return Ok(());
+                };
+                let (_, query_id, frame) = a.queries.remove(i);
+                let Some(target) = self.binding().filter(|_| !self.stopped) else {
+                    return Ok(());
+                };
+                let elements = match tree {
+                    Ok(tree) => privacy::element_table(&tree, target, frame).0,
+                    Err(e) => {
+                        // No elements, as for a target with none: the brain
+                        // carries on from the pixels.
+                        self.log.push(format!("ax query failed: {e}"));
+                        Vec::new()
+                    }
+                };
+                self.send_ax_result(query_id, elements, Some(frame))?;
+            }
+            Done::Act { id, at, result } => {
+                if a.element != Some(id) {
+                    return Ok(()); // answered already: stopped, or the task ended
+                }
+                a.element = None;
+                let Some(c) = self.queue.pop_front() else { return Ok(()) };
+                if result.is_ok() && !self.cfg.mode.posts_nothing() {
+                    self.posted = true;
+                }
+                self.finished.push(command_result(&c.cmd_id, at, result));
+                self.run_queue()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Typed requests whose frame came back, or that waited long enough.
+    fn release_texts(&mut self) -> Result<(), String> {
+        loop {
+            let Sight::Away(a) = &mut self.sight else { return Ok(()) };
+            let ready = a
+                .texts
+                .front()
+                .is_some_and(|h| h.after <= a.frames_back || Instant::now() >= h.until);
+            if !ready {
+                return Ok(());
+            }
+            let held = a.texts.pop_front().expect("checked above");
+            self.send_text(&held.text)?;
+        }
+    }
+
+    fn send_ax_result(
+        &mut self,
+        query_id: String,
+        elements: Vec<AxElement>,
+        frame: Option<[u32; 2]>,
+    ) -> Result<(), String> {
+        let app = match &self.cfg.scope {
+            CaptureScope::Private { name, .. } => Some(name.clone()),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        self.send(
+            ev::AX_RESULT,
+            &AxResult {
+                query_id,
+                app,
+                elements,
+                frame,
+            },
+        )
+    }
+
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
@@ -325,7 +812,17 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                // The agent's voice, kept for the speaker of a client that
+                // asked for it; other media from the brain is ignored.
+                if self.cfg.live
+                    && let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&b)
+                    && !self.stopped
+                {
+                    self.voice.push_back(pcm.to_vec());
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
@@ -341,8 +838,7 @@ impl<T: Transport> Client<T> {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
-                    self.queue.clear();
-                    self.wake = None;
+                    self.clear_queue();
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -352,6 +848,10 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                self.log.push(format!("confirm asked: {}", r.summary));
+                self.confirms.push(r.clone());
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -366,28 +866,36 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m), &mut self.sight) {
+                    (Some(target), Some(m), Sight::Here(_, ax)) => {
+                        let tree = ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                    }
+                    (Some(target), Some(m), Sight::Away(a)) => {
+                        // Answered when the eyes thread has read the tree.
+                        a.ids += 1;
+                        a.queries.push((a.ids, q.query_id.clone(), m.frame));
+                        a.eyes.send(Job::Tree {
+                            id: a.ids,
+                            target,
+                            map: m,
+                        });
+                        return Ok(());
                     }
                     _ => (Vec::new(), None),
                 };
-                let app = match &self.cfg.scope {
-                    CaptureScope::Private { name, .. } => Some(name.clone()),
-                    CaptureScope::FullScreen { .. } => None,
-                };
-                self.send(
-                    ev::AX_RESULT,
-                    &AxResult {
-                        query_id: q.query_id.clone(),
-                        app,
-                        elements,
-                        frame,
-                    },
-                )?;
+                self.send_ax_result(q.query_id.clone(), elements, frame)?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            // The gate is done with this command: a confirmation asked for it
+            // is settled (by the user here, by voice, or by the countdown).
+            BrainEvent::SafetyFinished(e) => self.confirms.retain(|r| r.cmd_id.as_deref() != Some(e.cmd_id.as_str())),
+            BrainEvent::LiveState(l) if !l.on => self.voice.clear(),
+            BrainEvent::LiveActivity(a) if a.interrupted => self.voice.clear(),
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveState(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -401,6 +909,11 @@ impl<T: Transport> Client<T> {
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
+            // An element command running on the eyes thread stays at the
+            // front, as a `wait` does, until its result comes back.
+            if matches!(&self.sight, Sight::Away(a) if a.element.is_some()) {
+                break;
+            }
             if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
                 && !self.stopped
             {
@@ -410,57 +923,62 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
-            let result = self.execute(&c);
+            let Some(result) = self.execute(&c) else { break };
             self.finished.push(result);
             self.queue.pop_front();
         }
         self.send_results()
     }
 
+    /// Drop every queued command without running or answering it (the task
+    /// ended); an element command in flight is forgotten too.
+    fn clear_queue(&mut self) {
+        self.queue.clear();
+        self.wake = None;
+        if let Sight::Away(a) = &mut self.sight {
+            a.element = None;
+            a.eyes.halt();
+        }
+    }
+
     fn send_results(&mut self) -> Result<(), String> {
         if self.finished.is_empty() {
             return Ok(());
+        }
+        if std::mem::take(&mut self.posted) {
+            // The next frame shows what this batch did (contract 7).
+            self.settle = Some(self.now() + SETTLE.as_secs_f64());
         }
         let results = std::mem::take(&mut self.finished);
         self.results.extend(results.iter().cloned());
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
     }
 
-    fn execute(&mut self, c: &WireCommand) -> CommandResult {
-        let outcome = self.run(c);
-        let at = self.now();
-        match outcome {
-            Ok(observed) => CommandResult {
-                cmd_id: c.cmd_id.clone(),
-                ok: true,
-                at,
-                error: None,
-                observed: Some(observed),
-            },
-            Err(error) => CommandResult {
-                cmd_id: c.cmd_id.clone(),
-                ok: false,
-                at,
-                error: Some(error),
-                observed: None,
-            },
-        }
+    /// Run one command. None: it runs on the eyes thread and is answered
+    /// when it comes back.
+    fn execute(&mut self, c: &WireCommand) -> Option<CommandResult> {
+        let outcome = self.run(c).transpose()?;
+        Some(command_result(&c.cmd_id, self.now(), outcome))
     }
 
-    fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
+    fn run(&mut self, c: &WireCommand) -> Result<Option<Value>, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
-            return Ok(json!({ "via": "noop" }));
+            return Ok(Some(json!({ "via": "noop" })));
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
             return self.run_element(c, &line);
         }
-        if matches!(&line, Line::Release { key } if key == "all") {
+        self.run_input(c, &line, target).map(Some)
+    }
+
+    fn run_input(&mut self, c: &WireCommand, line: &Line, target: Option<TargetBinding>) -> Result<Value, String> {
+        if matches!(line, Line::Release { key } if key == "all") {
             if self.cfg.mode == Mode::DryRun {
                 return Ok(json!({ "via": "dry-run", "planned": ["release all"] }));
             }
@@ -468,7 +986,7 @@ impl<T: Transport> Client<T> {
             let released = self.release(false);
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
-        if let Line::Open { target } = &line {
+        if let Line::Open { target } = line {
             return self.open(target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
@@ -478,13 +996,16 @@ impl<T: Transport> Client<T> {
             .find(|(s, _)| *s == seq)
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        let events = plan::plan(line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+        match self.input.post(&events, self.cfg.mode, target) {
+            Ok(via) => {
+                self.posted = true;
+                Ok(json!({ "via": via }))
+            }
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -519,9 +1040,9 @@ impl<T: Transport> Client<T> {
             return Vec::new();
         }
         let res = if back {
-            self.b.input.let_go()
+            self.input.let_go()
         } else {
-            self.b.input.release_all()
+            self.input.release_all()
         };
         match res {
             Ok(names) => names,
@@ -572,7 +1093,7 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
-    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+    fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Option<Value>, String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
@@ -583,64 +1104,40 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: element id differs from the table reference".into());
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
-            e.role == el.role
-                && (
-                    e.title.as_ref(),
-                    e.label.as_ref(),
-                    e.placeholder.as_ref(),
-                    e.id.as_ref(),
-                ) == (
-                    el.title.as_ref(),
-                    el.label.as_ref(),
-                    el.placeholder.as_ref(),
-                    el.id.as_ref(),
-                )
-                && (e.x - el.x).abs() <= 1
-                && (e.y - el.y).abs() <= 1
-                && (e.w - el.w).abs() <= 1
-                && (e.h - el.h).abs() <= 1
-        };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let listed = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let map = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             _ => unreachable!(),
         };
-        if current.enabled == Some(false) && action != AxAction::Focus {
-            return Err("element_disabled".into());
+        let act = Act {
+            target,
+            map,
+            listed,
+            n,
+            action,
+            mode: self.cfg.mode,
+        };
+        match &mut self.sight {
+            Sight::Here(_, ax) => {
+                let observed = eyes::act(ax.as_mut(), &act, &|| true)?;
+                self.posted |= !self.cfg.mode.posts_nothing();
+                Ok(Some(observed))
+            }
+            Sight::Away(a) => {
+                a.ids += 1;
+                a.element = Some(a.ids);
+                a.eyes.send(Job::Act {
+                    id: a.ids,
+                    clock: self.started,
+                    halts: a.eyes.halts(),
+                    act: Box::new(act),
+                });
+                Ok(None)
+            }
         }
-        // Background mode must not steal foreground focus (#747): a Focus
-        // action (or Press on a text field, which focuses) is refused
-        // recoverably so the planner can use coordinates or ask for Drive.
-        // Dry-run above already planned it without posting anything.
-        if self.cfg.mode == Mode::Background
-            && (matches!(action, AxAction::Focus)
-                || (matches!(action, AxAction::Press)
-                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
-        {
-            return Err(
-                "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
-                    .into(),
-            );
-        }
-        let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
-        if self.cfg.mode == Mode::DryRun {
-            let verb = match action {
-                AxAction::Press => "press",
-                AxAction::Focus => "focus",
-                AxAction::Insert(_) => "insert",
-            };
-            return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
-        }
-        let via = self.b.ax.act(target, &current, &action)?;
-        Ok(json!({ "via": via, "element": read_back }))
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the
@@ -652,7 +1149,7 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let busy = interrupts && (!self.queue.is_empty() || !self.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -662,15 +1159,41 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.halt(scope)?;
+        Ok(d)
+    }
+
+    /// Drop what is queued, let go of held input and tell the brain why.
+    fn halt(&mut self, scope: NackScope) -> Result<(), String> {
+        if scope == NackScope::Escape {
+            self.voice.clear();
+            // A held confirmation is denied: nothing approved runs after a stop.
+            for r in std::mem::take(&mut self.confirms) {
+                self.send(
+                    ev::CONFIRM_REPLY,
+                    &ConfirmReply {
+                        confirm_id: r.confirm_id,
+                        approved: false,
+                    },
+                )?;
+            }
+        }
         let released = self.release_input();
         self.wake = None;
+        // An element command still running on the eyes thread is answered
+        // here with the rest and does not act if it has not yet; what it
+        // returns later is thrown away.
+        if let Sight::Away(a) = &mut self.sight {
+            a.element = None;
+            a.eyes.halt();
+        }
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
             cmd_id: id.clone(),
             ok: false,
             at,
-            error: Some("bad_command: interrupted by the user".into()),
+            error: Some(eyes::INTERRUPTED.into()),
             observed: None,
         }));
         let nack = InputNack {
@@ -679,8 +1202,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
@@ -700,9 +1222,28 @@ impl<T: Transport> Client<T> {
         self.send(ev::CLIENT_STATE, &state)
     }
 
+    /// Keys and buttons the agent holds down now (for `client.state`).
+    pub fn held(&self) -> Vec<String> {
+        self.input.held()
+    }
+
     /// The CLI prints these once at exit, after releasing input.
     pub fn refusal_hints(&self) -> impl Iterator<Item = String> + '_ {
         self.refusals.iter().map(|r| format!("{}: {}", r.cmd_id, r.hint))
+    }
+}
+
+fn command_result(cmd_id: &str, at: f64, outcome: Result<Value, String>) -> CommandResult {
+    let (ok, error, observed) = match outcome {
+        Ok(observed) => (true, None, Some(observed)),
+        Err(error) => (false, Some(error), None),
+    };
+    CommandResult {
+        cmd_id: cmd_id.to_string(),
+        ok,
+        at,
+        error,
+        observed,
     }
 }
 
