@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import Foundation
 import FreefallCore
 
@@ -17,7 +18,7 @@ import FreefallCore
 ///   Accessibility is off, the frame is held: not sent at all.
 /// - **Other password fields are best effort.** A scan of the front app's
 ///   (or the shared app's) windows, bounded by node count, a per-element
-///   messaging timeout and a deadline, refreshes in the background at most
+///   messaging timeout and a deadline, refreshes asynchronously at most
 ///   every `ttl` seconds; frames use the last scan of the same app.
 ///
 /// Limits: apps that do not report their fields to Accessibility, custom
@@ -47,6 +48,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         case noAccess = "frame held: Accessibility is off, so password fields cannot be hidden"
         case webFieldUnknown = "frame held: the focused field in a web page could not be checked"
         case webPageTooLarge = "frame held: the web page is too large to check for password fields"
+        case webPageHidden = "frame held: the web page shows no content to Accessibility"
 
         /// What the overlay says: "a password field" only when one is focused.
         public var overlayText: String {
@@ -56,6 +58,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             case .focusedUnknown: return "Freefall can't check the focused field for a password. Click into the app to continue."
             case .webFieldUnknown: return "Freefall can't check this page for password fields. Click into the page to continue."
             case .webPageTooLarge: return "This page is too large to check for password fields. Click into a field to continue."
+            case .webPageHidden: return "Freefall can't see this page's content, so it can't check it for password fields."
             }
         }
     }
@@ -102,6 +105,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         case .secure(let f): out = [f]
         case .noBounds: return .hold(.noBounds)
         case .unknown: return .hold(.focusedUnknown)
+        case .hiddenPage: return .hold(.webPageHidden)
         case .noAccess: return .hold(.noAccess)
         }
         let pid: pid_t?
@@ -119,7 +123,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         if due { scanning = true }
         lock.unlock()
         if due {
-            background { [self] in
+            let refresh: @Sendable () -> Void = { [self] in
                 let found = scan(pid)
                 lock.lock()
                 last = (pid, now(), found.rects)
@@ -130,6 +134,16 @@ public final class SecureFieldMask: @unchecked Sendable {
                     onLog?("password scan of pid \(pid) stopped at its limit (1500 elements or 0.3 s): "
                         + "password fields past it are not hidden")
                 }
+            }
+            // Public #1280: walking our own SwiftUI children from a worker can
+            // wait for main while holding the Accessibility lock the next focus
+            // check needs, so capture stalled on "may be a password field".
+            // Our own windows are scanned on main; other apps stay in the
+            // background. The focus check, the mask and every hold are unchanged.
+            if pid == getpid() {
+                DispatchQueue.main.async(execute: refresh)
+            } else {
+                background(refresh)
             }
         }
         if let pageHold { return .hold(pageHold) }
@@ -184,6 +198,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     public enum FocusedField: Equatable, Sendable {
         case none  // nothing focused, or not a password field
         case webArea(page: Int)  // a web page (its identity) whose focused element could not be found
+        case hiddenPage  // a web page with no children: its content is not shown to Accessibility
         case secure(CGRect)
         case noBounds  // a password field whose bounds are missing, empty or not finite
         case unknown  // an AX error, a timeout or an unreadable role: cannot tell
@@ -247,6 +262,13 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// (and every error) can be stubbed in tests.
     struct AXOps<E> {
         var focusedApp: () -> AXRead<E>  // the system-wide element's focused application
+        /// Whether `front` owns the frontmost on-screen window at any level,
+        /// apart from windows that never take focus (`frontIsOnTop`), for the
+        /// fallback below. False (hold) unless stubbed or live.
+        var frontOnTop: (pid_t) -> Bool = { _ in false }
+        /// Secure Input is on (`IsSecureEventInputEnabled`): some process is
+        /// taking a password or other secret right now.
+        var secureInput: () -> Bool = { false }
         var app: (pid_t) -> E
         var setTimeout: (E) -> Void
         var focused: (E) -> AXRead<E>  // kAXFocusedUIElementAttribute
@@ -269,10 +291,28 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// application, never the system-wide element for the focused element:
     /// the application element gets the messaging timeout first, so a hung
     /// app answers within it (the system-wide element keeps the default).
+    ///
+    /// Fallback (public #1217): on some Macs the system-wide focused-application
+    /// read fails with kAXErrorCannotComplete every time while each app answers
+    /// for itself. Then the frontmost app is asked instead, but only when no
+    /// other process has a window above that app's top window, at any level
+    /// (`frontIsOnTop`): a password manager's quick panel, a launcher or an
+    /// authentication dialog can take focus without its app becoming
+    /// frontmost, and keeps the frame held. In the fallback the frame is also
+    /// held when the frontmost app names no focused element (the focus may be
+    /// in another process) and, unless a password field was found, while
+    /// Secure Input is on (some process is taking a secret; this also holds
+    /// under Terminal's Secure Keyboard Entry). Every other failure still holds.
     static func focusedField<E>(_ scope: Scope, _ ax: AXOps<E>) -> FocusedField {
-        let app: AXRead<E>
+        var app: AXRead<E>
+        var fallback = false
         switch scope {
-        case .screen: app = ax.focusedApp()
+        case .screen(let front):
+            app = ax.focusedApp()
+            if case .failed(.cannotComplete) = app, let front, ax.frontOnTop(front) {
+                app = .value(ax.app(front))
+                fallback = true
+            }
         case .app(let pid): app = .value(ax.app(pid))
         }
         let focus: AXRead<E>
@@ -283,19 +323,30 @@ public final class SecureFieldMask: @unchecked Sendable {
         case .absent: focus = .absent
         case .failed(let e): focus = .failed(e)
         }
+        if fallback, case .absent = focus { return .unknown }
         if case .value(let e) = focus { ax.setTimeout(e) }
+        let field: FocusedField
         switch webFocus(focus, ax) {
-        case .element(let resolved): return classify(focus: resolved, role: ax.role, subrole: ax.subrole, frame: ax.frame)
+        case .element(let resolved): field = classify(focus: resolved, role: ax.role, subrole: ax.subrole, frame: ax.frame)
         case .page(let page):
             ax.onPage(page)
-            return .webArea(page: ax.identity(page))
+            field = .webArea(page: ax.identity(page))
         case .emptyPage:
             // Its web content is not exposed: ask that app for its tree,
             // whatever it is (a browser this app does not list).
             if case .value(let a) = app { ax.emptyPage(a) }
-            return .unknown
-        case .failed(let e): return e == .apiDisabled ? .noAccess : .unknown
+            field = .hiddenPage
+        case .failed(let e): field = e == .apiDisabled ? .noAccess : .unknown
         }
+        // Fallback under Secure Input: a secret is being typed somewhere, and
+        // the frontmost app found no password field, so it may be elsewhere.
+        if fallback, ax.secureInput() {
+            switch field {
+            case .none, .webArea: return .unknown
+            default: break
+            }
+        }
+        return field
     }
 
     /// What the web path found: an element to classify, a page that would
@@ -365,8 +416,134 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
     }
 
+    /// System processes whose windows never take keyboard focus: the Dock,
+    /// the menu bar and its system items. Any other process's window above
+    /// the frontmost app's keeps the fallback off.
+    /// Each name with the exact executables it may run from: the sealed
+    /// system volume, never /System/Volumes/ (the writable data volume).
+    static let nonFocusOwners: [String: Set<String>] = {
+        let windowServer: Set<String> = [
+            "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
+            "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+        ]
+        return [
+            "Dock": ["/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"],
+            "SystemUIServer": ["/System/Library/CoreServices/SystemUIServer.app/Contents/MacOS/SystemUIServer"],
+            "Control Center": ["/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"],
+            "Window Server": windowServer,
+            "WindowServer": windowServer,
+        ]
+    }()
+
+    /// The executable of a process (proc_pidpath); nil when it cannot be read.
+    static func processPath(_ pid: pid_t) -> String? {
+        var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
+        return String(cString: buf)
+    }
+
+    /// One of `nonFocusOwners`, checked by its executable too: any app can
+    /// give itself one of those names, so only that name's exact system
+    /// binary counts. A path that cannot be read, any other path, and anything
+    /// under /System/Volumes/ do not count (the window then holds).
+    static func isSystemNonFocusOwner(name: String?, pid: pid_t, path: (pid_t) -> String?) -> Bool {
+        guard let name, let allowed = nonFocusOwners[name], let p = path(pid) else { return false }
+        return !p.hasPrefix("/System/Volumes/") && allowed.contains(p)
+    }
+
+    /// True when `front` owns the frontmost on-screen window, at any level
+    /// (CGWindowList order, front to back): no window of another process sits
+    /// above that app's top window. Skipped: our own windows (the overlay),
+    /// invisible or empty windows, `nonFocusOwners` running from their exact
+    /// system binary, and any app's menu bar item (`isStatusItem`). False when
+    /// `front` has no window on screen. `menuBars`: each screen's menu bar
+    /// strip, Quartz global points. `path`: a process's executable.
+    static func frontIsOnTop(_ windows: [[String: Any]], front: pid_t, excluding own: pid_t,
+                             menuBars: [CGRect] = [], path: (pid_t) -> String? = processPath) -> Bool {
+        for w in windows {
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != own else { continue }
+            if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0 { continue }
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  (b["Width"] ?? 0) > 1, (b["Height"] ?? 0) > 1 else { continue }
+            if pid == front { return true }
+            if isSystemNonFocusOwner(name: w[kCGWindowOwnerName as String] as? String, pid: pid, path: path) { continue }
+            let rect = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            if isStatusItem(layer: w[kCGWindowLayer as String] as? Int, rect: rect, menuBars: menuBars) { continue }
+            return false
+        }
+        return false
+    }
+
+    /// A menu bar item of any app: a window at exactly the status-item level,
+    /// at the top of a screen and no taller than that screen's menu bar. It
+    /// does not take keyboard focus. Its dropdown or popover, and any taller
+    /// or lower window at that level, is not one.
+    static func isStatusItem(layer: Int?, rect: CGRect, menuBars: [CGRect]) -> Bool {
+        guard layer == Int(CGWindowLevelForKey(.statusWindow)) else { return false }
+        let slack: CGFloat = 0.5
+        return menuBars.contains { bar in
+            bar.height > 0 && rect.height <= bar.height + slack && abs(rect.minY - bar.minY) <= slack
+                && rect.minX >= bar.minX - slack && rect.maxX <= bar.maxX + slack
+        }
+    }
+
+    /// Each screen's menu bar strip in Quartz global points (origin at the
+    /// top left of the main screen): the band between the screen's top and
+    /// its visible frame. A hidden menu bar has none.
+    @MainActor static func menuBarStrips() -> [CGRect] {
+        guard let main = NSScreen.screens.first else { return [] }
+        let top = main.frame.maxY
+        return NSScreen.screens.compactMap { s in
+            let height = s.frame.maxY - s.visibleFrame.maxY
+            guard height > 0 else { return nil }
+            return CGRect(x: s.frame.minX, y: top - s.frame.maxY, width: s.frame.width, height: height)
+        }
+    }
+
+    /// `menuBarStrips()` read on the main thread and kept, so the capture
+    /// thread never touches NSScreen. Refreshed when the screens change.
+    /// Before the first read it is empty, so no menu bar item is skipped yet
+    /// (the frame holds).
+    final class MenuBars: @unchecked Sendable {
+        static let shared = MenuBars()
+        private let lock = NSLock()
+        private var strips: [CGRect] = []
+        private var watching = false
+
+        var current: [CGRect] {
+            lock.lock()
+            defer { lock.unlock() }
+            if !watching {
+                watching = true
+                Task { @MainActor in self.watch() }
+            }
+            return strips
+        }
+
+        @MainActor private func watch() {
+            refresh()
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                   object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { self.refresh() }
+            }
+        }
+
+        @MainActor private func refresh() {
+            let read = SecureFieldMask.menuBarStrips()
+            lock.lock()
+            strips = read
+            lock.unlock()
+        }
+    }
+
     static let liveAX = AXOps<AXUIElement>(
         focusedApp: { element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute) },
+        frontOnTop: { front in
+            let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            return frontIsOnTop(info as? [[String: Any]] ?? [], front: front,
+                                excluding: ProcessInfo.processInfo.processIdentifier, menuBars: MenuBars.shared.current)
+        },
+        secureInput: { IsSecureEventInputEnabled() },
         app: { AXUIElementCreateApplication($0) },
         setTimeout: { AXUIElementSetMessagingTimeout($0, messagingTimeout) },
         focused: { element($0, kAXFocusedUIElementAttribute) },
@@ -575,7 +752,9 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
-        enableManualAccessibility(pid: pid)
+        // Our native windows need no Chromium flag, and main (where our own
+        // scan runs, #1280) stays off the lock held while setting it.
+        if pid != getpid() { enableManualAccessibility(pid: pid) }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
         let end = ProcessInfo.processInfo.systemUptime + deadline
@@ -617,17 +796,54 @@ public final class SecureFieldMask: @unchecked Sendable {
     // MARK: - Electron apps and Chromium browsers
 
     private static let manualLock = NSLock()
-    /// By process instance, not pid: a process that reuses a pid is asked again.
-    nonisolated(unsafe) private static var manualAsked = Set<ProcessIdentity>()
-    /// Checked and not listed (not Electron, not a known Chromium browser).
-    nonisolated(unsafe) private static var manualSkipped = Set<ProcessIdentity>()
+    nonisolated(unsafe) private static var manual = ManualLedger()
+    /// Writes the flipped list in order, off the probe's lock.
+    private static let saveQueue = DispatchQueue(label: "freefall.manual-accessibility-save")
     /// Where the flipped list is kept, so a crash or a forced quit cannot
     /// leave apps changed: set back at the next launch. Set by the app; nil
     /// (tests, tools) keeps the list in memory only.
     nonisolated(unsafe) public static var manualStateFile: URL?
-    /// The processes this app turned AXManualAccessibility on for (it was
-    /// off): set back to off when capture stops and when the app quits.
-    nonisolated(unsafe) private(set) static var manualFlipped: [ProcessIdentity] = []
+
+    /// What became of asking one process for the flag.
+    enum FlagOutcome: Equatable {
+        case flipped  // it was off and this app turned it on: ours to set back
+        case alreadyOn  // another assistive app, or the user: not ours to turn off
+        case failed  // the set failed: asked again later
+    }
+
+    /// Which processes (by process instance, not pid: a process that reuses a
+    /// pid is asked again) were asked, skipped, refused the flag, or had it
+    /// turned on by this app. Kept apart from AX so its rules are tested.
+    struct ManualLedger {
+        var asked = Set<ProcessIdentity>()
+        /// Checked and not listed (not Electron, not a known Chromium browser).
+        var skipped = Set<ProcessIdentity>()
+        var failedAt: [ProcessIdentity: Double] = [:]
+        /// Turned on by this app: set back when capture stops and when the app quits.
+        var flipped: [ProcessIdentity] = []
+        /// A process whose set failed is asked again after this many seconds.
+        static let retryAfter = 2.0
+
+        func due(_ id: ProcessIdentity, now: Double) -> Bool {
+            guard !asked.contains(id) else { return false }
+            return failedAt[id].map { now - $0 >= Self.retryAfter } ?? true
+        }
+
+        /// Record an answer. True when the flipped list changed.
+        mutating func record(_ id: ProcessIdentity, _ outcome: FlagOutcome, now: Double) -> Bool {
+            switch outcome {
+            case .flipped, .alreadyOn:
+                asked.insert(id)
+                failedAt[id] = nil
+                guard outcome == .flipped else { return false }
+                flipped.append(id)
+                return true
+            case .failed:
+                failedAt[id] = now
+                return false
+            }
+        }
+    }
 
     /// Chromium browsers by bundle id: like Electron apps, they build the
     /// accessibility tree of their web content only when asked.
@@ -647,47 +863,45 @@ public final class SecureFieldMask: @unchecked Sendable {
         electron || bundleID.map(chromiumBrowsers.contains) ?? false
     }
 
-    /// Turn the flag on unless it already is. True when this call turned it
-    /// on, so it is ours to set back; already on (another assistive app, or
-    /// the user) is not ours to turn off.
-    static func turnOn<E>(_ app: E, read: (E) -> AXRead<Bool>, set: (E) -> Bool) -> Bool {
-        if case .value(true) = read(app) { return false }
-        return set(app)
+    /// Turn the flag on unless it already is.
+    static func turnOn<E>(_ app: E, read: (E) -> AXRead<Bool>, set: (E) -> Bool) -> FlagOutcome {
+        if case .value(true) = read(app) { return .alreadyOn }
+        return set(app) ? .flipped : .failed
     }
 
     /// Electron apps and Chromium browsers build their accessibility tree only
     /// when asked, through AXManualAccessibility. That costs the app some
     /// memory and CPU while on, so the value is read first, set only when off,
     /// and set back afterwards (`restoreManualAccessibility`). Once per
-    /// process. (AXEnhancedUserInterface is never set: it changes window
-    /// behaviour.)
+    /// process, or again after `ManualLedger.retryAfter` when the set failed.
+    /// (AXEnhancedUserInterface is never set: it changes window behaviour.)
     /// `force`: whatever the app (its focused page showed no content).
     static func enableManualAccessibility(pid: pid_t, force: Bool = false) {
         manualLock.lock()
         defer { manualLock.unlock() }
-        guard let id = ProcessIdentity.of(pid), !manualAsked.contains(id) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let id = ProcessIdentity.of(pid), manual.due(id, now: now) else { return }
         if !force {
-            guard !manualSkipped.contains(id) else { return }
+            guard !manual.skipped.contains(id) else { return }
             let running = NSRunningApplication(processIdentifier: pid)
             let framework = running?.bundleURL?.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
             guard wantsManualAccessibility(bundleID: running?.bundleIdentifier,
                                            electron: framework.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
             else {
-                manualSkipped.insert(id)
+                manual.skipped.insert(id)
                 return
             }
         }
-        manualAsked.insert(id)
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
-        let flipped = turnOn(app, read: { el in
+        let outcome = turnOn(app, read: { el in
             var current: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(el, manualAccessibility, &current)
             return AXRead(err, current as? Bool)
         }, set: { AXUIElementSetAttributeValue($0, manualAccessibility, kCFBooleanTrue) == .success })
-        if flipped {
-            manualFlipped.append(id)
-            if let file = manualStateFile { saveFlipped(manualFlipped, to: file) }
+        if manual.record(id, outcome, now: now), let file = manualStateFile {
+            let list = manual.flipped
+            saveQueue.async { saveFlipped(list, to: file) }  // enqueued in order; written off the lock
         }
     }
 
@@ -700,26 +914,29 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// set back at the next launch (`restoreAfterCrash`).
     public static func restoreManualAccessibility() {
         manualLock.lock()
-        defer { manualLock.unlock() }
-        for id in manualFlipped where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
+        for id in manual.flipped where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
             let app = AXUIElementCreateApplication(id.pid)
             AXUIElementSetMessagingTimeout(app, messagingTimeout)
             AXUIElementSetAttributeValue(app, manualAccessibility, kCFBooleanFalse)
         }
-        manualFlipped.removeAll()
-        manualAsked.removeAll()
-        manualSkipped.removeAll()
-        if let file = manualStateFile { saveFlipped([], to: file) }
+        manual = ManualLedger()
+        manualLock.unlock()
+        // After any write still queued, and before returning: the app may be quitting.
+        if let file = manualStateFile { saveQueue.sync { saveFlipped([], to: file) } }
     }
 
+    /// The most rows the file keeps (the newest): enough for every app a
+    /// session touches, small enough to read at launch.
+    static let maxSavedRows = 64
+
     /// The flipped list on disk: [pid, start seconds, start microseconds]
-    /// rows; no file when empty.
+    /// rows, the newest `maxSavedRows`; no file when empty.
     static func saveFlipped(_ ids: [ProcessIdentity], to file: URL) {
         guard !ids.isEmpty else {
             try? FileManager.default.removeItem(at: file)
             return
         }
-        let rows = ids.map { [Int($0.pid), $0.startSec, $0.startUsec] }
+        let rows = ids.suffix(maxSavedRows).map { [Int($0.pid), $0.startSec, $0.startUsec] }
         if let data = try? JSONEncoder().encode(rows) { try? data.write(to: file, options: .atomic) }
     }
 

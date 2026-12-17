@@ -817,6 +817,23 @@ import Testing
         #expect(!mic.running)
     }
 
+    @Test func micStreamerEmitsSilentBuffersAsAudio() {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let n = AVAudioFrameCount(48_000 * 0.2)
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n)!
+        buf.frameLength = n
+        for ch in 0..<2 { for i in 0..<Int(n) { buf.floatChannelData![ch][i] = 0 } }
+        let mic = MicStreamer()
+        var chunks = 0
+        var level = -1.0
+        mic.onChunk = { _ in chunks += 1 }
+        mic.onLevel = { level = $0 }
+        mic.handle(buf)
+        // Silence still arrives as PCM: only missing callbacks mean a dead mic.
+        #expect(chunks == 4 || chunks == 5)
+        #expect(level == 0)
+    }
+
     // MARK: Frame gate
 
     @Test func frameGateFindsChangedRegion() {
@@ -916,6 +933,9 @@ import Testing
 
     @Test func leavingTheWaitingStateAnswersNoOnce() {
         let m = BuddyModel()
+        var t = 100.0
+        m.clock = { t }
+        m.injectedReason = { nil }  // no input from Freefall in this test
         var answers: [(String, Bool)] = []
         m.onConfirm = { id, ok in answers.append((id, ok)) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
@@ -924,7 +944,8 @@ import Testing
         #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
         // A user answer is sent once, not followed by a second "no".
         m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
-        m.answerConfirm(true)
+        t += 1  // past the first half second
+        m.answerConfirm(true, source: .click)
         #expect(answers.count == 2 && answers[1].0 == "c2" && answers[1].1 == true)
     }
 
