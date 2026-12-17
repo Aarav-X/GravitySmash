@@ -33,7 +33,7 @@ struct OnboardingView: View {
     @Environment(\.onboardingStatic) var isStatic
     @ScaledMetric(relativeTo: .largeTitle) var titleSize: CGFloat = 28
     @ScaledMetric(relativeTo: .title3) var subtitleSize: CGFloat = 15
-    /// Screenshots only: Accessibility, Screen Recording, Microphone as shown.
+    /// Screenshots only: Accessibility, Screen Recording, Microphone, Input Monitoring as shown.
     var previewGrants: [Bool]?
     var finish: () -> Void
 
@@ -55,7 +55,7 @@ struct OnboardingView: View {
     }
 
     var facts: OnboardingFlow.Facts {
-        OnboardingFlow.Facts(consentCovered: state.disclosureAccepted, permissionsGranted: grantedCount == 3)
+        OnboardingFlow.Facts(consentCovered: state.disclosureAccepted, permissionsGranted: allAllowed)
     }
 
     var body: some View {
@@ -284,7 +284,7 @@ struct OnboardingView: View {
 
     var footerNote: String? {
         switch flow.step {
-        case .permissions: return "\(grantedCount) of 3 allowed"
+        case .permissions: return "\(grantedCount) of \(grants.count) allowed"
         case .practice where !flow.canFinish(facts): return "Agree to what is sent first"
         default: return nil
         }
@@ -299,7 +299,7 @@ struct OnboardingView: View {
         case .agent: return Copy(title: "Pick your agent", subtitle: "It plans every step. Use an account already on this Mac, or set one up.")
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
-            return grantedCount == 3
+            return allAllowed
                 ? Copy(title: "All allowed", subtitle: "Freefall can see, hear and act. Nothing more to do here.")
                 : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
@@ -374,11 +374,16 @@ struct OnboardingView: View {
 
     // MARK: - 2. Permissions
 
-    var axGranted: Bool { previewGrants?[0] ?? perms.accessibility }
-    var screenGranted: Bool { previewGrants?[1] ?? perms.screen }
-    var micGranted: Bool { previewGrants?[2] ?? (mic.status == .authorized) }
-    var grants: [Bool] { [axGranted, screenGranted, micGranted] }
+    /// A screenshot's grant for row `i`, or nil for this Mac's real state.
+    func preview(_ i: Int) -> Bool? { previewGrants.flatMap { $0.indices.contains(i) ? $0[i] : nil } }
+    var axGranted: Bool { preview(0) ?? perms.accessibility }
+    var screenGranted: Bool { preview(1) ?? perms.screen }
+    var micGranted: Bool { preview(2) ?? (mic.status == .authorized) }
+    var inputGranted: Bool { preview(3) ?? perms.inputMonitoring }
+    /// In page order, as `permissionInfo`.
+    var grants: [Bool] { [axGranted, screenGranted, micGranted, inputGranted] }
     var grantedCount: Int { grants.filter { $0 }.count }
+    var allAllowed: Bool { !grants.contains(false) }
 
     struct PermissionInfo {
         let icon, name, why, pane: String
@@ -391,12 +396,14 @@ struct OnboardingView: View {
                        why: "See your screen, so it knows where to click.", pane: "Privacy_ScreenCapture"),
         PermissionInfo(icon: "mic.fill", name: "Microphone",
                        why: "Hear you while you hold the talk keys.", pane: "Privacy_Microphone"),
+        PermissionInfo(icon: "keyboard", name: "Input Monitoring",
+                       why: "Catch the talk keys in any app. Freefall reopens once it is on.", pane: "Privacy_ListenEvent"),
     ]
 
     @ViewBuilder var permissionsStep: some View {
         let focus = PermissionFocus.rows(grants)
         VStack(spacing: 10) {
-            ForEach(0..<3, id: \.self) { i in
+            ForEach(Self.permissionInfo.indices, id: \.self) { i in
                 if focus[i] == .done {
                     permissionDone(Self.permissionInfo[i])
                 } else {
@@ -404,7 +411,7 @@ struct OnboardingView: View {
                 }
             }
         }
-        if grantedCount < 3 {
+        if !allAllowed {
             Text("Not now? Continue, and turn them on later in Settings > Privacy. If macOS asks to quit and reopen, setup comes back here.")
                 .font(.callout).foregroundStyle(OB.ink2).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
         }

@@ -175,9 +175,12 @@ private func apply(_ f: inout OnboardingFlow, _ m: Move, _ facts: OnboardingFlow
     #expect(PermissionFocus.rows([false, true, false]) == [.current, .done, .waiting])
     #expect(PermissionFocus.rows([true, true, false]) == [.done, .done, .current])  // e.g. microphone denied
     #expect(PermissionFocus.rows([true, true, true]) == [.done, .done, .done])
+    // Four, with Input Monitoring last.
+    #expect(PermissionFocus.rows([true, true, true, false]) == [.done, .done, .done, .current])
+    #expect(PermissionFocus.rows([false, true, true, false]) == [.current, .done, .done, .waiting])
     // Every combination: at most one current, and it is the first missing one.
-    for n in 0..<8 {
-        let g = [n & 1 != 0, n & 2 != 0, n & 4 != 0]
+    for n in 0..<16 {
+        let g = [n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0]
         let rows = PermissionFocus.rows(g)
         #expect(rows.filter { $0 == .current }.count == (g.contains(false) ? 1 : 0))
         #expect(rows.firstIndex(of: .current) == g.firstIndex(of: false))

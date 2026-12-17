@@ -1299,6 +1299,8 @@ enum HistoryStore {
 final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
+    /// Input Monitoring: the keystroke tap that hears the talk keys in any app.
+    @Published var inputMonitoring = CGPreflightListenEventAccess()
     // Microphone state lives in MicrophonePermission (FreefallClient/Audio.swift).
     private var timer: Timer?
 
@@ -1314,27 +1316,23 @@ final class PermissionsModel: ObservableObject {
     func refresh() {
         screen = CGPreflightScreenCaptureAccess()
         accessibility = AXIsProcessTrusted()
+        inputMonitoring = CGPreflightListenEventAccess()
     }
-    /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
+    /// Accessibility, Screen Recording, Microphone and Input Monitoring are all allowed (no prompt).
     static var allGranted: Bool {
-        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        PermissionKind.allCases.allSatisfy(\.granted)
     }
     static func open(_ pane: String) {
-        // macOS lists an app under a privacy setting only after the app has asked for it.
-        switch pane {
-        case "Privacy_Microphone":
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                AVCaptureDevice.requestAccess(for: .audio) { _ in }
-                return
-            }
-        case "Privacy_ScreenCapture":
-            if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        case "Privacy_Accessibility":
-            if !AXIsProcessTrusted() {
-                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            }
-        default: break
+        // The microphone is asked for once, in macOS's own dialog; its list matters only after a No.
+        if pane == "Privacy_Microphone", AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+            return
+        }
+        // A card over System Settings carries Freefall into the list: dropped there, the app is
+        // added switched on, so the list is never empty and no system alert gets in the way.
+        if let kind = PermissionKind(rawValue: pane) {
+            PermissionGuide.shared.start(kind)
+            return
         }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
     }

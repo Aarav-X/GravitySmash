@@ -287,6 +287,9 @@ struct SettingsView: View {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     mic.refresh()
                 }
+                permissionRow("Input Monitoring", CGPreflightListenEventAccess()) {
+                    PermissionsModel.open(PermissionKind.inputMonitoring.rawValue)
+                }
             }
         }
     }
