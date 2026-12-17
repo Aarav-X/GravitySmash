@@ -172,6 +172,7 @@ fn client_payloads_fit_the_spec() {
         enabled: false,
         owner: Some(me),
         rect: [1, 1, 4, 4],
+        layer: Some("dialog".into()),
         ..Default::default()
     };
     let (els, _) = element_table(&[node], me, [10, 10]);

@@ -165,6 +165,9 @@ impl Capture for RecordingCapture {
     fn windows(&self) -> Vec<WindowInfo> {
         self.inner.windows()
     }
+    fn refresh(&mut self) {
+        self.inner.refresh();
+    }
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.inner.grab(display, plan)?;
         assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8], "a JPEG");
@@ -306,6 +309,334 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+}
+
+/// RAII teardown for Win32 UI threads spawned by same-process layer E2E tests,
+/// so a modal dialog or popup menu from one test never lingers into the next.
+struct UiThreadGuard {
+    hwnd: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dismiss: fn(windows::Win32::Foundation::HWND),
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for UiThreadGuard {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.done.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.thread.as_ref().is_none_or(|t| t.is_finished()) && Instant::now() < deadline {
+            let raw = self.hwnd.load(Ordering::Acquire);
+            if raw != 0 {
+                (self.dismiss)(win::probe::hwnd(raw));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if self.thread.as_ref().is_some_and(|t| t.is_finished())
+            && let Some(t) = self.thread.take()
+        {
+            let _ = t.join();
+        }
+    }
+}
+
+#[test]
+fn an_open_modal_dialog_is_listed_first_and_marked() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetLastActivePopup, IDNO, MB_YESNO, MessageBoxW, PostMessageW, WINDOW_EX_STYLE,
+        WM_COMMAND, WS_BORDER, WS_CHILD, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::w;
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    // A window of this process with a "Yes" button, and a modal message box
+    // it owns over it, whose own button is "Yes" too: on a UI thread of
+    // their own, which MessageBoxW keeps pumping while the box is open.
+    let hwnd = Arc::new(AtomicIsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let hwnd_t = hwnd.clone();
+    let done_t = done.clone();
+    let thread = std::thread::spawn(move || {
+        // SAFETY: plain Win32 windows of this thread; MessageBoxW runs their message loop.
+        unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Freefall modal e2e"),
+                WS_POPUP | WS_BORDER | WS_VISIBLE,
+                140,
+                140,
+                640,
+                420,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("window");
+            hwnd_t.store(window.0 as isize, Ordering::Release);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!("Yes"),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                20,
+                120,
+                32,
+                Some(window),
+                None,
+                None,
+                None,
+            )
+            .expect("button");
+            if !done_t.load(Ordering::Acquire) {
+                MessageBoxW(Some(window), w!("Save changes?"), w!("Freefall modal e2e"), MB_YESNO);
+            }
+            let _ = DestroyWindow(window);
+        }
+    });
+    let _guard = UiThreadGuard {
+        hwnd,
+        done,
+        dismiss: |owner: HWND| {
+            // MB_YESNO has no Cancel button so WM_CLOSE is ignored; send IDNO to the active modal popup.
+            // SAFETY: posting WM_COMMAND(IDNO) to this test's own owned MessageBoxW popup.
+            unsafe {
+                let popup = GetLastActivePopup(owner);
+                if !popup.is_invalid() && popup != owner {
+                    let _ = PostMessageW(Some(popup), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0));
+                }
+            }
+        },
+        thread: Some(thread),
+    };
+    let pid = std::process::id();
+    let target = TargetBinding {
+        pid,
+        start_time: win::probe::start_time(pid).unwrap(),
+    };
+    let mut b = win::backends(Some(target), true).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "e2e_windows".into(),
+    };
+    // Read as the client does each frame, until both the modal box and the
+    // covered parent button are present (locale-agnostic: MessageBoxW localizes
+    // its Yes/No captions on non-English Windows, while its message text and
+    // standard IDYES="6" control id do not change).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (table, roots) = loop {
+        b.capture.refresh();
+        let bounds = b.capture.display_bounds(1).unwrap();
+        if let Ok(plan) = privacy::plan_capture(&scope, bounds, &b.capture.windows()) {
+            let frame = [plan.region[2].round() as u32, plan.region[3].round() as u32];
+            let tree = b.ax.tree(target, plan.region, frame).unwrap();
+            let (table, _) = privacy::element_table(&tree, target, frame);
+            let has_box = table
+                .iter()
+                .any(|e| e.title.as_deref() == Some("Save changes?") && e.layer.as_deref() == Some("dialog"));
+            let has_behind = table
+                .iter()
+                .any(|e| e.role == "button" && e.title.as_deref() == Some("Yes") && e.layer.is_none());
+            if (has_box && has_behind) || Instant::now() > deadline {
+                break (table, tree.len());
+            }
+        }
+        assert!(Instant::now() < deadline, "no window of this process to read");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let rows: Vec<_> = table
+        .iter()
+        .map(|e| {
+            (
+                e.role.as_str(),
+                e.title.as_deref(),
+                e.id.as_deref(),
+                e.enabled,
+                e.layer.as_deref(),
+            )
+        })
+        .collect();
+    // Evidence for the log: how many top-level windows UI Automation gave,
+    // and what each row says (is the covered button reported enabled?).
+    eprintln!("modal e2e: {roots} top-level windows read; table {rows:?}");
+    let first_plain = table.iter().position(|e| e.layer.is_none()).unwrap_or(table.len());
+    assert!(first_plain > 0, "nothing marked as in the open dialog: {rows:?}");
+    assert!(
+        table[..first_plain]
+            .iter()
+            .all(|e| e.layer.as_deref() == Some("dialog")),
+        "{rows:?}"
+    );
+    let dialog_yes =
+        |e: &&AxElement| e.role == "button" && (e.id.as_deref() == Some("6") || e.title.as_deref() == Some("Yes"));
+    assert_eq!(
+        table[..first_plain].iter().filter(dialog_yes).count(),
+        1,
+        "the box's own Yes (IDYES=6) appears once, first: {rows:?}"
+    );
+    assert_eq!(
+        table[..first_plain]
+            .iter()
+            .filter(|e| e.title.as_deref() == Some("Save changes?"))
+            .count(),
+        1,
+        "the dialog controls are not duplicated through the owner window: {rows:?}"
+    );
+    assert!(
+        table[first_plain..]
+            .iter()
+            .any(|e| e.role == "button" && e.title.as_deref() == Some("Yes")),
+        "the covered Yes behind it is still listed, after it: {rows:?}"
+    );
+}
+
+#[test]
+fn an_open_popup_menu_is_listed_first_and_marked() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, MF_POPUP, MF_STRING,
+        PostMessageW, SetForegroundWindow, SetMenu, TPM_RETURNCMD, TrackPopupMenu, WINDOW_EX_STYLE, WM_CANCELMODE,
+        WM_NULL, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows::core::w;
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    // A window of this process with a "Copy" button and a menu bar (its
+    // "Edit" menu closed), and a context menu with "Copy" and "Paste" open
+    // over it: on a UI thread of their own, which TrackPopupMenu keeps
+    // pumping while the menu is open.
+    let hwnd = Arc::new(AtomicIsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let hwnd_t = hwnd.clone();
+    let done_t = done.clone();
+    let thread = std::thread::spawn(move || {
+        // SAFETY: plain Win32 windows and menus of this thread; TrackPopupMenu runs their message loop.
+        unsafe {
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Freefall menu e2e"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                140,
+                140,
+                640,
+                420,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("window");
+            hwnd_t.store(window.0 as isize, Ordering::Release);
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!("Copy"),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                20,
+                120,
+                32,
+                Some(window),
+                None,
+                None,
+                None,
+            )
+            .expect("button");
+            let edit = CreatePopupMenu().expect("edit menu");
+            AppendMenuW(edit, MF_STRING, 1, w!("Copy")).expect("edit item");
+            let bar = CreateMenu().expect("menu bar");
+            AppendMenuW(bar, MF_POPUP, edit.0 as usize, w!("Edit")).expect("bar item");
+            SetMenu(window, Some(bar)).expect("menu bar set");
+            let context = CreatePopupMenu().expect("context menu");
+            AppendMenuW(context, MF_STRING, 2, w!("Copy")).expect("context item");
+            AppendMenuW(context, MF_STRING, 3, w!("Paste")).expect("context item");
+            if !done_t.load(Ordering::Acquire) {
+                let _ = SetForegroundWindow(window);
+                let _ = TrackPopupMenu(context, TPM_RETURNCMD, 400, 300, None, window, None);
+            }
+            let _ = DestroyMenu(context);
+            let _ = DestroyWindow(window);
+        }
+    });
+    let _guard = UiThreadGuard {
+        hwnd,
+        done,
+        dismiss: |owner: HWND| {
+            // SAFETY: posting WM_CANCELMODE + WM_NULL exits TrackPopupMenu cleanly on the UI thread.
+            unsafe {
+                let _ = PostMessageW(Some(owner), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+            }
+        },
+        thread: Some(thread),
+    };
+    let pid = std::process::id();
+    let target = TargetBinding {
+        pid,
+        start_time: win::probe::start_time(pid).unwrap(),
+    };
+    let mut b = win::backends(Some(target), true).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "e2e_windows".into(),
+    };
+    // Read as the client does each frame, until the menu is up.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (table, roots) = loop {
+        b.capture.refresh();
+        let bounds = b.capture.display_bounds(1).unwrap();
+        if let Ok(plan) = privacy::plan_capture(&scope, bounds, &b.capture.windows()) {
+            let frame = [plan.region[2].round() as u32, plan.region[3].round() as u32];
+            let tree = b.ax.tree(target, plan.region, frame).unwrap();
+            let (table, _) = privacy::element_table(&tree, target, frame);
+            let open = table.iter().any(|e| e.title.as_deref() == Some("Paste"));
+            if open || Instant::now() > deadline {
+                break (table, tree.len());
+            }
+        }
+        assert!(Instant::now() < deadline, "no window of this process to read");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let rows: Vec<_> = table
+        .iter()
+        .map(|e| (e.role.as_str(), e.title.as_deref(), e.layer.as_deref()))
+        .collect();
+    eprintln!("menu e2e: {roots} top-level windows read; table {rows:?}");
+    let first_plain = table.iter().position(|e| e.layer.is_none()).unwrap_or(table.len());
+    let open = &rows[..first_plain];
+    assert!(
+        open.iter().all(|(_, _, l)| *l == Some("menu")),
+        "only the open menu is marked: {rows:?}"
+    );
+    for name in ["Copy", "Paste"] {
+        assert!(
+            open.contains(&("menuitem", Some(name), Some("menu"))),
+            "the open menu's {name}, first: {rows:?}"
+        );
+    }
+    let behind = &rows[first_plain..];
+    assert!(
+        behind.contains(&("button", Some("Copy"), None)),
+        "the covered Copy is still listed, after it: {rows:?}"
+    );
+    assert!(
+        behind.contains(&("menuitem", Some("Edit"), None)),
+        "the menu bar is not an open menu: {rows:?}"
+    );
 }
 
 #[test]

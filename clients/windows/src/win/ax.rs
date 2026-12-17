@@ -20,7 +20,7 @@ use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
@@ -29,9 +29,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
     UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetForegroundWindow, GetWindow, GetWindowRect};
 use windows::core::{BSTR, Interface};
 
 use super::probe;
@@ -49,6 +49,7 @@ const _: () = {
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
+    assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
 };
 
 /// ES_MULTILINE: a classic Win32 edit that takes several lines.
@@ -134,18 +135,38 @@ impl WinAx {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    /// Returns `Ok(None)` when a nested child is itself another top-level root
+    /// already being read in `all_roots` (owned dialogs re-exposed under their
+    /// owner window by Win32 UIA).
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        depth: usize,
+        current_root: isize,
+        all_roots: &[isize],
+    ) -> Result<Option<UiaElement>, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
+            let native_hwnd = e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0);
+            if depth > 0 && uia::is_duplicate_root(native_hwnd, current_root, all_roots) {
+                return Ok(None);
+            }
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
             let r = e.CachedBoundingRectangle().unwrap_or_default();
             let multiline = control_type == uia::control::EDIT
-                && uia::looks_multiline(
-                    native_multiline(e.CachedNativeWindowHandle().map(|h| h.0 as isize).unwrap_or(0)),
-                    (r.bottom - r.top) as i64,
-                    self.dpi,
-                );
+                && uia::looks_multiline(native_multiline(native_hwnd), (r.bottom - r.top) as i64, self.dpi);
+            // WindowPattern.IsModal: a window that is not modal, or anything
+            // that is not a window, reads false (the property's default).
+            let is_modal = control_type == uia::control::WINDOW
+                && e.GetCachedPropertyValue(UIA_WindowIsModalPropertyId)
+                    .is_ok_and(|mut v| {
+                        let inner = &v.Anonymous.Anonymous;
+                        let modal = inner.vt == VT_BOOL && inner.Anonymous.boolVal.0 != 0;
+                        let _ = VariantClear(&mut v);
+                        modal
+                    });
             let mut out = UiaElement {
                 handle: self.store.len(),
                 control_type,
@@ -155,6 +176,7 @@ impl WinAx {
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
                 multiline,
+                is_modal,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
@@ -181,13 +203,15 @@ impl WinAx {
                     if self.store.len() >= MAX_NODES {
                         break;
                     }
-                    if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
+                    if let Ok(c) = children.GetElement(i)
+                        && let Some(child) =
+                            self.read(&c, under_password || is_password, depth + 1, current_root, all_roots)?
+                    {
                         out.children.push(child);
                     }
                 }
             }
-            Ok(out)
+            Ok(Some(out))
         }
     }
 
@@ -243,6 +267,7 @@ impl Accessibility for WinAx {
             .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
+        let mut opened: Vec<(isize, isize, IUIAutomationElement)> = Vec::new();
         for hwnd in winlist::ax_windows(&classes) {
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
@@ -251,13 +276,30 @@ impl Accessibility for WinAx {
                 continue; // changed owner between the list and the read
             }
             // SAFETY: a window of the target, checked just above.
-            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
+            let el = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
+            opened.push((hwnd, root, el));
+        }
+        let mut all_roots: Vec<isize> = Vec::with_capacity(opened.len() * 2);
+        for &(hwnd, root, _) in &opened {
+            all_roots.push(root);
+            if hwnd != root {
+                all_roots.push(hwnd);
+            }
+        }
+        for (hwnd, root, el) in opened {
             // SAFETY: a plain DPI read of a live window (0 if it is gone).
             self.dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(probe::hwnd(hwnd)) };
-            let mut e = self.read(&root, false, 0)?;
+            let Some(mut e) = self.read(&el, false, 0, root, &all_roots)? else {
+                continue;
+            };
+            // For uia::layer: a popup menu is a top-level window of its own,
+            // and a dialog of another window has that window as its owner.
+            e.top_level = true;
+            // SAFETY: a window handle of the target; GetWindow only reads it.
+            e.owned = unsafe { GetWindow(probe::hwnd(hwnd), GW_OWNER) }.is_ok_and(|o| !o.is_invalid());
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
