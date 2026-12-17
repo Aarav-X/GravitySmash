@@ -39,16 +39,20 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
 }
 
-/// The window is the bound instance's (same pid, same start time).
-fn owned_by(h: HWND, target: TargetBinding) -> bool {
-    !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+/// The window is the bound instance's (same pid, same start time). The
+/// caller supplies a per-command start-time memo so repeated checks against
+/// points of the same command do not open the process handle every time.
+type StartTimeSource<'a> = &'a dyn Fn(u32) -> Option<u64>;
+
+fn owned_by(h: HWND, target: TargetBinding, start_time: StartTimeSource<'_>) -> bool {
+    !h.0.is_null() && probe::pid_of(h) == target.pid && start_time(target.pid) == Some(target.start_time)
 }
 
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
 /// topmost window. Each candidate must belong to the target.
-fn focus_window(target: TargetBinding) -> Result<HWND, String> {
+fn focus_window(target: TargetBinding, start_time: StartTimeSource<'_>) -> Result<HWND, String> {
     let windows = probe::windows();
     let top = winlist::paint_order(&windows, target)
         .last()
@@ -69,7 +73,7 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
             [0; 3]
         };
         let h = probe::hwnd(winlist::first_window(&candidates, top.0 as isize));
-        if !owned_by(h, target) {
+        if !owned_by(h, target, start_time) {
             return Err("off_target_window".into());
         }
         Ok(h)
@@ -83,6 +87,9 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
 
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
+    // Remembered only between pauses: after a sleep the target may have
+    // exited and its pid been reused, so its start time is read again.
+    let mut start_time = probe::memo_start_time();
     let mut focus: Option<HWND> = None;
     for m in msgs {
         match m {
@@ -93,7 +100,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 };
                 // SAFETY: plain queries; the result is checked before use.
                 let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
+                if !owned_by(h, target, &start_time) {
                     return Err("off_target_window".into());
                 }
                 let mut client = screen;
@@ -110,7 +117,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 };
                 // SAFETY: as above.
                 let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
+                if !owned_by(h, target, &start_time) {
                     return Err("off_target_window".into());
                 }
                 post(
@@ -123,7 +130,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
             Msg::Key { msg, vk } => {
                 let h = match focus {
                     Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
+                    None => *focus.insert(focus_window(target, &start_time)?),
                 };
                 // SAFETY: a pure mapping call.
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
@@ -133,11 +140,14 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
             Msg::Char { unit } => {
                 let h = match focus {
                     Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
+                    None => *focus.insert(focus_window(target, &start_time)?),
                 };
                 post(h, background::WM_CHAR, unit as usize, 1)?;
             }
-            Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
+            Msg::Sleep { ms } => {
+                std::thread::sleep(Duration::from_millis(ms));
+                start_time = probe::memo_start_time();
+            }
         }
     }
     Ok("pid-events")
@@ -216,7 +226,9 @@ impl WinInput {
         )?;
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
-            // as in background mode. Checked before anything is sent.
+            // as in background mode. Checked before anything is sent, so
+            // one start-time read per pid serves every point.
+            let start_time = probe::memo_start_time();
             let mut cursor = POINT::default();
             // SAFETY: plain reads; results are checked before use.
             let (cursor, front) = unsafe {
@@ -233,13 +245,14 @@ impl WinInput {
                         })
                     },
                     target,
+                    &start_time,
                 )
             };
             keys::require_on_target(
                 events,
                 (cursor.x as f64, cursor.y as f64),
                 &on_target,
-                owned_by(front, target),
+                owned_by(front, target, &start_time),
             )?;
         }
         let (screen, layout) = screen_and_layout();
@@ -252,7 +265,9 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        // Never remembered: this runs between typed characters, and the
+        // target may exit and its pid be reused partway through a line.
+        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t, &probe::start_time));
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         keys::drive(
             events,
