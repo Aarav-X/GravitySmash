@@ -75,3 +75,45 @@ def test_stop_during_grab_does_not_publish_pixels():
     cap.stop()
     assert cap.ring.newest() is None
     assert not cap.stats["errors"]
+
+
+def test_stop_during_encode_discards_frame_and_preserves_restart():
+    from unittest.mock import patch
+
+    from freefall.capture.capturer import encode_jpeg
+
+    cap = make_capture()
+    cap.gate.heartbeat_s = 60
+    encoded = threading.Event()
+    release = threading.Event()
+    delivered = threading.Event()
+    cap.on_frame = lambda frame: delivered.set()
+
+    def slow_encode(*args):
+        jpeg = encode_jpeg(*args)
+        encoded.set()
+        if not release.wait(10):
+            raise TimeoutError("encoder was not released")
+        return jpeg
+
+    with patch("freefall.capture.capturer.encode_jpeg", slow_encode):
+        cap.start()
+        worker = cap._thread
+        try:
+            assert encoded.wait(2)
+            cap.stop()
+            assert cap._thread is worker
+        finally:
+            release.set()
+            worker.join(2)
+        assert not worker.is_alive()
+        assert cap.ring.newest() is None
+        assert not delivered.is_set()
+        assert cap.stats["kept"] == cap.stats["errors"] == 0
+
+    cap.start()
+    try:
+        assert delivered.wait(2)
+        assert cap.ring.newest() is not None
+    finally:
+        cap.stop()

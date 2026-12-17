@@ -56,6 +56,7 @@ class Capturer:
         t1 = time.monotonic()
         self.stats["grabs"] += 1
         self.stats["grab_ms"] = round((t1 - t0) * 1000, 1)
+        previous = self.gate.last_thumb, self.gate.last_kept_t
         keep, changed, score = self.gate.check(img, t)
         if not keep:
             # The screen still matches the newest kept frame: record that so the
@@ -65,6 +66,10 @@ class Capturer:
                 newest.meta["verified_t"] = t
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
+        if self._stop.is_set() and threading.current_thread() is self._thread:
+            # A discarded frame cannot be the baseline for the next capture.
+            self.gate.last_thumb, self.gate.last_kept_t = previous
+            return None
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)
         self.stats["kept"] += 1
         frame = Frame(
