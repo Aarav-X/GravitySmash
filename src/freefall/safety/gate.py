@@ -285,12 +285,45 @@ _CARET = re.compile(r"(?<![\"'/])\^")
 _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 
+# PowerShell's call operator runs a command built from quoted string pieces:
+# `& ('Remove'+'-Item') x`, `& ("re"+"gi") save ...`. The raw pattern sees the
+# first quote as a command separator, so it cannot match the joined name.
+# Join those pieces and check the result as a command at the start of the line.
+_PS_CONCAT_CALL = re.compile(
+    r"""&\s*\(\s*((?:'(?:[^']|'')*'|"(?:[^"`]|`.)*")(?:\s*\+\s*(?:'(?:[^']|'')*'|"(?:[^"`]|`.)*"))+)\s*\)"""
+)
+_PS_CONCAT_STRING = re.compile("'[^']*'|'(?:[^']|'')*'|\"(?:[^\"`]|`.)*\"")
+
+
+
+def _ps_quoted_value(token: str) -> str:
+    if token[0] == "'":
+        return token[1:-1].replace("''", "'")
+    return re.sub(r"`(.)", r"\1", token[1:-1], flags=re.S)
+
+
+def _ps_concat_commands(text: str) -> list[str]:
+    joined = []
+    for match in _PS_CONCAT_CALL.finditer(text):
+        pieces = _PS_CONCAT_STRING.findall(match.group(1))
+        value = "".join(_ps_quoted_value(piece) for piece in pieces)
+        if value:
+            joined.append(value)
+    return joined
+
+
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
-    escapes, as the Unix check drops a backslash before a letter."""
-    if WINDOWS_DENY_TEXT.search(text):
+    escapes, as the Unix check drops a backslash before a letter. Also joins
+    PowerShell string concatenation passed to the call operator."""
+    def denied(value: str) -> bool:
+        if WINDOWS_DENY_TEXT.search(value):
+            return True
+        return any(WINDOWS_DENY_TEXT.search(command) for command in _ps_concat_commands(value))
+
+    if denied(text):
         return True
-    return "^" in text and bool(WINDOWS_DENY_TEXT.search(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text))))
+    return "^" in text and denied(_CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", text)))
 
 
 # Characters that type as Return: line feed and carriage return, Enter
