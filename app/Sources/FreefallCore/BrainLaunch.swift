@@ -196,7 +196,11 @@ public enum BrainLaunch {
     }
 
     public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
+        if let gateway = GatewayPlanner.allCases.first(where: { $0.rawValue.lowercased() == name.lowercased() }) {
+            return Provider(name: gateway.rawValue, vendor: gateway.vendor, keyAccount: nil,
+                            defaultModel: gateway.defaultModel, keyHint: "Set up this gateway in Settings > Models")
+        }
+        return providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
