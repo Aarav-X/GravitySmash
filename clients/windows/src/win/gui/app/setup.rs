@@ -366,9 +366,21 @@ impl App {
 
     pub(super) fn stop_brain(&mut self) {
         if let Some(mut child) = self.brain.take() {
+            // Closing stdin lets the brain exit through its cleanup and delete
+            // ~/.freefall/control-<port>.json (#1476); kill only if it hangs,
+            // and bound the wait so quit never blocks indefinitely (#1559).
             drop(child.stdin.take());
-            let _ = child.kill();
-            let _ = child.wait();
+            let grace = Instant::now() + Duration::from_secs(2);
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < grace {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
         self.brain_started = None;
         self.brain_fingerprint = None;

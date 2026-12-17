@@ -21,6 +21,7 @@
 //! (checked from a Mac with `make check-windows`).
 
 pub mod background;
+pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
@@ -34,6 +35,7 @@ pub mod winlist;
 pub mod win;
 
 use freefall_client_core::fakes;
+use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 use crate::frame::CaptureMode;
@@ -119,19 +121,64 @@ pub fn main() -> i32 {
     };
     let print = |line: String| println!("{line}");
     let result = if a.fake {
+        // --fake never starts a brain: it is the Start menu entry's check
+        // for one that already answers.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
+        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        eprintln!("{}", disclosure_for(&a, mode));
-        real(&a, mode, print)
+        run_real(&a, mode, print)
     };
     runner::exit_code(result)
 }
 
+/// A real run, with the bundled brain started first when none listens
+/// (public #1213), before anything is shared.
+fn run_real(a: &Args, mode: CaptureMode, print: impl FnMut(String)) -> Result<(), String> {
+    // A --private app that is not there, or is refused, is said before a
+    // brain starts or the disclosure says it is shared.
+    let target = private_target(a)?;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    if let Some(b) = &started {
+        for note in b.notes() {
+            eprintln!("brain: {note}");
+        }
+    }
+    eprintln!("{}", disclosure_for(a, mode));
+    let result = real(a, target, mode, print);
+    match &mut started {
+        // The brain this run started: if it died, its own output says why.
+        Some(b) => result.map_err(|e| match b.exited() {
+            Some(why) => format!("{e}\n{why}"),
+            None => e,
+        }),
+        None => result.map_err(explain),
+    }
+}
+
+/// "cannot reach the brain" alone does not say what to do: add how to start
+/// one. Only for a brain this run did not start.
+pub fn explain(error: String) -> String {
+    if error.starts_with("cannot reach the brain:") {
+        format!("{error}\n{}", brain::START_HINT)
+    } else {
+        error
+    }
+}
+
 #[cfg(windows)]
-fn real(a: &Args, mode: CaptureMode, output: impl FnMut(String)) -> Result<(), String> {
+fn private_target(a: &Args) -> Result<Option<TargetBinding>, String> {
     win::init()?;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
+    a.private.as_deref().map(win::find_target).transpose()
+}
+
+#[cfg(not(windows))]
+fn private_target(_: &Args) -> Result<Option<TargetBinding>, String> {
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn real(a: &Args, target: Option<TargetBinding>, mode: CaptureMode, output: impl FnMut(String)) -> Result<(), String> {
     let backends =
         win::backends_with_capture(target, a.mode == freefall_client_core::protocol::Mode::Background, mode)?;
     let monitor = win::monitor::Monitor::start()?;
@@ -145,7 +192,7 @@ fn real(a: &Args, mode: CaptureMode, output: impl FnMut(String)) -> Result<(), S
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: CaptureMode, _: impl FnMut(String)) -> Result<(), String> {
+fn real(_: &Args, _: Option<TargetBinding>, _: CaptureMode, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
@@ -206,10 +253,21 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_brain_says_how_to_start_one() {
+        let refused = "cannot reach the brain: connection refused (os error 10061)".to_string();
+        let explained = explain(refused.clone());
+        assert!(explained.starts_with(&refused));
+        assert!(explained.contains("freefall-brain.cmd"), "{explained}");
+        assert!(explained.contains("--port"), "{explained}");
+        let other = "handshake failed: bad response".to_string();
+        assert_eq!(explain(other.clone()), other);
+    }
+
+    #[test]
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), CaptureMode::Wgc, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, CaptureMode::Wgc, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );
